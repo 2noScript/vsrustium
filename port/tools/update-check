@@ -1,0 +1,337 @@
+#!/usr/bin/env bun
+// End-to-end check of the in-app updater (port/notes.md "Update feed") on the Studio, after a release build and
+// port/tools/build-exthost. Packages N (1.147.0), N+1 (1.148.0), a pre-release P (1.149.0-pre.1) and a foreign-signed
+// N+1 with package-app, serves them with port/tools/update-feed laid out like GitHub releases, and runs N from a
+// folder of its own:
+//   latest: N checks, downloads N+1, Restart to Update relaunches N+1 from the same path and arguments, settings
+//     kept, then the release notes prompt.
+//   pre-release: N on the pre-release channel gets P and installs it on Quit; P switched to latest stays (no downgrade).
+//   failures: wrong sha256, ad-hoc signed, foreign-signed, a download cut midway, then a swap that fails after the
+//     installed app moved aside (the staged bundle made immutable): N is put back and relaunched.
+//   read-only: N on a mounted disk image: Check for Updates shows Squirrel's read-only message.
+//   port/tools/studio 'IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY="Apple Development: ..." port/tools/update-check'
+//   env ONLY="latest pre-release failures read-only" picks scenarios; SKIP_PACKAGE=1 reuses the packages of the last run
+//   (packaging takes about 10 minutes before the GUI lock; the GUI part about 6, every wait ends within 90 s).
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const identity = process.env.IDENTITY;
+const foreignIdentity = process.env.FOREIGN_IDENTITY;
+if (!identity?.startsWith('Developer ID Application') || !foreignIdentity) {
+	console.log('update-check: needs IDENTITY (a Developer ID Application) and FOREIGN_IDENTITY (another signing identity)');
+	process.exit(2);
+}
+const scratch = '/tmp/update-check';
+const packages = join(scratch, 'packages');
+const feed = join(scratch, 'feed');
+const port = 47321;
+const updateUrl = `http://127.0.0.1:${port}`;
+const shipit = join(process.env.HOME!, 'Library/Caches/com.rokartur.vsrustium.ShipIt');
+const only = process.env.ONLY?.split(' ');
+const results: string[] = [];
+const failures: string[] = [];
+
+if (process.env.SKIP_PACKAGE !== '1') {
+	rmSync(scratch, { recursive: true, force: true });
+	await pack('N', { VERSION: '1.147.0', IDENTITY: identity });
+	await pack('N1', { VERSION: '1.148.0', IDENTITY: identity });
+	await pack('P', { VERSION: '1.149.0-pre.1', IDENTITY: identity, PRERELEASE: '1' });
+	await pack('foreign', { VERSION: '1.148.0', IDENTITY: foreignIdentity, TAG: 'foreign' });
+	// N+1 re-signed ad hoc, as an unsigned build would be.
+	cpSync(join(packages, 'N1/VSRustium.app'), join(packages, 'adhoc/VSRustium.app'), { recursive: true, verbatimSymlinks: true });
+	await Bun.$`codesign --force --deep --sign - ${join(packages, 'adhoc/VSRustium.app')}`;
+	await Bun.$`ditto -c -k --keepParent ${join(packages, 'adhoc/VSRustium.app')} ${join(packages, 'adhoc/VSRustium-darwin-arm64.zip')}`;
+}
+rmSync(feed, { recursive: true, force: true });
+for (const [name, tag] of [['N1', 'v1.148.0'], ['P', 'v1.149.0-pre.1'], ['foreign', 'foreign'], ['adhoc', 'adhoc']]) {
+	mkdirSync(join(feed, 'download', tag), { recursive: true });
+	cpSync(join(packages, name, 'VSRustium-darwin-arm64.zip'), join(feed, 'download', tag, 'VSRustium-darwin-arm64.zip'));
+}
+const entry = (name: string, file = 'darwin-arm64.json') => JSON.parse(readFileSync(join(packages, name, file), 'utf8'));
+const n1 = entry('N1');
+const server = Bun.spawn([resolve('port/tools/update-feed'), feed, String(port)], { stdout: Bun.file(join(scratch, 'feed.log')), stderr: 'inherit' });
+await Bun.sleep(500);
+
+await takeGuiLock();
+try {
+	for (const [name, scenario] of [['latest', latest], ['pre-release', preRelease], ['failures', failureCases], ['read-only', readOnly]] as const) {
+		if (only && !only.includes(name)) {
+			continue;
+		}
+		// A failed step ends its scenario, so no later wait runs on a state that cannot come.
+		await scenario().catch(error => console.log(`${name}: stopped at ${error.message}`));
+		await Bun.$`pkill -f ${scratch}/run`.nothrow().quiet();
+	}
+} finally {
+	server.kill();
+	await Bun.$`pkill -f ${scratch}/run`.nothrow().quiet();
+}
+console.log(failures.length ? `update-check: FAILED ${failures.join('; ')}` : 'update-check: ok');
+process.exit(failures.length ? 1 : 0);
+
+async function latest() {
+	serveFeeds(n1, n1);
+	const run = install('latest', { 'update.mode': 'default', 'editor.fontSize': 17 });
+	const first = launch(run);
+	check('latest: N downloads and verifies N+1', await waitFor(run.log, 'update#setState ready', 90_000));
+	const settings = readFileSync(join(run.data, 'User/settings.json'), 'utf8');
+	await palette(first.pid, 'Restart to Update');
+	check('latest: N quit', await waitUntil(() => first.exitCode !== null || first.signalCode !== null, 30_000));
+	check('latest: the helper installed N+1', await waitFor(join(shipit, 'ShipIt_stderr.log'), `installed ${shipit}/update/extracted/VSRustium.app at ${run.app}`, 60_000));
+	check('latest: N+1 relaunched', await waitFor(join(shipit, 'ShipIt_stderr.log'), `relaunched ${run.app}/Contents/MacOS/vsrustium`, 10_000));
+	check('latest: N+1 runs from the same path', version(run.app) === '1.148.0', version(run.app));
+	check('latest: N+1 signature valid', (await Bun.$`codesign --verify --deep --strict ${run.app}`.nothrow().quiet()).exitCode === 0);
+	check('latest: the old copy is deleted', !existsSync(join(run.app, '../.VSRustium.app.old')));
+	const relaunched = await processesOf(run.data);
+	check('latest: N+1 runs with the same arguments', relaunched.some(command => command.startsWith(`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`)), relaunched.join(' | '));
+	check('latest: settings kept', readFileSync(join(run.data, 'User/settings.json'), 'utf8') === settings);
+	await Bun.sleep(8000);
+	const pid = Number((await Bun.$`pgrep -f ${`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`}`.text()).trim().split('\n')[0]);
+	const tree = await windowTree(pid);
+	check('latest: release notes prompt after the update', tree.includes('Welcome to VSRustium v1.148.0! Would you like to read the Release Notes?'));
+	await screenshot(pid, 'latest-after');
+	await Bun.$`pkill -f ${run.data}`.nothrow().quiet();
+}
+
+async function preRelease() {
+	const p = entry('P', 'darwin-arm64-prerelease.json');
+	check('pre-release: package-app wrote no latest entry for a pre-release', !existsSync(join(packages, 'P/darwin-arm64.json')));
+	// The latest feed offers N itself (no update); the pre-release feed offers P.
+	serveFeeds(entry('N'), p);
+	const run = install('pre-release', { 'update.mode': 'default', 'update.releaseChannel': 'pre-release' });
+	const child = launch(run);
+	check('pre-release: N downloads P', await waitFor(run.log, 'update#setState ready', 90_000));
+	check('pre-release: from the pre-release feed', readFileSync(join(scratch, 'feed.log'), 'utf8').includes('GET /download/pre-release/darwin-arm64-prerelease.json'));
+	await quit(child.pid);
+	check('pre-release: N quit', await waitUntil(() => child.exitCode !== null || child.signalCode !== null, 30_000));
+	check('pre-release: P installed on quit', await waitUntil(() => version(run.app) === '1.149.0-pre.1', 60_000), version(run.app));
+	check('pre-release: no relaunch on quit', (await processesOf(run.data)).length === 0);
+	// P switched to latest, where N+1 (1.148.0, built later) is the newest stable: no downgrade.
+	serveFeeds(n1, p);
+	writeFileSync(join(run.data, 'User/settings.json'), JSON.stringify({ 'workbench.startupEditor': 'none', 'update.mode': 'default', 'update.releaseChannel': 'latest' }));
+	const log = join(run.root, 'p.log');
+	const second = launch({ ...run, log });
+	check('latest after pre-release: checked', await waitFor(log, 'update#setState checking for updates', 60_000));
+	await Bun.sleep(3000);
+	const text = readFileSync(log, 'utf8');
+	check('latest after pre-release: no downgrade', text.includes('update#setState idle') && !text.includes('update#setState downloading'), text.split('\n').filter(line => line.includes('[update]')).join(' / '));
+	second.kill('SIGKILL');
+}
+
+async function failureCases() {
+	serveFeeds({ ...n1, sha256hash: '0'.repeat(64) }, n1);
+	const run = install('failures', { 'update.mode': 'default' });
+	const child = launch(run);
+	check('wrong sha256: refused', await waitFor(run.log, "is not the feed's", 90_000));
+	const attempts: [string, object, string][] = [
+		['ad-hoc signed: refused', { ...n1, url: `${updateUrl}/download/adhoc/VSRustium-darwin-arm64.zip`, sha256hash: sha256(join(packages, 'adhoc/VSRustium-darwin-arm64.zip')) }, 'does not satisfy'],
+		['foreign-signed: refused', entry('foreign'), 'does not satisfy'],
+		['download cut midway: refused', { ...n1, url: `${n1.url}?cut` }, 'Could not download the update'],
+	];
+	for (const [name, attempt, error] of attempts) {
+		serveFeeds(attempt, n1);
+		const before = count(run.log, error);
+		await palette(child.pid, 'Check for Updates');
+		check(name, await waitUntil(() => count(run.log, error) > before, 90_000));
+	}
+	check('failures: N unchanged', version(run.app) === '1.147.0' && !existsSync(join(shipit, 'update/extracted')));
+	serveFeeds(n1, n1);
+	await palette(child.pid, 'Check for Updates');
+	check('swap failure: N+1 ready', await waitFor(run.log, 'update#setState ready', 90_000));
+	const staged = join(shipit, 'update/extracted/VSRustium.app');
+	await Bun.$`chflags uchg ${staged}`;
+	try {
+		await palette(child.pid, 'Restart to Update');
+		check('swap failure: rolled back', await waitFor(join(shipit, 'ShipIt_stderr.log'), 'the installed app was put back', 60_000));
+		check('swap failure: N relaunched', await waitFor(join(shipit, 'ShipIt_stderr.log'), `relaunched ${run.app}/Contents/MacOS/vsrustium`, 10_000));
+	} finally {
+		await Bun.$`chflags nouchg ${staged}`.nothrow();
+	}
+	check('swap failure: N still installed and valid', version(run.app) === '1.147.0' && (await Bun.$`codesign --verify --deep --strict ${run.app}`.nothrow().quiet()).exitCode === 0);
+	await Bun.sleep(5000);
+	check('swap failure: N runs', (await processesOf(run.data)).length > 0);
+	await Bun.$`pkill -f ${run.data}`.nothrow().quiet();
+}
+
+async function readOnly() {
+	serveFeeds(n1, n1);
+	const image = join(scratch, 'readonly.dmg');
+	rmSync(image, { force: true });
+	await Bun.$`hdiutil create -quiet -srcfolder ${join(packages, 'N/VSRustium.app')} -volname VSRustiumReadOnly -format UDZO ${image}`;
+	const mount = join(scratch, 'run-readonly');
+	mkdirSync(mount, { recursive: true });
+	await Bun.$`hdiutil attach -quiet -nobrowse -readonly -mountpoint ${join(mount, 'volume')} ${image}`;
+	try {
+		const run = { root: mount, app: join(mount, 'volume/VSRustium.app'), data: userData(mount, { 'update.mode': 'manual' }), log: join(mount, 'app.log') };
+		const child = launch(run);
+		await Bun.sleep(8000);
+		await palette(child.pid, 'Check for Updates');
+		check('read-only: refused', await waitFor(run.log, 'Cannot update while running on a read-only volume', 30_000));
+		await Bun.sleep(1000);
+		const tree = await windowTree(child.pid);
+		check('read-only: message shown', tree.includes('Cannot update while running on a read-only volume.') && tree.includes('This might mean the application was put on quarantine by macOS.'));
+		await screenshot(child.pid, 'read-only');
+		child.kill('SIGKILL');
+		await Bun.sleep(1000);
+	} finally {
+		await Bun.$`hdiutil detach -quiet -force ${join(mount, 'volume')}`.nothrow();
+	}
+}
+
+async function pack(name: string, env: Record<string, string>) {
+	const out = join(packages, name, 'VSRustium.app');
+	const product = JSON.stringify({ updateUrl, releaseNotesUrl: `${updateUrl}/notes` });
+	const result = await Bun.$`port/tools/package-app`.env({ ...process.env, ...env, OUT: out, PRODUCT: product }).nothrow();
+	// package-app exits 3 where Gatekeeper assessments are disabled; the zip is written once codesign verified.
+	if (!existsSync(join(packages, name, 'VSRustium-darwin-arm64.zip'))) {
+		throw new Error(`package-app ${name} exited ${result.exitCode} without an update zip`);
+	}
+}
+
+function serveFeeds(latestEntry: object, preReleaseEntry: object) {
+	mkdirSync(join(feed, 'latest/download'), { recursive: true });
+	mkdirSync(join(feed, 'download/pre-release'), { recursive: true });
+	writeFileSync(join(feed, 'latest/download/darwin-arm64.json'), JSON.stringify(latestEntry));
+	writeFileSync(join(feed, 'download/pre-release/darwin-arm64-prerelease.json'), JSON.stringify(preReleaseEntry));
+}
+
+function install(name: string, settings: object) {
+	const root = join(scratch, `run-${name}`);
+	rmSync(root, { recursive: true, force: true });
+	mkdirSync(join(root, 'Applications'), { recursive: true });
+	const app = join(root, 'Applications/VSRustium.app');
+	Bun.spawnSync(['ditto', join(packages, 'N/VSRustium.app'), app]);
+	return { root, app, data: userData(root, settings), log: join(root, 'app.log') };
+}
+
+function userData(root: string, settings: object) {
+	const data = join(root, 'data');
+	mkdirSync(join(data, 'User'), { recursive: true });
+	writeFileSync(join(data, 'User/settings.json'), JSON.stringify({ 'workbench.startupEditor': 'none', ...settings }));
+	return data;
+}
+
+function launch(run: { app: string; data: string; log: string }) {
+	return Bun.spawn([join(run.app, 'Contents/MacOS/vsrustium'), '--user-data-dir', run.data], { stdout: 'ignore', stderr: Bun.file(run.log) });
+}
+
+function version(app: string) {
+	return Bun.spawnSync(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', join(app, 'Contents/Info.plist')]).stdout.toString().trim();
+}
+
+async function processesOf(data: string) {
+	return (await Bun.$`pgrep -lf ${data}`.nothrow().text()).trim().split('\n').filter(Boolean).map(line => line.slice(line.indexOf(' ') + 1));
+}
+
+function sha256(file: string) {
+	return new Bun.CryptoHasher('sha256').update(readFileSync(file)).digest('hex');
+}
+
+function count(file: string, text: string) {
+	return existsSync(file) ? readFileSync(file, 'utf8').split(text).length - 1 : 0;
+}
+
+async function waitFor(file: string, text: string, timeout: number) {
+	return waitUntil(() => count(file, text) > 0, timeout);
+}
+
+async function waitUntil(condition: () => boolean, timeout: number) {
+	for (const start = Date.now(); Date.now() - start < timeout; await Bun.sleep(500)) {
+		if (condition()) {
+			return true;
+		}
+	}
+	return condition();
+}
+
+// Every wait ends within 90 s; a failed check throws and ends its scenario.
+function check(name: string, ok: boolean, detail = '') {
+	results.push(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
+	console.log(results.at(-1));
+	if (!ok) {
+		failures.push(name);
+		throw new Error(name);
+	}
+}
+
+// osascript and cua-driver can block on a permission prompt: each call gets its own limit.
+function osascript(script: string) {
+	const result = Bun.spawnSync(['timeout', '10', 'osascript', '-e', script]);
+	if (result.exitCode !== 0) {
+		throw new Error(`osascript: ${result.stderr.toString().trim() || `exit ${result.exitCode}`}`);
+	}
+}
+
+// The Command Palette: Shift+Cmd+P, the title, Return, with the app in front.
+async function palette(pid: number, title: string) {
+	osascript(`tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`);
+	await Bun.sleep(1000);
+	osascript('tell application "System Events" to keystroke "p" using {command down, shift down}');
+	await Bun.sleep(1000);
+	osascript(`tell application "System Events" to keystroke "${title}"`);
+	await Bun.sleep(1000);
+	osascript('tell application "System Events" to key code 36');
+}
+
+async function quit(pid: number) {
+	osascript(`tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`);
+	await Bun.sleep(1000);
+	osascript('tell application "System Events" to keystroke "q" using {command down}');
+}
+
+async function screenshot(pid: number, name: string) {
+	const { windows } = await cua('list_windows', { pid });
+	if (windows[0]) {
+		mkdirSync('port/results/raw', { recursive: true });
+		Bun.spawnSync(['screencapture', '-o', '-x', '-l', String(windows[0].window_id), `port/results/raw/update-${name}.png`]);
+	}
+}
+
+// Every window's accessibility tree; the first read wakes AccessKit, so read twice.
+async function windowTree(pid: number) {
+	const { windows } = await cua('list_windows', { pid });
+	let text = '';
+	for (const window of windows) {
+		await cua('get_window_state', { pid, window_id: window.window_id, max_image_dimension: 1 });
+		await Bun.sleep(500);
+		text += (await cua('get_window_state', { pid, window_id: window.window_id, max_image_dimension: 1 })).tree_markdown;
+	}
+	return text;
+}
+
+// ui-pair's lock: /tmp/port-gui.lock holds the owner's pid; a dead owner's lock is taken over.
+async function takeGuiLock() {
+	const lock = '/tmp/port-gui.lock';
+	while (true) {
+		try {
+			mkdirSync(lock);
+			writeFileSync(join(lock, 'pid'), String(process.pid));
+			process.on('exit', () => rmSync(lock, { recursive: true, force: true }));
+			return;
+		} catch {
+			const owner = Number(await Bun.file(join(lock, 'pid')).text().catch(() => '0'));
+			const alive = (() => {
+				try {
+					process.kill(owner, 0);
+					return true;
+				} catch {
+					return false;
+				}
+			})();
+			if (owner && !alive) {
+				rmSync(lock, { recursive: true, force: true });
+				continue;
+			}
+			await Bun.sleep(5000);
+		}
+	}
+}
+
+async function cua(tool: string, args: object) {
+	const child = Bun.spawn(['timeout', '30', 'cua-driver', 'call', tool, JSON.stringify({ session: 'update-check', ...args })], { stderr: 'pipe' });
+	const [stdout, stderr] = [await new Response(child.stdout).text(), await new Response(child.stderr).text()];
+	if (await child.exited) {
+		throw new Error(`cua-driver ${tool}: ${stderr}${stdout}`);
+	}
+	return JSON.parse(stdout);
+}

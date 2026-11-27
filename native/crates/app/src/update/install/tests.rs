@@ -119,6 +119,50 @@ fn a_failed_move_in_puts_the_installed_app_back() {
     assert_eq!(marker(&installed), "N");
 }
 
+/// The failure cases of port/tools/update-check on its signed packages, without a window:
+/// `UPDATE_CHECK_PACKAGES=/tmp/update-check/packages cargo test -p app update::install -- --ignored`.
+#[test]
+#[ignore = "needs the packages of port/tools/update-check"]
+fn the_packaged_builds_verify_as_the_update_check_expects() {
+    let packages = PathBuf::from(std::env::var("UPDATE_CHECK_PACKAGES").expect("UPDATE_CHECK_PACKAGES"));
+    let installed_n = packages.join("N/VSRustium.app");
+    let dir = scratch("packages");
+    let zip = |name: &str| packages.join(name).join("VSRustium-darwin-arm64.zip");
+    let refused = |zip: &Path, hash: &str, staging: &str| format!("{:#}", verify_download(zip, hash, &dir.join(staging), &installed_n).unwrap_err());
+
+    let staged = verify_download(&zip("N1"), &sha256_file(&zip("N1")).unwrap(), &dir.join("n1"), &installed_n).unwrap();
+    assert!(refused(&zip("N1"), &"0".repeat(64), "sha").contains("is not the feed's"));
+    let adhoc = refused(&zip("adhoc"), &sha256_file(&zip("adhoc")).unwrap(), "adhoc");
+    assert!(adhoc.contains("does not satisfy"), "{adhoc}");
+    let foreign = refused(&zip("foreign"), &sha256_file(&zip("foreign")).unwrap(), "foreign");
+    assert!(foreign.contains("does not satisfy"), "{foreign}");
+    // A download cut midway: the first half of the zip.
+    let bytes = std::fs::read(zip("N1")).unwrap();
+    std::fs::write(dir.join("cut.zip"), &bytes[..bytes.len() / 2]).unwrap();
+    assert!(refused(&dir.join("cut.zip"), &sha256_file(&zip("N1")).unwrap(), "cut").contains("is not the feed's"));
+
+    // The helper on an installed N whose update cannot move in: N is put back, still valid.
+    std::fs::create_dir_all(dir.join("Applications")).unwrap();
+    let installed = dir.join("Applications/VSRustium.app");
+    assert!(Command::new("ditto").arg(&installed_n).arg(&installed).status().unwrap().success());
+    let mut exited = Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    assert!(Command::new("chflags").arg("uchg").arg(&staged).status().unwrap().success());
+    let args = [exited.id().to_string(), staged.display().to_string(), installed.display().to_string()];
+    let swapped = apply_update(&args);
+    assert!(Command::new("chflags").arg("nouchg").arg(&staged).status().unwrap().success());
+    assert!(format!("{:#}", swapped.unwrap_err()).contains("the installed app was put back"));
+    verify_signature(&installed, &installed_n).unwrap();
+    let version = Command::new("plutil").args(["-extract", "CFBundleShortVersionString", "raw"]).arg(installed.join("Contents/Info.plist")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.147.0");
+    // And with the update movable, the helper installs it.
+    apply_update(&args).unwrap();
+    verify_signature(&installed, &installed_n).unwrap();
+    let version = Command::new("plutil").args(["-extract", "CFBundleShortVersionString", "raw"]).arg(installed.join("Contents/Info.plist")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.148.0");
+    assert!(!dir.join("Applications/.VSRustium.app.old").exists());
+}
+
 #[test]
 fn a_test_binary_runs_outside_a_bundle() {
     assert_eq!(running_bundle(), None);

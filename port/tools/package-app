@@ -6,7 +6,11 @@
 // Info.plist with the reference's document types and the vsrustium URL protocol; then codesign with the hardened
 // runtime and `spctl -a`. Run on the Studio after a release build and port/tools/build-exthost:
 //   port/tools/studio 'port/tools/package-app'    env IDENTITY="Developer ID Application: ..." (default ad-hoc "-";
-//   a Developer ID signs in the GUI session), NOTARIZE=1 (notarize and staple), VSCODE_GPUI_EXTENSIONS (default the reference's extensions), OUT (default native/target/VSRustium.app)
+//   a Developer ID signs in the GUI session), NOTARIZE=1 (notarize and staple), VSCODE_GPUI_EXTENSIONS (default the reference's extensions), OUT (default native/target/VSRustium.app),
+//   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release build), TAG (the GitHub release tag, default v<version>),
+//   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}')
+// Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed":
+//   VSRustium-darwin-arm64.zip and darwin-arm64-prerelease.json, and darwin-arm64.json unless PRERELEASE=1.
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { inertPackages, shippedBuiltins } from './shipped-files.ts';
@@ -17,8 +21,16 @@ const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref');
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(ref, 'extensions');
 const out = process.env.OUT ?? join(root, 'native/target/VSRustium.app');
 const identity = process.env.IDENTITY ?? '-';
-const product = { ...JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')), ...JSON.parse(readFileSync('port/product.json', 'utf8')) };
-const version = JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version;
+const version = process.env.VERSION ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version;
+// product.json of a built app: `commit` and `date` identify the build to the update service (update.rs `Build`).
+const product = {
+	...JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')),
+	...JSON.parse(readFileSync('port/product.json', 'utf8')),
+	version,
+	commit: (await Bun.$`git rev-parse HEAD`.text()).trim(),
+	date: new Date().toISOString(),
+	...JSON.parse(process.env.PRODUCT ?? '{}'),
+};
 
 rmSync(out, { recursive: true, force: true });
 const contents = join(out, 'Contents');
@@ -217,6 +229,9 @@ if (process.env.NOTARIZE === '1') {
 const verify = await Bun.$`codesign --verify --deep --strict --verbose=2 ${out}`.nothrow();
 console.log(`${out}: ${binaries.length + 2} signatures as ${identity}, codesign --verify ${verify.exitCode === 0 ? 'ok' : 'failed'}`);
 console.log(verify.stderr.toString().trim());
+if (verify.exitCode === 0) {
+	await writeUpdate();
+}
 const size = (await Bun.$`du -sh ${out}`.text()).split('\t')[0];
 console.log(`size ${size}`);
 // With Gatekeeper assessments disabled (`spctl --master-disable`) spctl accepts any bundle: the check cannot fail.
@@ -228,6 +243,27 @@ if (status !== 'assessments enabled') {
 const assessment = await Bun.$`spctl -a -vv ${out}`.nothrow();
 console.log(`spctl -a: exit ${assessment.exitCode}: ${assessment.stderr.toString().trim()}`);
 process.exit(verify.exitCode || assessment.exitCode);
+
+// The update zip and its feed entries (port/notes.md "Update feed"): the zip goes on the release tagged TAG, the
+// entries on the feeds the GitHub release channels read.
+async function writeUpdate() {
+	const dir = dirname(out);
+	const zipName = 'VSRustium-darwin-arm64.zip';
+	const zip = join(dir, zipName);
+	rmSync(zip, { force: true });
+	await Bun.$`ditto -c -k --keepParent ${out} ${zip}`;
+	const sha256hash = new Bun.CryptoHasher('sha256').update(await Bun.file(zip).arrayBuffer()).digest('hex');
+	const tag = process.env.TAG ?? `v${version}`;
+	const prerelease = process.env.PRERELEASE === '1';
+	const entry = { version: product.commit, productVersion: version, timestamp: Date.parse(product.date), url: `${product.updateUrl}/download/${tag}/${zipName}`, sha256hash, prerelease };
+	const feeds = prerelease ? ['darwin-arm64-prerelease.json'] : ['darwin-arm64.json', 'darwin-arm64-prerelease.json'];
+	// A pre-release leaves no stable entry of an earlier run behind.
+	rmSync(join(dir, 'darwin-arm64.json'), { force: true });
+	for (const feed of feeds) {
+		writeFileSync(join(dir, feed), JSON.stringify(entry, null, '\t'));
+	}
+	console.log(`update: ${zip} (${sha256hash}), ${feeds.join(', ')} for ${prerelease ? 'a pre-release' : 'a release'} tagged ${tag}`);
+}
 
 function shellQuote(value: string) {
 	return `'${value.replaceAll("'", `'\\''`)}'`;

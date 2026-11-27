@@ -181,7 +181,7 @@ fn main() -> anyhow::Result<()> {
     let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app")).filter(|app| app.join("product.json").is_file());
     let working_dir = std::env::current_dir()?;
     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
-    product::load(&app_root);
+    product::load(&app_root, app_root.ends_with("Contents/Resources/app"));
     encoding_guess::set_app_root(&app_root);
     let socket = launch::socket_path(&user_data);
     if args.iter().any(|arg| arg == "--status" || arg == "-s") {
