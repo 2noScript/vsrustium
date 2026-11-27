@@ -136,7 +136,7 @@ impl Workbench {
 /// `computeTrustedDomainContent` with no default trusted domains.
 fn compute_trusted_domain_content(trusted: &[String], configuring: Option<&str>) -> String {
     let mut content = CONFIG_HELP_TEXT_PRE.to_owned();
-    content.push_str("// By default, VS Code trusts \"localhost\".\n");
+    content.push_str(&format!("// By default, {} trusts \"localhost\".\n", crate::product::name_long()));
     content.push_str(CONFIG_HELP_TEXT_AFTER);
     if let Some(configuring) = configuring {
         content.push_str(&format!("\n// Currently configuring trust for {configuring}\n"));

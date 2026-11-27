@@ -18,7 +18,7 @@ use crate::notifications::{Action, Notification, Run, Severity};
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput, path_label};
 
 /// extensionsFileTemplate.ts `ExtensionsConfigurationInitialContent`.
-const EXTENSIONS_CONFIGURATION_INITIAL_CONTENT: &str = "{\n\t// See https://go.microsoft.com/fwlink/?LinkId=827846 to learn about workspace recommendations.\n\t// Extension identifier format: ${publisher}.${name}. Example: vscode.csharp\n\n\t// List of extensions which should be recommended for users of this workspace.\n\t\"recommendations\": [\n\t\t\n\t],\n\t// List of extensions recommended by VS Code that should not be recommended for users of this workspace.\n\t\"unwantedRecommendations\": [\n\t\t\n\t]\n}";
+const EXTENSIONS_CONFIGURATION_INITIAL_CONTENT: &str = "{\n\t// See https://go.microsoft.com/fwlink/?LinkId=827846 to learn about workspace recommendations.\n\t// Extension identifier format: ${publisher}.${name}. Example: vscode.csharp\n\n\t// List of extensions which should be recommended for users of this workspace.\n\t\"recommendations\": [\n\t\t\n\t],\n\t// List of extensions recommended by {product} that should not be recommended for users of this workspace.\n\t\"unwantedRecommendations\": [\n\t\t\n\t]\n}";
 /// extensionRecommendationsService.ts `promptWorkspaceRecommendations` waits 5 s after activation.
 const PROMPT_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -177,7 +177,7 @@ impl Workbench {
         let path = config::service::folder_config_dir(folder).join("extensions.json");
         let created = !path.exists();
         if created {
-            let written = std::fs::create_dir_all(path.parent().expect("a config dir")).and_then(|()| std::fs::write(&path, EXTENSIONS_CONFIGURATION_INITIAL_CONTENT));
+            let written = std::fs::create_dir_all(path.parent().expect("a config dir")).and_then(|()| std::fs::write(&path, EXTENSIONS_CONFIGURATION_INITIAL_CONTENT.replace("{product}", crate::product::name_long())));
             if let Err(error) = written {
                 return Outcome::error(format!("Unable to create 'extensions.json' file inside the '.vscode' folder ({error})."));
             }
