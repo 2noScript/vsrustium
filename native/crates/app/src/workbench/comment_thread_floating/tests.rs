@@ -73,6 +73,16 @@ fn a_floating_thread_is_placed_by_its_code_and_keeps_where_the_user_moved_it(cx:
     cx.run_until_parked();
     assert_eq!(floating(&workbench, cx).unwrap().0, Some(moved));
 
+    // An empty reply goes back to its button when the focus leaves it.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.watch_comment_reply_blur(window, cx);
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.comments.reply.is_none()));
+
     set_style(&workbench, "inline", cx);
     let zones = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().view_zones.len());
     assert_eq!((zones, floating(&workbench, cx).is_none()), (1, true));

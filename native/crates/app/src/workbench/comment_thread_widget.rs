@@ -205,6 +205,22 @@ impl Workbench {
         cx.notify();
     }
 
+    /// commentReply.ts `onDidBlurEditorWidget`: an empty reply to a thread with comments goes back to its button.
+    /// GPUI reports a window deactivation as a blur; the DOM keeps the focus there.
+    pub fn watch_comment_reply_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.comments.reply_focus.clone();
+        cx.on_blur(&focus, window, |workbench, window, cx| {
+            let Some(reply) = workbench.comments.reply.as_ref() else { return };
+            let is_reply = workbench.comment_thread(reply.controller, reply.thread).is_some_and(|thread| !thread.comments.is_empty());
+            if window.is_window_active() && reply.comment.is_none() && reply.input.value.is_empty() && is_reply {
+                workbench.comments.reply = None;
+                workbench.sync_comment_widgets();
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
     /// `hideReplyArea`: the text is dropped and the button shows again.
     pub(super) fn hide_comment_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reply) = self.comments.reply.take() else { return };
