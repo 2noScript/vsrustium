@@ -217,6 +217,7 @@ mod smooth_scrolling;
 mod sticky_outline;
 mod save_conflict;
 mod editor_state;
+mod editor_group_watermark;
 mod empty_editor_hint;
 mod text_input;
 mod timeline_view;
