@@ -17,7 +17,7 @@ use super::comments::Thread;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
 use super::peek_view::UI_FONT;
-use crate::editor::{OpenEditor, Position, VERTICAL_SCROLLBAR_WIDTH, visible_column};
+use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, visible_column};
 use crate::input_box::InputBox;
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
@@ -122,6 +122,60 @@ impl Workbench {
             kept.push(ThreadWidget { controller, thread, model_id, place: Place::Zone(zone_id) });
         }
         self.comments.widgets = kept;
+    }
+
+    /// commentThreadRangeDecorator.ts on one line (zIndex 20, over the other inline decorations): the range of every
+    /// shown thread on `editorCommentsWidget.rangeBackground`, the thread under the pointer or with the focus once more on
+    /// `rangeActiveBackground`. Inline threads fill a line broken by the range to the editor's edge; floating ones end
+    /// with the code, and a floating thread's empty range highlights its line's text (commentThreadFloatingWidget.ts).
+    pub(super) fn comment_range_highlights(&self, editor: &OpenEditor, index: usize, char_width: f32, window: &Window) -> Vec<gpui::Div> {
+        if self.comments.commenting_disabled {
+            return Vec::new();
+        }
+        let floating = self.floating_comment_threads();
+        let focused = self.comments.reply.as_ref().filter(|_| self.comments.reply_focus.is_focused(window)).map(|reply| (reply.controller, reply.thread));
+        let current = self.comments.hovered.or(focused);
+        let uri = editor.document().uri();
+        let text = &editor.document().lines[index];
+        let layout = editor.line_layout(index);
+        let (background, active) = (self.color("editorCommentsWidget.rangeBackground"), self.color("editorCommentsWidget.rangeActiveBackground"));
+        let mut highlights = Vec::new();
+        for controller in &self.comments.controllers {
+            for thread in controller.threads.iter().filter(|thread| thread.zone_shown() && same_resource(&uri, &thread.resource)) {
+                let Some(range) = thread.range.as_ref() else { continue };
+                let number = |key: &str| (range[key].as_u64().unwrap_or(1) as usize).max(1) - 1;
+                let (start, end) = (Position::new(number("startLineNumber"), number("startColumn")), Position::new(number("endLineNumber"), number("endColumn")));
+                let columns = match (start == end, floating) {
+                    (false, _) => super::editor_view::selected_columns(Selection { anchor: start, head: end }, index, text),
+                    (true, true) if index == start.line => Some((0, text.chars().count(), false)),
+                    (true, _) => None,
+                };
+                let Some((first, last, line_break)) = columns else { continue };
+                let (left, right) = layout.range(first, last);
+                // decorations.ts gives a decoration past the rendered line 1000000px (`outsideRenderedLine`).
+                let right = if line_break && !floating { 1_000_000. } else { right * char_width };
+                let box_for = |color: Rgba| div().absolute().top_0().h_full().left(px(left * char_width)).w(px(right - left * char_width)).bg(color);
+                highlights.push(box_for(background));
+                // `updateCurrent` leaves empty ranges out.
+                if start != end && current == Some((controller.handle, thread.handle)) {
+                    highlights.push(box_for(active));
+                }
+            }
+        }
+        highlights
+    }
+
+    /// commentThreadWidget.ts `updateCurrentThread`: the pointer over a thread's widget makes it the current thread.
+    pub(super) fn comment_thread_hover(&self, controller: u64, thread: u64, cx: &mut Context<Self>) -> impl Fn(&bool, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |workbench, hovered: &bool, _, cx| {
+            let key = Some((controller, thread));
+            if *hovered {
+                workbench.comments.hovered = key;
+            } else if workbench.comments.hovered == key {
+                workbench.comments.hovered = None;
+            }
+            cx.notify();
+        })
     }
 
     /// `toggleExpand` from the gutter glyph: a shown zone collapses, a hidden one expands.
@@ -273,6 +327,7 @@ impl Workbench {
             .top(px(top))
             .w(px(width))
             .h(px(zone.height))
+            .on_hover(self.comment_thread_hover(widget.controller, widget.thread, cx))
             .cursor_default()
             .occlude()
             .font_family(UI_FONT)
