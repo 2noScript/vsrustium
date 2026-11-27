@@ -52,6 +52,7 @@ regex = "1"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
 
 [features]
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]

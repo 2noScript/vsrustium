@@ -3,7 +3,8 @@
 // for parts a screenshot alone does not measure (toasts, the notification center, status bar entries, views).
 // Usage: port/tools/ref-dom <out-dir> <action>...   Actions: `dump:<selector>` (the element and its descendants),
 // `click:<selector>`, `hover:<selector>`, `key:<key>` (CDP key name, e.g. Escape, with modifiers shift+alt+F12), `type:<text>`, `wait:<ms>`, `shot:<name>`.
-// `colors:<name>` (every --vscode-* variable of the workbench as <name>.json).
+// `colors:<name>` (every --vscode-* variable of the workbench as <name>.json), `radii:<name>` (every visible element
+// with a border radius: box, radius, borders, background, overflow and shadow, as <name>.json).
 // Env REF, FOLDER, FILE as port/tools/ref-screenshot, THEME (dark, light, hc, hclight; default dark), ARGS (more
 // arguments, space separated, e.g. --extensionDevelopmentPath=<abs path>), SETTLE (ms before the first action, default 8000),
 // SETTINGS (a JSON object of more user settings).
@@ -29,6 +30,10 @@ const keys: Record<string, { key: string; code: string; windowsVirtualKeyCode: n
 	B: { key: 'b', code: 'KeyB', windowsVirtualKeyCode: 66 },
 	K: { key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75 },
 	ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
+	F: { key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70 },
+	J: { key: 'j', code: 'KeyJ', windowsVirtualKeyCode: 74 },
+	Comma: { key: ',', code: 'Comma', windowsVirtualKeyCode: 188 },
+	Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 },
 };
 // CDP `modifiers` bits, for keys written as `shift+alt+F12`.
 const modifierBits: Record<string, number> = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
@@ -89,6 +94,18 @@ try {
 			})()`);
 			writeFileSync(join(outDir, `${argument}.json`), JSON.stringify(colors, null, 1) + '\n');
 			console.log(`${argument}.json: ${Object.keys(colors).length} variables`);
+		} else if (kind === 'radii') {
+			// Every visible rounded element of the window, for the corner checks (port/results/corners.md).
+			const radii = await evaluate(cdp, `[...document.querySelectorAll('*')].flatMap(element => {
+				const s = getComputedStyle(element);
+				const r = element.getBoundingClientRect();
+				if (s.display === 'none' || s.visibility === 'hidden' || r.width === 0 || ['0px', ''].includes(s.borderRadius)) return [];
+				return [{ cls: String(element.className?.baseVal ?? element.className).slice(0, 120), box: [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100),
+					radius: s.borderRadius, border: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].join(' '), borderColor: s.borderTopColor,
+					background: s.backgroundColor, overflow: s.overflow, shadow: s.boxShadow === 'none' ? undefined : s.boxShadow }];
+			})`);
+			writeFileSync(join(outDir, `${argument}.json`), JSON.stringify(radii, null, 1));
+			console.log(`${argument}.json: ${radii.length} rounded elements`);
 		} else if (kind === 'dump') {
 			const dump = await evaluate(cdp, `(() => {
 				const root = document.querySelector(${JSON.stringify(argument)});

@@ -12,6 +12,8 @@ mod brackets;
 mod bulk_edit_preview;
 mod clipboard;
 mod codicons;
+#[cfg(test)]
+mod corner_lab;
 mod command_palette;
 mod commands;
 mod custom_tree;
