@@ -613,6 +613,9 @@ impl Workbench {
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.editors.active_diff().is_some() {
             metrics.decorations_width = diff_editor_view::diff_decorations_width(metrics.char_width);
+            if self.editor_has_comment_threads(editor) {
+                metrics.decorations_width += comment_glyph::reserved_width(false);
+            }
         } else if self.is_interactive_input(editor) {
             // simpleEditorOptions.ts: lineDecorationsWidth 0 and no folding.
             metrics.decorations_width = 0.;
@@ -620,7 +623,7 @@ impl Workbench {
             // cellEditorOptions.ts: lineDecorationsWidth 0, only the folding controls.
             metrics.decorations_width = DECORATIONS_WIDTH - 10.;
         } else if self.editor_has_comment_threads(editor) {
-            metrics.decorations_width += comment_glyph::RESERVED_WIDTH;
+            metrics.decorations_width += comment_glyph::reserved_width(true);
         }
         // walkThroughPart.ts `getEditorOptions`: lineNumbersMinChars 1.
         if editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME && metrics.line_numbers != LineNumbers::Off {

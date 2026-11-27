@@ -248,7 +248,7 @@ impl FileDiff {
         let Some(computed) = &self.diff else { return Vec::new() };
         let mut rows = Vec::new();
         let (mut original, mut modified) = (1, 1);
-        for stretch in range_alignment(&computed.diff, original_lines, side_by_side) {
+        for stretch in range_alignment(&computed.diff, original_lines, side_by_side, &[], &[], 1.) {
             self.push_unchanged(&mut rows, original, modified, stretch.modified.start - modified);
             let (original_len, modified_len) = (stretch.original.len(), stretch.modified.len());
             let line = |range: LineRange, offset: usize| (offset < range.len()).then_some(range.start - 1 + offset);

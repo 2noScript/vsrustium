@@ -13,7 +13,7 @@ use super::unchanged_regions_view::PLACEHOLDER_HEIGHT;
 use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
-use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, diff_options, range_alignment, view_zones};
+use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
 use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, visible_column};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{range, uri_parts};
@@ -230,13 +230,14 @@ impl Workbench {
                 input.update_unchanged(original.document().lines.len(), modified.document().lines.len(), self.hide_unchanged_regions());
                 input.inline_now = !side_by_side;
                 let computed = input.diff.as_ref().expect("just computed");
-                let alignments = range_alignment(&computed.diff, &original.document().lines, side_by_side);
-                input.zones = view_zones(&computed.diff, &alignments, side_by_side);
                 let line_height = self.editors.viewport.line_height;
+                let modified_zones = additional_heights(self.editors.diff_modified(&input).expect("found above").view_zones_after_lines());
+                let alignments = range_alignment(&computed.diff, &original.document().lines, side_by_side, &[], &modified_zones, line_height);
+                input.zones = view_zones(&computed.diff, &alignments, side_by_side, line_height);
                 let modified = self.editors.diff_modified_mut(&mut input.modified_editor, &input.modified).expect("found above");
                 for zone in input.zones.iter().filter(|zone| zone.side == ZoneSide::Modified) {
                     let anchor = zone.after_line.checked_sub(1).map(|line| Position::new(line, 0));
-                    let id = modified.add_view_zone(anchor, zone.lines as f32 * line_height);
+                    let id = modified.add_view_zone(anchor, zone.height);
                     input.placed_zones.push((id, zone.clone()));
                 }
                 self.place_unchanged_regions(&mut input);
@@ -498,7 +499,7 @@ impl Workbench {
         let mut top = self.editors.viewport.top_whitespace;
         for zone in zones.iter().filter(|zone| zone.after_line == 0) {
             rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(top - scroll_top)).left_0().right_0());
-            top += zone.lines as f32 * line_height;
+            top += zone.height;
         }
         // hideUnchangedRegionsFeature.ts: the original editor's hidden areas, each with its placeholder above.
         let hidden: Vec<(LineRange, usize)> = input.unchanged.iter().enumerate().filter(|(_, region)| !region.is_fully_revealed()).map(|(index, region)| (region.hidden_original(), index)).collect();
@@ -515,13 +516,13 @@ impl Workbench {
                 index = range.end - 1;
                 continue;
             }
-            let zones_below: f32 = zones.iter().filter(|zone| zone.after_line == index + 1).map(|zone| zone.lines as f32 * line_height).sum();
+            let zones_below: f32 = zones.iter().filter(|zone| zone.after_line == index + 1).map(|zone| zone.height).sum();
             if top + line_height + zones_below >= scroll_top {
                 rows.push(self.original_line(input, original, index, metrics, decorations_width).absolute().top(px(top - scroll_top)).left_0().right_0());
                 let mut zone_top = top + line_height;
                 for zone in zones.iter().filter(|zone| zone.after_line == index + 1) {
                     rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
-                    zone_top += zone.lines as f32 * line_height;
+                    zone_top += zone.height;
                 }
             }
             top += line_height + zones_below;
@@ -573,7 +574,7 @@ impl Workbench {
 
     /// A zone's view: the diagonal fill, or the inline view's deleted lines.
     fn diff_zone_view(&self, zone: &DiffZone, line_height: f32, content_left: f32) -> Div {
-        let height = zone.lines as f32 * line_height;
+        let height = zone.height;
         match &zone.content {
             ZoneContent::Fill => {
                 let color = self.theme.color("diffEditor.diagonalFill");
@@ -779,7 +780,7 @@ impl Workbench {
     /// Where lines start in the aligned layout both editors share.
     fn aligned_line_tops(&self, input: &DiffInput, modified: &OpenEditor) -> LineTops {
         let line_height = self.editors.viewport.line_height;
-        let original_zones = input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).map(|zone| (zone.after_line, zone.lines as f32 * line_height)).collect();
+        let original_zones = input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).map(|zone| (zone.after_line, zone.height)).collect();
         LineTops { line_height, original_zones, viewport: self.editors.viewport, modified_lines: modified.document().lines.len() }
     }
 }

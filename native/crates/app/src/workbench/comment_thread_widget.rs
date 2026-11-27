@@ -76,14 +76,14 @@ impl Workbench {
                 let Some(range) = thread.range.as_ref() else { continue };
                 let reply = self.comments.reply.as_ref().filter(|reply| reply.controller == controller.handle && reply.thread == thread.handle);
                 let height = widget_height(thread, reply.map(|reply| reply.comment), controller.reaction_handler, line_height);
-                for editor in self.editors.editors.iter().filter(|editor| same_resource(&editor.document().uri(), &thread.resource)) {
+                for editor in self.editors.code_editors().filter(|editor| same_resource(&editor.document().uri(), &thread.resource)) {
                     wanted.push((controller.handle, thread.handle, editor.model_id, arrow_position(range), height));
                 }
             }
         }
         let mut kept = Vec::new();
         for widget in std::mem::take(&mut self.comments.widgets) {
-            let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.model_id == widget.model_id) else { continue };
+            let Some(editor) = self.editors.code_editor_mut(widget.model_id) else { continue };
             let want = wanted.iter().position(|(controller, thread, model_id, ..)| (*controller, *thread, *model_id) == (widget.controller, widget.thread, widget.model_id));
             let zone_id = match widget.place {
                 Place::Zone(zone_id) => Some(zone_id),
@@ -117,7 +117,7 @@ impl Workbench {
                 kept.push(ThreadWidget { controller, thread, model_id, place: Place::Floating(Box::new(Floating::new(reveal))) });
                 continue;
             }
-            let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.model_id == model_id) else { continue };
+            let Some(editor) = self.editors.code_editor_mut(model_id) else { continue };
             let zone_id = editor.add_view_zone(Some(anchor), height);
             kept.push(ThreadWidget { controller, thread, model_id, place: Place::Zone(zone_id) });
         }
@@ -283,18 +283,24 @@ impl Workbench {
 
     pub(super) fn comment_thread_widgets(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let widgets = self.comments.widgets.iter().filter(|widget| widget.model_id == editor.model_id);
-        let mut elements: Vec<AnyElement> = widgets.filter_map(|widget| self.comment_thread_widget(widget, editor, content_left, char_width, window, cx)).collect();
+        let viewport = self.editors.viewport;
+        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let mut elements = Vec::new();
+        for widget in widgets {
+            let Place::Zone(zone_id) = widget.place else { continue };
+            let Some(top) = editor.view_zone_top(zone_id, viewport) else { continue };
+            elements.extend(self.comment_thread_zone(widget, editor, top - editor.scroll.top, width, content_left, char_width, window, cx));
+        }
         elements.extend(self.floating_comment_widgets(editor, content_left, window, cx));
         elements
     }
 
-    fn comment_thread_widget(&self, widget: &ThreadWidget, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The zone widget of `widget` at `top` in its editor's view, `width` wide.
+    pub(super) fn comment_thread_zone(&self, widget: &ThreadWidget, editor: &OpenEditor, top: f32, width: f32, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Place::Zone(zone_id) = widget.place else { return None };
         let thread = self.comment_thread(widget.controller, widget.thread)?;
-        let viewport = self.editors.viewport;
         let zone = editor.view_zone(zone_id)?;
-        let top = editor.view_zone_top(zone_id, viewport)? - editor.scroll.top;
-        let line_height = viewport.line_height;
+        let line_height = self.editors.viewport.line_height;
         let arrow_height = (line_height / 3.).round();
         let frame_width = (line_height / 9.).round();
         let state_color = self.comment_thread_state_color(thread);
@@ -335,7 +341,6 @@ impl Workbench {
             .bg(self.color("peekViewResult.background"))
             .child(self.comment_thread_head(widget, thread, head_height, state_color, false, window, cx))
             .child(div().border_t_1().border_color(state_color).child(body));
-        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
         let element = div()
             .id(gpui::SharedString::from(format!("comment-thread-{}-{}", widget.controller, widget.thread)))
             .absolute()

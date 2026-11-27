@@ -9,8 +9,10 @@ use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
 
 /// commentsController.ts `getWithCommentsLineDecorationWidth`: `lineDecorationsWidth` 24px wider, less the 11px the
-/// folding controls had.
-pub(super) const RESERVED_WIDTH: f32 = 13.;
+/// folding controls had in an editor with folding (not a diff editor's sides).
+pub(super) fn reserved_width(folding: bool) -> f32 {
+    if folding { 13. } else { 24. }
+}
 
 impl Workbench {
     /// `tryUpdateReservedSpace`: the model has threads or commenting ranges.
