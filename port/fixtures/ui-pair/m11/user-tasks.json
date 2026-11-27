@@ -21,7 +21,7 @@
     "foreground": true
   },
   {
-    "wait": 1000
+    "wait": 2000
   },
   {
     "type": "Tasks: Run Task",
