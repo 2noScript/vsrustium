@@ -64,13 +64,15 @@ struct PendingOpen {
     reply: oneshot::Sender<Result<Value, Value>>,
 }
 
-/// The open with picker's resource, the active editor's id, and the editor id of each item handle.
+/// The open with picker's resource, the active editor's id, and the editor id of each item handle. `reopen`: the
+/// pick replaces the active editor (Reopen Editor With...), else it opens the resource (Explorer's Open With...).
 #[derive(Clone)]
 pub struct OpenWithPicker {
     resource: Value,
     current: String,
     ids: Vec<String>,
     configure_default: bool,
+    reopen: bool,
 }
 
 /// The custom editor a webview panel shows.
@@ -231,7 +233,7 @@ impl Workbench {
         match override_id {
             Some(editor_id) => self.reopen_with(&resource, &current, &editor_id, false, window, cx),
             None => {
-                self.show_open_with_picker(resource, current, false, window, cx);
+                self.show_open_with_picker(resource, current, false, true, window, cx);
                 Outcome::done()
             }
         }
@@ -316,7 +318,17 @@ impl Workbench {
 
     /// openWithEditorPicker.ts `doPick`: the text editor, then the resource's editors by rank, and the entry that
     /// picks a new default; `configure_default` is the picker that entry opens.
-    pub(super) fn show_open_with_picker(&mut self, resource: Value, current: String, configure_default: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// fileCommands.ts `OPEN_WITH_EXPLORER_COMMAND_ID`: the picker marks the editor the resource shows in as active
+    /// (`findEditors(resource).at(0)`), and the pick opens the resource with that editor.
+    pub(super) fn show_open_with_picker_for(&mut self, resource: &crate::diff_editor::Side, window: &mut Window, cx: &mut Context<Self>) {
+        let uri = crate::editor::uri_value(&resource.scheme, &resource.path);
+        let custom = self.webview_panels.panels.iter().find(|panel| panel.custom.as_ref().is_some_and(|custom| uri_parts(&custom.resource).is_ok_and(|(scheme, path)| scheme == resource.scheme && path == resource.path))).map(|panel| panel.view_type.clone());
+        let text = self.editors.editors.iter().any(|editor| editor.document().is(&resource.scheme, &resource.path)).then(|| TEXT_EDITOR_ID.to_owned());
+        let current = custom.or(text).unwrap_or_default();
+        self.show_open_with_picker(uri, current, false, false, window, cx);
+    }
+
+    pub(super) fn show_open_with_picker(&mut self, resource: Value, current: String, configure_default: bool, reopen: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((scheme, path)) = uri_parts(&resource) else { return };
         let (default_id, pattern) = self.default_editor(scheme, &path, true, false);
         let mut entries = Vec::new();
@@ -347,7 +359,7 @@ impl Workbench {
         });
         input.can_accept_in_background = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::OpenWith(OpenWithPicker { resource, current, ids, configure_default }));
+        let id = self.quick_inputs.add(input, Owner::OpenWith(OpenWithPicker { resource, current, ids, configure_default, reopen }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -362,12 +374,15 @@ impl Workbench {
                 self.hide_quick_input_by_id(id, window, cx);
                 let editor_id = &picker.ids[handle as usize];
                 if editor_id == CONFIGURE_DEFAULT_ID {
-                    return self.show_open_with_picker(picker.resource, picker.current, true, window, cx);
+                    return self.show_open_with_picker(picker.resource, picker.current, true, picker.reopen, window, cx);
                 }
                 if picker.configure_default {
                     self.set_default_editor(&picker.resource, editor_id, false);
                 }
-                drop(self.reopen_with(&picker.resource, &picker.current, editor_id, in_background, window, cx));
+                match picker.reopen {
+                    true => drop(self.reopen_with(&picker.resource, &picker.current, editor_id, in_background, window, cx)),
+                    false => drop(self.open_with_resolver(&picker.resource, Some(editor_id), json!({ "preserveFocus": in_background }), window, cx)),
+                }
             }
             Event::Hide => self.quick_inputs.remove(id),
             _ => {}
