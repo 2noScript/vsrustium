@@ -834,6 +834,7 @@ impl Workbench {
         // quickInput.css: `.quick-input-list-entry .quick-input-list-separator` outranks the controller's pickerGroup.foreground rule.
         let separator_color = if focused { foreground.unwrap_or(self.foreground_or("quickInput.foreground")) } else { self.color("descriptionForeground") };
         let buttons_shown = focused || hovered;
+        let any_button_shown = row.item.buttons.iter().any(|button| buttons_shown || button.always_visible);
         let handle = row.item.handle;
         let entry = div()
             .relative()
@@ -854,9 +855,10 @@ impl Workbench {
             })
             .child(label_box)
             .when(!row.item.keybinding.is_empty(), |entry| entry.child(self.keybinding_label(&row.item.keybinding, focused, hovered)))
-            // The entry's right padding is 4px on 1.147, so the separator label ends 4px from the row edge.
-            .children(separator.map(|label| div().flex().items_center().ml(px(4.)).mr(px(2.)).text_size(px(11.)).text_color(separator_color).child(label)))
-            .when(row.item.buttons.iter().any(|button| buttons_shown || button.always_visible), |entry| {
+            // The separator label ends 4px from the row edge (the entry's 2px and its own), and 4px before the buttons
+            // (`.quick-input-list-separator` margin-right).
+            .children(separator.map(|label| div().flex().items_center().ml(px(4.)).mr(px(if any_button_shown { 4. } else { 2. })).text_size(px(11.)).text_color(separator_color).child(label)))
+            .when(any_button_shown, |entry| {
                 let buttons = row.item.buttons.iter().enumerate().filter(|(_, button)| buttons_shown || button.always_visible);
                 // quickInput.css puts 4px between two `.action-label.codicon` (margin-right); the last one lines up as is.
                 entry.child(div().flex().items_center().gap(px(2.)).mt(px(1.)).children(buttons.map(|(index, button)| {

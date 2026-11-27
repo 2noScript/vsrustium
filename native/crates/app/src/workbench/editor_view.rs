@@ -547,14 +547,15 @@ impl Workbench {
         }
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
-            Some(items) => items,
+            Some(items) => items.into_iter().map(|(icon, name)| (icon.map(|icon| icon.mr(px(6.))), name)).collect(),
             None => self
                 .breadcrumb_symbols(editor)
                 .into_iter()
                 .map(|(kind, name)| {
                     let codicon = kind.map(crate::symbol_icons::codicon);
                     let color = codicon.and_then(crate::symbol_icons::color_key).and_then(|key| self.theme.color(key)).unwrap_or(foreground);
-                    let icon = codicon.filter(|_| self.setting("breadcrumbs.icons") != false).map(|codicon| self.icon(codicon, 16., 16., color));
+                    // `.outline-element-icon`: 3px after the symbol icon, where a file icon's `::before` has 6px.
+                    let icon = codicon.filter(|_| self.setting("breadcrumbs.icons") != false).map(|codicon| self.icon(codicon, 16., 16., color).mr(px(3.)));
                     (icon, name)
                 })
                 .collect(),
@@ -567,7 +568,7 @@ impl Workbench {
                 (true, Some(path)) => self.file_icons.as_ref().and_then(|icons| icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., BREADCRUMBS_HEIGHT, foreground)),
                 (true, None) => self.document_icon(editor, BREADCRUMBS_HEIGHT, foreground),
             };
-            (file_icon, segment)
+            (file_icon.map(|icon| icon.mr(px(6.))), segment)
         });
         // breadcrumbsWidget.css: an item is its icon, its label and the 16px separator codicon, without gaps; the
         // first one starts 16px in, measured against the reference with ui-pair.
@@ -577,7 +578,7 @@ impl Workbench {
                 .items_center()
                 .when(index == 0, |item| item.pl(px(16.)))
                 .whitespace_nowrap()
-                .when_some(icon, |item, icon| item.child(icon.mr(px(6.))))
+                .when_some(icon, |item, icon| item.child(icon))
                 .child(segment)
                 .when(index < last, |item| item.child(self.icon("chevron-right", 16., 16., foreground)))
         });
