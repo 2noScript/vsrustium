@@ -147,7 +147,7 @@ impl Workbench {
     /// and `outline.problems.enabled`.
     fn outline_with_markers(&self, model_id: u32, outline: &OutlineModel) -> OutlineModel {
         let mut outline = outline.clone();
-        let editor = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.model_id == model_id);
+        let editor = self.editors.editor_by_id(model_id);
         let (Some(editor), true, true) = (editor, self.setting("problems.visibility") != false, self.setting("outline.problems.enabled") != false) else { return outline };
         let markers: Vec<OutlineMarker> = editor
             .text_model()

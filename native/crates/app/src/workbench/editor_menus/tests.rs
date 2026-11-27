@@ -258,6 +258,21 @@ fn a_press_below_the_last_line_puts_the_cursor_at_its_end(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// scrollableElement.ts `_onMouseOver`: a click with no move before it still shows the scrollbars, and they stay while
+/// the pointer is over the editor.
+#[gpui::test]
+fn a_click_without_a_move_shows_the_scrollbars(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("click-scrollbars", &["a.txt"], cx);
+    let lines = cx.debug_bounds("editor-view-lines").expect("the text area shows");
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown);
+    assert!(!shown(cx));
+    cx.simulate_click(point(lines.origin.x + px(16.), lines.origin.y + px(4.)), gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(shown(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn gutter_presses_select_whole_lines_and_drags_extend_them(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("gutter-select", &["a.txt"], cx);

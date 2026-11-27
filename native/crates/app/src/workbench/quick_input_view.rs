@@ -195,7 +195,12 @@ impl Workbench {
         let previous = self.quick_inputs.previous_focus.take();
         if restore_focus && self.quick_inputs.focus.is_focused(window) {
             match previous {
-                Some(previous) => window.focus(&previous, cx),
+                Some(previous) => {
+                    if previous == self.editor_focus {
+                        self.editor_text_focus_returned(cx);
+                    }
+                    window.focus(&previous, cx)
+                }
                 None => window.blur(cx),
             }
         }
