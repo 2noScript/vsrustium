@@ -274,7 +274,7 @@ pub struct Workbench {
     pub color_themes: Vec<ColorThemeEntry>,
     /// The extensions the host runs, whose contributions the workbench reads.
     pub extensions: Vec<exthost::scan::ScannedExtension>,
-    /// The repo root: codicon SVGs and the letterpress are read from upstream's own files under it.
+    /// The repo root: codicon SVGs are read from upstream's own files under it.
     pub app_root: PathBuf,
     /// The opened folder; `None` is the empty window.
     pub folder: Option<FileTree>,
@@ -1651,18 +1651,17 @@ impl Workbench {
             .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(crate::nls::localize(&name).into_owned()))
     }
 
-    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups).
+    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo
+    /// in place of upstream's, in the fill and opacity of upstream's letterpress-*.svg for the theme kind.
     fn watermark(&self, size: f32) -> Div {
-        // The high contrast letterpress files paint their own fill; the others are black at the opacity the file sets (editorgroupview.css).
-        let (file, color) = match self.theme.kind {
-            ThemeKind::Dark => ("letterpress-dark.svg", rgb(0x000000)),
-            ThemeKind::Light => ("letterpress-light.svg", rgb(0x000000)),
-            ThemeKind::HighContrastDark => ("letterpress-hcDark.svg", rgb(0x3c3c3c)),
-            ThemeKind::HighContrastLight => ("letterpress-hcLight.svg", rgb(0xd9d9d9)),
+        let color = match self.theme.kind {
+            ThemeKind::Dark => gpui::black().opacity(0.3),
+            ThemeKind::Light => gpui::black().opacity(0.1),
+            ThemeKind::HighContrastDark => rgb(0x3c3c3c).into(),
+            ThemeKind::HighContrastLight => rgb(0xd9d9d9).into(),
         };
-        let path = self.app_root.join("src/vs/workbench/browser/parts/editor/media").join(file);
         // .watermark-container is 280px tall and centered; the letterpress sits at its top.
-        div().h(px(size + 24.)).child(svg().external_path(path.to_string_lossy().into_owned()).size(px(size)).text_color(color))
+        div().h(px(size + 24.)).child(svg().external_path(letterpress_path()).size(px(size)).text_color(color))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1742,6 +1741,17 @@ fn show_command_center_context_menu(workbench: &mut Workbench, event: &MouseDown
 fn is_tahoe_or_newer() -> bool {
     static TAHOE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26);
     *TAHOE
+}
+
+/// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's two layers in one fill, cropped to the logo) is
+/// written once to the temporary folder.
+fn letterpress_path() -> String {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let path = std::env::temp_dir().join(format!("vsrustium-letterpress-{}.svg", std::process::id()));
+        std::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
+        path.to_string_lossy().into_owned()
+    });
+    PATH.clone()
 }
 
 #[cfg(test)]
