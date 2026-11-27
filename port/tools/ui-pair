@@ -16,7 +16,7 @@
 //   {"restart": true}: after the app quit (a Cmd+Q step), start it again on the same user data and folder
 //   {"launch": ["docs/guide.md"]}: start the app a second time with these paths (relative to the folder), as a command line would
 // Shots land in <out-dir>/<reference|port>-<name>.png at 2x; a sheet on the window is captured as its own window.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dlopen, FFIType } from 'bun:ffi';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -105,7 +105,8 @@ console.log(`ui-pair: GUI lock held ${((Date.now() - lockedAt) / 1000).toFixed(1
 process.exit(0);
 
 function referenceUserDataDir() {
-	const userData = referenceUserData(referenceTheme, settings);
+	const userData = fixedUserDataDir();
+	renameSync(referenceUserData(referenceTheme, settings), userData);
 	// Accessibility support off unless SETTINGS sets it, as in the port's user data.
 	const settingsFile = join(userData, 'User/settings.json');
 	writeFileSync(settingsFile, JSON.stringify({ 'editor.accessibilitySupport': 'off', ...JSON.parse(readFileSync(settingsFile, 'utf8')) }));
@@ -124,12 +125,19 @@ function startReference(paths: string[], userData: string) {
 }
 
 function portUserDataDir() {
-	const userData = mkdtempSync(join(scratch, 'port-user-'));
-	mkdirSync(join(userData, 'User'));
+	const userData = fixedUserDataDir();
+	mkdirSync(join(userData, 'User'), { recursive: true });
 	// Trust is off in referenceUserData; SETTINGS turns it on for both. cua-driver reads the accessibility tree, which
 	// the port takes for a screen reader as the reference does, so both run with accessibility support off. Reduced
 	// motion as in referenceUserData.
 	writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false, 'workbench.startupEditor': 'none', 'editor.accessibilitySupport': 'off', 'workbench.reduceMotion': 'on', ...settings }));
+	return userData;
+}
+
+/** One path for both apps, emptied: breadcrumbs of User/settings.json show it, so a random name would differ per shot. */
+function fixedUserDataDir() {
+	const userData = join(tmpdir(), 'ui-pair-user-data');
+	rmSync(userData, { recursive: true, force: true });
 	return userData;
 }
 
