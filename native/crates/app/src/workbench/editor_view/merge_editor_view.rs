@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use diff::LineRange;
-use gpui::{Context, Div, MouseDownEvent, Rgba, ScrollWheelEvent, StyledText, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, Rgba, ScrollWheelEvent, StyledText, Window, div, prelude::*, px, relative};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
@@ -631,7 +631,7 @@ impl Workbench {
     }
 
     /// The editor title's "More Actions..." of a merge editor: its `1_merge`, `2_merge` and `3_merge` items.
-    pub(in crate::workbench) fn show_merge_more_actions(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workbench) fn merge_more_actions(&self) -> Vec<MenuAction> {
         let layout = self.merge_layout();
         let item = |id: &str, title: &str, checked: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked, alt: None };
         let mut actions = vec![item("merge.mixedLayout", "Mixed Layout", !layout.columns), item("merge.columnLayout", "Column Layout", layout.columns), MenuAction::Separator];
@@ -644,8 +644,7 @@ impl Workbench {
         }
         actions.push(MenuAction::Separator);
         actions.push(item("merge.showNonConflictingChanges", "Show Non-Conflicting Changes", self.merge_show_non_conflicting()));
-        let context = self.key_context(window);
-        self.show_context_menu_actions(actions, &context, gpui::Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
+        actions
     }
 
     /// viewZones.ts `computeViewZones` for the layout: the result lines up with the inputs in columns, base in the

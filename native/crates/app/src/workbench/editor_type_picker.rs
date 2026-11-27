@@ -285,7 +285,7 @@ impl Workbench {
 
     /// The Alt action: the resource opens with the editor in the group to the side, the source stays.
     fn open_editor_type_to_side(&mut self, resource: &Value, editor_id: &str, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        self.activate_column(&json!(-2));
+        self.activate_column(&json!(-2), None);
         let opened_with = if editor_id == SPLIT_SETTINGS_EDITOR_ID { TEXT_EDITOR_ID } else { editor_id };
         let outcome = self.open_with_resolver(resource, Some(opened_with), json!({ "pinned": true, "preserveFocus": false }), window, cx);
         match editor_id == SPLIT_SETTINGS_EDITOR_ID {

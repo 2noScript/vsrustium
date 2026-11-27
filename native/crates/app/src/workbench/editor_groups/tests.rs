@@ -325,3 +325,47 @@ fn auto_lock_groups_locks_a_new_group_of_a_listed_editor(cx: &mut TestAppContext
     let locked = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().into_iter().map(|group| workbench.editors.locked.contains(&group)).collect::<Vec<_>>());
     assert_eq!(locked, [false, true]);
 }
+
+/// editorGroupFinder.ts `handleGroupActivation`: SIDE_GROUP passes over a locked side group unless it has the
+/// opening editor.
+#[gpui::test]
+fn side_group_passes_over_a_locked_group_without_the_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("side-locked", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    run(&workbench, "workbench.action.lockEditorGroup", cx);
+    run(&workbench, "workbench.action.focusFirstEditorGroup", cx);
+    let b = dir.join("b.txt");
+    workbench.update(cx, |workbench, _| workbench.activate_column(&json!(-2), Some(("file", &b))));
+    assert_eq!(groups(&workbench, cx).1, 1);
+    run(&workbench, "workbench.action.focusFirstEditorGroup", cx);
+    let a = dir.join("a.txt");
+    workbench.update(cx, |workbench, _| workbench.activate_column(&json!(-2), Some(("file", &a))));
+    let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    assert_eq!(groups(&workbench, cx), (vec![names(&["a.txt", "b.txt"]), names(&[]), names(&["b.txt"])], 1));
+}
+
+/// editorQuickAccess.ts: `edt ` lists the groups in grid order, `edt mru ` by recency, each group under its label
+/// once there are several groups.
+#[gpui::test]
+fn edt_lists_each_groups_editors_under_its_label(cx: &mut TestAppContext) {
+    use crate::quick_input::Entry;
+    use crate::workbench::editor_quick_access::{ALL_PREFIX, MRU_PREFIX};
+    let (_dir, workbench, cx) = workbench_with("edt", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    let picks = |prefix: &str, filter: &str, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let mut labels = Vec::new();
+            for entry in workbench.editor_picks(prefix, filter).0 {
+                labels.push(match entry {
+                    Entry::Item(item) => item.label,
+                    Entry::Separator(label) => format!("-- {}", label.unwrap_or_default()),
+                    Entry::Header(_) => "header".into(),
+                });
+            }
+            labels
+        })
+    };
+    assert_eq!(picks(ALL_PREFIX, "", cx), ["-- Group 1", "a.txt", "b.txt", "-- Group 2", "b.txt"]);
+    assert_eq!(picks(MRU_PREFIX, "", cx), ["-- Group 2", "b.txt", "-- Group 1", "b.txt", "a.txt"]);
+    assert_eq!(picks(ALL_PREFIX, "zzz", cx), ["No matching editors"]);
+}

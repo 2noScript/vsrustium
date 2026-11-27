@@ -71,6 +71,21 @@ fn move_editor_into_new_window_opens_a_part_with_the_editor(cx: &mut TestAppCont
     assert_eq!(cx.windows().len(), 1);
 }
 
+/// VS Code 1.147.0 draws a new empty editor window's group 16px up (`focus_scrolled`) until the group gets an editor.
+#[gpui::test]
+fn a_new_empty_editor_window_draws_its_group_16px_up_until_it_gets_an_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("empty-window", &["a.txt"], cx);
+    run(&workbench, "workbench.action.newEmptyEditorWindow", cx);
+    let part = workbench.read_with(cx, |workbench, _| workbench.auxiliary_windows.part_ids().next().unwrap());
+    let scroll = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.refresh_focus_scroll(part));
+    assert_eq!(scroll(cx), 16.);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(scroll(cx), 0.);
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    assert_eq!(scroll(cx), 0.);
+}
+
 #[gpui::test]
 fn closing_an_editor_window_moves_its_dirty_editors_to_the_main_window(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("close", &["a.txt", "b.txt"], cx);

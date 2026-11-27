@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::quick_open::{self, FilePickState};
+use super::editor_quick_access;
 use super::terminal_quick_access;
 use crate::command_palette::{self, CommandsHistory, MenuItem, PaletteEntry};
 use crate::commands::Outcome;
@@ -59,6 +60,8 @@ pub enum Accept {
     Position(Position),
     /// A `term ` pick: the terminal instance to show.
     Terminal(u32),
+    /// An `edt ` pick: the editor and its group.
+    Editor { group: u32, model_id: u32 },
     Symbol(goto_symbol::SymbolTarget),
     WorkspaceSymbol(workspace_symbols::WorkspaceSymbol),
     Nothing,
@@ -74,7 +77,7 @@ const HELP_ENTRIES: [(&str, Provider, Option<&str>); 4] = [
 ];
 
 /// The `helpEntries` of each provider the port has, as the `?` picker lists them: prefix, description, command.
-const PROVIDER_HELP: [(&str, &str, Option<&str>); 8] = [
+const PROVIDER_HELP: [(&str, &str, Option<&str>); 11] = [
     ("", "Go to File", Some("workbench.action.quickOpen")),
     (goto_line::GO_TO_LINE_PREFIX, "Go to Line/Column", Some("workbench.action.gotoLine")),
     (goto_line::GO_TO_OFFSET_PREFIX, "Go to Offset", Some("workbench.action.gotoOffset")),
@@ -83,6 +86,9 @@ const PROVIDER_HELP: [(&str, &str, Option<&str>); 8] = [
     (goto_symbol::PREFIX_BY_CATEGORY, "Go to Symbol in Editor by Category", None),
     (workspace_symbols::PREFIX, "Go to Symbol in Workspace", Some("workbench.action.showAllSymbols")),
     (terminal_quick_access::TERMINAL_PREFIX, "Show All Opened Terminals", Some("workbench.action.quickOpenTerm")),
+    (editor_quick_access::ACTIVE_GROUP_PREFIX, "Show Editors in Active Group by Most Recently Used", Some("workbench.action.showEditorsInActiveGroup")),
+    (editor_quick_access::ALL_PREFIX, "Show All Opened Editors By Appearance", Some("workbench.action.showAllEditors")),
+    (editor_quick_access::MRU_PREFIX, "Show All Opened Editors By Most Recently Used", Some("workbench.action.showAllEditorsByMostRecentlyUsed")),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -95,6 +101,8 @@ enum Provider {
     Terminal,
     Symbols,
     WorkspaceSymbols,
+    /// The `edt` providers, by their prefix.
+    Editors(&'static str),
 }
 
 impl Provider {
@@ -107,6 +115,9 @@ impl Provider {
             _ if value.starts_with(COMMANDS_PREFIX) => Provider::Commands,
             _ if value.starts_with(HELP_PREFIX) => Provider::Help,
             _ if value.starts_with(terminal_quick_access::TERMINAL_PREFIX) => Provider::Terminal,
+            _ if value.starts_with(editor_quick_access::ACTIVE_GROUP_PREFIX) => Provider::Editors(editor_quick_access::ACTIVE_GROUP_PREFIX),
+            _ if value.starts_with(editor_quick_access::MRU_PREFIX) => Provider::Editors(editor_quick_access::MRU_PREFIX),
+            _ if value.starts_with(editor_quick_access::ALL_PREFIX) => Provider::Editors(editor_quick_access::ALL_PREFIX),
             _ if value.starts_with(goto_symbol::PREFIX) => Provider::Symbols,
             _ if value.starts_with(workspace_symbols::PREFIX) => Provider::WorkspaceSymbols,
             _ => Provider::Files,
@@ -121,6 +132,7 @@ impl Provider {
             Provider::GotoOffset => goto_line::GO_TO_OFFSET_PREFIX,
             Provider::Help => HELP_PREFIX,
             Provider::Terminal => terminal_quick_access::TERMINAL_PREFIX,
+            Provider::Editors(prefix) => prefix,
             Provider::Symbols => goto_symbol::PREFIX,
             Provider::WorkspaceSymbols => workspace_symbols::PREFIX,
         }
@@ -133,6 +145,7 @@ impl Provider {
             Provider::GotoLine | Provider::GotoOffset => Some(goto_line::PLACEHOLDER.into()),
             Provider::Help => Some("Type '?' to get help on the actions you can take from here.".into()),
             Provider::Terminal => Some(terminal_quick_access::PLACEHOLDER.into()),
+            Provider::Editors(_) => Some(editor_quick_access::PLACEHOLDER.into()),
             Provider::Symbols => Some(goto_symbol::PLACEHOLDER.into()),
             Provider::WorkspaceSymbols => Some(workspace_symbols::PLACEHOLDER.into()),
         }
@@ -203,7 +216,7 @@ impl Workbench {
         value.and_then(|value| value.as_u64()).map_or(command_palette::DEFAULT_HISTORY_LENGTH, |length| length as usize)
     }
 
-    fn show_quick_access(&mut self, value: &str, preserve_value: bool, include_help: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_quick_access(&mut self, value: &str, preserve_value: bool, include_help: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.show_quick_access_activating(value, preserve_value, include_help, crate::quick_input::ItemActivation::First, window, cx);
     }
 
@@ -283,6 +296,10 @@ impl Workbench {
             Provider::Files => self.file_picks(id, &filter, window, cx),
             Provider::Terminal => {
                 let (entries, accepts) = self.terminal_picks(&filter);
+                Some((entries, accepts, false))
+            }
+            Provider::Editors(prefix) => {
+                let (entries, accepts) = self.editor_picks(prefix, &filter);
                 Some((entries, accepts, false))
             }
             Provider::Symbols => self.symbol_picks(id, &value, window, cx),
@@ -421,13 +438,22 @@ impl Workbench {
                 if button == 0 {
                     // `forceOpenSideBySide`: SIDE_GROUP, then `TriggerAction.CLOSE_PICKER`.
                     self.hide_quick_input_by_id(id, window, cx);
-                    self.activate_column(&Value::from(super::webview_panels::SIDE_GROUP));
+                    self.activate_column(&Value::from(super::webview_panels::SIDE_GROUP), Some(("file", &path)));
                     self.open_file_pick(path, false, window, cx);
                     return;
                 }
                 // `TriggerAction.REMOVE_ITEM` of "Remove from Recently Opened".
                 self.remove_from_editor_history(&path);
                 if let Some(input) = self.quick_inputs.get_mut(id) {
+                    input.remove_item(handle);
+                }
+            }
+            Event::TriggerItemButton(handle, _, _) if matches!(self.quick_access_pick(id, handle), Some(Accept::Editor { .. })) => {
+                let Some(Accept::Editor { group, model_id }) = self.quick_access_pick(id, handle) else { return };
+                // `TriggerAction.REMOVE_ITEM` once the editor closed.
+                if self.trigger_editor_pick_close(group, model_id, window, cx)
+                    && let Some(input) = self.quick_inputs.get_mut(id)
+                {
                     input.remove_item(handle);
                 }
             }
@@ -491,6 +517,7 @@ impl Workbench {
             Accept::Show { prefix, include_help } => return self.show_quick_access(prefix, true, include_help, window, cx),
             Accept::Position(position) => return self.go_to_position(position, in_background, window, cx),
             Accept::Terminal(terminal) => return self.accept_terminal_pick(terminal, in_background, window, cx),
+            Accept::Editor { group, model_id } => return self.accept_editor_pick(group, model_id, in_background, window, cx),
             Accept::Symbol(target) => return self.go_to_symbol(&target, in_background, window, cx),
             Accept::WorkspaceSymbol(symbol) => return self.open_workspace_symbol(symbol, in_background, window, cx),
             Accept::Nothing => return,
