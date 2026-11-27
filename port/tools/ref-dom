@@ -2,6 +2,7 @@
 // Runs the reference with CDP and dumps the boxes and computed styles of workbench elements and their descendants,
 // for parts a screenshot alone does not measure (toasts, the notification center, status bar entries, views).
 // Usage: port/tools/ref-dom <out-dir> <action>...   Actions: `dump:<selector>` (the element and its descendants),
+// `eval:<expression>` (prints its JSON value), `target:<url part>` (the last page whose URL has it, such as an editor window; prints the pages),
 // `click:<selector>`, `hover:<selector>`, `key:<key>` (CDP key name, e.g. Escape, with modifiers shift+alt+F12), `type:<text>`, `wait:<ms>`, `shot:<name>`.
 // `colors:<name>` (every --vscode-* variable of the workbench as <name>.json).
 // Env REF, FOLDER, FILE as port/tools/ref-screenshot, THEME (dark, light, hc, hclight; default dark), ARGS (more
@@ -42,7 +43,7 @@ const app = Bun.spawn([electron, ref, ...paths, ...referenceArgs, ...extraArgs, 
 	stderr: 'ignore',
 });
 try {
-	const cdp = await connect();
+	let cdp = await connect('workbench');
 	await cdp('Emulation.setDeviceMetricsOverride', { width: 1024, height: 768, deviceScaleFactor: 2, mobile: false });
 	await until(async () => (await evaluate(cdp, `!!document.querySelector('.monaco-workbench .part.statusbar')`)) === true);
 	await Bun.sleep(Number(process.env.SETTLE ?? 8000));
@@ -50,7 +51,11 @@ try {
 	for (const action of actions) {
 		const [kind, ...rest] = action.split(':');
 		const argument = rest.join(':');
-		if (kind === 'wait') {
+		if (kind === 'eval') {
+			console.log(JSON.stringify(await evaluate(cdp, argument)));
+		} else if (kind === 'target') {
+			cdp = await connect(argument);
+		} else if (kind === 'wait') {
 			await Bun.sleep(Number(argument));
 		} else if (kind === 'shot') {
 			const { data } = await cdp('Page.captureScreenshot', { format: 'png' });
@@ -129,10 +134,14 @@ async function evaluate(cdp: Cdp, expression: string) {
 
 type Cdp = (method: string, params?: object) => Promise<any>;
 
-async function connect(): Promise<Cdp> {
+async function connect(urlPart: string): Promise<Cdp> {
 	const target = await until(async () => {
 		const targets: { type: string; url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-		return targets.find(t => t.type === 'page' && t.url.includes('workbench'));
+		const pages = targets.filter(t => t.type === 'page');
+		if (urlPart !== 'workbench') {
+			console.log(targets.map(t => `${t.type} ${t.url}`).join('\n'));
+		}
+		return pages.findLast(t => t.url.includes(urlPart));
 	});
 	const socket = new WebSocket(target.webSocketDebuggerUrl);
 	await new Promise(resolve => socket.addEventListener('open', resolve, { once: true }));
