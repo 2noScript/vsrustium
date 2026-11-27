@@ -839,7 +839,7 @@ impl Workbench {
             self.icon(if all_lines { "chevron-up" } else { "chevron-down" }, 20., 16., foreground)
                 .id(gpui::SharedString::from(format!("problems-multiline-{}-{}", key.0, key.1)))
                 .ml(px(4.))
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .on_click(cx.listener(move |workbench, _, _, cx| {
@@ -887,7 +887,7 @@ impl Workbench {
                 .absolute()
                 .left(px(4.))
                 .top(px(1.))
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
                 .when(!selected, |icon| icon.invisible())
                 .group_hover(group.clone(), |icon| icon.visible())

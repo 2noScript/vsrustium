@@ -134,7 +134,7 @@ impl Workbench {
                 self.icon(action.icon, 22., 16., color)
                     .id(command)
                     .mr(px(4.))
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .when(action.enabled, |item| {
                         item.cursor_pointer().hover(|item| item.bg(self.color("toolbar.hoverBackground"))).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             workbench.execute_command(command, Vec::new(), window, cx);

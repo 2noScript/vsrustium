@@ -184,6 +184,7 @@ impl Workbench {
             .cursor_pointer()
             .flex()
             .bg(self.tab_strip_background())
+            .when(!two_bars, |lower| self.clip_to_part_corners(lower))
             .child(bottom_line)
             .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, cx))
             .child(actions);
@@ -200,7 +201,17 @@ impl Workbench {
             .flex()
             .bg(self.tab_strip_background())
             .child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., cx));
-        div().flex_none().flex().flex_col().child(upper).child(lower)
+        div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
+    }
+
+    /// floatingPanels.css: the floating part's `.content` clips the strip to its 8px corners (overflow hidden). GPUI
+    /// clips to rectangles only, so the strip rounds the corners it reaches itself.
+    fn clip_to_part_corners(&self, strip: Div) -> Div {
+        if self.editor_groups.part != super::editor_groups::MAIN_PART || self.compact_density() {
+            return strip;
+        }
+        let [inner_left, inner_right] = self.editor_groups.drawing_inner_corners;
+        strip.when(!inner_left, |strip| strip.rounded_tl(px(PART_CONTENT_RADIUS))).when(!inner_right, |strip| strip.rounded_tr(px(PART_CONTENT_RADIUS)))
     }
 
     /// The `navigation` group of `MenuId.EditorTitle` by order: the diff editor's built-in actions and the
@@ -246,7 +257,7 @@ impl Workbench {
         let measured = bounds.clone();
         self.icon(icon, 22., 16., foreground)
             .id(gpui::SharedString::from(format!("submenu-button-{submenu:?}")))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
@@ -470,11 +481,24 @@ impl Workbench {
         // beside sticky tabs (`.connected-tab-left-clipped::before`), at the end 7px inside the bar before its shoulder
         // (`.tab-connected-overflow-edge.connected-tab-right-clipped`).
         let fill = || div().absolute().top(px(-1.)).h(px(TAB_STRIP_HEIGHT + 1.)).bg(surface).border_t_1().border_color(border);
+        // The part's `.content` clips the first tab's square top left corner to its 8px radius (connectedEditorTabs.css
+        // rounds only the fill's top right). GPUI clips to rectangles only: the fill starts past the corner and a piece
+        // of the clipped shape fills it.
+        let part_corner = first && !square_corner && clip.left == 0. && self.editor_groups.part == super::editor_groups::MAIN_PART && !self.editor_groups.drawing_inner_corners[0];
+        let content_radius = px(PART_CONTENT_RADIUS);
         div()
             .h_full()
             .flex_none()
             .relative()
-            .child(fill().left(px(clip.left)).right(px(clip.right)).border_r_1().rounded_tr(radius).when(!square_corner, |fill| fill.rounded_tl(radius)))
+            .when(part_corner, |tab| tab.child(div().absolute().left_0().top_0().w(content_radius).h(px(TAB_STRIP_HEIGHT)).bg(surface).rounded_tl(content_radius)))
+            .child(
+                fill()
+                    .left(px(if part_corner { PART_CONTENT_RADIUS } else { clip.left }))
+                    .right(px(clip.right))
+                    .border_r_1()
+                    .rounded_tr(radius)
+                    .when(!square_corner && !part_corner, |fill| fill.rounded_tl(radius)),
+            )
             .when_some(self.theme.color("tab.activeBorder"), |tab, color| tab.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
             // The first tab meets the part's own rounded corner, so it has no left shoulder; nor has one at the bar's start.
             .when(!first && !clip.left_edge, |tab| tab.child(shoulder(div().left(-radius)).child(strip_corner().border_r_1().rounded_br(radius))))
@@ -1123,7 +1147,8 @@ impl Workbench {
                         _ if slider.contains(&window.mouse_position()) => colors[1],
                         _ => colors[0],
                     };
-                    window.paint_quad(fill(slider, color));
+                    // roundedCorners.css: Modern UI rounds the scrollbar sliders 4px.
+                    window.paint_quad(fill(slider, color).corner_radii(px(super::list_scroll::SLIDER_RADIUS)));
                     sliders.push(slider);
                 }
                 let hovered_slider = move |window: &Window| sliders.iter().any(|slider| slider.contains(&window.mouse_position()));
@@ -2320,6 +2345,8 @@ fn selection_label(editor: &OpenEditor) -> String {
 }
 
 const ROUNDED_PIECE_WIDTH: f32 = 10.;
+/// cornerRadius.large of the floating editor part's `.content`, the box that clips the tab strip.
+const PART_CONTENT_RADIUS: f32 = 8.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Corner {

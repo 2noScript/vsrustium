@@ -25,6 +25,8 @@ mod tests;
 
 /// listView.ts leaves `verticalScrollbarSize` and `horizontalScrollbarSize` at scrollableElement.ts's 10.
 const SCROLLBAR_SIZE: f32 = 10.;
+/// roundedCorners.css: cornerRadius.small on every `.scrollbar > .slider` under Modern UI.
+pub(super) const SLIDER_RADIUS: f32 = 4.;
 /// scrollableElement.ts `HIDE_TIMEOUT`.
 const HIDE_TIMEOUT: Duration = Duration::from_millis(500);
 /// listCommands.ts `list.scrollUp` and the others move by 10px.
@@ -414,8 +416,8 @@ impl Workbench {
                         _ if slider.contains(&window.mouse_position()) => colors[1],
                         _ => colors[0],
                     };
-                    // tabs.css: the tabs' slider is `cornerRadius-circle`.
-                    let radius = if tabs { slider.size.height / 2. } else { px(0.) };
+                    // tabs.css: the tabs' slider is `cornerRadius-circle`; roundedCorners.css rounds the others 4px.
+                    let radius = if tabs { slider.size.height / 2. } else { px(SLIDER_RADIUS) };
                     window.paint_quad(fill(slider, color).corner_radii(radius));
                     sliders.push(slider);
                 }
