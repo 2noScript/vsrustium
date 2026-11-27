@@ -75,6 +75,7 @@ pub(crate) mod host;
 mod power;
 mod relauncher;
 mod update;
+pub(crate) mod customize_layout;
 pub(crate) mod perf_view;
 mod proxy_auth;
 mod user_activity;
@@ -438,6 +439,7 @@ pub struct Workbench {
     pub(crate) context_menu: Option<context_menu::ContextMenu>,
     /// The activity bar's Manage button, the anchor of its menu.
     manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    update_state: update::UpdateState,
     context_menus_shown: usize,
     pub(crate) notifications: notifications_view::NotificationsUi,
     /// Extension status bar entries, in statusbarModel.ts order.
@@ -533,6 +535,7 @@ impl Render for Workbench {
         self.update_metered_connection(cx);
         self.check_relaunch_settings(window, cx);
         self.welcome_page_frame(window, cx);
+        self.follow_customize_layout(window, cx);
         let viewport = window.viewport_size();
         let window_border = self.theme.color("window.activeBorder");
         // The reference lays the grid out at the full window size and shifts it inside the 1px window border.
@@ -740,6 +743,7 @@ impl Workbench {
             menus: crate::menus::workbench_menus(),
             context_menu: None,
             manage_bounds: Rc::default(),
+            update_state: Default::default(),
             context_menus_shown: 0,
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
@@ -826,6 +830,7 @@ impl Workbench {
         workbench.register_list_scroll_commands();
         workbench.register_search_actions();
         workbench.register_layout_actions();
+        workbench.register_customize_layout_commands();
         workbench.register_zen_mode_actions();
         workbench.register_centered_layout_actions();
         workbench.register_editor_group_actions();
@@ -974,6 +979,8 @@ impl Workbench {
         if pinned {
             self.close_modal_editor(window, cx);
         }
+        self.leave_side_group();
+        self.leave_locked_group("file", &path);
         self.open_file_in_active_group(path, pinned, window, cx);
     }
 
@@ -1052,8 +1059,10 @@ impl Workbench {
         self.semantic_tokens_model_changed(cx);
         self.refresh_language_status(cx);
         self.sync_webview_panels();
+        self.auto_lock_group();
         self.sync_editor_insets();
         self.text_files_editors_changed();
+        self.leave_compact_mode();
         self.save_editor_part_state();
         self.close_auxiliary_windows_of_closed_parts(cx);
         self.show_editor_if_hidden(cx);
@@ -1087,10 +1096,11 @@ impl Workbench {
             .child(self.action_hover(title, command, HoverOptions::instant()))
     }
 
-    /// The window's title bar; an editor window's (`always_on_top` is its state) has the always on top toggle in
-    /// place of the layout controls, and its border.
-    fn title_bar(&self, viewport_width: f32, active: bool, always_on_top: Option<bool>, cx: &mut Context<Self>) -> Div {
-        let auxiliary = always_on_top.is_some();
+    /// The window's title bar; an editor window's has its compact mode and always on top toggles in place of the
+    /// layout controls, and its border. A compact one has no command center and shows the editor actions.
+    fn title_bar(&self, viewport_width: f32, active: bool, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
+        let auxiliary = editor_window.is_some();
+        let compact = editor_window.is_some_and(|state| state.compact);
         // titlebarPart.ts `updateStyles` and titlebarpart.css `.inactive`: inactive colors, the contents at 0.6 opacity.
         let foreground = match active {
             true => self.color("titleBar.activeForeground"),
@@ -1098,7 +1108,7 @@ impl Workbench {
         };
         let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
-        let command_center_visible = self.setting("window.commandCenter") != Value::Bool(false);
+        let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         // Disabled codicon actions take disabledForeground (actionbar.css .disabled .action-label:not(.icon)).
         let disabled = self.color("disabledForeground");
@@ -1172,10 +1182,26 @@ impl Workbench {
             .gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!auxiliary, |right| right.children(self.notifications_title_bar_item(foreground, cx)))
-            .when_some(always_on_top.filter(|_| layout_control_enabled), |right, always_on_top| right.child(self.always_on_top_title_action(always_on_top, foreground, cx)))
+            // titlebarPart.ts: a compact editor window shows `MenuId.CompactWindowEditorTitle` (a diff's Previous and
+            // Next Change).
+            .when(compact, |right| right.children(self.diff_title_actions(cx).into_iter().filter(|(order, _)| *order < 12.).map(|(_, action)| action)))
+            .when_some(editor_window.filter(|_| layout_control_enabled), |right, state| right.children(self.editor_window_title_actions(state, foreground, cx)))
             .when(!auxiliary && layout_control_enabled, |right| right.children(layout_actions.map(|(name, title, command)| self.icon(name, 22., 16., foreground).cursor_pointer().child(self.action_hover(title, command, HoverOptions::instant())))))
             // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
-            .when(!auxiliary && self.compact_activity_bar_location().is_some(), |right| right.child(self.icon("settings-gear", 22., 16., foreground).cursor_pointer().child(self.hover_target("manage-title", HoverContent::Text("Manage".into()), HoverOptions::instant()))));
+            // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
+            .when(!auxiliary && self.compact_activity_bar_location().is_some(), |right| {
+                right.child(
+                    self.icon("settings-gear", 22., 16., foreground)
+                        .cursor_pointer()
+                        .child(output_view::bounds_tracker(self.manage_bounds.clone()))
+                        .child(self.hover_target("manage-title", HoverContent::Text("Manage".into()), HoverOptions::instant()))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
+                            let context = workbench.key_context(window);
+                            let actions = crate::menus::menu_actions(&workbench.menus, MenuId::GlobalActivity, &context);
+                            workbench.show_context_menu_actions(actions, &context, workbench.manage_bounds.get(), Vec::new(), window, cx);
+                        })),
+                )
+            });
         // NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
         let height = match (command_center_visible, is_tahoe_or_newer()) {
             (true, _) => 35.,
@@ -1300,7 +1326,7 @@ impl Workbench {
             .child(
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .cursor_pointer()
-                    .children(self.profile_badge())
+                    .children(self.manage_activity_badge())
                     .child(output_view::bounds_tracker(self.manage_bounds.clone()))
                     .child(self.hover_target("manage", HoverContent::Text(self.manage_activity_title()), hover))
                     // globalCompositeBar.ts: a left mouse down opens MenuId.GlobalActivity beside the button.
