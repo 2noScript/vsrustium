@@ -5,6 +5,7 @@
 
 #[cfg_attr(not(test), expect(dead_code, reason = "the code action menu of milestone 13 is its first desktop caller"))]
 mod action_list;
+mod app_icon;
 mod accessibility_signals;
 mod anything_quick_access;
 mod backups;
@@ -176,7 +177,6 @@ fn main() -> anyhow::Result<()> {
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
     let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app")).filter(|app| app.join("product.json").is_file());
     let working_dir = std::env::current_dir()?;
-    let unbundled = bundled.is_none();
     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
     product::load(&app_root);
     encoding_guess::set_app_root(&app_root);
@@ -273,9 +273,6 @@ fn main() -> anyhow::Result<()> {
     application.on_open_urls(move |opened| opened.into_iter().for_each(|url| drop(url_sender.unbounded_send(url))));
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
-        if unbundled {
-            set_dock_icon();
-        }
         workbench::accessibility::watch_assistive_apps(cx);
         cx.spawn(async move |cx| {
             while let Some(url) = futures::StreamExt::next(&mut urls).await {
@@ -307,17 +304,6 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
-}
-
-/// The app icon outside VSRustium.app, where no Assets.car gives one (and so the About dialog's): build.rs compiles
-/// port/AppIcon.icon with actool.
-fn set_dock_icon() {
-    use objc2::AllocAnyThread;
-    let mtm = objc2::MainThreadMarker::new().expect("the app starts on the main thread");
-    let data = objc2_foundation::NSData::with_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/AppIcon.icns")));
-    let image = objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &data).expect("actool writes a readable icns");
-    // SAFETY: on the main thread, with a valid image.
-    unsafe { objc2_app_kit::NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
 }
 
 /// What every window shares: the command line, the folders, the built-in extensions scanned at startup and the
@@ -507,6 +493,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 perf::mark("code/didCreateWorkbench");
                 perf::mark("code/didCreateWorkbenchContributions/2");
                 cx.observe_window_appearance(window, |workbench, _, cx| workbench.host_color_scheme_changed(cx)).detach();
+                workbench.sync_app_icon();
                 let window_logs = exthost::session::window_logs_path(&user_data);
                 workbench.register_window_log(window_logs.join("renderer.log"));
                 let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());

@@ -295,6 +295,8 @@ pub struct Workbench {
     /// Extension tests run: dialogs answer their default without showing (abstractFileDialogService.ts skipDialogs).
     pub skip_dialogs: bool,
     pub host_colors: themes::HostColorScheme,
+    /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
+    pub app_icon: Option<&'static [u8]>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
     proxy_auth: proxy_auth::ProxyAuth,
@@ -626,6 +628,7 @@ impl Workbench {
             extension_commands: HashMap::new(),
             skip_dialogs: false,
             host_colors: themes::host_color_scheme(),
+            app_icon: None,
             extension_development: false,
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),

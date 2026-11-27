@@ -1,6 +1,6 @@
 //! The NLS index: every `localize`/`localize2` call of src/vs with literal key and message, as
 //! `module\tkey\tmessage` lines (the message's escapes kept), for the display language (src/nls.rs).
-//! The binary's own Info.plist and app icon, for a run outside VSRustium.app (`cargo run`).
+//! The binary's own Info.plist, for a run outside VSRustium.app (`cargo run`), and the Dock icons.
 
 use std::path::Path;
 
@@ -28,7 +28,7 @@ fn main() {
     }
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("nls_index.tsv"), index).unwrap();
     embed_info_plist();
-    compile_app_icon();
+    render_app_icons();
 }
 
 /// An unbundled executable takes CFBundleName from its `__TEXT,__info_plist` section: the app menu and the Dock
@@ -47,23 +47,29 @@ fn embed_info_plist() {
     println!("cargo::rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", path.display());
 }
 
-/// port/AppIcon.icon as AppIcon.icns, the Dock icon main.rs sets when the binary runs outside the bundle. The same
-/// actool call as port/tools/package-app; it writes nothing for a relative path or a folder not named AppIcon.icon.
-fn compile_app_icon() {
-    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/AppIcon.icon").canonicalize().unwrap();
-    println!("cargo::rerun-if-changed={}", icon.display());
+/// port/AppIcon.icon and port/AppIconInverted.icon rendered by Icon Composer's ictool, light (`Default`) and `Dark`,
+/// as `<icon>-<rendition>.png`: the Dock icons app_icon.rs sets. 412 px in a 512 px canvas, Apple's 824/1024 icon grid.
+fn render_app_icons() {
+    let developer = std::process::Command::new("xcode-select").arg("-p").output().expect("xcode-select runs (Xcode installed)");
+    let developer = String::from_utf8(developer.stdout).unwrap();
+    let ictool = Path::new(developer.trim()).parent().unwrap().join("Applications/Icon Composer.app/Contents/Executables/ictool");
     let out = std::env::var("OUT_DIR").unwrap();
-    let partial = Path::new(&out).join("partial-info.plist");
-    let status = std::process::Command::new("xcrun")
-        .arg("actool")
-        .arg(&icon)
-        .args(["--compile", &out, "--platform", "macosx", "--minimum-deployment-target", "12.0", "--app-icon", "AppIcon", "--output-partial-info-plist"])
-        .arg(&partial)
-        .arg("--errors")
-        .stdout(std::process::Stdio::null())
-        .status()
-        .expect("xcrun actool runs (Xcode installed)");
-    assert!(status.success() && Path::new(&out).join("AppIcon.icns").is_file(), "actool wrote no AppIcon.icns from {}", icon.display());
+    for name in ["AppIcon", "AppIconInverted"] {
+        let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../port/{name}.icon"));
+        println!("cargo::rerun-if-changed={}", icon.display());
+        for rendition in ["Default", "Dark"] {
+            let png = Path::new(&out).join(format!("{name}-{rendition}.png"));
+            let rendered = std::process::Command::new(&ictool)
+                .arg(&icon)
+                .args(["--export-image", "--platform", "macOS", "--rendition", rendition, "--width", "412", "--height", "412", "--scale", "1", "--output-file"])
+                .arg(&png)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .expect("ictool runs (Xcode 26 or later)");
+            let padded = std::process::Command::new("sips").args(["-p", "512", "512"]).arg(&png).stdout(std::process::Stdio::null()).status().unwrap();
+            assert!(rendered.success() && padded.success(), "rendering {} ({rendition}) failed", icon.display());
+        }
+    }
 }
 
 /// The .ts files of `dir`, without tests and type declarations.
