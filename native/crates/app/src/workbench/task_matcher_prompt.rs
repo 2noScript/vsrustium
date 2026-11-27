@@ -57,7 +57,7 @@ impl Workbench {
         input.placeholder = Some("Select for which kind of errors and warnings to scan the task output".into());
         input.match_on_description = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::AttachMatcher }));
+        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::AttachMatcher, pins: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }

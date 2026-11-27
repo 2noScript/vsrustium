@@ -7,6 +7,7 @@ use gpui::{Context, PromptLevel, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::quick_pick_pin::{self, PIN_BUTTON, PINNED_BUTTON};
 use super::task_configure::tabs_to_spaces;
 use super::task_matcher_prompt::MatcherChoice;
 use crate::commands::Outcome;
@@ -21,6 +22,11 @@ const RECENT_TASKS_KEY: &str = "workbench.tasks.recentlyUsedTasks2";
 const SHOW_ALL: &str = "Show All Tasks...";
 const CONFIGURE_TOOLTIP: &str = "Configure Task";
 const REMOVE_RECENT_TOOLTIP: &str = "Remove Recently Used Task";
+/// taskQuickPick.ts `runTaskStorageKey`, workspace storage: the pinned items of the run picker.
+const PINNED_KEY: &str = "runTaskStorageKey";
+/// The item buttons by handle, beside quick_pick_pin's.
+const CONFIGURE_BUTTON: i64 = 0;
+const REMOVE_BUTTON: i64 = 1;
 
 #[derive(Clone)]
 pub enum TaskPick {
@@ -64,6 +70,22 @@ pub enum PickAction {
 pub struct TaskPicker {
     pub picks: Vec<TaskPick>,
     pub action: PickAction,
+    pub pins: Option<RunTaskPins>,
+}
+
+/// quickPickPin.ts `showWithPinnedItems` on the run picker's first level: its items before the pin buttons, and
+/// with them without the pinned group (shown while the filter has text) and with it.
+#[derive(Clone)]
+pub struct RunTaskPins {
+    base: Vec<Entry>,
+    without: Vec<Entry>,
+    with_pinned: Vec<Entry>,
+}
+
+impl RunTaskPins {
+    fn shown(&self, value: &str) -> &[Entry] {
+        if value.is_empty() { &self.with_pinned } else { &self.without }
+    }
 }
 
 impl Workbench {
@@ -162,7 +184,7 @@ impl Workbench {
         let mut entries = Vec::new();
         let mut picks = Vec::new();
         let recent = self.recent_tasks(&configured);
-        let remove = Button { handle: 1, codicon: Some("close".into()), tooltip: Some(REMOVE_RECENT_TOOLTIP.into()), ..Button::default() };
+        let remove = Button { handle: REMOVE_BUTTON, codicon: Some("close".into()), tooltip: Some(REMOVE_RECENT_TOOLTIP.into()), ..Button::default() };
         if !recent.is_empty() {
             self.task_group_entries(&mut entries, &mut picks, "recently used", recent.clone(), Some(remove));
         }
@@ -183,8 +205,25 @@ impl Workbench {
             }
             push_entry(&mut entries, &mut picks, Item { label: SHOW_ALL.into(), always_show: true, ..Item::default() }, TaskPick::ShowAll);
         }
-        input.set_items(entries);
-        TaskPicker { picks, action: PickAction::Run }
+        let pins = self.run_task_pins(entries, &mut picks);
+        input.set_items(pins.shown(&input.input_box.value).to_vec());
+        TaskPicker { picks, action: PickAction::Run, pins: Some(pins) }
+    }
+
+    /// `showWithPinnedItems` with `runTaskStorageKey`.
+    fn run_task_pins(&self, base: Vec<Entry>, picks: &mut Vec<TaskPick>) -> RunTaskPins {
+        let (without, with_pinned) = quick_pick_pin::format_pinned(base.clone(), picks, &self.stored_run_task_pins());
+        RunTaskPins { base, without, with_pinned }
+    }
+
+    fn stored_run_task_pins(&self) -> Vec<Value> {
+        let storage = self.workspace_storage.lock().unwrap();
+        storage.get(PINNED_KEY).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default()
+    }
+
+    fn toggle_run_task_pin(&mut self, item: &Item, unpin: bool) {
+        let stored = quick_pick_pin::toggle_pin(self.stored_run_task_pins(), item, unpin);
+        self.workspace_storage.lock().unwrap().set(PINNED_KEY, Value::Array(stored).to_string());
     }
 
     /// `_createEntriesForGroup`: a separator, then each task with its Configure Task button.
@@ -228,17 +267,45 @@ impl Workbench {
                 }
                 self.accept_task_pick(id, pick, picker.action, window, cx);
             }
-            Event::TriggerItemButton(handle, button, _) => {
+            Event::TriggerItemButton(handle, index, _) => {
+                let Some(item) = self.quick_inputs.get(id).and_then(|input| input.items().iter().find_map(|entry| match entry {
+                    Entry::Item(item) if item.handle == handle => Some(item.clone()),
+                    _ => None,
+                })) else {
+                    return;
+                };
+                let button = item.buttons[index as usize].handle;
+                if button == PIN_BUTTON || button == PINNED_BUTTON {
+                    let Some(base) = picker.pins.map(|pins| pins.base) else { return };
+                    self.toggle_run_task_pin(&item, button == PINNED_BUTTON);
+                    let mut picks = picker.picks;
+                    let pins = self.run_task_pins(base, &mut picks);
+                    let input = self.quick_inputs.get_mut(id).expect("the picker is open");
+                    input.set_items(pins.shown(&input.input_box.value).to_vec());
+                    *self.quick_inputs.owner_mut(id).expect("the picker is open") = Owner::Tasks(TaskPicker { picks, action: picker.action, pins: Some(pins) });
+                    cx.notify();
+                    return;
+                }
                 let TaskPick::Task(task) = picker.picks[handle as usize].clone() else { return };
-                if button == 1 {
+                if button == REMOVE_BUTTON {
                     self.remove_recent_task(&task);
                     let Some(input) = self.quick_inputs.get_mut(id) else { return };
                     input.remove_item(handle);
                     cx.notify();
                     return;
                 }
+                debug_assert_eq!(button, CONFIGURE_BUTTON);
                 self.hide_quick_input_by_id(id, window, cx);
                 self.configure_task(task, window, cx);
+            }
+            // `showWithPinnedItems`: the pinned group shows only while the filter is empty.
+            Event::ChangeValue(value) => {
+                let Some(pins) = &picker.pins else { return };
+                let Some(input) = self.quick_inputs.get_mut(id) else { return };
+                if input.items() != pins.shown(&value) {
+                    input.set_items(pins.shown(&value).to_vec());
+                    cx.notify();
+                }
             }
             Event::Hide => {
                 self.quick_inputs.remove(id);
@@ -328,7 +395,7 @@ impl Workbench {
                 input.set_items(entries);
                 input.busy = false;
                 let Some(owner) = workbench.quick_inputs.owner_mut(id) else { return };
-                *owner = Owner::Tasks(TaskPicker { picks, action: PickAction::Run });
+                *owner = Owner::Tasks(TaskPicker { picks, action: PickAction::Run, pins: None });
                 cx.notify();
             });
         })
@@ -347,7 +414,7 @@ impl Workbench {
                 workbench.update_setting(&format!("{task_type}.autoDetect"), json!("on"));
                 let mut input = QuickInput::new(0, Kind::QuickPick);
                 input.placeholder = Some("Select the task to run".into());
-                let id = workbench.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks: Vec::new(), action: PickAction::Run }));
+                let id = workbench.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks: Vec::new(), action: PickAction::Run, pins: None }));
                 workbench.show_quick_input(id, window, cx);
                 workbench.show_second_level(id, Some(task_type), window, cx);
             });
@@ -427,7 +494,7 @@ impl Workbench {
         input.placeholder = Some(placeholder.into());
         input.match_on_description = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action }));
+        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action, pins: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -444,7 +511,7 @@ impl Workbench {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select an instance to terminate".into());
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Restart }));
+        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Restart, pins: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -798,6 +865,50 @@ mod tests {
         let written: Value = config::json::parse(&std::fs::read_to_string(dir.join("User/tasks.json")).unwrap(), &mut Vec::new(), Default::default()).unwrap();
         assert_eq!(written["tasks"][0]["group"], json!({ "kind": "build", "isDefault": true }));
         assert!(!std::fs::read_to_string(folder.join(".vscode/tasks.json")).unwrap().contains("isDefault"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// quickPickPin.ts on the run picker: every item has the pin button; a pin stores the item in workspace storage
+    /// and shows its copy under "pinned" while the filter is empty; the copy's pinned button removes it.
+    #[gpui::test]
+    fn the_run_task_picker_pins_items(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-task-pins-{}", std::process::id()));
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(folder.join(".vscode/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "lint", "type": "shell", "command": "echo lint" }, { "label": "test", "type": "shell", "command": "echo test" }] }"#).unwrap();
+        let workspace = config::workspace::Workspace::folder(folder.clone());
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace.clone()), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace));
+        workbench.update(cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
+        let rows = |workbench: &Workbench, id: i64| -> Vec<String> {
+            workbench.quick_inputs.get(id).unwrap().items().iter().map(|entry| match entry {
+                Entry::Separator(label) => format!("-{}", label.clone().unwrap_or_default()),
+                Entry::Item(item) => format!("{} {}", item.label, item.buttons.iter().map(|button| button.codicon.clone().unwrap_or_default()).collect::<Vec<_>>().join(",")),
+                Entry::Header(_) => unreachable!(),
+            }).collect()
+        };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.show_run_task_picker(None, window, cx);
+            let id = workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Tasks(_))).unwrap();
+            assert_eq!(rows(workbench, id)[..3], ["-configured", "lint pin,gear", "test pin,gear"]);
+            workbench.task_pick_event(id, Event::TriggerItemButton(1, 0, None), window, cx);
+            assert_eq!(workbench.workspace_storage.lock().unwrap().get(PINNED_KEY), Some(r#"[{"label":"test"}]"#));
+            assert_eq!(rows(workbench, id)[..4], ["-pinned", "test pinned,gear", "-configured", "lint pin,gear"]);
+            workbench.quick_inputs.get_mut(id).unwrap().set_value("te".into());
+            workbench.flush_quick_input_events(window, cx);
+            assert_eq!(rows(workbench, id)[0], "-configured");
+            workbench.quick_inputs.get_mut(id).unwrap().set_value(String::new());
+            workbench.flush_quick_input_events(window, cx);
+            let Entry::Item(pinned) = &workbench.quick_inputs.get(id).unwrap().items()[1] else { panic!("the pinned copy") };
+            let pinned = pinned.handle;
+            workbench.task_pick_event(id, Event::TriggerItemButton(pinned, 0, None), window, cx);
+            assert_eq!(rows(workbench, id)[0], "-configured");
+            assert_eq!(workbench.workspace_storage.lock().unwrap().get(PINNED_KEY), Some("[]"));
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

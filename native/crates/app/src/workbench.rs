@@ -76,6 +76,7 @@ mod power;
 mod relauncher;
 mod update;
 pub(crate) mod customize_layout;
+mod quick_pick_pin;
 pub(crate) mod perf_view;
 mod proxy_auth;
 mod user_activity;

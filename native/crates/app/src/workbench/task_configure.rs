@@ -105,7 +105,7 @@ impl Workbench {
         input.placeholder = Some("Select a task to configure".into());
         input.match_on_description = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Configure }));
+        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Configure, pins: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -160,7 +160,7 @@ impl Workbench {
         input.placeholder = Some(format!("Select the task to be used as the default {group} task"));
         input.match_on_description = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::ConfigureDefault(group) }));
+        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::ConfigureDefault(group), pins: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }

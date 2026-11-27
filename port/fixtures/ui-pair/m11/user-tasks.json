@@ -38,6 +38,14 @@
     "foreground": true
   },
   {
+    "key": "down",
+    "foreground": true
+  },
+  {
+    "key": "down",
+    "foreground": true
+  },
+  {
     "wait": 300
   },
   {
