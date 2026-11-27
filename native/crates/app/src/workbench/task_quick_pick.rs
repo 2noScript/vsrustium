@@ -14,7 +14,7 @@ use crate::dialog;
 use crate::main_thread_quick_open::Owner;
 use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
-use crate::tasks::configuration::{CUSTOMIZED_TASK_TYPE, Task};
+use crate::tasks::configuration::{CUSTOMIZED_TASK_TYPE, Task, USER_TASKS_GROUP_KEY};
 
 /// `AbstractTaskService.RecentlyUsedTasks_KeyV2`, workspace storage.
 const RECENT_TASKS_KEY: &str = "workbench.tasks.recentlyUsedTasks2";
@@ -38,6 +38,8 @@ pub enum TaskPick {
     Instance(Task, u32),
     /// Configure Task's Create or Open tasks.json entry of a folder.
     OpenConfig(PathBuf),
+    /// The same entry in a window without a folder: the profile's tasks.json.
+    OpenUserTasks,
     /// "No build task to run found. Configure Build Task...": Configure Default Build or Test Task.
     ConfigureDefault(&'static str),
     /// An entry of the problem matcher prompt for the task about to run.
@@ -195,11 +197,15 @@ impl Workbench {
         }
     }
 
-    /// `_createTaskEntry`: the label with the task's icon, the folder in a multi-root workspace, the detail.
+    /// `_createTaskEntry`: the label with the task's icon, `getTaskDescription` (User for a user task, the folder
+    /// in a multi-root workspace), the detail.
     pub(super) fn task_item(&self, task: &Task) -> Item {
         let configure = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some(CONFIGURE_TOOLTIP.into()), ..Button::default() };
         let multi_root = self.workspace().is_some_and(|workspace| workspace.folders.len() > 1);
-        let description = multi_root.then(|| task.workspace_folder.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned())).flatten();
+        let description = match task.is_user() {
+            true => Some("User".to_owned()),
+            false => multi_root.then(|| task.workspace_folder.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned())).flatten(),
+        };
         let detail = (self.setting("task.quickOpen.detail") != false).then(|| task.detail.clone()).flatten();
         Item { label: task.label.clone(), description, detail, buttons: vec![configure], ..Item::default() }
     }
@@ -267,6 +273,7 @@ impl Workbench {
         match (pick, action) {
             (TaskPick::Task(task), PickAction::Configure) => self.configure_task(task, window, cx),
             (TaskPick::OpenConfig(folder), _) => self.open_task_config(folder, window, cx),
+            (TaskPick::OpenUserTasks, _) => self.open_user_tasks(window, cx),
             (TaskPick::ConfigureDefault(group), _) => self.configure_default_task(group, window, cx),
             (TaskPick::Task(task), PickAction::Run) => self.run_picked_task(task, window, cx),
             (TaskPick::Task(task), PickAction::Terminate) => self.terminate_task(&task, window, cx),
@@ -655,9 +662,13 @@ pub(super) fn push_entry(entries: &mut Vec<Entry>, picks: &mut Vec<TaskPick>, it
     picks.push(pick);
 }
 
-/// `Task.getKey`: the folder and label of a tasks.json task, the definition key of a contributed one.
+/// `Task.getKey`: the folder (`USER_TASKS_GROUP_KEY` for a user task) and label of a tasks.json task, the
+/// definition key of a contributed one.
 fn recent_key(task: &Task) -> String {
-    let folder = task.workspace_folder.as_deref().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = match task.is_user() {
+        true => USER_TASKS_GROUP_KEY.to_owned(),
+        false => task.workspace_folder.as_deref().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default(),
+    };
     match task.definition["type"] == CUSTOMIZED_TASK_TYPE {
         true => format!("{folder}|{}", task.label),
         false => format!("{folder}|{}", task.definition["_key"].as_str().unwrap_or_default()),
@@ -747,6 +758,46 @@ mod tests {
             drop(workbench.execute_command("workbench.action.tasks.openUserTasks", Vec::new(), window, cx));
             assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::TaskTemplates(_))).is_none(), "user tasks open without a template");
         });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// abstractTaskService.ts `_computeUserTasks`: the profile's tasks.json tasks join the folder's, in the first
+    /// folder, with the "User" source and description and the `settings` recent key; Configure Task opens the
+    /// profile's file at the entry and Configure Default Build Task writes there.
+    #[gpui::test]
+    fn user_tasks_are_listed_with_the_folder_tasks_and_configured_in_the_profile(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-user-task-list-{}", std::process::id()));
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(folder.join(".vscode/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "lint", "type": "shell", "command": "echo lint" }] }"#).unwrap();
+        std::fs::write(dir.join("User/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "hello", "type": "shell", "command": "echo ${workspaceFolder}", "problemMatcher": [] }] }"#).unwrap();
+        let workspace = config::workspace::Workspace::folder(folder.clone());
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace.clone()), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace));
+        workbench.update(cx, |workbench, _| {
+            *workbench.settings.lock().unwrap() = settings;
+            workbench.start_tasks();
+        });
+        workbench.update_in(cx, |workbench, window, cx| {
+            let tasks = workbench.configured_tasks();
+            let labels: Vec<_> = tasks.iter().map(|task| (task.label.as_str(), task.is_user())).collect();
+            assert_eq!(labels, [("lint", false), ("hello", true)]);
+            let user = tasks[1].clone();
+            assert_eq!((user.source.clone(), user.workspace_folder.clone()), (json!({ "label": "User" }), Some(folder.clone())));
+            assert_eq!(workbench.task_item(&user).description.as_deref(), Some("User"));
+            assert_eq!(recent_key(&user), "settings|hello");
+            workbench.configure_task(user.clone(), window, cx);
+            assert_eq!(workbench.editors.active().map(|editor| editor.document().path.clone()), Some(dir.join("User/tasks.json")));
+            let properties = serde_json::Map::from_iter([("group".to_owned(), json!({ "kind": "build", "isDefault": true }))]);
+            workbench.customize_task(&user, properties, false, window, cx);
+        });
+        let written: Value = config::json::parse(&std::fs::read_to_string(dir.join("User/tasks.json")).unwrap(), &mut Vec::new(), Default::default()).unwrap();
+        assert_eq!(written["tasks"][0]["group"], json!({ "kind": "build", "isDefault": true }));
+        assert!(!std::fs::read_to_string(folder.join(".vscode/tasks.json")).unwrap().contains("isDefault"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
