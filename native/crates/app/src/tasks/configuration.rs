@@ -10,6 +10,8 @@ use super::definitions::{TaskDefinition, create_task_identifier};
 
 /// `Tasks.CUSTOMIZED_TASK_TYPE`.
 pub const CUSTOMIZED_TASK_TYPE: &str = "$customized";
+/// tasks.ts `USER_TASKS_GROUP_KEY`: the folder id of the profile's tasks.json tasks.
+pub const USER_TASKS_GROUP_KEY: &str = "settings";
 
 /// One task the system knows: a tasks.json entry or one an extension provided.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,6 +46,11 @@ pub struct Task {
 }
 
 impl Task {
+    /// `_source.kind === TaskSourceKind.User`: a task of the profile's tasks.json, whose DTO source is the label alone.
+    pub fn is_user(&self) -> bool {
+        self.source == json!({ "label": "User" })
+    }
+
     /// `TaskDTO.from`.
     pub fn to_dto(&self) -> Value {
         let mut dto = json!({

@@ -156,7 +156,7 @@ Scope: nothing new; close the gaps the earlier milestones left.
 
 Done when: `port/tools/api-tests` gives 318/28/0 (folder) and 4/0/0 (workspace): the reference baseline 356/46/0 less the suites and tests of removed features (chat, lm, the integrated browser, `env.remoteName`) (port/results/api-tests-reference.md); pixel-check of every window has no difference beyond anti-aliasing and the causes listed in `port/results/pixels.md`; every ledger row is `verified`, `removed` or `n/a`.
 
-The floating comment thread style (`comments.thread.experimental.style: floating`), left open from milestone 13, is ported; workbench/contrib/comments is `verified` again.
+Left open in workbench/contrib/comments, which stays `ported`: comment threads in diff and multi diff editors (with the floating style's `FloatingWidgetRoom`); the port's diff views draw their own rows without comment glyphs, zones or widgets.
 
 ## 21. Uplift to VS Code 1.148.0
 

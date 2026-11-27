@@ -758,7 +758,8 @@ impl Workbench {
             inputs.listed = (Some(input.id), input.order.clone(), input.list_updates);
         }
         if interactive && let Some(position) = focused_position.filter(|position| inputs.revealed != Some(*position)) {
-            reveal_row(&inputs.list, &heights, position, height + 7.);
+            // listView.ts `renderHeight` leaves out the 7px bottom padding: a revealed last row ends above it.
+            reveal_row(&inputs.list, &heights, position, height);
             inputs.revealed = focused_position;
         }
         let rows = list(self.quick_inputs.list.clone(), cx.processor(move |workbench: &mut Workbench, position: usize, window, cx| workbench.quick_input_row(position, interactive, window, cx)))

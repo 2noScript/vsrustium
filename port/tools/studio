@@ -9,6 +9,10 @@
 set -euo pipefail
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$root"
+# Parallel calls from one checkout (studio --lane) share its mirror: one sync at a time, the runs overlap.
+sync_lock=/tmp/port-studio-sync-$(basename "$root").lock
+until shlock -f "$sync_lock" -p $$; do perl -e 'select(undef, undef, undef, 0.2)'; done
+trap 'rm -f "$sync_lock"' EXIT
 work=Developer/vscode-gpui-work
 name=port-src
 if [[ $(git rev-parse --absolute-git-dir) != $(cd "$(git rev-parse --git-common-dir)" && pwd) ]]; then
@@ -21,7 +25,7 @@ head=$(git rev-parse HEAD)
 # The Studio repo has no LFS server; the two LFS files are copied below like any other file.
 GIT_LFS_SKIP_PUSH=1 git push -qf "studio:$work/git.git" "HEAD:refs/mirror/$name"
 stale=$(mktemp)
-trap 'rm -f "$stale"' EXIT
+trap 'rm -f "$stale" "$sync_lock"' EXIT
 # A mirror without alternates still has the full .git of the old rsync copy: replace it with a light one.
 # A mixed reset moves only the index, so file mtimes and the cargo build stay as they are.
 ssh studio "cd ~/$work/$name && bash -c 'test -f .git/objects/info/alternates || { rm -rf .git && git init -q && echo ~/$work/git.git/objects > .git/objects/info/alternates; }; git reset -q $head && git clean -fdq && git ls-files -m -z'" > "$stale"
@@ -29,6 +33,8 @@ ssh studio "cd ~/$work/$name && bash -c 'test -f .git/objects/info/alternates ||
 # openrsync has no --ignore-missing-args: leave out files deleted here.
 cat "$stale" <(git diff --name-only -z --diff-filter=d HEAD) <(git ls-files -o --exclude-standard -z) | sort -zu | { grep -zvxFf <(git -c core.quotepath=off diff --name-only --diff-filter=D HEAD) || true; } | rsync -az --from0 --files-from=- . "studio:$work/$name/"
 git diff --name-only -z --diff-filter=D HEAD | ssh studio "cd ~/$work/$name && xargs -0 rm -f"
+rm -f "$sync_lock"
+sync_lock=
 cmd=$1
 # --lane '<cmd>': run a GUI tool in the first free GUI lane (port/tools/gui-lane).
 [[ $1 != --lane ]] || cmd="port/tools/gui-lane $(printf '%q' "$2")"

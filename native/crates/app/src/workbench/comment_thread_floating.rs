@@ -4,9 +4,6 @@
 //! resized from its edges, put back by a double click on its title, and a line ties it to the outlined code.
 //! Coordinates: x from the left of the code area (`contentLeft`), y from the editor's top or the document's top.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::{AnyElement, Bounds, BoxShadow, ContentMask, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Rgba, ScrollHandle, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, rgba, size};
 use serde_json::Value;
 
@@ -16,6 +13,7 @@ use super::comment_thread_floating_layout::{
     BesideLines, ContentHeights, ContentWidths, EDGE_MARGIN, Layout, MIN_HEIGHT, Obstacle, OutlineCorner, PlacementRequest, Point, Rect, Size, SizeModel, SizeRange, Span, centered_top, clamp, connector_points,
     default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, reveal_scroll_top, rows_outline, width_beside_code,
 };
+use super::list_scroll::ListId;
 use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_BUTTON_FORM, REPLY_EDITOR_FORM, ThreadWidget};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
@@ -62,8 +60,6 @@ pub(super) struct Floating {
     pending_placement: Option<bool>,
     pending_reveal: bool,
     comments_scroll: ScrollHandle,
-    /// The comments' scroll offset the last wheel event saw: a changed one means the comments took the wheel.
-    comments_offset: Rc<Cell<f32>>,
 }
 
 impl Floating {
@@ -79,7 +75,6 @@ impl Floating {
             pending_placement: Some(true),
             pending_reveal: reveal,
             comments_scroll: ScrollHandle::new(),
-            comments_offset: Rc::new(Cell::new(0.)),
         }
     }
 }
@@ -669,6 +664,15 @@ impl Workbench {
         }
     }
 
+    /// The scroll state of a floating widget's comments; a fresh one once the widget is gone.
+    pub(super) fn floating_comments_scroll(&self, controller: u64, thread: u64) -> ScrollHandle {
+        let mut widgets = self.comments.widgets.iter().filter(|widget| widget.controller == controller && widget.thread == thread);
+        widgets.find_map(|widget| match &widget.place {
+            Place::Floating(floating) => Some(floating.comments_scroll.clone()),
+            Place::Zone(_) => None,
+        }).unwrap_or_default()
+    }
+
     fn floating_widget_mut(&mut self, key: WidgetKey) -> Option<&mut Floating> {
         let widget = self.comments.widgets.iter_mut().find(|widget| (widget.controller, widget.thread, widget.model_id) == key)?;
         match &mut widget.place {
@@ -875,11 +879,12 @@ impl Workbench {
             .child(self.comment_thread_head(widget, thread, head_height, state_color, true, window, cx));
         let comments = div()
             .id("comment-thread-floating-comments")
-            .h(px(floating.comments_height))
-            .flex_none()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&floating.comments_scroll)
             .children((0..thread.comments.len()).map(|index| self.comment_node(widget, thread, index, window, cx)));
+        let list = ListId::CommentThread { controller: widget.controller, thread: widget.thread };
+        let comments = div().relative().h(px(floating.comments_height)).flex_none().child(comments).child(self.list_scroll_layer(list, cx));
         let body = div()
             .id("comment-thread-floating-body")
             .flex_1()
@@ -889,7 +894,6 @@ impl Workbench {
             .border_color(state_color)
             .child(comments)
             .when(thread.can_reply != false, |body| body.child(self.comment_reply_form(widget, thread, window, cx)));
-        let (comments_scroll, comments_offset) = (floating.comments_scroll.clone(), floating.comments_offset.clone());
         let element = div()
             .id(gpui::SharedString::from(format!("comment-thread-floating-{}-{}", widget.controller, widget.thread)))
             .absolute()
@@ -910,18 +914,13 @@ impl Workbench {
             .font_family(UI_FONT)
             .text_size(px(13.))
             .text_color(self.foreground_or("foreground"))
+            .on_hover(self.comment_thread_hover(widget.controller, widget.thread, cx))
             .capture_any_mouse_down(cx.listener(move |workbench, _, _, cx| {
                 workbench.comments.floating.front = Some(key);
                 cx.notify();
             }))
             // `_onMouseWheel`: a wheel the comments don't take scrolls the editor; the widget moves with the code.
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| {
-                let offset = f32::from(comments_scroll.offset().y);
-                if comments_offset.replace(offset) != offset {
-                    return;
-                }
-                workbench.editor_wheel(event, window, cx);
-            }))
+            .on_scroll_wheel(cx.listener(|workbench, event: &ScrollWheelEvent, window, cx| workbench.editor_wheel(event, window, cx)))
             .child(head)
             .child(body)
             .children(self.floating_sashes(key, floating, cx));

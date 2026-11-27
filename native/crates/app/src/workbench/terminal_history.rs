@@ -8,6 +8,7 @@ use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::quick_pick_pin::{self, PIN_BUTTON, PINNED_BUTTON};
 use super::terminal_view::TerminalInput;
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
@@ -17,8 +18,6 @@ use crate::terminal::history::{self, ShellFileHistory, TerminalPersistedHistory}
 
 const REMOVE_BUTTON: i64 = 0;
 const OUTPUT_BUTTON: i64 = 1;
-const PIN_BUTTON: i64 = 2;
-const PINNED_BUTTON: i64 = 3;
 const OPEN_FILE_BUTTON: i64 = 4;
 /// The handle of the `{shell} history` header, apart from the picks' handles.
 const SHELL_FILE_HEADER: i64 = -1;
@@ -152,37 +151,12 @@ impl Workbench {
     /// is empty the stored pinned items on top with a Pinned button. Pinned copies always get picks, so the
     /// handles hold whether they show or not.
     fn recent_entries(&mut self, kind: RecentKind, id: u32, show_pinned: bool) -> (Vec<Entry>, Vec<RecentPick>) {
-        let (mut entries, mut picks) = match kind {
+        let (entries, mut picks) = match kind {
             RecentKind::Command => self.recent_command_picks(id),
             RecentKind::Cwd => self.recent_cwd_picks(id),
         };
-        let mut pinned_items: Vec<Item> = Vec::new();
-        for stored in self.pinned_recent(id) {
-            let wanted = pin_identifier(stored["label"].as_str().unwrap_or_default(), stored["description"].as_str(), stored["detail"].as_str());
-            let found = entries.iter().find_map(|entry| match entry {
-                Entry::Item(item) if item_identifier(item) == wanted => Some(item.clone()),
-                _ => None,
-            });
-            let Some(mut item) = found else { continue };
-            if pinned_items.iter().any(|pinned| item_identifier(pinned) == wanted) {
-                continue;
-            }
-            picks.push(picks[item.handle as usize].clone());
-            item.handle = picks.len() as i64 - 1;
-            item.buttons.insert(0, button(PINNED_BUTTON, "pinned", "Pinned command"));
-            pinned_items.push(item);
-        }
-        for entry in &mut entries {
-            if let Entry::Item(item) = entry {
-                item.buttons.insert(0, button(PIN_BUTTON, "pin", "Pin command"));
-            }
-        }
-        if show_pinned && !pinned_items.is_empty() {
-            let mut pinned = vec![Entry::Separator(Some("pinned".into()))];
-            pinned.extend(pinned_items.into_iter().map(Entry::Item));
-            entries.splice(0..0, pinned);
-        }
-        (entries, picks)
+        let (without, with_pinned) = quick_pick_pin::format_pinned(entries, &mut picks, &self.pinned_recent(id));
+        (if show_pinned { with_pinned } else { without }, picks)
     }
 
     fn pinned_key(&self, id: u32) -> String {
@@ -197,13 +171,7 @@ impl Workbench {
 
     /// `updatePinnedItems`: a Pinned button unpins the item, a Pin button pins it (label, description, detail).
     fn toggle_recent_pin(&mut self, id: u32, item: &Item, unpin: bool) {
-        let mut pinned = self.pinned_recent(id);
-        let identifier = item_identifier(item);
-        if unpin {
-            pinned.retain(|stored| pin_identifier(stored["label"].as_str().unwrap_or_default(), stored["description"].as_str(), stored["detail"].as_str()) != identifier);
-        } else {
-            pinned.push(json!({ "label": item.label, "description": item.description, "detail": item.detail }));
-        }
+        let pinned = quick_pick_pin::toggle_pin(self.pinned_recent(id), item, unpin);
         let key = self.pinned_key(id);
         self.workspace_storage.lock().unwrap().set(&key, Value::Array(pinned).to_string());
     }
@@ -430,18 +398,6 @@ fn push_section(entries: &mut Vec<Entry>, picks: &mut Vec<RecentPick>, separator
 /// A separator with `buttons` set, which upstream uses to "force full sized separators".
 fn header(label: &str, description: Option<&str>, buttons: Vec<Button>) -> Header {
     Header { handle: 0, label: label.into(), description: description.map(str::to_owned), buttons }
-}
-
-/// quickPickPin.ts `getItemIdentifier` of an item without `id`: label, description and detail as a template
-/// string joins them, `undefined` included.
-/// shortcut: session commands carry an `id` upstream, so their pins never match again after the picker closes;
-/// here they match by label like every other item.
-fn pin_identifier(label: &str, description: Option<&str>, detail: Option<&str>) -> String {
-    format!("{label}{}{}", description.unwrap_or("undefined"), detail.unwrap_or("undefined"))
-}
-
-fn item_identifier(item: &Item) -> String {
-    pin_identifier(&item.label, item.description.as_deref(), item.detail.as_deref())
 }
 
 /// `formatLabel`: line breaks as ⏎, runs of three or more spaces as ⋯.
