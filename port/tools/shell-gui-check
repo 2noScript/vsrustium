@@ -1,14 +1,11 @@
 #!/usr/bin/env bun
 // Product shell checks that need the window (roadmap section 19), run on the Studio after a release build:
-// - update: product.json's updateUrl points at a local server with a newer release; with `update.mode: start` the
-//   check 30 s after startup must reach the server and show "There is an available update (99.0.0) for VSRustium.".
 // - relaunch: changing `window.nativeTabs` in settings.json must ask to restart; Restart must start the app again
 //   with the same arguments and quit this one.
 //   port/tools/studio 'port/tools/shell-gui-check'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { vscodeSrc } from './vscode-src.ts';
 
 const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref');
 const binary = resolve('native/target/release/vsrustium');
@@ -17,9 +14,8 @@ const env = { ...process.env, VSCODE_GPUI_EXTENSIONS: join(ref, 'extensions') };
 const failures: string[] = [];
 await takeGuiLock();
 try {
-	// ONLY="update relaunch process" picks checks.
+	// ONLY="relaunch process" picks checks; the update flow is port/tools/update-check.
 	const only = process.env.ONLY?.split(' ');
-	if (!only || only.includes('update')) await checkUpdate();
 	if (!only || only.includes('relaunch')) await checkRelaunch();
 	if (!only || only.includes('process')) await checkProcessExplorer();
 } finally {
@@ -27,38 +23,6 @@ try {
 }
 console.log(failures.length ? `shell gui check: FAILED ${failures.join('; ')}` : 'shell gui check: ok');
 process.exit(failures.length ? 1 : 0);
-
-async function checkUpdate() {
-	let requests = 0;
-	const server = Bun.serve({
-		port: 0,
-		fetch() {
-			requests++;
-			return Response.json({ tag_name: 'v99.0.0', html_url: 'https://github.com/rokartur/vsrustium/releases/tag/v99.0.0', draft: false, prerelease: false });
-		},
-	});
-	// The binary takes VSCODE_SRC as the app root: the VS Code tree, with product.json replaced.
-	const root = join(scratch, 'root');
-	mkdirSync(root);
-	for (const entry of readdirSync(vscodeSrc).filter(entry => entry !== 'product.json')) {
-		symlinkSync(join(vscodeSrc, entry), join(root, entry));
-	}
-	const product = JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8'));
-	writeFileSync(join(root, 'product.json'), JSON.stringify({ ...product, updateUrl: `http://127.0.0.1:${server.port}/releases/latest` }));
-	const child = Bun.spawn([binary, '--user-data-dir', userData({ 'update.mode': 'start' })], { env: { ...env, VSCODE_SRC: root }, stdout: 'ignore', stderr: 'ignore' });
-	try {
-		await Bun.sleep(40000);
-		const tree = await windowTree(child.pid);
-		const message = 'There is an available update (99.0.0) for VSRustium.';
-		console.log(`update: ${requests} request(s), notification ${tree.includes(message) ? 'shown' : 'missing'}`);
-		if (requests !== 1 || !tree.includes(message)) {
-			failures.push(`update: ${requests} requests, notification ${tree.includes(message)}`);
-		}
-	} finally {
-		child.kill('SIGKILL');
-		server.stop(true);
-	}
-}
 
 async function checkRelaunch() {
 	const data = userData({ 'window.nativeTabs': false });

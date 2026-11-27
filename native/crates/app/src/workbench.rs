@@ -309,6 +309,8 @@ pub struct Workbench {
     accessibility: accessibility::AccessibilityState,
     metered: power::MeteredConnection,
     relauncher: relauncher::Relauncher,
+    /// The update service's last state (update.ts `UpdateContribution.state`).
+    update_state: crate::update::State,
     user_activity: user_activity::UserActivity,
     welcome: welcome_page::WelcomePage,
     playground: walkthrough_part::Playground,
@@ -530,6 +532,7 @@ impl Render for Workbench {
         self.accessibility_frame(cx);
         self.update_metered_connection(cx);
         self.check_relaunch_settings(window, cx);
+        self.sync_update_settings(cx);
         self.welcome_page_frame(window, cx);
         let viewport = window.viewport_size();
         let window_border = self.theme.color("window.activeBorder");
@@ -625,6 +628,7 @@ impl Workbench {
             accessibility,
             metered: Default::default(),
             relauncher: Default::default(),
+            update_state: crate::update::State::Uninitialized,
             user_activity: Default::default(),
             welcome: Default::default(),
             playground: Default::default(),
@@ -1275,9 +1279,13 @@ impl Workbench {
             .child(
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .cursor_pointer()
-                    .children(self.profile_badge())
+                    // globalCompositeBar.ts `updateProfileBadge`: the profile badge only while no activity badge shows.
+                    .children(match self.update_badge() {
+                        Some((number, _)) => Some(self.activity_badge(number)),
+                        None => self.profile_badge(),
+                    })
                     .child(output_view::bounds_tracker(self.manage_bounds.clone()))
-                    .child(self.hover_target("manage", HoverContent::Text(self.manage_activity_title()), hover))
+                    .child(self.hover_target("manage", HoverContent::Text(self.manage_hover_title()), hover))
                     // globalCompositeBar.ts: a left mouse down opens MenuId.GlobalActivity beside the button.
                     .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
                         let context = workbench.key_context(window);

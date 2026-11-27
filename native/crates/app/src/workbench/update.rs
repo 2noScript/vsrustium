@@ -1,147 +1,171 @@
-//! The update channel of the port's own builds (platform/update, workbench/services/update, workbench/contrib/update):
-//! product.json `updateUrl` names a GitHub "latest release" API URL (`https://api.github.com/repos/<owner>/<repo>/
-//! releases/latest`). Without it the service is disabled, as AbstractUpdateService is without `updateUrl`; the
-//! port's product.json has none until a release is published. `update.mode` picks the checks: `none` never,
-//! `manual` from Check for Updates..., `start` 30 s after startup too, `default` also every hour. Nothing is
-//! downloaded: Download Update opens the release page, where the user downloads the app.
-
-use std::time::Duration;
+//! workbench/contrib/update (update.ts `UpdateContribution` and `ProductContribution`, update.contribution.ts) over
+//! the app's update service (`crate::update`): the update commands, the Manage menu's update items (menus.rs, group
+//! `7_update`) and badge, "There are currently no updates available." after an explicit check, the error of an
+//! explicit check, and the release notes prompt after an update. The title bar's update entry and tooltip
+//! (updateTitleBarEntry.ts) are not ported: the port behaves as upstream with `update.titleBar: false`, which shows
+//! an error as the notification upstream showed before the title bar entry (update.ts before #306251).
 
 use gpui::{Context, PromptLevel, Window};
-use serde_json::Value;
 
 use super::Workbench;
+use super::lifecycle::quit_all_windows;
 use crate::commands::Outcome;
-use crate::notifications::Severity;
-
-/// abstractUpdateService.ts: the first check 30 s after startup, then hourly with `update.mode: default`.
-const FIRST_CHECK: Duration = Duration::from_secs(30);
-const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
-
-/// A release newer than the running version.
-#[derive(Debug, PartialEq)]
-pub struct Release {
-    pub version: String,
-    pub page: String,
-}
-
-/// The version of a GitHub release from its tag (`v1.2.3` or `1.2.3`) and its page, when newer than `current`.
-pub fn newer_release(latest: &Value, current: &str) -> Option<Release> {
-    let tag = latest["tag_name"].as_str()?;
-    let version = tag.trim_start_matches('v');
-    if latest["draft"] == true || latest["prerelease"] == true || !is_newer(version, current) {
-        return None;
-    }
-    // The page is opened with the system's handler: only a web page qualifies, never a file or app URL.
-    let page = latest["html_url"].as_str().filter(|page| page.starts_with("https://"))?;
-    Some(Release { version: version.to_owned(), page: page.to_owned() })
-}
-
-/// Compares the dotted numbers of two versions; a pre-release suffix (`-beta`) makes nothing newer by itself.
-fn is_newer(candidate: &str, current: &str) -> bool {
-    let numbers = |version: &str| -> Vec<u64> { version.split(['-', '+']).next().unwrap_or_default().split('.').map(|part| part.parse().unwrap_or(0)).collect() };
-    numbers(candidate) > numbers(current)
-}
-
-fn update_url() -> Option<&'static str> {
-    crate::product::get("updateUrl").as_str()
-}
-
-/// The latest release through curl (the port has no HTTP client of its own); `None` on any failure, logged.
-fn fetch_latest(url: &str) -> Option<Value> {
-    let output = std::process::Command::new("/usr/bin/curl").args(["-fsSL", "--max-time", "30", "-H", "Accept: application/vnd.github+json", url]).output();
-    match output {
-        Ok(output) if output.status.success() => serde_json::from_slice(&output.stdout).ok(),
-        Ok(output) => {
-            eprintln!("[update] checking {url}: {}", String::from_utf8_lossy(&output.stderr).trim());
-            None
-        }
-        Err(error) => {
-            eprintln!("[update] checking {url}: {error}");
-            None
-        }
-    }
-}
+use crate::notifications::{Notification, Severity};
+use crate::update::State;
 
 impl Workbench {
     pub fn register_update_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commands.register("update.checkForUpdate", |workbench, _, window, cx| {
-            if update_url().is_none() || workbench.setting("update.mode") == "none" {
-                // CONTEXT_UPDATE_STATE is `disabled`: the precondition fails and the command does nothing.
-                return Outcome::done();
-            }
-            workbench.check_for_app_updates(true, window, cx);
-            Outcome::done()
-        });
-        if update_url().is_none() {
-            return;
+        let service = crate::update::service(cx);
+        self.update_state = service.read(cx).state().clone();
+        cx.subscribe_in(&service, window, |workbench, _, state, window, cx| workbench.update_state_changed(state, window, cx)).detach();
+        for id in ["update.check", "update.checkForUpdate"] {
+            self.commands.register(id, |_, _, _, cx| {
+                crate::update::service(cx).update(cx, |service, cx| service.check_for_updates(true, cx));
+                Outcome::done()
+            });
         }
-        cx.spawn_in(window, async move |workbench, cx| {
-            let mut wait = FIRST_CHECK;
-            loop {
-                cx.background_executor().timer(wait).await;
-                let Ok(mode) = workbench.update(cx, |workbench, _| workbench.setting("update.mode")) else { return };
-                if mode == "start" || mode == "default" {
-                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.check_for_app_updates(false, window, cx));
-                }
-                if mode != "default" {
-                    return;
-                }
-                wait = CHECK_INTERVAL;
-            }
-        })
-        .detach();
+        // The disabled menu items' commands, and applyUpdate, which does nothing on macOS.
+        for id in ["update.checking", "update.downloading", "update.install", "update.installUpdate"] {
+            self.commands.register(id, |_, _, _, _| Outcome::done());
+        }
+        for id in ["update.restart", "update.restartToUpdate"] {
+            self.commands.register(id, |_, _, window, cx| {
+                quit_and_install(window, cx);
+                Outcome::done()
+            });
+        }
     }
 
-    /// `checkForUpdates(explicit)`: an explicit check says when there is nothing new; a found release asks to open
-    /// its page (`AvailableForDownload` on a platform that cannot update itself).
-    fn check_for_app_updates(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(url) = update_url() else { return };
+    /// Hands `update.mode` and `update.releaseChannel` to the service on every render, as `onDidChangeConfiguration`
+    /// reconfigures upstream's; the service ignores an unchanged mode.
+    pub(super) fn sync_update_settings(&mut self, cx: &mut Context<Self>) {
+        let mode = self.setting("update.mode");
+        let channel = self.setting("update.releaseChannel");
+        let service = crate::update::service(cx);
+        service.update(cx, |service, cx| service.reconfigure(mode.as_str().unwrap_or("default"), channel.as_str().unwrap_or("latest"), cx));
+    }
+
+    /// `onUpdateStateChange`.
+    fn update_state_changed(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) {
+        match state {
+            State::Idle { error: Some(error), .. } => {
+                if let Some(message) = preprocess_error(error) {
+                    let mut notification = Notification::new(Severity::Error, message);
+                    notification.source = Some("Update Service".into());
+                    notification.legacy_links = true;
+                    self.notify(notification);
+                }
+            }
+            // Shown by the window that had the focus last.
+            State::Idle { not_available: true, .. } if window.is_window_active() => {
+                let _ = window.prompt(PromptLevel::Info, "There are currently no updates available.", None, &["OK"], cx);
+            }
+            _ => {}
+        }
+        self.update_state = state.clone();
+        cx.notify();
+    }
+
+    /// `updateBadge` on the Manage item: 1 while an update waits, a progress badge while checking or downloading;
+    /// its description joins the item's hover title.
+    pub(super) fn update_badge(&self) -> Option<(Option<String>, String)> {
+        let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
+        match &self.update_state {
+            State::Downloaded { .. } | State::Ready { .. } => Some((Some("1".into()), format!("New {name} update available."))),
+            State::CheckingForUpdates { .. } => Some((None, format!("Checking for {name} updates..."))),
+            State::Downloading { .. } => Some((None, format!("Downloading {name} update..."))),
+            _ => None,
+        }
+    }
+
+    /// `ProductContribution`: after an update to a new major or minor version, with `update.showReleaseNotes` on and
+    /// `update.showPostInstallInfo` off, the release notes. The port has no release notes editor
+    /// (releaseNotesEditor.ts), so this is the editor's fallback: a prompt that opens product.json `releaseNotesUrl`.
+    pub(crate) fn show_release_notes_after_update(&mut self, cx: &mut Context<Self>) {
+        const KEY: &str = "releaseNotes/lastVersion";
         let current = crate::product::get("version").as_str().unwrap_or_default().to_owned();
-        let latest = cx.background_executor().spawn(async move { fetch_latest(url) });
-        cx.spawn_in(window, async move |workbench, cx| {
-            let release = latest.await.and_then(|latest| newer_release(&latest, &current));
-            let _ = workbench.update_in(cx, |workbench, window, cx| match release {
-                None if explicit => {
-                    let _ = window.prompt(PromptLevel::Info, "There are currently no updates available.", None, &["OK"], cx);
-                }
-                None => {}
-                Some(release) => {
-                    let name = crate::product::name_long();
-                    let reply = workbench.prompt_notification(Severity::Info, format!("There is an available update ({}) for {name}.", release.version), &["Download Update", "Later"]);
-                    cx.spawn(async move |_, cx| {
-                        if let Ok(Ok(choice)) = reply.await {
-                            if choice == 0 {
-                                let _ = cx.update(|cx| cx.open_url(&release.page));
-                            }
-                        }
-                    })
-                    .detach();
-                }
-            });
+        let last = self.application_storage.lock().unwrap().get(KEY).map(str::to_owned);
+        self.application_storage.lock().unwrap().set(KEY, current.clone());
+        let (Some(last), Some(url)) = (last, crate::product::get("releaseNotesUrl").as_str()) else { return };
+        let wanted = self.setting("update.showReleaseNotes") == true && self.setting("update.showPostInstallInfo") != true;
+        if !wanted || !is_major_minor_update(&last, &current) {
+            return;
+        }
+        let message = format!("Welcome to {} v{current}! Would you like to read the Release Notes?", crate::product::name_long());
+        let reply = self.prompt_notification(Severity::Info, message, &["Release Notes"]);
+        let url = url.to_owned();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(choice)) = reply.await
+                && choice == 0
+            {
+                let _ = cx.update(|cx| cx.open_url(&url));
+            }
         })
         .detach();
     }
+}
+
+/// `quitAndInstall`: Restarting, then every window's shutdown; a veto puts Ready back. The helper starts when the
+/// app quits (`UpdateService::install_on_quit`).
+fn quit_and_install(window: &mut Window, cx: &mut Context<Workbench>) {
+    let service = crate::update::service(cx);
+    if !service.update(cx, |service, cx| service.begin_restart(cx)) {
+        return;
+    }
+    cx.spawn_in(window, async move |_, cx| {
+        if !quit_all_windows(cx).await {
+            let _ = service.update(cx, |service, cx| service.cancel_restart(cx));
+        }
+    })
+    .detach();
+}
+
+/// updateUtils.ts `preprocessError`: network drops are not shown; Squirrel's read-only hint points at quarantine.
+fn preprocess_error(error: &str) -> Option<String> {
+    let lower = error.to_lowercase();
+    if lower.contains("the request timed out") || lower.contains("the network connection was lost") {
+        return None;
+    }
+    Some(error.replace(
+        "See https://github.com/Squirrel/Squirrel.Mac/issues/182 for more information",
+        "This might mean the application was put on quarantine by macOS. See [this link](https://github.com/microsoft/vscode/issues/7426#issuecomment-425093469) for more information",
+    ))
+}
+
+/// update.ts `isMajorMinorUpdate` over updateUtils.ts `tryParseVersion` (`major.minor.patch` at the start).
+fn is_major_minor_update(before: &str, after: &str) -> bool {
+    let parse = |version: &str| -> Option<(u64, u64)> {
+        let mut parts = version.split(['.', '-']);
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        parts.next()?.parse::<u64>().ok()?;
+        Some((major, minor))
+    };
+    let (Some(before), Some(after)) = (parse(before), parse(after)) else { return false };
+    before.0 < after.0 || before.1 < after.1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
-    fn only_a_newer_published_release_counts() {
-        let release = |tag: &str| json!({ "tag_name": tag, "html_url": "https://github.com/rokartur/vsrustium/releases/tag/x", "draft": false, "prerelease": false });
-        assert_eq!(newer_release(&release("v1.148.0"), "1.147.0").map(|release| release.version), Some("1.148.0".into()));
-        assert_eq!(newer_release(&release("1.147.1"), "1.147.0").map(|release| release.version), Some("1.147.1".into()));
-        assert_eq!(newer_release(&release("v1.147.0"), "1.147.0"), None);
-        assert_eq!(newer_release(&release("v1.99.9"), "1.147.0"), None);
-        let mut draft = release("v2.0.0");
-        draft["draft"] = json!(true);
-        assert_eq!(newer_release(&draft, "1.147.0"), None);
-        assert_eq!(newer_release(&json!({ "message": "Not Found" }), "1.147.0"), None);
-        let mut local = release("v2.0.0");
-        local["html_url"] = json!("file:///Applications/Calculator.app");
-        assert_eq!(newer_release(&local, "1.147.0"), None);
+    fn release_notes_follow_a_major_or_minor_update_only() {
+        assert!(is_major_minor_update("1.147.0", "1.148.0"));
+        assert!(is_major_minor_update("1.147.3", "2.0.0"));
+        assert!(!is_major_minor_update("1.147.0", "1.147.1"));
+        assert!(!is_major_minor_update("1.147.0", "1.147.0"));
+        assert!(!is_major_minor_update("", "1.148.0"));
+        // isMajorMinorUpdate compares each part on its own, as upstream does.
+        assert!(is_major_minor_update("2.5.0", "1.6.0"));
+    }
+
+    #[test]
+    fn squirrels_read_only_hint_points_at_quarantine_and_network_drops_are_quiet() {
+        let message = crate::update::install::check_writable(std::path::Path::new("/System/Applications/Calculator.app")).unwrap_err().to_string();
+        let shown = preprocess_error(&message).unwrap();
+        assert!(shown.starts_with("Cannot update while running on a read-only volume."));
+        assert!(shown.ends_with("This might mean the application was put on quarantine by macOS. See [this link](https://github.com/microsoft/vscode/issues/7426#issuecomment-425093469) for more information."));
+        assert_eq!(preprocess_error("The request timed out."), None);
     }
 }

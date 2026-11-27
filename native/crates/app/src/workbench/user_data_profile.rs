@@ -77,6 +77,14 @@ impl Workbench {
         }
     }
 
+    /// compositeBarActions.ts `computeTitle`: the title, then each badge's description after " - ".
+    pub(super) fn manage_hover_title(&self) -> String {
+        match self.update_badge() {
+            Some((_, description)) => format!("{} - {description}", self.manage_activity_title()),
+            None => self.manage_activity_title(),
+        }
+    }
+
     /// `updateProfileBadge`: the first two letters of a profile that is not the default one and has no icon of its
     /// own, as activityaction.css `.profile-text-overlay` draws them with the modern UI's 16px top.
     pub(super) fn profile_badge(&self) -> Option<gpui::Div> {

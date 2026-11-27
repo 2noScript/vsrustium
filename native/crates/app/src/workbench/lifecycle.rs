@@ -174,7 +174,8 @@ impl Workbench {
 }
 
 /// lifecycleMainService.ts `quit`: every window's `onBeforeShutdown` for quit in turn; the app quits unless one vetoes.
-async fn quit_all_windows(cx: &mut AsyncWindowContext) {
+/// True when the app quits.
+pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
     let windows = cx.update(|_, cx| {
         let mut windows: Vec<WindowHandle<Workbench>> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect();
         windows.sort_by_key(|handle| handle.window_id().as_u64());
@@ -183,13 +184,14 @@ async fn quit_all_windows(cx: &mut AsyncWindowContext) {
     for handle in windows.unwrap_or_default() {
         let Ok(veto) = handle.update(cx, |workbench, window, cx| workbench.veto_shutdown(ShutdownReason::Quit, window, cx)) else { continue };
         if veto.await.unwrap_or(true) {
-            return;
+            return false;
         }
     }
-    let _ = cx.update(|_, cx| {
+    cx.update(|_, cx| {
         save_windows_state(cx);
         cx.quit();
-    });
+    })
+    .is_ok()
 }
 
 /// windowsStateHandler.ts `saveWindowsState`: the last window closed, else the active window, else the first; all
