@@ -1,4 +1,5 @@
 [
+	{ "refCache": false },
 	{ "click": [500, 280], "foreground": true },
 	{ "type": "x", "foreground": true },
 	{ "hotkey": ["cmd", "s"], "foreground": true },
