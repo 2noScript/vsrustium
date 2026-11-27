@@ -12,6 +12,8 @@ cmd=$1
 lane_lock=
 trap '[[ -z $lane_lock ]] || rm -rf "$lane_lock"' EXIT
 trap 'exit 1' INT TERM
+# A caller whose ssh is cut (its timeout) hangs up the session: finish the run and copy its outputs back anyway.
+trap '' HUP
 
 take() {
   mkdir "$1" 2>/dev/null && echo $$ > "$1/pid" && return

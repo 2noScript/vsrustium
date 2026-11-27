@@ -34,6 +34,8 @@ host=admin@$(tart ip "$vm")
 rsync -a --delete -e "ssh $ssh_options" /Applications/CuaDriver.app ~/.bun/bin/bun "$host:/tmp/gui-vm/"
 # The host's global defaults: dark appearance, glass tint and scroll bars change the window chrome in shots.
 defaults export -g - | ssh $ssh_options "$host" defaults import -g -
+# And its time zone (the image is on GMT), for times the apps show.
+ssh $ssh_options "$host" sudo systemsetup -settimezone "$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')" > /dev/null
 
 ssh $ssh_options "$host" bash -s << 'EOF'
 set -euo pipefail
@@ -90,6 +92,8 @@ plutil -insert Label -string com.trycua.driver.serve "$plist"
 plutil -insert ProgramArguments -json '["/usr/bin/open","-g","-a","/Applications/CuaDriver.app","--args","serve"]' "$plist"
 plutil -insert RunAtLoad -bool true "$plist"
 ~/.local/bin/cua-driver stop > /dev/null 2>&1 || true
+# open hands a still-exiting daemon the request and nothing is left running.
+while pgrep -f 'CuaDriver.app/Contents/MacOS/cua-driver serve' > /dev/null; do perl -e 'select(undef, undef, undef, 0.2)'; done
 open -g -a /Applications/CuaDriver.app --args serve
 until ~/.local/bin/cua-driver status > /dev/null 2>&1; do sleep 0.5; done
 ~/.local/bin/cua-driver call get_desktop_state '{"screenshot_out_file":"/tmp/gui-vm/desktop.png"}' | grep -E '"scale_factor"|"screen_width"'
