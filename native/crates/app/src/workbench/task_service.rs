@@ -3,7 +3,7 @@
 //! executions), their dependencies, and problem matchers feeding the markers.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use exthost::session::ForwardedRequest;
 use futures::channel::oneshot;
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
-use crate::tasks::configuration::{Task, parse_tasks_json};
+use crate::tasks::configuration::{Task, USER_TASKS_GROUP_KEY, parse_tasks_json};
 use crate::tasks::definitions::{TaskDefinition, definitions};
 use crate::tasks::problem_collector::{MarkerChange, Markers, ProblemCollector};
 use crate::tasks::problem_matcher::Registry;
@@ -257,22 +257,38 @@ impl Workbench {
     }
 
 
-    /// tasks.json of each folder through the configuration service (`.vscode/` and `.vsrustium/`).
+    /// tasks.json of each folder through the configuration service (`.vscode/` and `.vsrustium/`), then
+    /// `_computeUserTasks`: the profile's tasks.json in the first folder, or the user home in an empty window.
     pub(super) fn configured_tasks(&mut self) -> Vec<Task> {
         let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()).unwrap_or_default();
         let mut tasks = Vec::new();
-        for folder in folders {
-            let inspected = self.settings.lock().unwrap().configuration.inspect("tasks", &config::configuration::Overrides { resource: Some(&folder), override_identifier: None });
+        for folder in &folders {
+            let inspected = self.settings.lock().unwrap().configuration.inspect("tasks", &config::configuration::Overrides { resource: Some(folder), override_identifier: None });
             let Some(config) = inspected.workspace_folder.value.or(inspected.workspace.value) else { continue };
-            let folder_uri = json!({ "$mid": 1, "scheme": "file", "path": folder });
-            let uuids = &mut self.tasks.uuids;
-            let (parsed, errors) = parse_tasks_json(&config, &folder, &folder_uri, &self.tasks.definitions, &mut |label| uuids.entry((folder.clone(), label.to_owned())).or_insert_with(exthost::main_thread_storage::generate_uuid).clone());
-            for error in errors {
-                self.log_task_error(&error);
+            tasks.extend(self.parse_configured_tasks(&config, folder, folder.clone()));
+        }
+        let user_folder = folders.first().cloned().or_else(std::env::home_dir);
+        let user_config = self.settings.lock().unwrap().configuration.inspect("tasks", &Default::default()).user_local.value;
+        if let (Some(config), Some(folder)) = (user_config, user_folder) {
+            let mut user_tasks = self.parse_configured_tasks(&config, &folder, PathBuf::from(USER_TASKS_GROUP_KEY));
+            for task in &mut user_tasks {
+                // TaskSourceDTO.from of a `TaskSourceKind.User` task: the label alone.
+                task.source = json!({ "label": "User" });
             }
-            tasks.extend(parsed);
+            tasks.extend(user_tasks);
         }
         tasks
+    }
+
+    /// `_computeTasksForSingleConfig`: the tasks of one tasks.json value; `uuid_scope` keeps each file's task ids apart.
+    fn parse_configured_tasks(&mut self, config: &Value, folder: &Path, uuid_scope: PathBuf) -> Vec<Task> {
+        let folder_uri = json!({ "$mid": 1, "scheme": "file", "path": folder });
+        let uuids = &mut self.tasks.uuids;
+        let (parsed, errors) = parse_tasks_json(config, folder, &folder_uri, &self.tasks.definitions, &mut |label| uuids.entry((uuid_scope.clone(), label.to_owned())).or_insert_with(exthost::main_thread_storage::generate_uuid).clone());
+        for error in errors {
+            self.log_task_error(&error);
+        }
+        parsed
     }
 
     /// `_outputChannel.append`: configuration errors go to the Tasks output channel.
@@ -321,7 +337,11 @@ impl Workbench {
         let Some(variables) = super::configuration_resolver::task_interactive_variables(&task) else {
             return self.launch_task(task, start_id, reply, window, cx);
         };
-        let inputs = self.task_inputs(task.workspace_folder.as_deref());
+        // `resolveWithInteraction` with ConfigurationTarget.USER for a user task: the inputs of the profile's tasks.json.
+        let inputs = match task.is_user() {
+            true => self.settings.lock().unwrap().configuration.inspect("tasks", &Default::default()).user_local.value.and_then(|tasks| tasks["inputs"].as_array().cloned()),
+            false => self.task_inputs(task.workspace_folder.as_deref()),
+        };
         cx.spawn_in(window, async move |workbench, cx| {
             let resolved = super::configuration_resolver::resolve_with_interaction(&workbench, cx, &variables, "tasks", inputs.as_deref(), &Default::default()).await;
             let _ = workbench.update_in(cx, |workbench, window, cx| match resolved {

@@ -67,20 +67,26 @@ impl Workbench {
         let mut entries = Vec::new();
         let mut picks = Vec::new();
         let configured = tasks.iter().filter(|task| !is_contributed(task)).count();
+        let user = tasks.iter().filter(|task| task.is_user()).count();
         for task in tasks {
             let mut item = self.task_item(&task);
             item.buttons.clear();
             push_entry(&mut entries, &mut picks, item, TaskPick::Task(task));
         }
         let needs_create_or_open = configured == 0;
-        let folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.path.clone());
-        if needs_create_or_open && let Some(folder) = folder {
-            let exists = folder.join(".vscode/tasks.json").exists();
+        // With only user tasks configured, the template entry shows too; without a folder it opens the user tasks.
+        if needs_create_or_open || user == configured {
+            let folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.path.clone());
+            let exists = folder.as_ref().is_some_and(|folder| folder.join(".vscode/tasks.json").exists());
             let label = if exists { "Open tasks.json file" } else { "Create tasks.json file from template" };
             if !entries.is_empty() {
                 entries.push(Entry::Separator(None));
             }
-            push_entry(&mut entries, &mut picks, Item { label: label.into(), ..Item::default() }, TaskPick::OpenConfig(folder));
+            let pick = match folder {
+                Some(folder) => TaskPick::OpenConfig(folder),
+                None => TaskPick::OpenUserTasks,
+            };
+            push_entry(&mut entries, &mut picks, Item { label: label.into(), ..Item::default() }, pick);
         }
         // `QUICKOPEN_SKIP_CONFIG`: a single task is configured without the picker.
         if picks.len() == 1 && !needs_create_or_open && self.setting("task.quickOpen.skip") == true {
@@ -99,7 +105,7 @@ impl Workbench {
         input.placeholder = Some("Select a task to configure".into());
         input.match_on_description = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Configure }));
+        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::Configure, pins: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -154,7 +160,7 @@ impl Workbench {
         input.placeholder = Some(format!("Select the task to be used as the default {group} task"));
         input.match_on_description = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::ConfigureDefault(group) }));
+        let id = self.quick_inputs.add(input, Owner::Tasks(TaskPicker { picks, action: PickAction::ConfigureDefault(group), pins: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -178,24 +184,22 @@ impl Workbench {
     /// `customize`: the task's tasks.json entry (a new one for a contributed task) with `properties` set, written
     /// back as `tasks.tasks`, or a new tasks.json holding only it.
     pub(super) fn customize_task(&mut self, task: &Task, properties: Map<String, Value>, open_config: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = task.workspace_folder.clone() else { return };
-        let (file_config, has_parse_errors) = self.folder_tasks_config(&folder);
-        if has_parse_errors {
+        let Some(file) = self.task_file(task) else { return };
+        if file.has_parse_errors {
             self.notify(Notification::new(Severity::Warning, "The current task configuration has errors. Please fix the errors first before customizing a task."));
             return;
         }
-        let (index, mut to_customize) = customizable_task(task, file_config.as_ref());
+        let (index, mut to_customize) = customizable_task(task, file.config.as_ref());
         to_customize.extend(properties);
         let to_customize = Value::Object(to_customize);
-        let path = match file_config {
+        match file.config {
             None => {
-                let path = folder.join(".vscode").join("tasks.json");
                 let content = new_tasks_json(&to_customize, self.setting("editor.insertSpaces") == true, self.setting("editor.tabSize").as_u64().unwrap_or(4) as usize);
-                if let Err(error) = std::fs::create_dir_all(folder.join(".vscode")).and_then(|()| std::fs::write(&path, content)) {
-                    return self.notify_error(format!("Unable to write {}: {error}", path.display()));
+                let parent = file.path.parent().expect("tasks.json is in a folder");
+                if let Err(error) = std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&file.path, content)) {
+                    return self.notify_error(format!("Unable to write {}: {error}", file.path.display()));
                 }
                 self.reload_task_settings();
-                path
             }
             Some(file_config) => {
                 let mut tasks = file_config["tasks"].as_array().cloned().unwrap_or_default();
@@ -203,10 +207,8 @@ impl Workbench {
                     Some(index) => tasks[index] = to_customize.clone(),
                     None => tasks.push(to_customize.clone()),
                 }
-                let multi_root = self.workspace().is_some_and(|workspace| workspace.file.is_some());
-                let target = if multi_root { Target::WorkspaceFolder } else { Target::Workspace };
                 let mut settings = self.settings.lock().unwrap();
-                let change = settings.update_value("tasks.tasks", Some(&Value::Array(tasks)), target, Some(&folder), &[]);
+                let change = settings.update_value("tasks.tasks", Some(&Value::Array(tasks)), file.target, file.resource.as_deref(), &[]);
                 match change {
                     Ok(change) if !change.is_empty() => self.host.send_configuration_change(&settings, &change),
                     Ok(_) => {}
@@ -215,33 +217,41 @@ impl Workbench {
                         return self.notify_error(error);
                     }
                 }
-                config::service::folder_config_dir(&folder).join("tasks.json")
             }
-        };
+        }
         if open_config {
-            self.open_tasks_json_at(path, &to_customize, window, cx);
+            self.open_tasks_json_at(file.path, &to_customize, window, cx);
         }
     }
 
-    /// `openConfig`: the folder's tasks.json at the task's entry.
+    /// `openConfig`: the task's tasks.json at the task's entry.
     fn open_task_entry(&mut self, task: &Task, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = task.workspace_folder.clone() else { return };
-        let (file_config, _) = self.folder_tasks_config(&folder);
-        let (Some(index), _) = customizable_task(task, file_config.as_ref()) else { return };
-        let element = file_config.expect("an index comes from the file")["tasks"][index].clone();
-        self.open_tasks_json_at(config::service::folder_config_dir(&folder).join("tasks.json"), &element, window, cx);
+        let Some(file) = self.task_file(task) else { return };
+        let (Some(index), _) = customizable_task(task, file.config.as_ref()) else { return };
+        let element = file.config.expect("an index comes from the file")["tasks"][index].clone();
+        self.open_tasks_json_at(file.path, &element, window, cx);
     }
 
-    /// The folder's `tasks` configuration (tasks.json), and whether its file has parse errors.
-    fn folder_tasks_config(&self, folder: &Path) -> (Option<Value>, bool) {
-        let inspected = self.settings.lock().unwrap().configuration.inspect("tasks", &config::configuration::Overrides { resource: Some(folder), override_identifier: None });
-        let file = config::service::folder_config_dir(folder).join("tasks.json");
-        let has_parse_errors = std::fs::read_to_string(&file).is_ok_and(|content| {
-            let mut errors = Vec::new();
-            config::json::parse(&content, &mut errors, config::json::ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..Default::default() });
-            !errors.is_empty()
-        });
-        (inspected.workspace_folder.value.or(inspected.workspace.value), has_parse_errors)
+    /// `_getResourceForTask` and the `tasks` configuration of that file: the profile's tasks.json for a user task
+    /// (written in ConfigurationTarget.USER), else the folder's.
+    fn task_file(&self, task: &Task) -> Option<TasksFile> {
+        let settings = self.settings.lock().unwrap();
+        if task.is_user() {
+            let path = settings.user_files().tasks.clone();
+            let config = settings.configuration.inspect("tasks", &Default::default()).user_local.value;
+            return Some(TasksFile { has_parse_errors: has_parse_errors(&path), path, config, target: Target::User, resource: None });
+        }
+        let folder = task.workspace_folder.clone()?;
+        let inspected = settings.configuration.inspect("tasks", &config::configuration::Overrides { resource: Some(&folder), override_identifier: None });
+        let config = inspected.workspace_folder.value.or(inspected.workspace.value);
+        let path = match config {
+            Some(_) => config::service::folder_config_dir(&folder).join("tasks.json"),
+            None => folder.join(".vscode").join("tasks.json"),
+        };
+        let multi_root = self.workspace().is_some_and(|workspace| workspace.file.is_some());
+        let target = if multi_root { Target::WorkspaceFolder } else { Target::Workspace };
+        let has_parse_errors = has_parse_errors(&config::service::folder_config_dir(&folder).join("tasks.json"));
+        Some(TasksFile { path, config, has_parse_errors, target, resource: Some(folder) })
     }
 
     fn reload_task_settings(&mut self) {
@@ -265,9 +275,27 @@ impl Workbench {
     }
 }
 
+/// The tasks.json a task's customization goes to: its path (where a new one is written when `config` is `None`),
+/// its `tasks` configuration, and the configuration target and resource of a write.
+struct TasksFile {
+    path: PathBuf,
+    config: Option<Value>,
+    has_parse_errors: bool,
+    target: Target,
+    resource: Option<PathBuf>,
+}
+
+fn has_parse_errors(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|content| {
+        let mut errors = Vec::new();
+        config::json::parse(&content, &mut errors, config::json::ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..Default::default() });
+        !errors.is_empty()
+    })
+}
+
 /// A task an extension provided, not a tasks.json task (`ContributedTask.is`).
 fn is_contributed(task: &Task) -> bool {
-    task.source["label"] != "Workspace"
+    task.source["label"] != "Workspace" && !task.is_user()
 }
 
 /// The group's default: the one default build task (`_getDefaultTasks`), or the first default test task.
