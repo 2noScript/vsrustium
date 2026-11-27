@@ -50,9 +50,11 @@ impl Workbench {
         match state {
             State::Idle { error: Some(error), .. } => {
                 if let Some(message) = preprocess_error(error) {
+                    // Only the hint's own link becomes a link: other errors may quote the feed, which a release controls.
+                    let hint = message != *error;
                     let mut notification = Notification::new(Severity::Error, message);
                     notification.source = Some("Update Service".into());
-                    notification.legacy_links = true;
+                    notification.legacy_links = hint;
                     self.notify(notification);
                 }
             }
@@ -82,11 +84,15 @@ impl Workbench {
     /// `update.showPostInstallInfo` off, the release notes. The port has no release notes editor
     /// (releaseNotesEditor.ts), so this is the editor's fallback: a prompt that opens product.json `releaseNotesUrl`.
     pub(crate) fn show_release_notes_after_update(&mut self, cx: &mut Context<Self>) {
+        let current = crate::product::get("version").as_str().unwrap_or_default();
+        self.offer_release_notes(current, crate::product::get("releaseNotesUrl").as_str(), cx);
+    }
+
+    fn offer_release_notes(&mut self, current: &str, url: Option<&str>, cx: &mut Context<Self>) {
         const KEY: &str = "releaseNotes/lastVersion";
-        let current = crate::product::get("version").as_str().unwrap_or_default().to_owned();
         let last = self.application_storage.lock().unwrap().get(KEY).map(str::to_owned);
-        self.application_storage.lock().unwrap().set(KEY, current.clone());
-        let (Some(last), Some(url)) = (last, crate::product::get("releaseNotesUrl").as_str()) else { return };
+        self.application_storage.lock().unwrap().set(KEY, current.to_owned());
+        let (Some(last), Some(url)) = (last, url) else { return };
         let wanted = self.setting("update.showReleaseNotes") == true && self.setting("update.showPostInstallInfo") != true;
         if !wanted || !is_major_minor_update(&last, &current) {
             return;
@@ -147,7 +153,90 @@ fn is_major_minor_update(before: &str, after: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::menus::{MenuAction, MenuId, menu_actions};
+    use crate::update::Update;
+
+    fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-update-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
+        cx.run_until_parked();
+        (workbench, cx)
+    }
+
+    fn update_titles(workbench: &Workbench, window: &Window) -> Vec<String> {
+        let actions = menu_actions(&workbench.menus, MenuId::GlobalActivity, &workbench.key_context(window));
+        let titles = actions.into_iter().filter_map(|action| match action {
+            MenuAction::Command { id, title, enabled, .. } if id.starts_with("update.") => Some(format!("{title}{}", if enabled { "" } else { " (disabled)" })),
+            _ => None,
+        });
+        titles.collect()
+    }
+
+    #[gpui::test]
+    fn the_update_state_picks_the_manage_menu_item_and_badge(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        let update = Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
+        workbench.update_in(cx, |workbench, window, cx| {
+            let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
+            let steps = [
+                (State::Idle { error: None, not_available: false }, "Check for Updates...", None),
+                (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((None, format!("Checking for {name} updates...")))),
+                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2) }, "Downloading Update... (disabled)", Some((None, format!("Downloading {name} update...")))),
+                (State::Ready { update: update.clone(), app: "/tmp/VSRustium.app".into() }, "Restart to Update (1)", Some((Some("1".into()), format!("New {name} update available.")))),
+            ];
+            for (state, title, badge) in steps {
+                workbench.update_state_changed(&state, window, cx);
+                assert_eq!(update_titles(workbench, window), [title], "{state:?}");
+                assert_eq!(workbench.update_badge(), badge);
+            }
+            assert_eq!(workbench.manage_hover_title(), format!("Manage - New {name} update available."));
+            workbench.update_state_changed(&State::Disabled(crate::update::DisablementReason::NotBuilt), window, cx);
+            assert!(update_titles(workbench, window).is_empty());
+            assert_eq!(workbench.manage_hover_title(), "Manage");
+        });
+    }
+
+    #[gpui::test]
+    fn an_explicit_checks_error_is_an_update_service_notification(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.update_state_changed(&State::Idle { error: Some("The request timed out.".into()), not_available: false }, window, cx);
+            assert!(workbench.notifications.model.items.is_empty());
+            let read_only = crate::update::install::check_writable(Path::new("/System/Applications/Calculator.app")).unwrap_err().to_string();
+            workbench.update_state_changed(&State::Idle { error: Some(read_only), not_available: false }, window, cx);
+            let item = &workbench.notifications.model.items[0];
+            assert!(item.message.raw.starts_with("Cannot update while running on a read-only volume."));
+            assert_eq!(item.source.as_deref(), Some("Update Service"));
+        });
+    }
+
+    #[gpui::test]
+    fn release_notes_are_offered_once_after_a_minor_update(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update(cx, |workbench, cx| {
+            let url = Some("https://github.com/rokartur/vsrustium/releases");
+            workbench.offer_release_notes("1.147.0", url, cx);
+            assert!(workbench.notifications.model.items.is_empty(), "the first start only stores its version");
+            workbench.offer_release_notes("1.148.0", url, cx);
+            workbench.offer_release_notes("1.148.0", url, cx);
+            let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
+            assert_eq!(messages, [format!("Welcome to {} v1.148.0! Would you like to read the Release Notes?", crate::product::name_long())]);
+            workbench.offer_release_notes("1.148.1", url, cx);
+            assert_eq!(workbench.notifications.model.items.len(), 1, "a patch update shows nothing");
+        });
+    }
 
     #[test]
     fn release_notes_follow_a_major_or_minor_update_only() {

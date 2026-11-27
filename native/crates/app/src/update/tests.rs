@@ -53,7 +53,6 @@ fn a_later_build_is_an_update_with_its_zip_beside_the_feed() {
 
 #[test]
 fn the_same_or_an_older_build_is_no_update() {
-    assert_eq!(parse_feed(FEED, 200, &entry("aaaa", 2_000), &build()).unwrap(), None);
     assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 1_000), &build()).unwrap(), None);
     assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 500), &build()).unwrap(), None);
 }

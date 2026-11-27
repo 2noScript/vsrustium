@@ -72,7 +72,8 @@ pub struct Update {
     pub sha256hash: String,
 }
 
-/// The running build: product.json's `version`, and `commit` and `date`, which package-app writes.
+/// The running build: product.json's `version`, and `commit` and `date`, which package-app writes (the commit only
+/// marks a built app, as upstream's; builds of one commit with other versions are updates).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Build {
     pub version: semver::Version,
@@ -124,7 +125,7 @@ pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], build: &Build) -> an
     }
     let candidate = semver::Version::parse(product_version).with_context(|| format!("The update's version {product_version} is not a semantic version"))?;
     let newer = candidate > build.version || (candidate == build.version && timestamp > build.timestamp);
-    if version == build.commit || !newer {
+    if !newer {
         return Ok(None);
     }
     Ok(Some(Update { version: version.into(), product_version: product_version.into(), timestamp, url: url.into(), sha256hash: sha256hash.to_ascii_lowercase() }))
