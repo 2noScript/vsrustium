@@ -30,6 +30,8 @@ const shipit = join(process.env.HOME!, 'Library/Caches/com.rokartur.vsrustium.Sh
 const only = process.env.ONLY?.split(' ');
 const results: string[] = [];
 const failures: string[] = [];
+// The app of the running scenario, for the diagnosis of a failed check.
+let current: { pid: number; log: string } | undefined;
 
 if (process.env.SKIP_PACKAGE !== '1') {
 	rmSync(scratch, { recursive: true, force: true });
@@ -87,6 +89,8 @@ async function latest() {
 	check('latest: settings kept', readFileSync(join(run.data, 'User/settings.json'), 'utf8') === settings);
 	await Bun.sleep(8000);
 	const pid = Number((await Bun.$`pgrep -f ${`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`}`.text()).trim().split('\n')[0]);
+	current = { pid, log: join(shipit, 'ShipIt_stderr.log') };
+	await bringToFront(pid);
 	const tree = await windowTree(pid);
 	check('latest: release notes prompt after the update', tree.includes('Welcome to VSRustium v1.148.0! Would you like to read the Release Notes?'));
 	await screenshot(pid, 'latest-after');
@@ -212,7 +216,9 @@ function userData(root: string, settings: object) {
 }
 
 function launch(run: { app: string; data: string; log: string }) {
-	return Bun.spawn([join(run.app, 'Contents/MacOS/vsrustium'), '--user-data-dir', run.data], { stdout: 'ignore', stderr: Bun.file(run.log) });
+	const child = Bun.spawn([join(run.app, 'Contents/MacOS/vsrustium'), '--user-data-dir', run.data], { stdout: 'ignore', stderr: Bun.file(run.log) });
+	current = { pid: child.pid, log: run.log };
+	return child;
 }
 
 function version(app: string) {
@@ -250,8 +256,21 @@ function check(name: string, ok: boolean, detail = '') {
 	console.log(results.at(-1));
 	if (!ok) {
 		failures.push(name);
+		diagnose();
 		throw new Error(name);
 	}
+}
+
+// Whether the app still runs, whether the screen is locked (App Nap and System Events depend on it), its last
+// update log lines.
+function diagnose() {
+	if (!current) {
+		return;
+	}
+	const alive = Bun.spawnSync(['kill', '-0', String(current.pid)]).exitCode === 0;
+	const locked = Bun.spawnSync(['ioreg', '-n', 'Root', '-d1']).stdout.toString().match(/"CGSSessionScreenIsLocked"=(\w+)/)?.[1] ?? 'No';
+	const lines = existsSync(current.log) ? readFileSync(current.log, 'utf8').split('\n').filter(line => line.includes('[update]') || line.includes('panicked')).slice(-5) : [];
+	console.log(`  pid ${current.pid} ${alive ? 'running' : 'gone'}, screen locked: ${locked}, log: ${lines.join(' / ')}`);
 }
 
 // osascript and cua-driver can block on a permission prompt: each call gets its own limit.
@@ -262,10 +281,25 @@ function osascript(script: string) {
 	}
 }
 
+// System Events knows an app only once it finished launching: retry for up to 30 s.
+async function bringToFront(pid: number) {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			osascript(`tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`);
+			break;
+		} catch (error) {
+			if (attempt === 30) {
+				throw error;
+			}
+			await Bun.sleep(1000);
+		}
+	}
+	await Bun.sleep(1000);
+}
+
 // The Command Palette: Shift+Cmd+P, the title, Return, with the app in front.
 async function palette(pid: number, title: string) {
-	osascript(`tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`);
-	await Bun.sleep(1000);
+	await bringToFront(pid);
 	osascript('tell application "System Events" to keystroke "p" using {command down, shift down}');
 	await Bun.sleep(1000);
 	osascript(`tell application "System Events" to keystroke "${title}"`);
@@ -274,8 +308,7 @@ async function palette(pid: number, title: string) {
 }
 
 async function quit(pid: number) {
-	osascript(`tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`);
-	await Bun.sleep(1000);
+	await bringToFront(pid);
 	osascript('tell application "System Events" to keystroke "q" using {command down}');
 }
 
