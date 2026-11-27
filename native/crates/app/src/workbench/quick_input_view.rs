@@ -764,8 +764,9 @@ impl Workbench {
         }
         let rows = list(self.quick_inputs.list.clone(), cx.processor(move |workbench: &mut Workbench, position: usize, window, cx| workbench.quick_input_row(position, interactive, window, cx)))
             .size_full();
-        // .monaco-list: 7px bottom padding the rows scroll under; .monaco-scrollable-element: 6px on the sides.
-        let rows = div().h(px(height + 7.)).px(px(6.)).child(rows);
+        // .monaco-list: a 7px bottom padding below the rows' viewport, which clips them (ref-dom: rows end above it).
+        // .monaco-scrollable-element: 6px on the sides.
+        let rows = div().h(px(height + 7.)).px(px(6.)).child(div().h(px(height)).child(rows));
         div().when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
     }
 

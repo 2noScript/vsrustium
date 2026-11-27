@@ -158,6 +158,17 @@ pub struct TerminalInstance {
     /// markNavigationAddon.ts `_currentMarker` and its temporary decoration.
     current_mark: marks::CurrentMark,
     pub navigation_highlight: Option<marks::NavigationHighlight>,
+    /// terminalStatusList.ts `statuses`, by id in the order added.
+    pub statuses: Vec<TerminalStatus>,
+}
+
+/// `ITerminalStatus`; `severity` counts as `Severity` does: 0 ignore, 1 info, 2 warning, 3 error.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalStatus {
+    pub id: &'static str,
+    pub severity: u8,
+    pub icon: Option<&'static str>,
+    pub tooltip: Option<&'static str>,
 }
 
 /// `ITerminalCommand`: lines are absolute buffer lines, as `BufferPoint` counts them.
@@ -239,6 +250,7 @@ impl TerminalInstance {
             current: FinishedCommand::default(),
             current_mark: marks::CurrentMark::Bottom,
             navigation_highlight: None,
+            statuses: Vec::new(),
         };
         if instance.launch.extension_pty {
             return (instance, None);
@@ -658,9 +670,57 @@ impl TerminalInstance {
     }
 
     /// Writes `text` as if the shell printed it, for messages the terminal shows itself.
+    /// `TerminalStatusList.add`: a status replaces the one with its id, going last.
+    pub fn add_status(&mut self, status: TerminalStatus) {
+        if self.statuses.contains(&status) {
+            return;
+        }
+        self.statuses.retain(|existing| existing.id != status.id);
+        self.statuses.push(status);
+    }
+
+    pub fn remove_status(&mut self, id: &str) {
+        self.statuses.retain(|status| status.id != id);
+    }
+
+    /// `TerminalStatusList.primary`: the most severe status, a later one winning ties unless only the earlier has
+    /// an icon.
+    pub fn primary_status(&self) -> Option<&TerminalStatus> {
+        let mut result: Option<&TerminalStatus> = None;
+        for status in &self.statuses {
+            if result.is_none_or(|current| status.severity >= current.severity && (status.icon.is_some() || current.icon.is_none())) {
+                result = Some(status);
+            }
+        }
+        result
+    }
+
     pub fn write_message(&mut self, text: &str, colors: &colors::TerminalColors) {
         self.process(text.replace('\n', "\r\n").as_bytes(), colors);
     }
+}
+
+/// terminalStrings.ts `formatMessageForTerminal` with `excludeLeadingNewLine`: the inverted ` * ` mark, the message.
+pub fn format_message_for_terminal(message: &str) -> String {
+    format!("\x1b[0m\x1b[7m * \x1b[0m {message} \x1b[0m\n\r")
+}
+
+/// terminalTaskSystem.ts `initialText` of a shell or process task: `taskShellIntegrationStartSequence`, the echoed
+/// message, `getTaskShellIntegrationOutputSequence` (E with `command_line`, `<serialized>;<nonce>`, then C), and
+/// `writeln`'s new line; without the echo it is written as is.
+pub fn task_initial_text(cwd: &std::path::Path, message: Option<&str>, command_line: Option<&str>) -> String {
+    let mut text = format!("\x1b]633;P;HasRichCommandDetection=True\x07\x1b]633;A\x07\x1b]633;P;Task=True\x07\x1b]633;P;Cwd={}\x07\x1b]633;B\x07", cwd.display());
+    if let Some(message) = message {
+        text.push_str(&format_message_for_terminal(message));
+    }
+    if let Some(command_line) = command_line {
+        text.push_str(&format!("\x1b]633;E;{command_line}\x07"));
+    }
+    text.push_str("\x1b]633;C\x07");
+    if message.is_some() {
+        text.push_str("\r\n");
+    }
+    text
 }
 
 /// terminalProcess.ts `posixShellTypeMap` and `generalShellTypeMap` (AI agent CLIs left out) over the process name.

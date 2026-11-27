@@ -34,6 +34,8 @@ pub struct Task {
     pub detail: Option<String>,
     /// `hide`: left out of the run pickers.
     pub hide: bool,
+    /// `icon`: `{ id, color }` of its terminal, `Null` without one.
+    pub icon: Value,
     pub presentation: Value,
     pub problem_matchers: Vec<Value>,
     pub has_defined_matchers: bool,
@@ -103,6 +105,7 @@ impl Task {
             group: Some(dto["group"].clone()).filter(|group| !group.is_null()),
             detail: dto["detail"].as_str().map(str::to_owned),
             hide: dto["hide"] == true,
+            icon: Value::Null,
             presentation: dto["presentationOptions"].clone(),
             problem_matchers: dto["problemMatchers"].as_array().cloned().unwrap_or_default(),
             has_defined_matchers: dto["hasDefinedMatchers"] == true,
@@ -137,6 +140,9 @@ impl Task {
             task.detail = configuration.detail.clone();
         }
         task.hide = configuration.hide;
+        if !configuration.icon.is_null() {
+            task.icon = configuration.icon.clone();
+        }
         if !configuration.run_options.is_null() {
             task.run_options = configuration.run_options.clone();
         }
@@ -255,6 +261,7 @@ fn common_properties(external: &Value, globals: &Map<String, Value>) -> Task {
         group,
         detail: external["detail"].as_str().map(str::to_owned),
         hide: external["hide"] == true,
+        icon: external["icon"].clone(),
         presentation: if external["presentation"].is_object() { external["presentation"].clone() } else { globals.get("presentation").cloned().unwrap_or(Value::Null) },
         has_defined_matchers: !matchers.is_null(),
         problem_matchers,

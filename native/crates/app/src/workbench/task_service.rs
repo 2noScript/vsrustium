@@ -15,9 +15,19 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::tasks::configuration::{Task, USER_TASKS_GROUP_KEY, parse_tasks_json};
 use crate::tasks::definitions::{TaskDefinition, definitions};
-use crate::tasks::problem_collector::{MarkerChange, Markers, ProblemCollector};
-use crate::tasks::problem_matcher::Registry;
-use crate::terminal::ShellLaunchConfig;
+use crate::tasks::problem_collector::{CollectorEvent, MarkerChange, Markers, ProblemCollector};
+use crate::tasks::problem_matcher::{Registry, SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARNING};
+use crate::terminal::{ShellLaunchConfig, TerminalStatus, format_message_for_terminal};
+
+/// taskTerminalStatus.ts `TASK_TERMINAL_STATUS_ID`; its statuses' severities as `Severity` counts them.
+const TASK_STATUS: &str = "task_terminal_status";
+const STATUS_INFO: u8 = 1;
+const STATUS_WARNING: u8 = 2;
+const STATUS_ERROR: u8 = 3;
+
+fn task_status(severity: u8, icon: &'static str, tooltip: &'static str) -> TerminalStatus {
+    TerminalStatus { id: TASK_STATUS, severity, icon: Some(icon), tooltip: Some(tooltip) }
+}
 
 #[derive(Default)]
 pub struct TaskService {
@@ -393,20 +403,34 @@ impl Workbench {
                 }
             },
         };
-        let (launch, echo) = match custom {
-            true => (ShellLaunchConfig { name: Some(task.name.clone()), extension_pty: true, is_feature_terminal: true, cwd: self.terminal_initial_cwd(), ..Default::default() }, task.label.clone()),
+        let (mut launch, initial_text) = match custom {
+            true => {
+                let launch = ShellLaunchConfig { name: Some(task.name.clone()), extension_pty: true, is_feature_terminal: true, cwd: self.terminal_initial_cwd(), ..Default::default() };
+                // A custom execution's `initialText` is the message alone, written with `writeln`.
+                let echo = (task.presentation["echo"] != false).then(|| format!("{}\r\n", format_message_for_terminal(&format!("Executing task: {}", task.label))));
+                (launch, echo.unwrap_or_default())
+            }
             false => self.task_launch_config(&task, &execution),
         };
+        // terminalTaskSystem.ts: the task's `icon`, `$(tools)` without one (terminalInstance.ts for a Task terminal).
+        launch.icon = Some(task.icon["id"].as_str().unwrap_or("tools").to_owned());
+        launch.color = task.icon["color"].as_str().map(str::to_owned);
         let terminal = self.add_terminal(launch, None, window, cx);
-        // `initialText`: `formatMessageForTerminal` of 'Executing task: {0}' unless the presentation does not echo.
-        if task.presentation["echo"] != false {
+        if !initial_text.is_empty() {
             let colors = crate::terminal::colors::TerminalColors::new(&self.theme);
             if let Some(instance) = self.terminal_view.instance_mut(terminal) {
-                let message = format!("\x1b[0m\x1b[7m * \x1b[0m Executing task: {echo} \x1b[0m\n\r");
-                let _ = instance.process(message.as_bytes(), &colors);
+                let _ = instance.process(initial_text.as_bytes(), &colors);
             }
         }
-        self.show_terminal_tab(window, cx);
+        // `reveal`: the panel shows the terminal (`always`, the default), focused only with `focus`.
+        if !matches!(task.presentation["reveal"].as_str(), Some("never" | "silent")) {
+            self.terminal_view.set_active(terminal);
+            self.open_panel_view(super::terminal_view::TERMINAL_VIEW_ID, cx);
+            if task.presentation["focus"] == true {
+                window.focus(&self.terminal_view.focus, cx);
+            }
+            self.sync_terminals_to_host();
+        }
         let execution_dto = json!({ "id": task.id, "task": task.to_dto() });
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
         let resolved_definition = self.resolve_variables(&task.definition, task.workspace_folder.clone()).unwrap_or_else(|_| task.definition.clone());
@@ -423,7 +447,13 @@ impl Workbench {
         if collector.is_some() {
             self.host.send("ExtHostTask", "$onDidStartTaskProblemMatchers", vec![json!({ "execution": execution_dto })]);
         }
+        let has_collector = collector.is_some();
         self.tasks.active.push(ActiveTask { task, terminal, start_id, collector, waiters: vec![reply] });
+        // `addTerminal`, then `ProcessStarted`.
+        if let Some(instance) = self.terminal_view.instance_mut(terminal) {
+            instance.add_status(TerminalStatus { id: TASK_STATUS, severity: STATUS_INFO, icon: None, tooltip: None });
+        }
+        self.task_status_active(terminal, has_collector);
     }
 
     /// `_handleInstancePolicy`: the task's terminal shows, then the newest or oldest instance restarts, nothing
@@ -476,15 +506,18 @@ impl Workbench {
     }
 
     /// `_createShellLaunchConfig` for macOS: the automation shell (`-c` and the command line) or the process.
+    /// `_createShellLaunchConfig`: the launch and its `initialText`, the task shell integration sequences around the
+    /// echoed command (`taskShellIntegrationStartSequence`, `getTaskShellIntegrationOutputSequence`).
     fn task_launch_config(&self, task: &Task, execution: &Value) -> (ShellLaunchConfig, String) {
         let options = &execution["options"];
         let cwd = options["cwd"].as_str().map(PathBuf::from).or_else(|| task.workspace_folder.clone()).unwrap_or_else(|| self.terminal_initial_cwd());
         let env: HashMap<String, Option<String>> = options["env"].as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.as_str().map(str::to_owned))).collect();
-        let (executable, args, echo) = match execution["process"].as_str() {
+        let nonce = exthost::main_thread_storage::generate_uuid();
+        let (executable, args, echo, command_line_info) = match execution["process"].as_str() {
             Some(process) => {
                 let args: Vec<String> = execution["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
-                let echo = std::iter::once(process.to_owned()).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
-                (PathBuf::from(process), args, echo)
+                let echo = format!("{process} {}", args.join(" "));
+                (PathBuf::from(process), args, echo, None)
             }
             None => {
                 let command_line = shell_command_line(execution);
@@ -498,9 +531,19 @@ impl Workbench {
                     }
                 };
                 args.push(command_line.clone());
-                (executable, args, command_line)
+                let info = format!("{};{nonce}", crate::terminal::shell_integration::serialize_message(&command_line));
+                (executable, args, command_line, Some(info))
             }
         };
+        let message = (task.presentation["echo"] != false).then(|| {
+            // `needsFolderQualification`: a .code-workspace names the folder.
+            let folder = self.workspace().filter(|workspace| workspace.file.is_some()).and(task.workspace_folder.as_deref()).and_then(Path::file_name);
+            match folder {
+                Some(folder) => format!("Executing task in folder {}: {echo}", folder.to_string_lossy()),
+                None => format!("Executing task: {echo}"),
+            }
+        });
+        let initial_text = crate::terminal::task_initial_text(&cwd, message.as_deref(), command_line_info.as_deref());
         let launch = ShellLaunchConfig {
             name: Some(task.name.clone()),
             executable,
@@ -508,9 +551,10 @@ impl Workbench {
             cwd,
             env: self.terminal_environment(&env),
             is_feature_terminal: true,
+            nonce,
             ..Default::default()
         };
-        (launch, echo)
+        (launch, initial_text)
     }
 
     /// The task's problem matchers by name or inline, `None` without any.
@@ -539,9 +583,60 @@ impl Workbench {
         let Some(index) = self.tasks.active.iter().position(|active| active.terminal == terminal) else { return };
         let Some(mut collector) = self.tasks.active[index].collector.take() else { return };
         let mut changes = Vec::new();
-        collector.process_output(text, &WorkbenchMarkers(self), &mut changes);
+        let events = collector.process_output(text, &WorkbenchMarkers(self), &mut changes);
+        for event in events {
+            match event {
+                CollectorEvent::BackgroundProcessingBegins => self.task_status_active(terminal, true),
+                CollectorEvent::BackgroundProcessingEnds => self.task_status_inactive(terminal, &collector),
+            }
+        }
         self.tasks.active[index].collector = Some(collector);
         self.apply_marker_changes(changes, cx);
+    }
+
+    /// taskTerminalStatus.ts `eventActive`: the spinner while a run goes, unless a background task has no matchers.
+    fn task_status_active(&mut self, terminal: u32, has_collector: bool) {
+        let single_run = self.tasks.active.iter().find(|active| active.terminal == terminal).is_some_and(|active| !active.task.is_background);
+        let animate = self.setting("terminal.integrated.tabs.enableAnimation") != false;
+        let Some(instance) = self.terminal_view.instance_mut(terminal) else { return };
+        instance.remove_status(TASK_STATUS);
+        if has_collector || single_run {
+            // terminalStatusList.ts `_applyAnimationSetting`: without animation the spinner is a play icon.
+            instance.add_status(task_status(STATUS_INFO, if animate { "loading~spin" } else { "play" }, "Task is running"));
+        }
+    }
+
+    /// taskTerminalStatus.ts `eventInactive`: a background run ended, its result by the matches it found.
+    fn task_status_inactive(&mut self, terminal: u32, collector: &ProblemCollector) {
+        let Some(instance) = self.terminal_view.instance_mut(terminal) else { return };
+        instance.remove_status(TASK_STATUS);
+        let status = match collector.max_severity {
+            _ if collector.number_of_matches == 0 => task_status(STATUS_INFO, "check", "Task succeeded and waiting..."),
+            Some(SEVERITY_ERROR) => task_status(STATUS_ERROR, "error", "Task has errors and is waiting..."),
+            Some(SEVERITY_WARNING) => task_status(STATUS_WARNING, "warning", "Task has warnings and is waiting..."),
+            Some(SEVERITY_INFO) => task_status(STATUS_INFO, "info", "Task has infos and is waiting..."),
+            _ => return,
+        };
+        instance.add_status(status);
+    }
+
+    /// taskTerminalStatus.ts `eventEnd`: the result by the exit code and the most severe problem found.
+    fn task_status_end(&mut self, terminal: u32, code: Option<i32>, is_background: bool, max_severity: Option<u8>) {
+        let Some(instance) = self.terminal_view.instance_mut(terminal) else { return };
+        instance.remove_status(TASK_STATUS);
+        let status = match (code, max_severity) {
+            (Some(0), None | Some(..SEVERITY_WARNING)) if is_background => {
+                instance.statuses.clear();
+                return;
+            }
+            (Some(0), None | Some(..SEVERITY_WARNING)) => task_status(STATUS_INFO, "check", "Task succeeded"),
+            (Some(code), _) if code != 0 => task_status(STATUS_ERROR, "error", "Task has errors"),
+            (_, Some(SEVERITY_ERROR)) => task_status(STATUS_ERROR, "error", "Task has errors"),
+            (_, Some(SEVERITY_WARNING)) => task_status(STATUS_WARNING, "warning", "Task has warnings"),
+            (_, Some(SEVERITY_INFO)) => task_status(STATUS_INFO, "info", "Task has infos"),
+            _ => return,
+        };
+        instance.add_status(status);
     }
 
     /// A task terminal's process exited; returns whether the terminal belongs to a task (and stays open).
@@ -563,12 +658,15 @@ impl Workbench {
     fn task_ended(&mut self, index: usize, code: Option<i32>, _window: &mut Window, cx: &mut Context<Self>) {
         let mut active = self.tasks.active.remove(index);
         let execution = json!({ "id": active.task.id, "task": active.task.to_dto() });
+        let mut max_severity = None;
         if let Some(mut collector) = active.collector.take() {
             let mut changes = Vec::new();
             collector.done(&WorkbenchMarkers(self), &mut changes);
             self.apply_marker_changes(changes, cx);
-            self.host.send("ExtHostTask", "$onDidEndTaskProblemMatchers", vec![json!({ "execution": execution, "hasErrors": collector.max_severity == Some(crate::tasks::problem_matcher::SEVERITY_ERROR) })]);
+            self.host.send("ExtHostTask", "$onDidEndTaskProblemMatchers", vec![json!({ "execution": execution, "hasErrors": collector.max_severity == Some(SEVERITY_ERROR) })]);
+            max_severity = collector.max_severity;
         }
+        self.task_status_end(active.terminal, code, active.task.is_background, max_severity);
         self.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(active.start_id)]);
         for waiter in active.waiters {
             let _ = waiter.send(code);

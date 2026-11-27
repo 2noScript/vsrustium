@@ -138,3 +138,37 @@ fn exit_messages_follow_parse_exit_result() {
     instance.kill();
     assert_eq!(instance.exit_message(2).as_deref(), Some("The terminal process \"/bin/zsh '-l', '-i'\" terminated with exit code: 2."));
 }
+
+/// terminalTaskSystem.ts: a task terminal's initial text echoes the command, `writeln` leaves a blank line before the
+/// output, and the reuse message's D sequence ends the command the A..C sequences started, with its exit code.
+#[test]
+fn a_task_terminal_echoes_its_command_and_records_it_as_a_command() {
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), nonce: "n".into(), ..Default::default() };
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 60, 6, Config::default());
+    let colors = dark_colors();
+    let command_line = format!("{};n", shell_integration::serialize_message("echo hi"));
+    instance.process(task_initial_text(std::path::Path::new("/w"), Some("Executing task: echo hi"), Some(&command_line)).as_bytes(), &colors);
+    instance.process(b"hi\r\n", &colors);
+    instance.process(format_message_for_terminal("\x1b]633;D;0\x07Terminal will be reused").as_bytes(), &colors);
+    let lines: Vec<String> = (0..4).map(|line| screen_line(&instance, line)).collect();
+    assert_eq!(lines, [" *  Executing task: echo hi", "", "hi", " *  Terminal will be reused"]);
+    let command = &instance.commands[0];
+    assert_eq!((command.command.as_str(), command.exit_code, command.prompt_line, command.is_trusted), ("echo hi", Some(0), Some(0), true));
+}
+
+/// terminalStatusList.ts `primary`: the most severe status, a later one winning a tie unless only the earlier has an icon.
+#[test]
+fn the_primary_status_is_the_most_severe() {
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
+    let status = |id, severity, icon| TerminalStatus { id, severity, icon, tooltip: None };
+    instance.add_status(status("a", 1, Some("check")));
+    instance.add_status(status("b", 1, None));
+    assert_eq!(instance.primary_status().map(|status| status.id), Some("a"));
+    instance.add_status(status("c", 3, Some("error")));
+    assert_eq!(instance.primary_status().map(|status| status.id), Some("c"));
+    instance.add_status(status("a", 3, Some("warning")));
+    assert_eq!(instance.primary_status().map(|status| status.id), Some("a"));
+    instance.remove_status("a");
+    assert_eq!(instance.statuses.iter().map(|status| status.id).collect::<Vec<_>>(), ["b", "c"]);
+}
