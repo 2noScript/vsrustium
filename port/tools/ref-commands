@@ -103,6 +103,10 @@ async function connect() {
 
 /** gui-lock.sh's lock: windows of parallel sessions take turns. */
 async function takeGuiLock() {
+	// port/tools/gui-lane holds it for this run.
+	if (process.env.PORT_GUI_LOCK_HELD) {
+		return;
+	}
 	const lock = '/tmp/port-gui.lock';
 	while (true) {
 		try {
