@@ -719,7 +719,7 @@ impl Workbench {
                 ZoneSide::Modified => change.original.is_empty(),
             };
             if let (Some(model), Some(text), false) = (model, text, other_side_empty) {
-                let ranges = char_ranges(change, side, line_number, text, model.document().indentation.tab_size, metrics.char_width);
+                let ranges = char_ranges(change, side, line_number, text, model.document().indentation.tab_size, metrics.char_width, true);
                 content = content.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
             }
         }

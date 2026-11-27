@@ -556,7 +556,7 @@ impl Workbench {
         if let Some(change) = change {
             content = content.children(self.line_background(ZoneSide::Original));
             if !change.modified.is_empty() {
-                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
+                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width, true).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
             }
         }
         for level in 0..original.text_model().guides.get(index).copied().unwrap_or(0) {
@@ -615,7 +615,7 @@ impl Workbench {
             let Some(text) = document.lines.get(line_number - 1) else { break };
             let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).children(self.line_background(ZoneSide::Original));
             if !change.modified.is_empty() {
-                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
+                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width, false).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
             }
             let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size);
             content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
@@ -645,7 +645,7 @@ impl Workbench {
         let text = &editor.document().lines[index];
         let mut decorations: Vec<Div> = self.line_background(ZoneSide::Modified).into_iter().map(|line| line.left(px(scroll_left))).collect();
         if !change.original.is_empty() {
-            for (left, width) in char_ranges(change, ZoneSide::Modified, index + 1, text, editor.document().indentation.tab_size, char_width) {
+            for (left, width) in char_ranges(change, ZoneSide::Modified, index + 1, text, editor.document().indentation.tab_size, char_width, true) {
                 decorations.push(self.char_background(ZoneSide::Modified, left, width));
             }
         }
@@ -701,7 +701,8 @@ impl Workbench {
             ZoneSide::Modified => ("diffEditor.insertedTextBackground", "diffEditor.insertedTextBorder"),
             ZoneSide::Original => ("diffEditor.removedTextBackground", "diffEditor.removedTextBorder"),
         };
-        let mut decoration = div().absolute().top_0().h_full().left(px(left)).w(px(width));
+        let mut decoration = div().absolute().top_0().h_full().left(px(left));
+        decoration = if width.is_infinite() { decoration.right_0() } else { decoration.w(px(width)) };
         if let Some(background) = self.theme.color(text) {
             decoration = decoration.bg(background);
         }
@@ -727,7 +728,8 @@ impl Workbench {
     pub(super) fn diff_sign(&self, side: ZoneSide, metrics: EditorMetrics) -> Div {
         let name = if side == ZoneSide::Modified { "add" } else { "remove" };
         let opacity = if self.theme.kind.is_high_contrast() { 1. } else { 0.7 };
-        self.icon(name, metrics.line_height, 11., self.color("editor.foreground")).opacity(opacity)
+        // style.css: `display: flex; align-items: center` puts the glyph at the left of its lane, centered in the line.
+        div().h(px(metrics.line_height)).flex().items_center().child(self.icon(name, 11., 11., self.color("editor.foreground"))).opacity(opacity)
     }
 
     /// overviewRulerFeature.ts: the original's removed lines in the left lane, the modified's inserted ones in the
@@ -815,8 +817,15 @@ fn twice_as_opaque(color: Rgba) -> Rgba {
 /// The character ranges of `change` on 1-based `line_number` of one side, as (left, width) in pixels; a range
 /// reaching past the line's end fills to the line break (`shouldFillLineOnLineBreak`), an empty one is 3px wide
 /// (`diff-range-empty`).
-pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32) -> Vec<(f32, f32)> {
+/// The left and width of each inner change on a line; `f32::INFINITY` is `width: 100%`. `fill_line_break`: a model
+/// decoration's `shouldFillLineOnLineBreak` (diffAddDecoration, diffDeleteDecoration), the line filled to its end
+/// where the change goes on; without it (an inline decoration of the inline view's deleted lines) the change
+/// covers only the line's text, and nothing on an empty line (viewLineRenderer.ts).
+pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32, fill_line_break: bool) -> Vec<(f32, f32)> {
     let line_length = text.chars().count();
+    if !fill_line_break && line_length == 0 {
+        return Vec::new();
+    }
     let x = |column: usize| visible_column(text, column.min(line_length), tab_size) as f32 * char_width;
     let mut ranges = Vec::new();
     for inner in change.inner_changes.iter().flatten() {
@@ -825,9 +834,10 @@ pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_
             continue;
         }
         let start = if range.start.line == line_number { range.start.column - 1 } else { 0 };
-        let (end, fill_line_break) = if range.end.line == line_number { (range.end.column - 1, false) } else { (line_length, true) };
+        let continues = range.end.line != line_number;
+        let end = if continues { line_length } else { range.end.column - 1 };
         let left = x(start);
-        let width = x(end) - left + if fill_line_break { char_width } else { 0. };
+        let width = if continues && fill_line_break { f32::INFINITY } else { x(end) - left };
         if range.is_empty() {
             ranges.push((left, 3.));
         } else if width > 0. {

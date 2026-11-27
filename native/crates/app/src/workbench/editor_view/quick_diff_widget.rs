@@ -579,7 +579,7 @@ impl Workbench {
             content = content.children(self.line_background(side));
             let other_empty = if side == ZoneSide::Modified { mapping.original.is_empty() } else { mapping.modified.is_empty() };
             if !other_empty {
-                let ranges = super::diff_editor_view::char_ranges(mapping, side, line, text, tab_size, metrics.char_width);
+                let ranges = super::diff_editor_view::char_ranges(mapping, side, line, text, tab_size, metrics.char_width, true);
                 content = content.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
             }
             row = row.children(self.margin_background(side, content_left));
