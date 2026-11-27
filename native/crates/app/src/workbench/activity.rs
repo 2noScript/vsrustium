@@ -106,12 +106,10 @@ impl Workbench {
     }
 
     pub(super) fn container_activity_badge(&self, container: &str) -> Option<Div> {
-        let content = visible_badge(&self.container_badges(container))?;
-        Some(self.activity_badge(content))
+        Some(self.activity_badge(visible_badge(&self.container_badges(container))?))
     }
 
-    /// activityaction.css `.badge .badge-content` (16px high, 9px semibold) at the Modern UI place (activityBar.css:
-    /// 18px from the top, 3px from the right); `None` is the progress badge, a 16px circle with the sync glyph.
+    /// A number badge, or the progress badge for `None`.
     pub(super) fn activity_badge(&self, content: Option<String>) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
         let badge = div()

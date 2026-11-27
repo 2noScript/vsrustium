@@ -8,6 +8,7 @@
 use gpui::{Context, PromptLevel, Window};
 
 use super::Workbench;
+use super::activity::Badge;
 use super::lifecycle::quit_all_windows;
 use crate::commands::Outcome;
 use crate::notifications::{Notification, Severity};
@@ -70,12 +71,12 @@ impl Workbench {
 
     /// `updateBadge` on the Manage item: 1 while an update waits, a progress badge while checking or downloading;
     /// its description joins the item's hover title.
-    pub(super) fn update_badge(&self) -> Option<(Option<String>, String)> {
+    pub(super) fn update_badge(&self) -> Option<(Badge, String)> {
         let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
         match &self.update_state {
-            State::Downloaded { .. } | State::Ready { .. } => Some((Some("1".into()), format!("New {name} update available."))),
-            State::CheckingForUpdates { .. } => Some((None, format!("Checking for {name} updates..."))),
-            State::Downloading { .. } => Some((None, format!("Downloading {name} update..."))),
+            State::Downloaded { .. } | State::Ready { .. } => Some((Badge::Number(1), format!("New {name} update available."))),
+            State::CheckingForUpdates { .. } => Some((Badge::Progress, format!("Checking for {name} updates..."))),
+            State::Downloading { .. } => Some((Badge::Progress, format!("Downloading {name} update..."))),
             _ => None,
         }
     }
@@ -192,19 +193,19 @@ mod tests {
             let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
             let steps = [
                 (State::Idle { error: None, not_available: false }, "Check for Updates...", None),
-                (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((None, format!("Checking for {name} updates...")))),
-                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2) }, "Downloading Update... (disabled)", Some((None, format!("Downloading {name} update...")))),
-                (State::Ready { update: update.clone(), app: "/tmp/VSRustium.app".into() }, "Restart to Update (1)", Some((Some("1".into()), format!("New {name} update available.")))),
+                (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((Badge::Progress, format!("Checking for {name} updates...")))),
+                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2) }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
+                (State::Ready { update: update.clone(), app: "/tmp/VSRustium.app".into() }, "Restart to Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
             ];
             for (state, title, badge) in steps {
                 workbench.update_state_changed(&state, window, cx);
                 assert_eq!(update_titles(workbench, window), [title], "{state:?}");
                 assert_eq!(workbench.update_badge(), badge);
             }
-            assert_eq!(workbench.manage_hover_title(), format!("Manage - New {name} update available."));
+            assert_eq!(workbench.manage_activity_title(), format!("Manage - New {name} update available."));
             workbench.update_state_changed(&State::Disabled(crate::update::DisablementReason::NotBuilt), window, cx);
             assert!(update_titles(workbench, window).is_empty());
-            assert_eq!(workbench.manage_hover_title(), "Manage");
+            assert_eq!(workbench.manage_activity_title(), "Manage");
         });
     }
 
