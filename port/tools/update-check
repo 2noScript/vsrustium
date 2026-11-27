@@ -9,7 +9,8 @@
 //   failures: wrong sha256, ad-hoc signed, foreign-signed, a download cut midway, then a swap that fails after the
 //     installed app moved aside (the staged bundle made immutable): N is put back and relaunched.
 //   read-only: N on a mounted disk image: Check for Updates shows Squirrel's read-only message.
-//   port/tools/studio 'IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY="Apple Development: ..." port/tools/update-check'
+//   port/tools/studio 'IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY="Apple Development: ..." ONLY=package port/tools/update-check'
+//   then the GUI part in a lane: port/tools/studio --lane 'SCRATCH=/tmp/update-check SKIP_PACKAGE=1 IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY=- timeout 600 port/tools/update-check'
 //   env ONLY="latest pre-release failures read-only" picks scenarios; SKIP_PACKAGE=1 reuses the packages of the last run
 //   (packaging takes about 10 minutes before the GUI lock; the GUI part about 6, every wait ends within 90 s).
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,7 +22,8 @@ if (!identity?.startsWith('Developer ID Application') || !foreignIdentity) {
 	console.log('update-check: needs IDENTITY (a Developer ID Application) and FOREIGN_IDENTITY (another signing identity)');
 	process.exit(2);
 }
-const scratch = '/tmp/update-check';
+// Name it in the command (SCRATCH=/tmp/update-check) so a VM lane copies the packages in.
+const scratch = process.env.SCRATCH ?? '/tmp/update-check';
 const packages = join(scratch, 'packages');
 const feed = join(scratch, 'feed');
 const port = 47321;
@@ -55,6 +57,8 @@ const server = Bun.spawn([resolve('port/tools/update-feed'), feed, String(port)]
 await Bun.sleep(500);
 
 await takeGuiLock();
+// The helper's log outlives runs and names the same paths each run: start it empty.
+rmSync(join(shipit, 'ShipIt_stderr.log'), { force: true });
 try {
 	for (const [name, scenario] of [['latest', latest], ['pre-release', preRelease], ['failures', failureCases], ['read-only', readOnly]] as const) {
 		if (only && !only.includes(name)) {
@@ -87,12 +91,16 @@ async function latest() {
 	const relaunched = await processesOf(run.data);
 	check('latest: N+1 runs with the same arguments', relaunched.some(command => command.startsWith(`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`)), relaunched.join(' | '));
 	check('latest: settings kept', readFileSync(join(run.data, 'User/settings.json'), 'utf8') === settings);
-	await Bun.sleep(8000);
+	await Bun.sleep(2000);
 	const pid = Number((await Bun.$`pgrep -f ${`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`}`.text()).trim().split('\n')[0]);
 	current = { pid, log: join(shipit, 'ShipIt_stderr.log') };
-	await bringToFront(pid);
-	const tree = await windowTree(pid);
-	check('latest: release notes prompt after the update', tree.includes('Welcome to VSRustium v1.148.0! Would you like to read the Release Notes?'));
+	await windowOf(pid);
+	// An info toast hides 10 s after it shows (PURGE_TIMEOUT), so read the tree until it is there.
+	let prompted = false;
+	for (const start = Date.now(); !prompted && Date.now() - start < 20_000; await Bun.sleep(1000)) {
+		prompted = (await windowTree(pid)).includes('Welcome to VSRustium v1.148.0! Would you like to read the Release Notes?');
+	}
+	check('latest: release notes prompt after the update', prompted);
 	await screenshot(pid, 'latest-after');
 	await Bun.$`pkill -f ${run.data}`.nothrow().quiet();
 }
@@ -273,43 +281,39 @@ function diagnose() {
 	console.log(`  pid ${current.pid} ${alive ? 'running' : 'gone'}, screen locked: ${locked}, log: ${lines.join(' / ')}`);
 }
 
-// osascript and cua-driver can block on a permission prompt: each call gets its own limit.
-function osascript(script: string) {
-	const result = Bun.spawnSync(['timeout', '10', 'osascript', '-e', script]);
-	if (result.exitCode !== 0) {
-		throw new Error(`osascript: ${result.stderr.toString().trim() || `exit ${result.exitCode}`}`);
-	}
-}
-
-// System Events knows an app only once it finished launching: retry for up to 30 s.
-async function bringToFront(pid: number) {
+// Keys through cua-driver to the app's window, which need neither focus nor System Events (a VM lane grants
+// Accessibility to cua-driver only). The window shows up once the app finished launching: retry for up to 30 s.
+async function windowOf(pid: number) {
 	for (let attempt = 0; ; attempt++) {
-		try {
-			osascript(`tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`);
-			break;
-		} catch (error) {
-			if (attempt === 30) {
-				throw error;
-			}
-			await Bun.sleep(1000);
+		const { windows } = await cua('list_windows', { pid });
+		if (windows[0]) {
+			const target = { pid, window_id: windows[0].window_id };
+			// cua-driver refuses background keys to a window AX has not resolved yet; in front it has.
+			await cua('bring_to_front', target).catch(() => {});
+			await Bun.sleep(500);
+			return target;
 		}
+		if (attempt === 30) {
+			throw new Error(`no window of pid ${pid}`);
+		}
+		await Bun.sleep(1000);
 	}
-	await Bun.sleep(1000);
 }
 
-// The Command Palette: Shift+Cmd+P, the title, Return, with the app in front.
+// The Command Palette: Shift+Cmd+P, the title, Return.
 async function palette(pid: number, title: string) {
-	await bringToFront(pid);
-	osascript('tell application "System Events" to keystroke "p" using {command down, shift down}');
+	const target = await windowOf(pid);
+	await cua('hotkey', { ...target, keys: ['cmd', 'shift', 'p'] });
 	await Bun.sleep(1000);
-	osascript(`tell application "System Events" to keystroke "${title}"`);
+	for (const char of title.toLowerCase()) {
+		await cua('press_key', { ...target, key: char === ' ' ? 'space' : char });
+	}
 	await Bun.sleep(1000);
-	osascript('tell application "System Events" to key code 36');
+	await cua('press_key', { ...target, key: 'return' });
 }
 
 async function quit(pid: number) {
-	await bringToFront(pid);
-	osascript('tell application "System Events" to keystroke "q" using {command down}');
+	await cua('hotkey', { ...(await windowOf(pid)), keys: ['cmd', 'q'] });
 }
 
 async function screenshot(pid: number, name: string) {
@@ -332,8 +336,12 @@ async function windowTree(pid: number) {
 	return text;
 }
 
-// ui-pair's lock: /tmp/port-gui.lock holds the owner's pid; a dead owner's lock is taken over.
+// ui-pair's lock: /tmp/port-gui.lock holds the owner's pid; a dead owner's lock is taken over. gui-lane holds it for
+// its host lane (PORT_GUI_LOCK_HELD).
 async function takeGuiLock() {
+	if (process.env.PORT_GUI_LOCK_HELD) {
+		return;
+	}
 	const lock = '/tmp/port-gui.lock';
 	while (true) {
 		try {
