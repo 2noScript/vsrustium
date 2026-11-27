@@ -208,7 +208,7 @@ fn details(extension: &GalleryExtension, others: &[Publisher], publishers: &[Pub
         paragraphs.push(format!("$(unverified)&nbsp;All publishers are [**not** verified]({UNVERIFIED_LINK})."));
     }
     let publisher = if publishers.len() > 1 { "publishers" } else { "publisher" };
-    paragraphs.push(format!("{} has no control over the behavior of third-party extensions, including how they manage your personal data. Proceed only if you trust the {publisher}.", super::menubar::NAME_LONG));
+    paragraphs.push(format!("{} has no control over the behavior of third-party extensions, including how they manage your personal data. Proceed only if you trust the {publisher}.", crate::product::name_long()));
     paragraphs
 }
 

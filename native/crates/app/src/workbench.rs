@@ -1215,7 +1215,7 @@ impl Workbench {
         let active_editor = self.editors.active().map(|editor| self.editor_name(editor)).unwrap_or_default();
         let parts: Vec<_> = [active_editor, root_name].into_iter().filter(|part| !part.is_empty()).collect();
         let title = match parts.is_empty() {
-            true => menubar::NAME_LONG.to_string(),
+            true => crate::product::name_long().to_string(),
             false => parts.join(" \u{2014} "),
         };
         self.title_decorated(title)

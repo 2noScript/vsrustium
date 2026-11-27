@@ -105,6 +105,12 @@ fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut Tes
     assert_eq!(names, ["VSRustium", "File", "Edit", "Selection", "View", "Go", "Window", "Help"]);
     let MenuItem::Action { name, .. } = &menus[0].items[0] else { panic!("About first") };
     assert_eq!(name.as_ref(), "About VSRustium");
+    let names: Vec<&str> = menus[0].items.iter().filter_map(|item| match item {
+        MenuItem::Action { name, .. } => Some(name.as_ref()),
+        _ => None,
+    }).collect();
+    assert!(names.contains(&"Hide VSRustium") && names.contains(&"Quit VSRustium"), "{names:?}");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "VSRustium", "the empty window's title");
     let MenuItem::Submenu(preferences) = &menus[0].items[2] else { panic!("Preferences after a separator") };
     let themes = preferences.items.iter().find_map(|item| match item {
         MenuItem::Submenu(menu) if menu.name.as_ref() == "Themes" => Some(menu),
