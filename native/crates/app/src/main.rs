@@ -554,6 +554,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.offer_settings_import(window, cx);
                 workbench.start_terminal_host();
                 workbench.watch_editor_focus(window, cx);
+                workbench.watch_comment_reply_blur(window, cx);
                 workbench.show_trust_modal_on_start(window, cx);
                 workbench.restore_notebook_editors(window, cx);
                 workbench.start_backups(&user_data, backup_folder, window, cx);

@@ -41,6 +41,12 @@ fn a_floating_thread_is_placed_by_its_code_and_keeps_where_the_user_moved_it(cx:
 
     let zones = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().view_zones.len());
     assert_eq!(zones, 0);
+    // The expanded thread's range is highlighted on its line only, once more while the pointer is over the widget.
+    let highlights = |line: usize, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.comment_range_highlights(workbench.editors.active().unwrap(), line, 7., window).len());
+    assert_eq!((highlights(18, cx), highlights(19, cx), highlights(20, cx)), (0, 1, 0));
+    workbench.update(cx, |workbench, _| workbench.comments.hovered = Some((1, 7)));
+    assert_eq!(highlights(19, cx), 2);
+    workbench.update(cx, |workbench, _| workbench.comments.hovered = None);
     let (layout, top, width, height) = floating(&workbench, cx).expect("a floating widget");
     let layout = layout.expect("placed at the first render");
     let (line_height, viewport_width) = workbench.read_with(cx, |workbench, _| (workbench.editors.viewport.line_height, workbench.editors.viewport.width));
@@ -66,6 +72,16 @@ fn a_floating_thread_is_placed_by_its_code_and_keeps_where_the_user_moved_it(cx:
     workbench.update(cx, |workbench, cx| workbench.toggle_comment_thread(1, 7, cx));
     cx.run_until_parked();
     assert_eq!(floating(&workbench, cx).unwrap().0, Some(moved));
+
+    // An empty reply goes back to its button when the focus leaves it.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.watch_comment_reply_blur(window, cx);
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.comments.reply.is_none()));
 
     set_style(&workbench, "inline", cx);
     let zones = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().view_zones.len());
