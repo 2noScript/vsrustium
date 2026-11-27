@@ -31,8 +31,8 @@ cpSync(realpathSync(Bun.which('bun')!), join(contents, 'MacOS/bun'));
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 cpSync(join(vscodeSrc, 'package.json'), join(app, 'package.json'));
 cpSync('out-exthost/bootstrap-exthost.js', join(app, 'out-exthost/bootstrap-exthost.js'));
-// The upstream files the workbench reads at runtime (accessibility_signals.rs, workbench.rs, webview_panels.rs).
-for (const dir of ['src/vs/platform/accessibilitySignal/browser/media', 'src/vs/workbench/browser/parts/editor/media', 'src/vs/workbench/contrib/webview/browser/pre']) {
+// The upstream files the workbench reads at runtime (accessibility_signals.rs, webview_panels.rs).
+for (const dir of ['src/vs/platform/accessibilitySignal/browser/media', 'src/vs/workbench/contrib/webview/browser/pre']) {
 	cpSync(join(vscodeSrc, dir), join(app, dir), { recursive: true });
 }
 

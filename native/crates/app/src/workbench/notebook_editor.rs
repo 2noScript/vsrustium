@@ -1108,7 +1108,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .child(self.icon(icon, 16., 16., icon_color))

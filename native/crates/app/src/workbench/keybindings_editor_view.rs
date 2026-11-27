@@ -926,7 +926,9 @@ impl Workbench {
             .overflow_hidden()
             .rounded(px(8.))
             .border_1()
-            .border_color(self.theme.color("editorWidget.border").or(self.theme.color("contrastBorder")).unwrap_or(transparent()))
+            // editorBorder.css: `.floating-panels .part.editor`, the modal part too, takes editor.border over
+            // modalEditorPart.css's editorWidget.border; compact density makes it transparent.
+            .border_color(if self.compact_density() { transparent() } else { self.color("editor.border") })
             .bg(self.color("editor.background"))
             // --vscode-shadow-xl blurs 20px; GPUI's blur_radius is the sigma, half the CSS blur.
             .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }])
@@ -960,7 +962,7 @@ impl Workbench {
         let action = |name: &'static str, title: &'static str, command: &'static str| {
             self.icon(name, 22., 16., foreground)
                 .id(command)
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|item| item.bg(self.color("toolbar.hoverBackground")))
                 .child(self.action_hover(title, command, super::hover::HoverOptions::mouse()))
@@ -1086,7 +1088,7 @@ impl Workbench {
                     .id("keybindings.editor.clearSearchResults")
                     .h(px(22.))
                     .mr(px(4.))
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .when(!has_value, |clear| clear.opacity(0.4))
                     .when(has_value, |clear| {
                         clear.cursor_pointer().hover(|clear| clear.bg(self.color("toolbar.hoverBackground"))).on_click(cx.listener(|workbench, _, window, cx| {
