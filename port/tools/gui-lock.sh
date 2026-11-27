@@ -2,6 +2,8 @@
 # Takes /tmp/port-gui.lock (a directory holding the owner pid); a lock whose owner died is taken over.
 # Every launch takes focus (port main.rs cx.activate, Electron's window focus), so tools that open a window cannot run
 # beside each other: api-tests skips a window test without focus, settings-check and dump-settings changed results.
+# port/tools/gui-lane picks a free lane (this desktop or a VM) and holds its lock: PORT_GUI_LOCK_HELD says so.
+[[ -z ${PORT_GUI_LOCK_HELD:-} ]] || return 0
 port_gui_lock=/tmp/port-gui.lock
 port_gui_waiting=
 until mkdir "$port_gui_lock" 2>/dev/null; do
