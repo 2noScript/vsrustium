@@ -244,3 +244,14 @@ Full rerun after the Search view, on the Studio with the pointer parked: every w
 ## Milestone 12 compact folders
 
 `WINDOWS="folder multiroot" THEMES=dark`, pointer parked: folder 7238, multiroot 7371, as before. The fixture folders hold no single-child chain, so no captured row is compacted.
+
+## Milestone 20 split and panel baselines
+
+First recorded counts of the `split` and `panel` windows: `WINDOWS="split panel"` on the Studio host, before the VM lanes, port-m20-gaps at 7f88bf3bee9.
+
+| window | dark | light | hc | hclight |
+|---|---|---|---|---|
+| split | 12292 | 9376 | 5691 | 10438 |
+| panel | 28865 | 25627 | 30187 | 32620 |
+
+An earlier run gave split hclight 11397; the other split counts were the same. The panel counts change between runs (an earlier run: 18727, 21431, 19917, 54131): its Terminal shows the shell prompt and fish's autosuggestion at different times in the two apps. The panel also differs by the reference's Ports tab (removed by decision, port/notes.md) and its overlay scrollbars.
