@@ -1,0 +1,243 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+use serde_json::json;
+
+use super::*;
+
+fn build() -> Build {
+    Build { version: semver::Version::parse("1.148.0").unwrap(), commit: "aaaa".into(), timestamp: 1_000 }
+}
+
+fn entry(version: &str, timestamp: i64) -> Vec<u8> {
+    release(version, "1.148.0", timestamp)
+}
+
+fn release(version: &str, product_version: &str, timestamp: i64) -> Vec<u8> {
+    json!({ "version": version, "productVersion": product_version, "timestamp": timestamp, "url": "VSRustium-darwin-arm64.zip", "sha256hash": "AB".repeat(32) }).to_string().into_bytes()
+}
+
+const FEED: &str = "https://github.com/rokartur/vsrustium/releases/latest/download/darwin-arm64.json";
+
+#[test]
+fn each_channel_has_its_feed_under_the_releases_url() {
+    let releases = "https://github.com/rokartur/vsrustium/releases";
+    assert_eq!(feed_url(releases, "latest"), FEED);
+    assert_eq!(feed_url(&format!("{releases}/"), "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-arm64-prerelease.json");
+}
+
+#[test]
+fn a_higher_version_is_an_update_and_a_lower_one_never() {
+    let on = |version: &str, timestamp: i64| Build { version: semver::Version::parse(version).unwrap(), commit: "aaaa".into(), timestamp };
+    let offered = |feed: &[u8], build: &Build| parse_feed(FEED, 200, feed, build).unwrap().map(|update| update.product_version);
+    // Only stable releases: the next stable.
+    assert_eq!(offered(&release("bbbb", "1.148.0", 2_000), &on("1.147.0", 1_000)).as_deref(), Some("1.148.0"));
+    // A newer pre-release on the pre-release channel.
+    assert_eq!(offered(&release("bbbb", "1.149.0-pre.1", 3_000), &on("1.148.0", 2_000)).as_deref(), Some("1.149.0-pre.1"));
+    // A stable newer than the running pre-release, on either channel.
+    assert_eq!(offered(&release("cccc", "1.149.0", 4_000), &on("1.149.0-pre.1", 3_000)).as_deref(), Some("1.149.0"));
+    // Switched to latest on a pre-release newer than the latest stable: no downgrade, even from a later build.
+    assert_eq!(offered(&release("cccc", "1.148.0", 4_000), &on("1.149.0-pre.1", 3_000)), None);
+    // The same version: only a later build.
+    assert_eq!(offered(&release("cccc", "1.148.0", 2_500), &on("1.148.0", 2_000)).as_deref(), Some("1.148.0"));
+    assert!(parse_feed(FEED, 200, &release("cccc", "next", 4_000), &on("1.148.0", 2_000)).is_err());
+}
+
+#[test]
+fn a_later_build_is_an_update_with_its_zip_beside_the_feed() {
+    let update = parse_feed(FEED, 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
+    assert_eq!(update.url, "https://github.com/rokartur/vsrustium/releases/latest/download/VSRustium-darwin-arm64.zip");
+    assert_eq!(update.sha256hash, "ab".repeat(32));
+    assert_eq!((update.version.as_str(), update.product_version.as_str(), update.timestamp), ("bbbb", "1.148.0", 2_000));
+}
+
+#[test]
+fn the_same_or_an_older_build_is_no_update() {
+    assert_eq!(parse_feed(FEED, 200, &entry("aaaa", 2_000), &build()).unwrap(), None);
+    assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 1_000), &build()).unwrap(), None);
+    assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 500), &build()).unwrap(), None);
+}
+
+#[test]
+fn no_content_and_a_missing_or_private_release_are_no_update() {
+    for status in [204, 401, 403, 404] {
+        assert_eq!(parse_feed(FEED, status, b"Not Found", &build()).unwrap(), None, "{status}");
+    }
+    assert!(parse_feed(FEED, 500, b"", &build()).is_err());
+    assert!(parse_feed(FEED, 200, b"<html>", &build()).is_err());
+}
+
+#[test]
+fn an_entry_without_url_version_or_product_version_is_no_update() {
+    for key in ["url", "version", "productVersion", "timestamp"] {
+        let mut feed: Value = serde_json::from_slice(&entry("bbbb", 2_000)).unwrap();
+        feed.as_object_mut().unwrap().remove(key);
+        assert_eq!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).unwrap(), None, "{key}");
+    }
+}
+
+#[test]
+fn a_feed_without_a_sha256_or_with_a_plain_http_zip_is_refused() {
+    let mut feed: Value = serde_json::from_slice(&entry("bbbb", 2_000)).unwrap();
+    feed["sha256hash"] = json!("abc");
+    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
+    feed["sha256hash"] = json!("ab".repeat(32));
+    feed["url"] = json!("http://example.com/VSRustium.zip");
+    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
+    feed["url"] = json!("file:///tmp/VSRustium.zip");
+    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
+    let local = parse_feed("http://127.0.0.1:8080/darwin-arm64.json", 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
+    assert_eq!(local.url, "http://127.0.0.1:8080/VSRustium-darwin-arm64.zip");
+}
+
+/// Answers each request with the next reply, on 127.0.0.1: the releases URL and the requested paths.
+fn serve(replies: &'static [&'static str]) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (paths, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let read = stream.read(&mut request).unwrap();
+            let _ = paths.send(String::from_utf8_lossy(&request[..read]).split(' ').nth(1).unwrap_or_default().to_owned());
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    (url, received)
+}
+
+fn service_with(config: Result<Config, DisablementReason>, cx: &mut gpui::TestAppContext) -> (Entity<UpdateService>, std::rc::Rc<std::cell::RefCell<Vec<State>>>) {
+    let service = cx.new(|_| UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0 });
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = events.clone();
+    cx.update(|cx| cx.subscribe(&service, move |_, state: &State, _| seen.borrow_mut().push(state.clone())).detach());
+    (service, events)
+}
+
+fn config(update_url: String, bundle: &std::path::Path) -> Config {
+    Config { update_url, build: build(), bundle: bundle.to_path_buf(), staging: bundle.with_file_name("staging") }
+}
+
+fn writable_bundle(name: &str) -> PathBuf {
+    let bundle = std::env::temp_dir().join(format!("vsrustium-service-{name}-{}/VSRustium.app", std::process::id()));
+    std::fs::create_dir_all(&bundle).unwrap();
+    bundle
+}
+
+#[gpui::test]
+fn a_build_without_a_feed_or_bundle_stays_disabled(cx: &mut gpui::TestAppContext) {
+    let (service, events) = service_with(Err(DisablementReason::MissingConfiguration), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("default", "latest", cx);
+        service.check_for_updates(true, cx);
+    });
+    assert_eq!(*events.borrow(), [State::Disabled(DisablementReason::MissingConfiguration)]);
+}
+
+#[gpui::test]
+fn update_mode_none_disables_and_manual_enables_again(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("mode");
+    let (service, events) = service_with(Ok(config("http://127.0.0.1:9/feed.json".into(), &bundle)), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("none", "latest", cx);
+        service.check_for_updates(true, cx);
+        service.reconfigure("none", "latest", cx);
+        service.reconfigure("manual", "latest", cx);
+    });
+    let idle = State::Idle { error: None, not_available: false };
+    assert_eq!(*events.borrow(), [State::Disabled(DisablementReason::ManuallyDisabled), idle.clone()]);
+    assert_eq!(service.read_with(cx, |service, _| service.state().clone()), idle);
+}
+
+#[gpui::test]
+fn an_explicit_check_without_an_update_says_so_once(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("none");
+    let (url, _) = serve(&["HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found"]);
+    let (service, events) = service_with(Ok(config(url, &bundle)), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.check_for_updates(true, cx);
+        // Only from Idle: a second check while one runs does nothing.
+        service.check_for_updates(true, cx);
+    });
+    cx.run_until_parked();
+    let events = events.borrow();
+    assert_eq!(events[1..], [State::CheckingForUpdates { explicit: true }, State::Idle { error: None, not_available: true }]);
+    assert_eq!(service.read_with(cx, |service, _| service.state().clone()), State::Idle { error: None, not_available: false });
+}
+
+#[gpui::test]
+fn a_read_only_bundle_fails_the_check_with_squirrels_message_when_explicit(cx: &mut gpui::TestAppContext) {
+    let bundle = PathBuf::from("/System/Applications/Calculator.app");
+    let (service, events) = service_with(Ok(Config { update_url: "http://127.0.0.1:9".into(), build: build(), bundle, staging: std::env::temp_dir().join("vsrustium-service-unused") }), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.check_for_updates(false, cx);
+    });
+    cx.run_until_parked();
+    service.update(cx, |service, cx| service.check_for_updates(true, cx));
+    cx.run_until_parked();
+    let events = events.borrow();
+    assert_eq!(events[2], State::Idle { error: None, not_available: false });
+    let State::Idle { error: Some(error), .. } = &events[4] else { panic!("{:?}", events[4]) };
+    assert!(error.starts_with("Cannot update while running on a read-only volume."));
+}
+
+#[gpui::test]
+fn the_release_channel_picks_the_feed_from_the_next_check(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("channel");
+    const NONE: &str = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    let (url, paths) = serve(&[NONE, NONE]);
+    let (service, _) = service_with(Ok(config(url, &bundle)), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "pre-release", cx);
+        service.check_for_updates(true, cx);
+    });
+    cx.run_until_parked();
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.check_for_updates(true, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/download/pre-release/darwin-arm64-prerelease.json", "/latest/download/darwin-arm64.json"]);
+}
+
+#[gpui::test]
+fn restart_starts_only_from_ready_and_a_veto_puts_ready_back(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("restart");
+    let (service, _) = service_with(Ok(config("http://127.0.0.1:9/feed.json".into(), &bundle)), cx);
+    let update = Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2_000, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
+    let ready = State::Ready { update: update.clone(), app: bundle.clone() };
+    service.update(cx, |service, cx| {
+        assert!(!service.begin_restart(cx));
+        service.state = ready.clone();
+        assert!(service.begin_restart(cx));
+        assert_eq!(service.state().type_name(), "restarting");
+        service.cancel_restart(cx);
+        assert_eq!(*service.state(), ready);
+    });
+}
+
+#[test]
+fn the_content_length_is_the_last_responses() {
+    assert_eq!(content_length("HTTP/1.1 302 Found\r\ncontent-length: 0\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n"), Some(1234));
+    assert_eq!(content_length(""), None);
+}
+
+#[test]
+fn fetch_feed_reads_the_status_and_body_of_a_local_feed() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/darwin-arm64.json", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for reply in ["HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{\n}\n"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    assert_eq!(fetch_feed(&url).unwrap(), (404, b"Not Found".to_vec()));
+    assert_eq!(fetch_feed(&url).unwrap(), (200, b"{\n}\n".to_vec()));
+    server.join().unwrap();
+}

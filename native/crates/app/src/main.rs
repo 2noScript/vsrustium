@@ -78,6 +78,7 @@ mod power;
 // The process explorer (milestone 19 handoff) is its first caller; until then only its tests build it.
 mod ps;
 mod product;
+mod update;
 mod profile_template;
 mod timer;
 mod walkthroughs;
@@ -165,6 +166,9 @@ pub(crate) fn positional_indexes(args: &[String]) -> Vec<usize> {
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == update::install::APPLY_UPDATE) {
+        return update::install::apply_update(&args[2..]);
+    }
     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
     let user_data = match flag_value("--user-data-dir") {
