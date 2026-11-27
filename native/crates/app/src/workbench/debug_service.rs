@@ -1404,7 +1404,7 @@ async fn launch_or_attach(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCont
             session_id,
             "initialize",
             json!({
-                "clientID": "vscode", "clientName": super::menubar::NAME_LONG, "adapterID": adapter_id, "pathFormat": "path",
+                "clientID": "vscode", "clientName": crate::product::name_long(), "adapterID": adapter_id, "pathFormat": "path",
                 "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": true,
                 "supportsRunInTerminalRequest": true, "locale": "en", "supportsProgressReporting": true, "supportsInvalidatedEvent": true,
                 "supportsMemoryReferences": true, "supportsArgsCanBeInterpretedByShell": true, "supportsMemoryEvent": true,

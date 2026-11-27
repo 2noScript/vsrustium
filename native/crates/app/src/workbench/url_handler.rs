@@ -119,7 +119,7 @@ async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_wi
     let label = path_label(&path, None);
     let ask = workbench.update(cx, |workbench, _| workbench.setting("security.promptForLocalFileProtocolHandling") != json!(false)).unwrap_or(true);
     if ask {
-        let message = format!("An external application wants to open '{label}' in Code - OSS. Do you want to open {what}?");
+        let message = format!("An external application wants to open '{label}' in {}. Do you want to open {what}?", crate::product::name_long());
         let detail = "If you did not initiate this request, it may represent an attempted attack on your system. Unless you took an explicit action to initiate this request, you should press 'No'";
         let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, PromptLevel::Warning, &message, Some(detail), &["Yes", "No"], Some("Allow opening local paths without asking"), cx)) else {
             return true;

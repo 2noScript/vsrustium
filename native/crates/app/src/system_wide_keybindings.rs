@@ -145,7 +145,7 @@ impl SystemWide {
         }
         let mut warnings = Vec::new();
         if !newly_warned.is_empty() {
-            warnings.push(format!("The \"when\" clause is ignored for system-wide keybindings ({}); they are always active while Code - OSS is running.", newly_warned.join(", ")));
+            warnings.push(format!("The \"when\" clause is ignored for system-wide keybindings ({}); they are always active while {} is running.", newly_warned.join(", "), crate::product::name_long()));
         }
         self.candidates = selection.candidates;
         warnings.extend(self.sync());

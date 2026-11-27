@@ -63,3 +63,39 @@ fn an_edit_of_settings_json_on_disk_reaches_the_host_the_theme_and_the_models(cx
     assert_eq!(looks(cx), (false, crate::theme::parse_hex("#000c18")));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn the_app_icon_setting_swaps_the_dock_icon_and_follows_the_appearance(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = [scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()];
+    let theme = load_theme(&themes, "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-app-icon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let user_settings = dir.join("User/settings.json");
+    std::fs::write(&user_settings, "{}").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    let icon = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.app_icon);
+    workbench.update(cx, |workbench, _| {
+        workbench.host_colors.dark = false;
+        workbench.sync_app_icon();
+    });
+    let default_light = icon(cx).expect("a run outside the bundle shows the rendered default icon");
+
+    std::fs::write(&user_settings, r#"{ "window.appIcon": "inverted" }"#).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(icon(cx), Some(crate::app_icon::INVERTED_LIGHT));
+    workbench.update(cx, |workbench, _| {
+        workbench.host_colors.dark = true;
+        workbench.sync_app_icon();
+    });
+    assert_eq!(icon(cx), Some(crate::app_icon::INVERTED_DARK));
+
+    std::fs::write(&user_settings, r#"{ "window.appIcon": "default" }"#).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert!(icon(cx).is_some_and(|image| image != default_light && image != crate::app_icon::INVERTED_DARK), "the dark default");
+    assert_eq!(crate::app_icon::image("default", true, true), None, "the bundle's own icon in VSRustium.app");
+    std::fs::remove_dir_all(dir).unwrap();
+}

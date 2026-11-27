@@ -36,6 +36,15 @@ use std::time::Duration;
 
 use frame::{Frame, FrameReader, FrameType, encode_frame};
 
+/// port/product.json's `nameLong`, the name every message shows (the app's product.rs reads the same overlay).
+pub fn product_name() -> &'static str {
+    static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let overlay: serde_json::Value = serde_json::from_str(include_str!("../../../../port/product.json")).expect("port/product.json is JSON");
+        overlay["nameLong"].as_str().expect("port/product.json has nameLong").to_owned()
+    });
+    &NAME
+}
+
 /// The JavaScript runtime the extension host runs on. Node is the control for Bun.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runtime {
