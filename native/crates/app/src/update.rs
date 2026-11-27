@@ -313,7 +313,14 @@ impl UpdateService {
         let Ok(config) = self.config.clone() else { return };
         self.set_state(State::Downloading { update: update.clone(), explicit, downloaded_bytes: 0, total_bytes: None }, cx);
         cx.spawn(async move |this, cx| {
+            // App Nap throttles a background app's timers and the processes it starts; the download and its
+            // verification must not wait for the window to come to front.
+            let process = objc2_foundation::NSProcessInfo::processInfo();
+            let reason = objc2_foundation::NSString::from_str("Downloading an update");
+            let activity = process.beginActivityWithOptions_reason(objc2_foundation::NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &reason);
             let downloaded = download_and_verify(&this, &update, &config, cx).await;
+            // SAFETY: `activity` is the token beginActivityWithOptions returned.
+            unsafe { process.endActivity(&activity) };
             let _ = this.update(cx, |this, cx| {
                 if !matches!(this.state, State::Downloading { .. }) {
                     return;
