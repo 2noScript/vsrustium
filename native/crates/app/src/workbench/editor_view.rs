@@ -1460,6 +1460,7 @@ impl Workbench {
                 content = content.children(self.keybinding_mark_boxes(editor, index, |column| layout.x(column) * char_width));
                 content = content.children(self.marker_line_decorations(editor, index, char_width, |column| layout.x(column) * char_width));
                 content = content.children(find_matches);
+                content = content.children(self.comment_range_highlights(editor, index, char_width, window));
                 // inPlaceReplace.css: .valueSetReplacement only in the light theme (`.monaco-editor.vs`), a 2px outline.
                 if let Some((_, line, columns)) = &editor.value_set_replacement
                     && *line == index
