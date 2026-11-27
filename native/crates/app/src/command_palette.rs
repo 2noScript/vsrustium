@@ -199,7 +199,8 @@ pub struct MenuItem {
 
 /// The reference's command titles and `MenuId.CommandPalette` items without the extensions' ones, dumped from
 /// 1.147.0 by port/tools/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
-static REFERENCE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("command_palette/reference-commands.json")).expect("valid JSON"));
+/// The dump's `productService.nameShort` (the update commands' category) becomes the port's.
+static REFERENCE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(&include_str!("command_palette/reference-commands.json").replace("Code - OSS Dev", crate::product::name_short())).expect("valid JSON"));
 
 impl MenuItem {
     /// "Category: Title"; upstream tests the category for truthiness, so emmet's `"category": ""` shows the title alone.
