@@ -740,14 +740,6 @@ impl Workbench {
                 workbench.definition_link_modifiers_changed(event.modifiers, cx);
                 workbench.inlay_hints_modifiers_changed(event.modifiers, cx);
             }))
-            // A press with no move before it (a synthetic click) is still `mouseover` in the DOM; GPUI's hover
-            // listener waits for a move.
-            .capture_any_mouse_down(cx.listener(|workbench, _: &MouseDownEvent, _, cx| {
-                if !workbench.scrollbars.mouse_over {
-                    workbench.scrollbars.mouse_over = true;
-                    workbench.reveal_scrollbars(cx);
-                }
-            }))
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
                 workbench.scrollbars.mouse_over = *hovered;
                 match hovered {
