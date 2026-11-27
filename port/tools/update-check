@@ -12,7 +12,7 @@
 //   port/tools/studio 'IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY="Apple Development: ..." ONLY=package port/tools/update-check'
 //   then the GUI part in a lane: port/tools/studio --lane 'SCRATCH=/tmp/update-check SKIP_PACKAGE=1 IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY=- timeout 600 port/tools/update-check'
 //   env ONLY="latest pre-release failures read-only" picks scenarios; SKIP_PACKAGE=1 reuses the packages of the last run
-//   (packaging takes about 10 minutes before the GUI lock; the GUI part about 6, every wait ends within 90 s).
+//   (packaging takes about 10 minutes before the GUI lock; the GUI part about 6, every wait ends within 90 s, a download with its verification 150 s).
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -79,7 +79,8 @@ async function latest() {
 	serveFeeds(n1, n1);
 	const run = install('latest', { 'update.mode': 'default', 'editor.fontSize': 17 });
 	const first = launch(run);
-	check('latest: N downloads and verifies N+1', await waitFor(run.log, 'update#setState ready', 90_000));
+	// The download, sha256, extraction and codesign --verify --deep of an 800 MB bundle: up to 2 minutes on a busy host.
+	check('latest: N downloads and verifies N+1', await waitFor(run.log, 'update#setState ready', 150_000));
 	const settings = readFileSync(join(run.data, 'User/settings.json'), 'utf8');
 	await palette(first.pid, 'Restart to Update');
 	check('latest: N quit', await waitUntil(() => first.exitCode !== null || first.signalCode !== null, 30_000));
@@ -112,7 +113,7 @@ async function preRelease() {
 	serveFeeds(entry('N'), p);
 	const run = install('pre-release', { 'update.mode': 'default', 'update.releaseChannel': 'pre-release' });
 	const child = launch(run);
-	check('pre-release: N downloads P', await waitFor(run.log, 'update#setState ready', 90_000));
+	check('pre-release: N downloads P', await waitFor(run.log, 'update#setState ready', 150_000));
 	check('pre-release: from the pre-release feed', readFileSync(join(scratch, 'feed.log'), 'utf8').includes('GET /download/pre-release/darwin-arm64-prerelease.json'));
 	await quit(child.pid);
 	check('pre-release: N quit', await waitUntil(() => child.exitCode !== null || child.signalCode !== null, 30_000));
@@ -149,7 +150,7 @@ async function failureCases() {
 	check('failures: N unchanged', version(run.app) === '1.147.0' && !existsSync(join(shipit, 'update/extracted')));
 	serveFeeds(n1, n1);
 	await palette(child.pid, 'Check for Updates');
-	check('swap failure: N+1 ready', await waitFor(run.log, 'update#setState ready', 90_000));
+	check('swap failure: N+1 ready', await waitFor(run.log, 'update#setState ready', 150_000));
 	const staged = join(shipit, 'update/extracted/VSRustium.app');
 	await Bun.$`chflags uchg ${staged}`;
 	try {
@@ -258,7 +259,7 @@ async function waitUntil(condition: () => boolean, timeout: number) {
 	return condition();
 }
 
-// Every wait ends within 90 s; a failed check throws and ends its scenario.
+// Every wait ends within 90 s (a download with its verification 150 s); a failed check throws and ends its scenario.
 function check(name: string, ok: boolean, detail = '') {
 	results.push(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
 	console.log(results.at(-1));
@@ -286,8 +287,11 @@ function diagnose() {
 async function windowOf(pid: number) {
 	for (let attempt = 0; ; attempt++) {
 		const { windows } = await cua('list_windows', { pid });
-		if (windows[0]) {
-			const target = { pid, window_id: windows[0].window_id };
+		// The workbench window: on screen and the widest (popups, hovers and the palette are other windows).
+		const shown = windows.filter((w: { is_on_screen: boolean; bounds: { width: number } }) => w.is_on_screen && w.bounds.width >= 400);
+		const main = shown.sort((a: { bounds: { width: number } }, b: { bounds: { width: number } }) => b.bounds.width - a.bounds.width)[0];
+		if (main) {
+			const target = { pid, window_id: main.window_id };
 			// cua-driver refuses background keys to a window AX has not resolved yet; in front it has.
 			await cua('bring_to_front', target).catch(() => {});
 			await Bun.sleep(500);
@@ -302,18 +306,31 @@ async function windowOf(pid: number) {
 
 // The Command Palette: Shift+Cmd+P, the title, Return.
 async function palette(pid: number, title: string) {
-	const target = await windowOf(pid);
-	await cua('hotkey', { ...target, keys: ['cmd', 'shift', 'p'] });
+	await key(pid, 'hotkey', { keys: ['cmd', 'shift', 'p'] });
 	await Bun.sleep(1000);
 	for (const char of title.toLowerCase()) {
-		await cua('press_key', { ...target, key: char === ' ' ? 'space' : char });
+		await key(pid, 'press_key', { key: char === ' ' ? 'space' : char });
 	}
 	await Bun.sleep(1000);
-	await cua('press_key', { ...target, key: 'return' });
+	await key(pid, 'press_key', { key: 'return' });
 }
 
 async function quit(pid: number) {
-	await cua('hotkey', { ...(await windowOf(pid)), keys: ['cmd', 'q'] });
+	await key(pid, 'hotkey', { keys: ['cmd', 'q'] });
+}
+
+// cua-driver refuses a key while AX has not resolved the window (off_space_or_ax_unresolved): in front again, retry.
+async function key(pid: number, tool: string, args: object) {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await cua(tool, { ...(await windowOf(pid)), ...args });
+		} catch (error) {
+			if (attempt === 3 || !String(error).includes('off_space_or_ax_unresolved')) {
+				throw error;
+			}
+			await Bun.sleep(1000);
+		}
+	}
 }
 
 async function screenshot(pid: number, name: string) {
