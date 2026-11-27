@@ -1153,6 +1153,11 @@ impl Workbench {
         let cursor_inactive_style = self.setting("terminal.integrated.cursorStyleInactive");
         let find_matches = if self.terminal_view.active_instance_id() == Some(id) { self.terminal_view.find.matches.clone() } else { Vec::new() };
         let focused = self.terminal_view.focus.is_focused(window) && self.terminal_view.active_instance_id() == Some(id);
+        // xterm `isCursorInitialized`: no cursor until the terminal was focused, typed into or switched screens.
+        let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
+            instance.cursor_initialized |= focused || instance.term.mode().contains(TermMode::ALT_SCREEN);
+            instance.cursor_initialized
+        });
         if focused {
             // `cursorBlinking` is the default style's; a program's DECSCUSR overrides it.
             self.terminal_view.cursor_blinking = self.terminal_view.instance(id).is_some_and(|instance| instance.term.cursor_style().blinking);
@@ -1163,6 +1168,7 @@ impl Workbench {
             colors: &colors,
             metrics: &metrics,
             focused,
+            cursor_initialized,
             cursor_blink_off: self.terminal_view.cursor_blinking && self.terminal_view.cursor_blink_off,
             cursor_inactive_style: cursor_inactive_style.as_str().unwrap_or("outline"),
             cursor_width: self.setting("terminal.integrated.cursorWidth").as_f64().unwrap_or(1.) as f32,

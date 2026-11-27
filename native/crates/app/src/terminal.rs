@@ -160,6 +160,8 @@ pub struct TerminalInstance {
     pub navigation_highlight: Option<marks::NavigationHighlight>,
     /// terminalStatusList.ts `statuses`, by id in the order added.
     pub statuses: Vec<TerminalStatus>,
+    /// xterm `isCursorInitialized`: set by a focus, a key or a screen switch; the cursor draws only after it.
+    pub cursor_initialized: bool,
 }
 
 /// `ITerminalStatus`; `severity` counts as `Severity` does: 0 ignore, 1 info, 2 warning, 3 error.
@@ -251,6 +253,7 @@ impl TerminalInstance {
             current_mark: marks::CurrentMark::Bottom,
             navigation_highlight: None,
             statuses: Vec::new(),
+            cursor_initialized: false,
         };
         if instance.launch.extension_pty {
             return (instance, None);
@@ -499,6 +502,7 @@ impl TerminalInstance {
 
     /// `sendText` and typed input: the terminal follows the input (xterm.js `scrollOnUserInput`).
     pub fn input(&mut self, data: &str) {
+        self.cursor_initialized = true;
         self.current_mark = marks::CurrentMark::Bottom;
         self.record(json!({ "type": "input", "data": data }));
         self.write_input(data);

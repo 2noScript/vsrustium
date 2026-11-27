@@ -73,6 +73,10 @@
     "foreground": true
   },
   {
+    "key": "down",
+    "foreground": true
+  },
+  {
     "wait": 300
   },
   {
@@ -83,11 +87,7 @@
     "wait": 1500
   },
   {
-    "shot": "customize-panel"
-  },
-  {
-    "key": "down",
-    "foreground": true
+    "shot": "customize-status-bar"
   },
   {
     "key": "down",

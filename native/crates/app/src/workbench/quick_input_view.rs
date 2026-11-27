@@ -764,9 +764,20 @@ impl Workbench {
         }
         let rows = list(self.quick_inputs.list.clone(), cx.processor(move |workbench: &mut Workbench, position: usize, window, cx| workbench.quick_input_row(position, interactive, window, cx)))
             .size_full();
-        // .monaco-list: a 7px bottom padding below the rows' viewport, which clips them (ref-dom: rows end above it).
+        // .monaco-list: rows show through the 7px bottom padding, but listView.ts renders only the rows that start
+        // inside `renderHeight`: when a row starts right at its end, the padding stays empty (ref-dom, Customize Layout).
+        let render_bottom = scroll_top_px(&self.quick_inputs.list, &heights) + height;
+        let mut row_top = 0.;
+        let mut padding_empty = true;
+        for row_height in &heights {
+            if row_top < render_bottom - 0.5 && row_top + row_height > render_bottom + 0.5 {
+                padding_empty = false;
+            }
+            row_top += row_height;
+        }
+        let cover = padding_empty.then(|| div().absolute().left_0().right_0().bottom_0().h(px(7.)).bg(self.color("quickInput.background")));
         // .monaco-scrollable-element: 6px on the sides.
-        let rows = div().h(px(height + 7.)).px(px(6.)).child(div().h(px(height)).child(rows));
+        let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover);
         div().when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
     }
 
@@ -1056,11 +1067,15 @@ pub(super) fn infinite_progress_bit(id: &'static str, color: Rgba) -> impl IntoE
     })
 }
 
+/// The list's scroll position in pixels, from its first shown row and the offset into it.
+fn scroll_top_px(list: &ListState, heights: &[f32]) -> f32 {
+    let current = list.logical_scroll_top();
+    heights[..current.item_ix.min(heights.len())].iter().sum::<f32>() + f32::from(current.offset_in_item)
+}
 /// `list.reveal`: scrolls a row above the viewport to its top, one below it to its bottom. The rows' heights are
 /// known here, where GPUI's `scroll_to_reveal_item` would read them from a layout that has not run for new rows.
 fn reveal_row(list: &ListState, heights: &[f32], position: usize, viewport: f32) {
-    let current = list.logical_scroll_top();
-    let current_top = heights[..current.item_ix.min(heights.len())].iter().sum::<f32>() + f32::from(current.offset_in_item);
+    let current_top = scroll_top_px(list, heights);
     let row_top: f32 = heights[..position].iter().sum();
     let row_bottom = row_top + heights[position];
     let top = if row_top < current_top {
