@@ -25,6 +25,8 @@ mod tests;
 
 /// listView.ts leaves `verticalScrollbarSize` and `horizontalScrollbarSize` at scrollableElement.ts's 10.
 const SCROLLBAR_SIZE: f32 = 10.;
+/// roundedCorners.css: cornerRadius.small on every `.scrollbar > .slider` under Modern UI.
+pub(super) const SLIDER_RADIUS: f32 = 4.;
 /// scrollableElement.ts `HIDE_TIMEOUT`.
 const HIDE_TIMEOUT: Duration = Duration::from_millis(500);
 /// listCommands.ts `list.scrollUp` and the others move by 10px.
@@ -39,6 +41,8 @@ pub enum ListId {
     EditorTabs { group: u32, upper: bool },
     /// The cell list of the notebook editor of this tab model id.
     Notebook(u32),
+    /// The comments of a floating comment thread widget (commentThreadBody.ts `_commentsScrollable`, a DomScrollableElement).
+    CommentThread { controller: u64, thread: u64 },
 }
 
 /// The GPUI state a list scrolls with: a scrolled div or uniform list, a `list` of measured rows, or a notebook
@@ -126,6 +130,7 @@ impl Workbench {
                 ListScroller::Tabs { sticky_width: scroll.sticky_width.get(), handle: scroll.handle }
             }
             ListId::Notebook(tab) => self.notebook_list_scroller(tab),
+            ListId::CommentThread { controller, thread } => ListScroller::Div(self.floating_comments_scroll(controller, thread)),
         }
     }
 
@@ -168,7 +173,7 @@ impl Workbench {
     pub(super) fn horizontal_scrolling(&self, list: ListId) -> bool {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
-            ListId::KeybindingsTable => false,
+            ListId::KeybindingsTable | ListId::CommentThread { .. } => false,
             ListId::EditorTabs { .. } => true,
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
         }
@@ -274,6 +279,18 @@ impl Workbench {
                 }
             }
         }));
+    }
+
+    /// Whether the wheel would move the list from where it is.
+    fn list_takes_wheel(&self, list: ListId, event: &ScrollWheelEvent) -> bool {
+        let (x, y) = match event.delta {
+            ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
+            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+        };
+        let (_, delta_top) = wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
+        let scroller = self.list_scroller(list);
+        let (position, max) = (scroller.position().y, scroller.max_position().y);
+        (delta_top < 0. && position > 0.) || (delta_top > 0. && position < max)
     }
 
     fn tick_smooth_scroll(&mut self, list: ListId, cx: &mut Context<Self>) -> bool {
@@ -399,8 +416,8 @@ impl Workbench {
                         _ if slider.contains(&window.mouse_position()) => colors[1],
                         _ => colors[0],
                     };
-                    // tabs.css: the tabs' slider is `cornerRadius-circle`.
-                    let radius = if tabs { slider.size.height / 2. } else { px(0.) };
+                    // tabs.css: the tabs' slider is `cornerRadius-circle`; roundedCorners.css rounds the others 4px.
+                    let radius = if tabs { slider.size.height / 2. } else { px(SLIDER_RADIUS) };
                     window.paint_quad(fill(slider, color).corner_radii(radius));
                     sliders.push(slider);
                 }
@@ -413,6 +430,11 @@ impl Workbench {
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                     // Not `is_hovered`: it is false after a key press until the pointer moves, and a wheel does not move it.
                     if phase == DispatchPhase::Capture && wheel_hitbox.should_handle_scroll(window) {
+                        // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel the comments cannot
+                        // take goes on to the floating widget, which scrolls the editor.
+                        if matches!(list, ListId::CommentThread { .. }) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
+                            return;
+                        }
                         cx.stop_propagation();
                         workbench_wheel.update(cx, |workbench, cx| workbench.list_wheel(list, event, window, cx));
                     }

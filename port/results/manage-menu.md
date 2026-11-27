@@ -9,8 +9,18 @@ Verified against VS Code 1.147.0 with `port/fixtures/ui-pair/m11/manage-menu.jso
 
 Fixed during the pairing: a quick pick with its input hidden drew the 2px progress bar and a 2px taller title, so its rows sat 5pt low; its focused row had no `list.focusOutline`; focused and hovered rows drew the key caps without the 30% current-color border; the terminal a shown panel creates took the focus from the picker.
 
-Differences left, outside these rows: the panel's Ports tab (removed by decision); the Command Palette lists no Accounts commands (sign-in removed by decision); after Center, the reference's list is scrolled about 7pt further down than the port's.
+Differences left, outside these rows: the panel's Ports tab (removed by decision); the Command Palette lists no Accounts commands (sign-in removed by decision).
 
 Not in the pair: the update items (`7_update`) and the Manage badge show only with an `updateUrl`, which neither the reference dev build nor the port's product.json has; they are covered by `cargo test -p app manage_menu`.
+
+## User tasks
+
+`USER_TASKS=port/fixtures/user-tasks/tasks.json FILE=notes.txt port/tools/ui-pair … port/fixtures/ui-pair/m11/user-tasks.json dark`: the Command Palette's "Tasks: Run Task" (fourth row in both), the Run Task picker, filtered by "hello", Enter.
+
+- Run Task picker: "hello from the profile" with the User description under "configured" with its pin and gear buttons, then the contributed types. The same as the reference (the pin button was missing before quickPickPin.ts was ported).
+- The task runs in a task terminal named "hello from the profile - Task" and prints `user task in workspace` (`${workspaceFolderBasename}` of the first folder), as the reference.
+- Differences left (`workbench/contrib/tasks` row, `ported`): the terminal tab has no `tools` icon and success check, the blank line comes after the output instead of after "Executing task", no command decoration, a cursor after the task ends.
+
+After picking Center, the Customize Layout list now scrolls as the reference (row revealed above the list's 7px bottom padding, measured with `port/tools/ref-dom`: scrollTop 16 for the thirteenth row).
 
 `cargo test -p app` filtered: `the_manage_menu_lists_the_global_activity_items`, `open_user_tasks_writes_a_template_then_opens_the_file`, `customize_layout_shows_the_layout_live_and_restores_the_defaults` and `toggling_the_activity_bar_restores_its_location`.

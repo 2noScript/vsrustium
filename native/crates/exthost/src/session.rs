@@ -57,7 +57,7 @@ pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version:
         "parentPid": std::process::id(),
         "environment": {
             "isExtensionDevelopmentDebug": false,
-            "appName": "VSRustium",
+            "appName": crate::product_name(),
             "appHost": "desktop",
             "appRoot": file_uri(paths.app_root),
             "appLanguage": crate::language_packs::nls().language,
@@ -856,6 +856,7 @@ mod tests {
         let workspace = Workspace::from_file(file.clone());
         let paths = SessionPaths { app_root: Path::new("/app"), user_data: Path::new("/user"), workspace: Some(&workspace) };
         let init = init_data(&paths, &[], "1.147.0");
+        assert_eq!(init["environment"]["appName"], "VSRustium");
         let name = format!("session-test-{} (Workspace)", std::process::id());
         assert_eq!(init["workspace"]["name"], name);
         assert_eq!(init["workspace"]["configuration"], file_uri(&file));

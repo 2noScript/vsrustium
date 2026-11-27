@@ -157,7 +157,7 @@ fn is_version_valid(product_version: &str, product_date: Option<i64>, requested:
     }
     let version = parse_version(product_version).map(normalize_version);
     if !version.is_some_and(|version| matches_version(&version, product_date, &desired)) {
-        return Err(format!("Extension is not compatible with Code {product_version}. Extension requires: {requested}."));
+        return Err(format!("Extension is not compatible with {} {product_version}. Extension requires: {requested}.", crate::product_name()));
     }
     Ok(())
 }

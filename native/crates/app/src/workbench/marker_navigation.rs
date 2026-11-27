@@ -555,7 +555,7 @@ impl Workbench {
         let hover = self.color("toolbar.hoverBackground");
         self.icon(icon, 22., 16., self.foreground_or("icon.foreground"))
             .id(command)
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(move |action| action.bg(hover))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {

@@ -1146,6 +1146,9 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "editorCommentsWidget.resolvedBorder" => (Key("commentsView.resolvedIcon"), Key("commentsView.resolvedIcon"), Key("contrastBorder")),
         "editorCommentsWidget.unresolvedBorder" => (Key("commentsView.unresolvedIcon"), Key("commentsView.unresolvedIcon"), Key("contrastBorder")),
         "editorCommentsWidget.rangeBorder" => (Key("editorCommentsWidget.unresolvedBorder"), Key("editorCommentsWidget.unresolvedBorder"), Key("editorCommentsWidget.unresolvedBorder")),
+        "editorCommentsWidget.rangeBackground" | "editorCommentsWidget.rangeActiveBackground" => {
+            (Transparent(&Key("editorCommentsWidget.unresolvedBorder"), 0.1), Transparent(&Key("editorCommentsWidget.unresolvedBorder"), 0.1), Transparent(&Key("editorCommentsWidget.unresolvedBorder"), 0.1))
+        }
         "editorGutter.commentRangeForeground" => (Opaque(&Key("list.inactiveSelectionBackground"), &Key("editor.background")), Darken(&Opaque(&Key("list.inactiveSelectionBackground"), &Key("editor.background")), 0.05), Hex("#FFFFFF")),
         "editorGutter.commentGlyphForeground" => (Key("editor.foreground"), Key("editor.foreground"), Hex("#000000")),
         "editorGutter.commentUnresolvedGlyphForeground" | "editorGutter.commentDraftGlyphForeground" => (Key("editorGutter.commentGlyphForeground"), Key("editorGutter.commentGlyphForeground"), Key("editorGutter.commentGlyphForeground")),
@@ -1290,6 +1293,7 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "editorCommentsWidget.replyInputBackground" => Key("peekViewTitle.background"),
         "editorCommentsWidget.resolvedBorder" | "editorCommentsWidget.unresolvedBorder" => Key("contrastBorder"),
         "editorCommentsWidget.rangeBorder" => Key("editorCommentsWidget.unresolvedBorder"),
+        "editorCommentsWidget.rangeBackground" | "editorCommentsWidget.rangeActiveBackground" => Transparent(&Key("editorCommentsWidget.unresolvedBorder"), 0.1),
         "editorGutter.commentRangeForeground" => Hex("#000000"),
         "editorGutter.commentGlyphForeground" => Hex("#FFFFFF"),
         "editorGutter.commentUnresolvedGlyphForeground" | "editorGutter.commentDraftGlyphForeground" => Key("editorGutter.commentGlyphForeground"),

@@ -928,7 +928,7 @@ impl Workbench {
             .icon("clear-all", 16., 16., clear_color)
             .id("settings.action.clearSearchResults")
             .p(px(3.))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .when(has_value, |clear| {
                 clear.cursor_pointer().hover(|clear| clear.bg(self.color("toolbar.hoverBackground"))).on_click(cx.listener(|workbench, _, window, cx| {
                     workbench.set_settings_search(String::new(), window, cx);
@@ -941,7 +941,7 @@ impl Workbench {
             .id("settings.action.suggestFilters")
             .p(px(3.))
             .mr(px(3.))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|filter| filter.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
@@ -1315,7 +1315,7 @@ impl Workbench {
                     .absolute()
                     .left(px(-22.))
                     .top(px(8.))
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|gear| gear.bg(self.color("toolbar.hoverBackground")))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {

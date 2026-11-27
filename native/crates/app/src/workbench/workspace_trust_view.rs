@@ -12,7 +12,6 @@ use super::banner::BannerItem;
 use super::dialog_view::{CustomDialog, DialogButton, DialogResult};
 use super::host_requests::uri_parts;
 use super::hover::{HoverContent, HoverOptions};
-use super::menubar::NAME_LONG;
 use crate::commands::Outcome;
 use crate::main_thread_status_bar::StatusEntry;
 use crate::quick_input::path_label;
@@ -53,7 +52,7 @@ impl Workbench {
         };
         // shortcut: no productService.nameShort " Dev" suffix, the port names itself as a release build does.
         let details = vec![
-            format!("{NAME_LONG} provides features that may automatically execute files in this {target}."),
+            format!("{} provides features that may automatically execute files in this {target}.", crate::product::name_short()),
             "If you don't trust the authors of these files, we recommend to continue in restricted mode as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more.".into(),
             format!("`{label}`"),
         ];

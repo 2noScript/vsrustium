@@ -4,7 +4,7 @@
 // Usage: port/tools/ui-pair <out-dir> <steps.json> [dark|light|hc|hclight]   (env REF = reference checkout,
 // default ~/Developer/vscode-ref; env FOLDER = folder to open, default a copy of port/fixtures/workspace, empty for an empty window;
 // env FILE = file to open, relative to the folder; env ONLY = "reference" or "port" to run one of them; env ARGS = more arguments for both, space separated;
-// env SETTINGS = a JSON object of user settings for both)
+// env SETTINGS = a JSON object of user settings for both; env USER_TASKS = a tasks.json file both get as their user tasks)
 // Steps, in window points (both windows are 1024x768):
 //   {"click": [x, y]}  {"click": [x, y], "modifier": ["cmd"]}  {"click": [x, y], "foreground": true}  {"doubleClick": [x, y]}  {"rightClick": [x, y], "foreground": true}  {"key": "return"}  {"key": "escape", "foreground": true} (the window brought to front and left there; also on hotkey)
 //   {"scroll": [x, y], "amount": notches} (real wheel notches down, the pointer left there)  {"hover": [x, y]} (the real pointer, for hovers)  {"hotkey": ["cmd", "c"]}  {"type": "text"}  {"type": "Text", "foreground": true} (capitals as shift plus the letter)  {"wait": ms}  {"shot": "name"}  {"clipboard": "name"} (the pasteboard text, the folder path as <folder>)
@@ -112,6 +112,7 @@ function referenceUserDataDir() {
 	writeFileSync(settingsFile, JSON.stringify({ 'editor.accessibilitySupport': 'off', ...JSON.parse(readFileSync(settingsFile, 'utf8')) }));
 	// windowsStateHandler.ts: the first window takes the last active window's size (WindowMode.Normal is 1).
 	writeFileSync(join(userData, 'User/globalStorage/storage.json'), JSON.stringify({ windowsState: { lastActiveWindow: { uiState: { mode: 1, x: 100, y: 100, width: 1024, height: 768 } } } }));
+	copyUserTasks(userData);
 	return userData;
 }
 
@@ -131,6 +132,7 @@ function portUserDataDir() {
 	// the port takes for a screen reader as the reference does, so both run with accessibility support off. Reduced
 	// motion as in referenceUserData.
 	writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false, 'workbench.startupEditor': 'none', 'editor.accessibilitySupport': 'off', 'workbench.reduceMotion': 'on', ...settings }));
+	copyUserTasks(userData);
 	return userData;
 }
 
@@ -139,6 +141,12 @@ function fixedUserDataDir() {
 	const userData = join(tmpdir(), 'ui-pair-user-data');
 	rmSync(userData, { recursive: true, force: true });
 	return userData;
+}
+
+function copyUserTasks(userData: string) {
+	if (process.env.USER_TASKS) {
+		cpSync(process.env.USER_TASKS, join(userData, 'User/tasks.json'));
+	}
 }
 
 function startPort(paths: string[], userData: string) {
@@ -338,6 +346,10 @@ async function cua(tool: string, args: object) {
 
 /** gui-lock.sh's lock: windows of parallel sessions take turns. */
 async function takeGuiLock() {
+	// port/tools/gui-lane holds it for this run.
+	if (process.env.PORT_GUI_LOCK_HELD) {
+		return;
+	}
 	const lock = '/tmp/port-gui.lock';
 	while (true) {
 		try {

@@ -836,7 +836,7 @@ impl Workbench {
     fn timeline_icon_button(&self, icon: &'static str, title: String, foreground: Rgba) -> Stateful<Div> {
         self.icon(icon, 22., 16., foreground)
             .id(SharedString::from(format!("timeline-action-{icon}")))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)

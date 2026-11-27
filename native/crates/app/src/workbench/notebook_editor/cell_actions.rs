@@ -165,7 +165,7 @@ impl Workbench {
             .id(gpui::SharedString::from(format!("notebook-cell-toolbar-{handle}-{id}")))
             .mx(px(2.))
             .my(px(1.))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -190,7 +190,7 @@ impl Workbench {
         self.icon("toolbar-more", 22., 16., self.color("icon.foreground"))
             .id(("notebook-cell-toolbar-more", handle as usize))
             .debug_selector(move || format!("notebook-cell-toolbar-more-{handle}"))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .when(open, |button| button.bg(self.color("toolbar.activeBackground")))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
@@ -225,7 +225,7 @@ impl Workbench {
         let button = self
             .icon("toolbar-more", 22., 16., self.color("icon.foreground"))
             .id("notebook-toolbar-more")
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

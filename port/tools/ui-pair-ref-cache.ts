@@ -16,6 +16,7 @@ export function referenceCacheKey(root: string, stepsFile: string, theme: string
 		fileHash(stepsFile),
 		theme,
 		...['FOLDER', 'FILE', 'ARGS', 'SETTINGS'].map(name => env[name] ?? null),
+		env.USER_TASKS ? fileHash(env.USER_TASKS) : null,
 		fileHash(join(root, 'port/tools/ref-user-data.ts')),
 		folder === '' ? '' : folderHash(folder),
 		statSync(electron).size,
