@@ -156,9 +156,27 @@ async function preRelease() {
 	const text = readFileSync(log, 'utf8');
 	check('latest after pre-release: no downgrade', text.includes('update#setState idle') && !text.includes('update#setState downloading'), text.split('\n').filter(line => line.includes('[update]')).join(' / '));
 	second.kill('SIGKILL');
-	// P as VS Code Insiders: port/fixtures/extensions/insider-tests in it, with a fresh user data folder.
+	// P as VS Code Insiders, with port/fixtures/extensions/insider-tests. First without tests: it installs the pre-release
+	// of rust-analyzer from the gallery and the publisher trust dialog gets its answer here, as extension tests refuse it.
 	const tests = join(process.cwd(), 'port/fixtures/extensions/insider-tests');
-	const insider = Bun.spawnSync([join(run.app, 'Contents/MacOS/vsrustium'), '--user-data-dir', join(run.root, 'insider-data'), '--skip-welcome', `--extensionDevelopmentPath=${tests}`, `--extensionTestsPath=${tests}/tests`], { timeout: 180_000 });
+	const insiderArgs = [join(run.app, 'Contents/MacOS/vsrustium'), '--user-data-dir', join(run.root, 'insider-data'), '--skip-welcome', `--extensionDevelopmentPath=${tests}`];
+	const done = join(run.root, 'insider-gallery-done');
+	const galleryLog = join(run.root, 'insider-gallery.log');
+	const gallery = Bun.spawn(insiderArgs, { env: { ...process.env, INSIDER_GALLERY_DONE: done }, stdout: Bun.file(galleryLog), stderr: Bun.file(galleryLog) });
+	let trust: Awaited<ReturnType<typeof buttonOf>>;
+	for (const start = Date.now(); !trust && Date.now() - start < 60_000; await Bun.sleep(1000)) {
+		trust = await buttonOf(gallery.pid, 'Trust Publisher & Install');
+	}
+	check('insider: a gallery install asks to trust the publisher', trust !== undefined, existsSync(done) ? readFileSync(done, 'utf8') : readFileSync(galleryLog, 'utf8').slice(-1500));
+	await screenshot(gallery.pid, 'insider-trust-publisher');
+	await cua('click', { pid: gallery.pid, window_id: trust!.window_id, element_token: trust!.token });
+	check('insider: the pre-release of rust-analyzer installed', await waitUntil(() => existsSync(done), 120_000) && readFileSync(done, 'utf8') === 'installed', existsSync(done) ? readFileSync(done, 'utf8') : 'no answer');
+	gallery.kill('SIGKILL');
+	await gallery.exited;
+	// Then the tests, with an Open VSX VSIX whose engines.vscode is an `-insider` range.
+	const vsix = join(run.root, 'ms-vscode.hexeditor-1.11.1.vsix');
+	await Bun.write(vsix, await fetch('https://open-vsx.org/api/ms-vscode/hexeditor/1.11.1/file/ms-vscode.hexeditor-1.11.1.vsix'));
+	const insider = Bun.spawnSync([...insiderArgs, `--extensionTestsPath=${tests}/tests`], { timeout: 180_000, env: { ...process.env, INSIDER_VSIX: vsix } });
 	const results = insider.stdout.toString() + insider.stderr.toString();
 	for (const line of results.split('\n').filter(line => /^(ok|FAILED) /.test(line))) {
 		check(`insider: ${line.replace(/^(ok|FAILED) /, '')}`, line.startsWith('ok '), line);
