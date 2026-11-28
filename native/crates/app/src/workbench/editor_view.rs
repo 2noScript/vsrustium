@@ -165,7 +165,7 @@ impl Workbench {
     fn tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // multieditortabscontrol.css: .editor-actions is cursor default, its action items pointer (actionbar.css).
         // Centered above the strip's bottom border, as the tabs are.
-        let actions = self.editor_title_toolbar(window, cx).cursor_default().h(px(TAB_STRIP_HEIGHT - 1.)).px(px(4.)).gap(px(4.));
+        let actions = self.editor_title_toolbar(window, cx).map(|actions| actions.cursor_default().h(px(TAB_STRIP_HEIGHT - 1.)).px(px(4.)).gap(px(4.)));
         // The line under the strip (tabs-border-bottom) runs below the shoulders; the active fill covers it.
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_tab_border());
         // multiRowEditorTabsControl.ts: with `workbench.editor.pinnedTabsOnSeparateRow` the sticky tabs get a bar of
@@ -186,7 +186,7 @@ impl Workbench {
             .when(!two_bars, |lower| self.clip_to_part_corners(lower))
             .child(bottom_line)
             .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, cx))
-            .child(actions);
+            .children(actions);
         if !two_bars {
             return lower;
         }
@@ -203,28 +203,55 @@ impl Workbench {
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
     }
 
-    /// The editor actions toolbar of a group title (`MenuId.EditorTitle`, Split Editor, lock, more).
-    fn editor_title_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// The editor actions toolbar of a group title (`MenuId.EditorTitle`, Split Editor, lock, more), drawn only with
+    /// `workbench.editor.editorActionsLocation: default` and tabs (editorTabsControl.ts `editorActionsEnabled`).
+    fn editor_title_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        if self.editor_actions_location() != "default" {
+            return None;
+        }
         let icon_color = self.color("icon.foreground");
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            // searchEditor.contribution.ts: Rerun Search sits in the editor title of a search editor.
-            .when(self.active_search_editor().is_some(), |actions| {
-                actions.child(self.icon("refresh", 22., 16., icon_color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
-                    workbench.execute_command("rerunSearchEditorSearch", Vec::new(), window, cx);
-                })))
-            })
-            // A group that is not active shows only the overflow menu.
-            .when(!self.editor_groups.drawing_inactive, |actions| {
-                actions.children(self.editor_title_actions(window, cx)).child(self.icon("split-horizontal", 22., 16., icon_color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
-                    workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
-                })))
-                .children(self.lock_group_action(self.editors.id, cx))
-                .children(self.editor_title_close_action(icon_color, cx))
-            })
-            .child(self.editor_title_more_button(icon_color, cx))
+        Some(div().flex_none().flex().items_center().children(self.editor_title_primary_actions(icon_color, window, cx)).child(self.editor_title_more_button(icon_color, false, cx)))
+    }
+
+    /// The editor title toolbar's primary actions; the title bar shows them in `color` when the editor actions are there.
+    pub(super) fn editor_title_primary_actions(&self, color: gpui::Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut actions = Vec::new();
+        // searchEditor.contribution.ts: Rerun Search sits in the editor title of a search editor.
+        if self.active_search_editor().is_some() {
+            actions.push(self.icon("refresh", 22., 16., color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+                workbench.execute_command("rerunSearchEditorSearch", Vec::new(), window, cx);
+            })).into_any_element());
+        }
+        // A group that is not active shows only the overflow menu.
+        if self.editor_groups.drawing_inactive {
+            return actions;
+        }
+        actions.extend(self.editor_title_actions(window, cx));
+        actions.push(self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+            workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
+        })).into_any_element());
+        actions.extend(self.lock_group_action(self.editors.id, cx));
+        actions.extend(self.editor_title_close_action(color, cx).map(IntoElement::into_any_element));
+        actions
+    }
+
+    /// editor.ts `editorActionsLocation`: `default`, `titleBar` or `hidden`.
+    pub(super) fn editor_actions_location(&self) -> &'static str {
+        match self.setting("workbench.editor.editorActionsLocation").as_str() {
+            Some("titleBar") => "titleBar",
+            Some("hidden") => "hidden",
+            _ => "default",
+        }
+    }
+
+    /// titlebarPart.ts `editorActionsEnabled`: the editor actions are in the title bar at `titleBar`, and at `default`
+    /// while the drawn group's part has no tabs.
+    pub(super) fn title_bar_has_editor_actions(&self) -> bool {
+        match self.editor_actions_location() {
+            "titleBar" => true,
+            "default" => self.editor_show_tabs() == "none",
+            _ => false,
+        }
     }
 
     /// editor.contribution.ts: without tabs (`!editorTabsVisible`) the title closes the active editor, `close-dirty`
@@ -286,7 +313,7 @@ impl Workbench {
         title
             .cursor_pointer()
             .child(div().flex_1().min_w_0().h_full().flex().items_center().overflow_hidden().child(label).children(breadcrumbs))
-            .child(self.editor_title_toolbar(window, cx).cursor_default().pr(px(8.)).gap(px(4.)).when(!active_group, |actions| actions.opacity(0.5)))
+            .children(self.editor_title_toolbar(window, cx).map(|actions| actions.cursor_default().pr(px(8.)).gap(px(4.)).when(!active_group, |actions| actions.opacity(0.5))))
             .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     workbench.execute_command("workbench.action.keepEditor", Vec::new(), window, cx);
@@ -573,7 +600,10 @@ impl Workbench {
                 }
                 workbench.editors_changed(cx);
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tab_context_menu(index, event.position, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_tab_context_menu(index, event.position, window, cx);
+            }))
             // multiEditorTabsControl.ts: a middle click closes the tab unless `preventPinnedEditorClose` keeps it.
             .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {
                 if !workbench.prevents_mouse_close(&workbench.editors.editors[index]) {
@@ -3108,7 +3138,7 @@ mod tests {
         let (strip, single, crumb, keys) = title(cx);
         assert_eq!((strip, single), (None, None), "zenMode.showTabs none: no title");
         assert!(crumb.expect("the breadcrumbs row stays").top() < single_top + gpui::px(super::TAB_STRIP_HEIGHT), "the breadcrumbs move up into the title's place");
-        assert_eq!(keys, (json!(false), json!(true), false), "none has its editor actions in the title bar");
+        assert_eq!(keys, (json!(false), json!(true), true), "none has its editor actions, the close action too, in the title bar");
 
         workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.toggleZenMode", Vec::new(), window, cx));
         assert!(title(cx).1.is_some(), "leaving zen mode brings back the single tab");
@@ -3119,6 +3149,51 @@ mod tests {
         assert!(single.is_none());
         assert!(crumb.top() >= strip.bottom(), "the breadcrumbs sit below the tabs");
         assert_eq!(keys, (json!(true), json!(true), false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// titlebarPart.ts `editorActionsEnabled`: `showTabs: none` with `editorActionsLocation: default` moves the editor
+    /// actions into the title bar before the layout controls, Customize Layout into the title bar's overflow
+    /// (layoutActions.ts `EditorActionsInTitleBar`), and commandCenterControl.ts names the active file; `hidden` shows
+    /// them nowhere.
+    #[gpui::test]
+    fn show_tabs_none_moves_the_editor_actions_into_the_title_bar(cx: &mut TestAppContext) {
+        let settings = json!({ "workbench.editor.showTabs": "none" }).to_string();
+        let (dir, workbench, cx) = workbench_in("editor-actions-title-bar", &settings, cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        let title_bar = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let close = cx.debug_bounds("editor-title-close").map(|bounds| bounds.top());
+            let customize = cx.debug_bounds("workbench.action.customizeLayout").is_some();
+            let more = cx.debug_bounds("title-bar-more");
+            let label = workbench.read_with(cx, |workbench, _| workbench.command_center_label());
+            (close, customize, more, label)
+        };
+
+        let (close, customize, more, label) = title_bar(cx);
+        assert!(close.expect("the close action is drawn") < gpui::px(35.), "in the title bar");
+        assert!(!customize, "Customize Layout leaves the layout controls");
+        assert_eq!(label, "a.txt");
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(more.expect("the title bar overflow"), true, window, cx));
+        let overflow = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the overflow shows").levels[0].actions.clone());
+        let titles: Vec<_> = overflow.iter().filter_map(|action| match action {
+            crate::menus::MenuAction::Command { title, .. } => Some(title.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(titles.first(), Some(&"Show Opened Editors"), "the editor actions' secondary ones first: {titles:?}");
+        assert_eq!(titles.last(), Some(&"Customize Layout..."));
+        workbench.update_in(cx, |workbench, window, cx| workbench.hide_context_menu(window, cx));
+
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.hideEditorActions", Vec::new(), window, cx));
+        let (close, customize, more, _) = title_bar(cx);
+        assert_eq!((close, customize, more.is_some()), (None, true, false), "hidden: no editor actions anywhere");
+
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.showMultipleEditorTabs", Vec::new(), window, cx));
+        let (_, _, _, label) = title_bar(cx);
+        assert_eq!(label, "Search", "with tabs the command center names the workspace");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

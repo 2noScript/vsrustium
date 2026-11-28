@@ -115,7 +115,7 @@ fn the_tab_menu_closes_around_the_right_clicked_editor(cx: &mut TestAppContext) 
 fn the_title_more_menu_and_the_empty_group_menu_show_their_items(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("title-more", &["a.txt"], cx);
     let anchor = gpui::Bounds::new(point(px(900.), px(40.)), gpui::size(px(22.), px(22.)));
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(anchor, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(anchor, false, window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["Show Opened Editors", "---", "Close All", "Close Saved", "---", "Enable Preview Editors", "---", "Lock Group", "---", "Configure Editors"]);
     let group = workbench.read_with(cx, |workbench, _| workbench.editor_group_id());
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editor_groups.title_menu_group), Some(group));
@@ -126,6 +126,28 @@ fn the_title_more_menu_and_the_empty_group_menu_show_their_items(cx: &mut TestAp
     workbench.update_in(cx, |workbench, window, cx| workbench.show_empty_group_context_menu(group, point(px(400.), px(300.)), window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["New Text File", "Open File...", "---", "New Terminal", "---", "Split Up", "Split Down", "Split Left", "Split Right", "---", "New Window", "---", "Lock Group"]);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editor_groups.title_menu_group), None);
+}
+
+/// multiEditorTabsControl.ts and editor.contribution.ts: a right press in the tab bar off a tab shows
+/// `MenuId.EditorTabsBarContext`; its Tab Bar submenu checks the `workbench.editor.showTabs` value.
+#[gpui::test]
+fn the_tab_bar_menu_switches_the_tabs_mode(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("tabs-bar-menu", &["a.txt"], cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let strip = cx.debug_bounds("editor-tab-strip").expect("the tab strip");
+    let tab_close = cx.debug_bounds("tab-action-0").expect("the tab's close action");
+    cx.simulate_mouse_down(point(tab_close.right() + px(40.), strip.center().y), gpui::MouseButton::Right, gpui::Modifiers::none());
+    assert_eq!(menu_titles(&workbench, cx), ["New Text File", "Open File...", "---", "New Terminal", "---", "Split Up", "Split Down", "Split Left", "Split Right", "---", "Move into New Window", "Copy into New Window", "---", "Tab Bar >", "Editor Actions Position >", "---", "Configure Tabs"]);
+    let tab_bar = workbench.read_with(cx, |workbench, _| match &workbench.context_menu.as_ref().unwrap().levels[0].actions[13] {
+        MenuAction::Submenu { actions, .. } => actions.clone(),
+        other => panic!("Tab Bar is a submenu: {other:?}"),
+    });
+    let checked: Vec<_> = tab_bar.iter().map(|action| match action {
+        MenuAction::Command { id, title, checked, .. } => (id.as_str(), title.as_str(), *checked),
+        other => panic!("{other:?}"),
+    }).collect();
+    assert_eq!(checked, [("workbench.action.showMultipleEditorTabs", "Multiple Tabs", true), ("workbench.action.showEditorTab", "Single Tab", false), ("workbench.action.hideEditorTabs", "Hidden", false)]);
 }
 
 /// editorCommands.ts: Pin Editor sticks the editor (Cmd+K Shift+Enter toggles it), the group's mass closes leave it,
