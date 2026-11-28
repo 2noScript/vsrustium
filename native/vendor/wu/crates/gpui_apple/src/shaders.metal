@@ -28,6 +28,7 @@ bool border_is_path(Edges_ScaledPixels border, float border_alpha);
 float msaa_outside_inner_corner(float2 point, float2 half_size, float2 border, float2 inner_radii);
 uint conic_segments(float2 radii);
 bool inside_conic_chords(float2 q, float2 radii, uint segments);
+float rounded_corner_coverage(float2 pixel, float2 origin, float2 half_size, float radius);
 float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_radii);
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
                Corners_ScaledPixels corner_radii);
@@ -407,7 +408,12 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                 saturate(antialias_threshold - inner_sdf));
   }
 
-  color.a *= saturate(antialias_threshold - outer_sdf);
+  if (corner_radius > 0.0 && corner_center_to_point.x > -1.0 && corner_center_to_point.y > -1.0) {
+    color.a *= rounded_corner_coverage(input.position.xy, float2(quad.bounds.origin.x, quad.bounds.origin.y),
+                                       half_size, corner_radius);
+  } else {
+    color.a *= saturate(antialias_threshold - outer_sdf);
+  }
   // Chromium rasterizes a translucent fill into an 8-bit premultiplied layer; quantizing a translucent
   // border too costs the hover and suggest widgets in port/fixtures/ui-pair/corners.
   return background_color.a > 0.0 && background_color.a < 1.0 ? premultiplied_8bit(color) : color;
@@ -511,6 +517,46 @@ bool inside_conic_chords(float2 q, float2 radii, uint segments) {
     previous = next;
   }
   return true;
+}
+
+// Skia Graphite's AnalyticRRect corner distance (first order, not radial) at `p` from the corner circle's center,
+// positive inside. A point outside the corner's quadrant is not affected by the curve.
+float analytic_corner_distance(float2 p, float radius) {
+  if (p.x <= 0.0 || p.y <= 0.0) {
+    return INFINITY;
+  }
+  float rho = length(p);
+  return (radius * radius - rho * rho) / (2.0 * rho);
+}
+
+float analytic_rrect_coverage(float2 local, float radius, float outset) {
+  float distance = min(min(radius - local.x, radius - local.y), analytic_corner_distance(local, radius));
+  return saturate(distance + min(outset, 0.0) + 0.5);
+}
+
+// Coverage of a rounded rect's corner as Chromium draws it outside an MSAA pass: Skia Graphite's AnalyticRRect mesh.
+// Its outer anchors sit on the corner's 45 degree tangent; past it, 1 px outset triangles carry the anchors' edge
+// distances and an outset distance. In an MSAA pass (a raster tile with a path draw) Chromium instead resolves 4
+// samples per pixel, which port/fixtures/corners/lab.json shows but the workbench fixture mostly does not.
+float rounded_corner_coverage(float2 pixel, float2 origin, float2 half_size, float radius) {
+  // Mirrored into the bottom right corner, from the corner circle's center.
+  float2 c = fabs(pixel - origin - half_size) - half_size + radius;
+  float tangent = M_SQRT2_F * radius;
+  float2 a = float2(radius, tangent - radius), b = float2(tangent - radius, radius);
+  float2 normal_a = float2(1.0, M_SQRT2_F - 1.0), normal_b = normal_a.yx;
+  if (c.x <= radius && c.y <= radius && c.x + c.y <= tangent) {
+    return analytic_rrect_coverage(c, radius, 0.0);
+  } else if (c.x > radius && c.y <= a.y) {
+    return analytic_rrect_coverage(float2(radius, c.y), radius, radius - c.x);
+  } else if (c.y > radius && c.x <= b.x) {
+    return analytic_rrect_coverage(float2(c.x, radius), radius, radius - c.y);
+  } else if (c.y - c.x < a.y - a.x) {
+    return analytic_rrect_coverage(a, radius, -dot(c - a, normal_a));
+  } else if (c.y - c.x > b.y - b.x) {
+    return analytic_rrect_coverage(b, radius, -dot(c - b, normal_b));
+  }
+  float beyond = (c.x + c.y - tangent) * 0.5;
+  return analytic_rrect_coverage(c - beyond, radius, -beyond * M_SQRT2_F);
 }
 
 struct ShadowVertexOutput {
