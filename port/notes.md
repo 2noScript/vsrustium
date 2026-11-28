@@ -950,6 +950,13 @@ Scope as in port/roadmap.md section 19.
 
 ## Rounded corners (branch port-corners)
 
-- Numbers per corner: `port/results/corners.md`. The `corner_lab` test (`port/tools/corner-lab` renders `port/fixtures/corners/lab.json` with the reference's Chromium into `chromium.png`; `cargo test -p app corner_lab -- --ignored` draws the same boxes with GPUI) shows GPUI's own differences: the background under the border's anti-aliased edge, .5 px snapping toward zero, the shader's one-sided borders, and 1 level on diagonal arc pixels. They wait for the decision about patching GPUI.
+- Numbers per corner: `port/results/corners.md`. The `corner_lab` test (`port/tools/corner-lab` renders `port/fixtures/corners/lab.json` with the reference's Chromium into `chromium.png`; `cargo test -p app corner_lab` draws the same boxes with GPUI and fails past 32 levels on any pixel) measures the vendored GPUI (`native/vendor/wu`) against Chromium. The rules Chromium follows, now in GPUI:
+  - Background behind an opaque, solid, rounded border on all sides (BackgroundBleedShrinkBackground): the fill rect insets by half the border width, its radii shrink by the larger inset (`gpui/src/style.rs` `background_shape`).
+  - Painted and sized values snap to device px with `floor(x + 0.5)` (LayoutUnit::Round), strokes with half toward zero, at least 1 device px (`gpui/src/util.rs`). Taffy's layout bounds keep half toward zero: half up there moved the Command Center's left corners by a device px (max 142 against 25 in the fixture).
+  - An elliptical inner edge's distance is the implicit function over its gradient's length, `(x^2/a^2 + y^2/b^2 - 1) / |gradient|` (Skia EllipticalRRectEffect, `quarter_ellipse_sdf`).
+  - A translucent border, or borders of different widths, is a path: the inner corner's coverage is the share of the 4 standard MSAA samples (0.375,0.125), (0.875,0.375), (0.125,0.625), (0.625,0.875) outside the inner rrect (`border_is_path`).
+  - A translucent fill blends as an 8-bit premultiplied source: `round(rgb * a * 255) / 255` (`premultiplied_8bit`); opaque paint and translucent borders keep unquantized coverage (quantizing the border cost the hover and suggest widgets about 50 AE per corner).
+  - CSS box-shadow blur is twice GPUI's `blur_radius` (the sigma).
+  - Left: white-on-black probes differ by up to 14 levels on fill arcs near 45 degrees and 32 on a translucent border's MSAA pixels; one-sided borders by up to 17 on a few sample pixels.
 - GPUI clips children to rectangles only, where CSS `overflow: hidden` with a radius clips them to the padding box's inner radius. A child in such a corner takes that radius itself: the editor tab strip and the first tab (8px, the part's `.content`), the suggest widget's first and last row (8px, its list), the notification center's header and last row (7px).
 - `ref-dom radii:<name>` lists every rounded element of the reference with its radius, borders, overflow and shadow.
