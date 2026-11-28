@@ -73,6 +73,22 @@ fn text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Stri
     workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"))
 }
 
+/// contentWidgets.ts `_layoutHorizontalSegmentInPage` clamps the width `beforeRender` gives: the list's, its borders
+/// and the 14px horizontal padding, so near the window's right edge the widget ends 15px plus 14px before it.
+#[gpui::test]
+fn near_the_right_edge_the_widget_keeps_its_padding_from_the_window(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, &format!("foo fob {}\n", "a".repeat(400)));
+    run(&workbench, cx, "cursorUp");
+    run(&workbench, cx, "cursorEnd");
+    type_text(&workbench, cx, " f");
+    assert_eq!(shown(&workbench, cx), ["fob", "foo"]);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let widget = cx.debug_bounds("suggest-widget").expect("the widget draws");
+    let window_width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    assert_eq!(f32::from(widget.right()), window_width - 15. - 14.);
+}
+
 /// suggestModel.ts `_onCursorChange` sees every cursor change: typing over a line the gutter selected suggests.
 #[gpui::test]
 fn typing_over_a_line_the_gutter_selected_suggests(cx: &mut TestAppContext) {
