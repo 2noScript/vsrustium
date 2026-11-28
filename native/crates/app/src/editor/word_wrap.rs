@@ -413,6 +413,16 @@ impl OpenEditor {
         view_line + segment - usize::from(row_end && at_break)
     }
 
+    /// viewModelLines.ts `getViewLinesIndentGuides`: the indent guide count of view line `view_line`. A wrapped line
+    /// repeats its guides on its other view lines only when they start after a wrapping indent.
+    pub fn view_indent_guides(&self, view_line: usize) -> usize {
+        let segment = self.segment(view_line);
+        if !segment.first && segment.indent == 0 {
+            return 0;
+        }
+        self.text_model().guides[segment.line]
+    }
+
     /// viewModelLines.ts `getViewLinesBracketGuides`: of model line guides `guides`, the ones view line `view_line`
     /// shows, a horizontal line cut to its chars. Visible columns stay as they are, as upstream.
     pub fn view_bracket_guides(&self, view_line: usize, guides: &[crate::brackets::BracketGuide]) -> Vec<crate::brackets::BracketGuide> {

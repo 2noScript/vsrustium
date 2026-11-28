@@ -1026,6 +1026,8 @@ impl Workbench {
             }
             if !reactivated {
                 workbench.multicursor_text_focus_changed(true, window, cx);
+                // viewCursors.ts `onFocusChanged`: the blinking starts again with the cursors shown.
+                *workbench.cursor_blink.borrow_mut() = cursor_blink::CursorBlink::default();
             }
             cx.notify();
         });
@@ -1335,6 +1337,8 @@ impl Workbench {
         let active_guide = (highlight_active_indentation != json!(false)).then(|| crate::editor::active_indent_guide(&editor.text_model().guides, editor.selections[0].head.line));
         let indentation = self.language_setting(editor, "editor.guides.indentation") != json!(false);
         let (guides_start, bracket_guides) = self.bracket_guides(editor, range.clone());
+        // indentGuides.ts `_maxIndentLeft`: with word wrap no guide starts past the wrapping column.
+        let max_indent_left = editor.word_wrap.options().map(|options| options.column as f32 * metrics.char_width);
         let bracket_guide_colors = if bracket_guides.iter().all(Vec::is_empty) { Vec::new() } else { self.bracket_guide_colors() };
         let colors = LineColors {
             number: self.color("editorLineNumber.foreground"),
@@ -1489,24 +1493,31 @@ impl Workbench {
                 }
                 content = content.children(inner_corners).children(pieces);
                 let line_bracket_guides = editor.view_bracket_guides(view_line, bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice));
-                for level in (0..editor.text_model().guides[index]).filter(|_| indentation) {
+                // indentGuides.ts: a visible column counts from the view line's left, past a wrap too.
+                for level in (0..editor.view_indent_guides(view_line)).filter(|_| indentation) {
                     let indent_column = level * editor.document().indentation.indent_size() + 1;
+                    let x = (indent_column - 1) as f32 * char_width;
+                    if max_indent_left.is_some_and(|max| x > max) {
+                        break;
+                    }
                     // `getGuidesByLine`: a vertical bracket pair guide at the indent's column takes its place.
                     let next_bracket_guide = line_bracket_guides.iter().find(|guide| guide.visible_column >= Some(indent_column));
                     if next_bracket_guide.is_some_and(|guide| guide.visible_column == Some(indent_column) && guide.horizontal.is_none()) {
                         continue;
                     }
-                    let x = (indent_column - 1) as f32 * char_width;
                     let active = (highlight_active_indentation == json!("always") || line_bracket_guides.is_empty())
                         && active_guide.as_ref().is_some_and(|(lines, indent)| lines.contains(&index) && level + 1 == *indent);
-                    content = content.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide }));
+                    let guide = div().absolute().top_0().left(px(x + shift)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide });
+                    content = content.child(guide.debug_selector(|| format!("indent-guide-{model_id}-{view_line}-{level}")));
                 }
                 for guide in line_bracket_guides.iter().filter(|_| !bracket_guide_colors.is_empty()) {
-                    // indentGuides.ts: a visible column counts from the view line's left, past a wrap too.
                     let left = match guide.visible_column {
                         Some(column) => (column - 1) as f32 * char_width + shift,
                         None => layout.x(guide.column) * char_width,
                     };
+                    if max_indent_left.is_some_and(|max| left - shift > max) {
+                        break;
+                    }
                     let (inactive_color, active_color) = bracket_guide_colors[guide.level % 30 % bracket_guide_colors.len()];
                     let color = if guide.active { active_color } else { inactive_color };
                     // indentGuides.ts theming: `.vertical` is a 1px inset box shadow, `.horizontal-top`/`-bottom` a 1px border.
@@ -2750,7 +2761,18 @@ pub(super) fn erfc(x: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use exthost::scan::scan_extension;
+    use gpui::{TestAppContext, VisualTestContext};
+    use serde_json::json;
+
     use super::{Corner, LineNumbers, SelectionCorners, line_number_label, selection_corners};
+    use crate::host_sync::HostSync;
+    use crate::languages::Languages;
+    use crate::theme::load_theme;
+    use crate::workbench::Workbench;
     use Corner::{Extern, Flat, Intern};
 
     #[test]
@@ -2773,5 +2795,66 @@ mod tests {
         assert_eq!(selection_corners(Some((0., 80.)), (10., 30.), None, 2.), corners(Intern, Extern, Intern, Extern));
         // A start within epsilon of the line below counts as aligned.
         assert_eq!(selection_corners(None, (20.5, 80.), Some((20., 60.)), 2.), corners(Extern, Flat, Extern, Extern));
+    }
+
+    fn workbench_in<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-editor-view-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        let settings = Arc::new(Mutex::new(settings));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+        (dir, workbench, cx)
+    }
+
+    /// Opens a file wrapped at column 20 with `editor.wrappingIndent` `indent`: its model id and the first view lines
+    /// of model line 1 (wrapped) and 3 (blank).
+    fn wrapped_file<'a>(name: &str, indent: &str, cx: &'a mut TestAppContext) -> (PathBuf, &'a mut VisualTestContext, u32, usize, usize) {
+        let settings = json!({ "editor.wordWrap": "wordWrapColumn", "editor.wordWrapColumn": 20, "editor.wrappingIndent": indent }).to_string();
+        let (dir, workbench, cx) = workbench_in(name, &settings, cx);
+        let file = dir.join("a.txt");
+        let deep = " ".repeat(28);
+        std::fs::write(&file, format!("{{\n    aaaa bbbb cccc dddd eeee ffff\n{deep}x\n\n{deep}y\n}}\n")).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (model_id, wrapped, blank) = workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            (editor.model_id, editor.view_line(1), editor.view_line(3))
+        });
+        (dir, cx, model_id, wrapped, blank)
+    }
+
+    fn indent_guide(model_id: u32, view_line: usize, level: usize, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.debug_bounds(format!("indent-guide-{model_id}-{view_line}-{level}").leak())
+    }
+
+    /// viewModelLines.ts `getViewLinesIndentGuides` and indentGuides.ts: a wrapped line repeats its indent guides at the
+    /// same x on its view lines after a wrapping indent, and no guide starts past the wrapping column.
+    #[gpui::test]
+    fn a_wrapping_indent_repeats_the_indent_guides(cx: &mut TestAppContext) {
+        let (dir, cx, model_id, wrapped, blank) = wrapped_file("wrapped-indent-guides-same", "same", cx);
+        let first = indent_guide(model_id, wrapped, 0, cx).expect("the wrapped line's first view line draws its guide");
+        let next = indent_guide(model_id, wrapped + 1, 0, cx).expect("the same wrapping indent repeats the guide");
+        assert_eq!(next.left(), first.left(), "the repeated guide sits at the first one's x");
+        // The blank line takes the 7 guides of its neighbors; at 4 columns each the 7th starts past column 20.
+        assert!(indent_guide(model_id, blank, 5, cx).is_some());
+        assert!(indent_guide(model_id, blank, 6, cx).is_none(), "no guide starts past the wrapping column");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// viewModelLines.ts `IndentGuideRepeatOption.BlockSubsequent`: without a wrapping indent a wrapped line's other
+    /// view lines have no indent guides.
+    #[gpui::test]
+    fn without_a_wrapping_indent_wrapped_view_lines_have_no_indent_guides(cx: &mut TestAppContext) {
+        let (dir, cx, model_id, wrapped, _) = wrapped_file("wrapped-indent-guides-none", "none", cx);
+        assert!(indent_guide(model_id, wrapped, 0, cx).is_some());
+        assert!(indent_guide(model_id, wrapped + 1, 0, cx).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
