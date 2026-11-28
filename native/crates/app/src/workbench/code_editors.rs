@@ -1,4 +1,5 @@
-//! Several code editors in one group (a diff's sides, a notebook's cells, the playground's snippets), each its own
+//! Several code editors in one group (a diff's sides, a multi diff's file sides, a notebook's cells, the playground's
+//! snippets), each its own
 //! `OpenEditor`. The focused one owns the group's viewport and text area cells; the others keep theirs here and draw
 //! swapped in (`with_code_editor`) before the tab's body, which places them with `code_editor_area`.
 
@@ -45,8 +46,10 @@ impl Workbench {
 
     /// A press on an unfocused code editor of the active tab focuses it (codeEditorWidget.ts: the DOM focus moves).
     pub(super) fn focus_code_editor(&mut self, model_id: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let original = self.editors.active_diff().and_then(|diff| diff.original_editor.as_ref()).is_some_and(|editor| editor.model_id == model_id);
-        self.editors.focus_diff_side(original);
+        if !self.editors.focus_multi_diff_side(model_id) {
+            let original = self.editors.active_diff().and_then(|diff| diff.original_editor.as_ref()).is_some_and(|editor| editor.model_id == model_id);
+            self.editors.focus_diff_side(original);
+        }
         self.code_editor_focus_moved();
         window.focus(&self.editor_focus, cx);
         cx.notify();
@@ -69,14 +72,18 @@ impl Workbench {
         result
     }
 
-    /// The viewport code editor `model_id` of the group was last laid out in.
+    /// The viewport unfocused code editor `model_id` of the group was last laid out in.
     pub(super) fn code_editor_viewport(&self, model_id: u32) -> Viewport {
-        self.code_editors.parked.get(&(self.editors.id, model_id)).map_or(self.editors.viewport, |area| area.viewport)
+        self.code_editors.parked.get(&(self.editors.id, model_id)).map_or(self.first_viewport(), |area| area.viewport)
     }
 
-    /// A first layout: the focused editor's size until its own is measured.
+    /// A first layout: the focused editor's size until its own is measured, without the space its find widget keeps.
+    fn first_viewport(&self) -> Viewport {
+        Viewport { top_whitespace: 0., ..self.editors.viewport }
+    }
+
     fn new_area(&self) -> Area {
-        Area { viewport: self.editors.viewport, left: Rc::new(Cell::new(self.text_area_left.get())), bounds: Rc::new(Cell::new(self.text_area_bounds.get())), minimap: None }
+        Area { viewport: self.first_viewport(), left: Rc::new(Cell::new(self.text_area_left.get())), bounds: Rc::new(Cell::new(self.text_area_bounds.get())), minimap: None }
     }
 
     fn swap_area(&mut self, area: Area) -> Area {
@@ -106,6 +113,7 @@ impl Workbench {
                 continue;
             }
             let area = self.with_code_editor(id, |workbench| {
+                workbench.detect_colors_of_drawn_editor(cx);
                 let editor = workbench.editors.active().expect("drawn above");
                 workbench.text_area(editor, window, cx).into_any_element()
             });

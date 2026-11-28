@@ -306,10 +306,12 @@ impl Workbench {
         let above = !message && height > max_below && max_above > max_below;
         let height = if above { height.min(max_above.max(item_height + 2.)) } else { height.min(max_below.max(item_height + 2.)) };
         let top = if above { line_top - height } else { line_top + LINE_HEIGHT };
-        let left = horizontal_in_page(left, width, editor_bounds, window_size);
+        // suggestWidget.ts `beforeRender`: the layout's width adds `horizontalPadding` (14px) to the drawn one.
+        let left = horizontal_in_page(left, width + 14., editor_bounds, window_size);
         let high_contrast = self.theme.kind.is_high_contrast();
         let mut widget = div()
             .id("suggest-widget")
+            .debug_selector(|| "suggest-widget".into())
             .absolute()
             .left(px(left))
             .top(px(top))

@@ -210,6 +210,7 @@ mod suggest_widget;
 use status_entries::{EDITOR_STATUS_PRIORITY, PROBLEMS_PRIORITY};
 pub mod themes;
 mod quick_input_view;
+mod text_file_editor_tracker;
 mod text_files;
 mod trusted_publishers;
 pub(crate) mod text_model_resolver;
@@ -504,6 +505,7 @@ pub struct Workbench {
     /// Custom dialogs, the shown one first.
     dialogs: Vec<dialog_view::ShownDialog>,
     lifecycle: lifecycle::Lifecycle,
+    text_file_editor_tracker: text_file_editor_tracker::TextFileEditorTracker,
     banner: banner::Banner,
     pub debug: debug_service::DebugService,
     debug_view: debug_view::DebugView,
@@ -526,6 +528,8 @@ impl Render for Workbench {
         self.follow_marker_navigation_cursor();
         self.follow_references_peek_editor();
         self.follow_hierarchy_peek_editor(window, cx);
+        // The floating widgets sit on the rows of each file's diff, recomputed after an edit.
+        self.update_multi_diff_editor();
         self.lay_out_floating_comment_widgets(window);
         self.follow_symbol_navigation();
         self.follow_definition_link(cx);
@@ -536,7 +540,6 @@ impl Render for Workbench {
         self.update_notebook_views(window, cx);
         self.update_diff_editor();
         self.update_merge_editor(cx);
-        self.update_multi_diff_editor();
         self.update_diff_symbols(cx);
         self.update_quick_diff(cx);
         self.follow_active_editor_repository();
@@ -545,6 +548,7 @@ impl Render for Workbench {
         self.update_extension_editor_webviews(window, cx);
         self.auto_save_models_changed(cx);
         self.backup_models_changed(cx);
+        self.track_dirty_text_files(cx);
         self.send_notebook_visible_ranges();
         self.follow_content_hover_editor();
         self.follow_rename_editor_state(window, cx);
@@ -802,6 +806,7 @@ impl Workbench {
             recently_opened: Default::default(),
             dialogs: Vec::new(),
             lifecycle: Default::default(),
+            text_file_editor_tracker: Default::default(),
             debug: Default::default(),
             debug_view: debug_view::DebugView::new(cx),
             debug_console: debug_console::DebugConsole::new(cx),

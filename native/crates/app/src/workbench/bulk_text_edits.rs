@@ -214,7 +214,7 @@ impl Workbench {
     /// The change of a model edited without the keyboard: with the cursor when the active editor shows it.
     pub(super) fn send_model_edit(&mut self, scheme: &str, path: &Path, change: &ContentChanged) {
         match self.editors.active_index().filter(|&index| self.editors.editors[index].document().is(scheme, path)) {
-            Some(index) => self.host.send_content_change(&self.editors, index, change),
+            Some(index) => self.host.send_content_change(&self.editors, self.editors.tab_model(index), change),
             None => self.host.send_model_change(&self.editors, self.editors.model(scheme, path).expect("just edited"), change),
         }
         self.search_model_changed(scheme, path);

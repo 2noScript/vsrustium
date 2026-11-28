@@ -307,7 +307,7 @@ impl Workbench {
         let editor = self.editors.active().expect("checked above");
         match &change {
             Some(change) => {
-                self.host.send_content_change(&self.editors, self.editors.active_index().expect("checked above"), change);
+                self.host.send_content_change(&self.editors, editor, change);
                 self.host.send_visible_ranges(&self.editors);
             }
             None if moved => self.host.send_selection(editor, "api"),

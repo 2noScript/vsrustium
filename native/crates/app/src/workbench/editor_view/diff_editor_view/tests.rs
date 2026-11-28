@@ -132,6 +132,26 @@ fn first_diff_opened_keeps_a_visible_change_in_place(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Inline the original line numbers follow the modified editor, so its find widget space is not aligned again.
+#[gpui::test]
+fn an_inline_diff_does_not_align_the_find_widget_space(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-inline-find", cx);
+    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "one\nthree\n").unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("actions.find", vec![], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (find_space, top_zones) = workbench.read_with(cx, |workbench, _| (workbench.editors.viewport.top_whitespace, workbench.editors.active_diff().unwrap().zones.iter().filter(|zone| zone.after_line == 0).map(|zone| (zone.side, zone.height)).collect::<Vec<_>>()));
+    assert!(find_space > 0., "the find widget is open");
+    assert_eq!(top_zones, []);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn swap_sides_shows_the_modified_file_as_the_original(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-swap", cx);
@@ -308,6 +328,9 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
     let area = cx.debug_bounds(area_selector).unwrap();
     let find = cx.debug_bounds("find-widget").expect("the find widget shows");
     assert!(find.left() >= area.left() && find.right() <= area.right(), "the find widget {find:?} is over the focused original side {area:?}");
+    // The find widget's space above the original's line 1 is aligned by a fill on the modified side.
+    let top_zone = workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().unwrap().zones.iter().find(|zone| zone.after_line == 0).map(|zone| (zone.side, zone.height)));
+    assert_eq!(top_zone, Some((crate::diff_editor::ZoneSide::Modified, 33.)));
 
     cx.simulate_input("x");
     cx.run_until_parked();

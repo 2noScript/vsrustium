@@ -65,7 +65,11 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
   (`diff_side_of`), and its scroll is synced with the modified one each frame (`sync_diff_scroll`: the side that moved
   since the last sync wins). Comment thread zone widgets draw in an unfocused editor too. Inline the original stays the
   line number strip.
-- Open: multi diff files as `OpenEditor`s per side.
+- Done: multi diff files as `OpenEditor`s per side (`MultiDiffInput::editors`, `focus(file, side)`): the modified side
+  edits in place, find and suggest run in the focused side, the host gets the file's edit (`send_content_change` takes
+  the edited code editor), one color detector per drawn code editor (`ColorDetector.editors`).
+- Deferred (manager, session 87944dab): cursor blink styles and the smooth wheel over an unfocused editor checks, the
+  notebook cell and playground instance pass, and the ui-pair pairs for the diff original side.
 
 ## Gaps kept named
 

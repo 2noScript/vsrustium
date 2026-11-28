@@ -255,8 +255,8 @@ fn folding_and_color_limits_warn_with_a_configure_command(cx: &mut TestAppContex
         editor.text_model_mut().document.lines = (0..12).flat_map(|_| ["a".to_string(), "  b".to_string()]).collect();
         editor.folding_limit = 10;
         editor.refresh_folding_ranges();
-        workbench.color_detector.model_id = Some(workbench.editors.active().unwrap().model_id);
-        workbench.color_detector.limited = Some(1);
+        let model_id = workbench.editors.active().unwrap().model_id;
+        workbench.color_detector.editors.entry(model_id).or_default().limited = Some(1);
     });
     let statuses: Vec<(String, String, Option<Value>)> = view(&workbench, cx).combined.into_iter().map(|status| (status.id, status.detail, status.command)).collect();
     let configure = |setting: &str| Some(json!({ "id": "workbench.action.openSettings", "title": "Configure", "arguments": [setting] }));

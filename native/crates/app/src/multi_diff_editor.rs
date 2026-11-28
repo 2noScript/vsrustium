@@ -10,8 +10,8 @@ use diff::{DiffOptions, LineRange};
 use serde_json::{Value, json};
 
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
-use crate::diff_editor::{ComputedDiff, Side, range_alignment};
-use crate::editor::{OpenEditor, split_query, uri_string, uri_value};
+use crate::diff_editor::{ComputedDiff, Side, ZoneSide, additional_heights, range_alignment};
+use crate::editor::{OpenEditor, Position, Selection, split_query, uri_string, uri_value};
 
 /// The scheme of a multi diff editor's tab entry; its `MultiDiffInput` names the models it shows.
 pub const MULTI_DIFF_EDITOR_SCHEME: &str = "multi-diff-editor";
@@ -39,6 +39,8 @@ pub struct MultiDiffInput {
     pub cursor: Option<(usize, usize)>,
     /// The file whose header the pointer is over (`header-hovered`).
     pub hovered_header: Option<usize>,
+    /// The active file's code editor with the focus is its original one (`_activeControl`), else its modified one.
+    pub original_focused: bool,
 }
 
 /// `DocumentDiffItemViewModel`: one file's sides (a missing one is an added or deleted file), where Open File goes,
@@ -56,17 +58,28 @@ pub struct FileDiff {
     /// commentThreadFloatingWidgetRoom.ts: the space (original, modified) after each side's last line that makes the
     /// side's editor tall enough for its floating comment widgets.
     pub room: (f32, f32),
+    /// Each side's code editor (diffEditorItemTemplate.ts: the item's DiffEditorWidget), once its model is open.
+    pub original_editor: Option<OpenEditor>,
+    pub modified_editor: Option<OpenEditor>,
+    /// The view zones that align each side's editor with the rows, placed each frame.
+    pub placed_zones: (Vec<u32>, Vec<u32>),
+    /// The scroll top the list last gave both editors: one an editor moved since scrolls the list.
+    pub synced_scroll: f32,
+    /// findWidget.ts `_showViewZone`: the whitespace above line 1 (original, modified) of a side whose find widget shows.
+    pub find_space: (f32, f32),
 }
 
 /// One row of a file's diff: lines of the original and modified models (0-based) drawn side by side, `None` where
 /// the side has a fill (side by side) or nothing (inline: deleted lines have no modified line, inserted ones no
 /// original), the placeholder of a hidden unchanged region, or the view zones that follow the row above: each side's
-/// own below the line it names (0-based), the rest of `height` on either side a diagonal fill (`createFakeLinesDiv`).
+/// own below the line it names (0-based), the rest of `height` on either side a diagonal fill (`createFakeLinesDiv`);
+/// `Top` is each side's own zones above line 1, the shorter side filled up to the taller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
     Line { original: Option<usize>, modified: Option<usize> },
     Hidden { region: usize, lines: usize },
     Zones { original: Option<usize>, modified: Option<usize>, height: f32 },
+    Top { original: f32, modified: f32 },
 }
 
 impl Row {
@@ -75,13 +88,14 @@ impl Row {
             Row::Line { .. } => line_height,
             Row::Hidden { .. } => placeholder_height,
             Row::Zones { height, .. } => *height,
+            Row::Top { original, modified } => original.max(*modified),
         }
     }
 }
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false }
     }
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
@@ -117,7 +131,34 @@ impl MultiDiffInput {
             self.files = files;
             self.scroll_top = 0.;
             self.cursor = None;
+            self.original_focused = false;
         }
+    }
+
+    /// The code editor with the focus: the active file's original or modified one.
+    pub fn focused_editor(&self) -> Option<&OpenEditor> {
+        let side = if self.original_focused { ZoneSide::Original } else { ZoneSide::Modified };
+        self.files.get(self.cursor?.0)?.editor(side)
+    }
+
+    pub fn focused_editor_mut(&mut self) -> Option<&mut OpenEditor> {
+        let side = if self.original_focused { ZoneSide::Original } else { ZoneSide::Modified };
+        self.files.get_mut(self.cursor?.0)?.editor_mut(side)
+    }
+
+    /// The file and side whose code editor is `model_id`.
+    pub fn side_of(&self, model_id: u32) -> Option<(usize, ZoneSide)> {
+        self.files.iter().enumerate().find_map(|(index, file)| {
+            [ZoneSide::Original, ZoneSide::Modified].into_iter().find(|side| file.editor(*side).is_some_and(|editor| editor.model_id == model_id)).map(|side| (index, side))
+        })
+    }
+
+    pub fn editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.files.iter().flat_map(|file| [&file.original_editor, &file.modified_editor]).flatten()
+    }
+
+    pub fn editors_mut(&mut self) -> impl Iterator<Item = &mut OpenEditor> {
+        self.files.iter_mut().flat_map(|file| [file.original_editor.as_mut(), file.modified_editor.as_mut()]).flatten()
     }
 
     /// mainThreadEditorTabs.ts `_buildTabObject` of a `MultiDiffEditorInput`: its files with both sides as
@@ -185,7 +226,18 @@ impl MultiDiffInput {
         if let Some(region) = target.unchanged.iter_mut().find(|region| region.hidden_modified().contains(line)) {
             region.show_modified_line(line, crate::diff_editor::unchanged_regions::RevealPreference::FromCloserSide);
         }
+        if let Some(editor) = target.modified_editor.as_mut() {
+            editor.set_selections(vec![Selection::caret(Position::new(line - 1, 0))]);
+        }
         self.cursor = Some((file, line));
+        self.original_focused = false;
+    }
+
+    /// A press in a file side's code editor makes it the active control (`_activeControl`).
+    pub fn focus(&mut self, file: usize, side: ZoneSide) {
+        let line = self.files[file].modified_editor.as_ref().map_or(1, |editor| editor.selection().head.line + 1);
+        self.cursor = Some((file, line));
+        self.original_focused = side == ZoneSide::Original;
     }
 }
 
@@ -197,7 +249,98 @@ pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32) -> f3
 
 impl FileDiff {
     pub fn new(original: Option<Side>, modified: Option<Side>, go_to_file: Option<Value>) -> Self {
-        FileDiff { original, modified, go_to_file, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.) }
+        FileDiff { original, modified, go_to_file, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.) }
+    }
+
+    pub fn editor(&self, side: ZoneSide) -> Option<&OpenEditor> {
+        match side {
+            ZoneSide::Original => self.original_editor.as_ref(),
+            ZoneSide::Modified => self.modified_editor.as_ref(),
+        }
+    }
+
+    pub fn editor_mut(&mut self, side: ZoneSide) -> Option<&mut OpenEditor> {
+        match side {
+            ZoneSide::Original => self.original_editor.as_mut(),
+            ZoneSide::Modified => self.modified_editor.as_mut(),
+        }
+    }
+
+    /// A side editor's own view zones (comment threads, the find widget's space), without the ones `side_layout`
+    /// placed, as `additional_heights`.
+    pub fn own_zones(&self, side: ZoneSide) -> Vec<(usize, f32)> {
+        let Some(editor) = self.editor(side) else { return Vec::new() };
+        let (placed, find_space) = match side {
+            ZoneSide::Original => (&self.placed_zones.0, self.find_space.0),
+            ZoneSide::Modified => (&self.placed_zones.1, self.find_space.1),
+        };
+        let own = editor.view_zones.iter().zip(editor.view_zones_after_lines()).filter(|(zone, _)| !placed.contains(&zone.id));
+        let find = (find_space > 0.).then_some((0, find_space));
+        additional_heights(own.map(|(_, after)| after).chain(find))
+    }
+
+    /// Takes the placed zones and hidden lines back out of both side editors.
+    pub fn clear_layout(&mut self) {
+        for (editor, placed) in [(self.original_editor.as_mut(), &mut self.placed_zones.0), (self.modified_editor.as_mut(), &mut self.placed_zones.1)] {
+            let Some(editor) = editor else { continue };
+            for id in placed.drain(..) {
+                editor.remove_view_zone(id);
+            }
+            editor.folding.set_hidden_areas(Vec::new());
+        }
+    }
+
+    /// Places `side_layout` in `side`'s editor.
+    pub fn place_layout(&mut self, side: ZoneSide, rows: &[Row], line_height: f32, placeholder_height: f32) {
+        let (zones, hidden) = self.side_layout(rows, side, &self.own_zones(side), line_height, placeholder_height);
+        let (editor, placed) = match side {
+            ZoneSide::Original => (self.original_editor.as_mut(), &mut self.placed_zones.0),
+            ZoneSide::Modified => (self.modified_editor.as_mut(), &mut self.placed_zones.1),
+        };
+        let Some(editor) = editor else { return };
+        editor.folding.set_hidden_areas(hidden);
+        for (after, height) in zones {
+            placed.push(editor.add_view_zone(after.checked_sub(1).map(|line| Position::new(line, 0)), height));
+        }
+    }
+
+    /// diffEditorViewZones.ts and hideUnchangedRegionsFeature.ts for one side's editor of the file: the view zones
+    /// (after 1-based line, height) and hidden 0-based lines that draw each of its lines at its row. The rows where
+    /// the side has no line (the other side's lines, fills, placeholders, room) become whitespace; `own_zones` stay.
+    pub fn side_layout(&self, rows: &[Row], side: ZoneSide, own_zones: &[(usize, f32)], line_height: f32, placeholder_height: f32) -> (Vec<(usize, f32)>, Vec<std::ops::Range<usize>>) {
+        let pick = |original: Option<usize>, modified: Option<usize>| if side == ZoneSide::Original { original } else { modified };
+        let mut zones: Vec<(usize, f32)> = Vec::new();
+        let mut hidden = Vec::new();
+        let mut after = 0;
+        for row in rows {
+            let gap = match *row {
+                Row::Line { original, modified } => match pick(original, modified) {
+                    Some(line) => {
+                        after = line + 1;
+                        continue;
+                    }
+                    None => line_height,
+                },
+                Row::Hidden { region, .. } => {
+                    let region = &self.unchanged[region];
+                    let range = if side == ZoneSide::Original { region.hidden_original() } else { region.hidden_modified() };
+                    hidden.push(range.start - 1..range.end - 1);
+                    placeholder_height
+                }
+                // A hidden last line's zones do not show (`showInHiddenAreas` false), only its room does.
+                Row::Zones { original, modified, height } => match pick(original, modified).filter(|line| line + 1 == after) {
+                    Some(_) => height - own_zones.iter().find(|zone| zone.0 == after).map_or(0., |zone| zone.1),
+                    None => height,
+                },
+                Row::Top { original, modified } => original.max(modified) - if side == ZoneSide::Original { original } else { modified },
+            };
+            match zones.last_mut() {
+                Some(last) if last.0 == after => last.1 += gap,
+                _ if gap > 0. => zones.push((after, gap)),
+                _ => {}
+            }
+        }
+        (zones, hidden)
     }
 
     /// The modified ranges of the changes, 1-based.
@@ -210,14 +353,6 @@ impl FileDiff {
         let changes = self.modified_changes();
         let change = if first { changes.first() } else { changes.last() };
         change.map(|range| range.start)
-    }
-
-    /// Whether 1-based `line` of a side is in an unchanged region (`diff-unchanged-lines`).
-    pub fn in_unchanged(&self, side: crate::diff_editor::ZoneSide, line: usize) -> bool {
-        self.unchanged.iter().any(|region| match side {
-            crate::diff_editor::ZoneSide::Original => region.original_range().contains(line),
-            crate::diff_editor::ZoneSide::Modified => region.modified_range().contains(line),
-        })
     }
 
     /// The modified file's name and folder, else the original's (diffEditorItemTemplate.ts `setUri`).
@@ -269,6 +404,11 @@ impl FileDiff {
         let mut rows = Vec::new();
         let last = (original_lines.len().checked_sub(1), modified_count.checked_sub(1));
         let mut room_left = self.room;
+        let above_first = |zones: &[(usize, f32)]| zones.first().filter(|zone| zone.0 == 0).map_or(0., |zone| zone.1);
+        let top = (above_first(original_zones), above_first(modified_zones));
+        if top.0 > 0. || top.1 > 0. {
+            rows.push(Row::Top { original: top.0, modified: top.1 });
+        }
         let zones_after = |zones: &[(usize, f32)], line: Option<usize>, last: Option<usize>, room: &mut f32| {
             let zones = line.and_then(|line| zones.iter().find(|zone| zone.0 == line + 1)).map_or(0., |zone| zone.1);
             match line.is_some() && line == last {
@@ -416,6 +556,32 @@ mod tests {
         file.update((&EMPTY_MODEL, 0), (&modified, 1), DiffOptions::default(), 3, 3);
         assert_eq!(file.status(), Some("A"));
         assert_eq!(file.rows(&EMPTY_MODEL, modified.len(), true, &[], &[]), vec![line(Some(0), Some(0)), line(None, Some(1))]);
+    }
+
+    #[test]
+    fn each_side_editor_gets_whitespace_where_its_side_has_no_line() {
+        let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
+        let file = computed(&original, &modified);
+        let rows = file.rows(&original, modified.len(), true, &[], &[]);
+        assert_eq!(file.side_layout(&rows, ZoneSide::Original, &[], 18., 24.), (vec![(2, 18.)], vec![]));
+        assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[], 18., 24.), (vec![], vec![]));
+        // Inline the deleted line is whitespace in the modified editor.
+        let rows = file.rows(&original, modified.len(), false, &[], &[]);
+        assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[], 18., 24.), (vec![(1, 18.)], vec![]));
+        // A comment zone of 50 below modified line 2 stays; the original fills it with 50 less its own 30.
+        let rows = file.rows(&original, modified.len(), true, &[(2, 30.)], &[(2, 50.)]);
+        assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[(2, 50.)], 18., 24.), (vec![], vec![]));
+        assert_eq!(file.side_layout(&rows, ZoneSide::Original, &[(2, 30.)], 18., 24.), (vec![(2, 38.)], vec![]));
+    }
+
+    #[test]
+    fn a_hidden_region_folds_its_lines_behind_the_placeholder() {
+        let original: Vec<String> = (1..=20).map(|line| format!("line {line}")).collect();
+        let mut modified = original.clone();
+        modified[9] = "changed".into();
+        let file = computed(&original, &modified);
+        let rows = file.rows(&original, modified.len(), true, &[], &[]);
+        assert_eq!(file.side_layout(&rows, ZoneSide::Modified, &[], 18., 24.), (vec![(0, 24.), (13, 24.)], vec![0..6, 13..20]));
     }
 
     #[test]
