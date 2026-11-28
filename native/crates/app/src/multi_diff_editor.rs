@@ -16,8 +16,11 @@ use crate::editor::{OpenEditor, split_query, uri_string, uri_value};
 /// The scheme of a multi diff editor's tab entry; its `MultiDiffInput` names the models it shows.
 pub const MULTI_DIFF_EDITOR_SCHEME: &str = "multi-diff-editor";
 
-/// multiDiffEditorOptions.ts standard variant `headerHeight`.
-pub const HEADER_HEIGHT: f32 = 40.;
+/// multiDiffEditorOptions.ts `noCards` variant (`multiDiffEditor.experimental.variant`'s default) `headerHeight`.
+pub const HEADER_HEIGHT: f32 = 32.;
+
+/// The `noCards` variant's `contentBottomPadding` below an expanded file.
+pub const CONTENT_BOTTOM_PADDING: f32 = 8.;
 
 /// The lines of a side without a resource: an empty model.
 pub static EMPTY_MODEL: [String; 1] = [String::new()];
@@ -34,6 +37,8 @@ pub struct MultiDiffInput {
     pub context_keys: Vec<(String, Value)>,
     /// The active file and the 1-based modified line its editor's cursor is on (`activeDiffItem`).
     pub cursor: Option<(usize, usize)>,
+    /// The file whose header the pointer is over (`header-hovered`).
+    pub hovered_header: Option<usize>,
 }
 
 /// `DocumentDiffItemViewModel`: one file's sides (a missing one is an added or deleted file), where Open File goes,
@@ -76,7 +81,7 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), context_keys: Vec::new(), cursor: None }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None }
     }
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
@@ -450,6 +455,6 @@ mod tests {
     fn the_header_sticks_to_the_viewport_top_within_its_file() {
         assert_eq!(sticky_header_top(100., 300., 0.), 100.);
         assert_eq!(sticky_header_top(100., 300., 150.), 150.);
-        assert_eq!(sticky_header_top(100., 300., 1000.), 360.);
+        assert_eq!(sticky_header_top(100., 300., 1000.), 368.);
     }
 }
