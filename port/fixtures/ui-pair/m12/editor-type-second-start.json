@@ -1,5 +1,7 @@
 [
 	{ "wait": 8000 },
+	{ "hover": [500, 400] },
+	{ "wait": 1000 },
 	{ "shot": "first-start" },
 	{ "hotkey": ["cmd", "q"] },
 	{ "wait": 5000 },

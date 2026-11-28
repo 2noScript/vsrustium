@@ -571,7 +571,7 @@ impl Workbench {
         let link_color = self.color("textLink.foreground");
         let link_hover = self.color("textLink.activeForeground");
         // The message is inline text that wraps between words, the link's words included: one flex child per word,
-        // at its exact width where GPUI's text box rounds each up to a whole point.
+        // at its exact width where GPUI's text box rounds each up to a 1/64px layout unit.
         let word_box = |text: &str| div().flex_none().w(px(super::editor_view::label_width(text, window))).whitespace_nowrap().child(text.to_string());
         let mut children = Vec::new();
         for (index, part) in parts.iter().enumerate() {

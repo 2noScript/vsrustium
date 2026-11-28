@@ -24,11 +24,10 @@ impl Workbench {
         });
     }
 
-    /// `_createHint`: the hint widget at the cursor of a focused terminal with shell integration, no command run
+    /// `_createHint`: the hint widget at the cursor of a terminal with shell integration, no command run
     /// yet and an empty prompt; never for feature or extension terminals or with `sendKeybindingsToShell`.
-    // shortcut: the hint shows while its terminal is focused, where upstream keeps it once shown; enough for a new terminal.
-    pub(super) fn terminal_initial_hint(&self, id: u32, focused: bool, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {
-        if !focused || self.terminal_view.initial_hint_dismissed.contains(&id) || self.setting("terminal.integrated.initialHint") != json!(true) || self.setting("terminal.integrated.sendKeybindingsToShell") == json!(true) {
+    pub(super) fn terminal_initial_hint(&self, id: u32, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {
+        if self.terminal_view.initial_hint_dismissed.contains(&id) || self.setting("terminal.integrated.initialHint") != json!(true) || self.setting("terminal.integrated.sendKeybindingsToShell") == json!(true) {
             return None;
         }
         let (instance, pane, metrics) = (self.terminal_view.instance(id)?, self.terminal_view.pane_bounds.get(&id)?, self.terminal_view.metrics.as_ref()?);
@@ -51,6 +50,7 @@ impl Workbench {
         Some(
             div()
                 .id(("terminal-initial-hint", id as usize))
+                .debug_selector(|| "terminal-initial-hint".into())
                 .absolute()
                 .left(origin.x + px((cursor.column.0 + 1) as f32 * metrics.cell_width))
                 .top(origin.y + px(cursor.line.0 as f32 * metrics.cell_height))
@@ -89,8 +89,9 @@ impl Workbench {
     /// suggestion link above "Don't show this again".
     fn initial_hint_content(&self, keys: Vec<String>, compact: bool, cx: &mut gpui::Context<Self>) -> AnyElement {
         let link_color = self.color("textLink.foreground");
+        let hint_color = self.color("terminal.initialHintForeground");
         let link = |id: &'static str, label: &'static str, command: &'static str, args: Value| {
-            div().id(id).italic().cursor_pointer().text_color(link_color).child(label).on_mouse_down(
+            div().id(id).debug_selector(move || id.into()).italic().cursor_pointer().text_color(link_color).child(label).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                     workbench.execute_command(command, vec![args.clone()], window, cx);
@@ -101,18 +102,44 @@ impl Workbench {
             .flex()
             .items_center()
             .child(link("terminal-initial-hint-suggest", "Show suggestions ", TRIGGER_SUGGEST, json!(null)))
-            // The hint's `KeybindingLabel` gets no styles, so its keys draw without a background.
-            .children(keys.iter().map(|key| self.key_cap(key, true)))
+            // The hint's `KeybindingLabel` gets no styles: keybindingLabel.css keys bordered in currentColor, no fill.
+            .children(keys.iter().enumerate().map(|(index, key)| {
+                div()
+                    .debug_selector(|| "terminal-initial-hint-key".into())
+                    .when(index > 0, |key| key.ml(px(2.)))
+                    .when(index + 1 < keys.len(), |key| key.mr(px(2.)))
+                    .px(px(5.))
+                    .h(px(18.))
+                    .min_w(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(hint_color)
+                    .text_size(px(11.))
+                    .line_height(px(10.))
+                    .child(key.clone())
+            }))
             .when(!compact, |line| line.child(link("terminal-initial-hint-suggest-after", ". ", TRIGGER_SUGGEST, json!(null))));
-        let dismiss = match compact {
-            true => div().flex().child(link("terminal-initial-hint-disable", "Don't show this again", DISABLE_HINT, json!(null))),
-            false => div()
-                .flex()
-                .child(SharedString::from(" Start typing to dismiss or "))
-                .child(link("terminal-initial-hint-disable", "don't show", DISABLE_HINT, json!(null)))
-                .child(div().italic().child(" this again.")),
-        };
-        let content = if compact { div().flex().flex_col().child(suggest).child(dismiss) } else { div().flex().flex_wrap().child(suggest).child(dismiss) };
-        content.into_any_element()
+        if compact {
+            let dismiss = link("terminal-initial-hint-disable", "Don't show this again", DISABLE_HINT, json!(null));
+            return div().flex().flex_col().child(suggest).child(div().flex().child(dismiss)).into_any_element();
+        }
+        // One inline line upstream: the prose shares the suggestion's baseline beside the 18px keys and wraps by
+        // word, so each word is a flex item of the same wrapping row.
+        let words = |text: &'static str| text.split_inclusive(' ').map(|word| div().child(word));
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .child(suggest)
+            // " Start typing..." in upstream; HTML collapses its space into the ". " before it.
+            .children(words("Start typing to dismiss or "))
+            .child(link("terminal-initial-hint-disable", "don't ", DISABLE_HINT, json!(null)))
+            .child(link("terminal-initial-hint-disable-show", "show", DISABLE_HINT, json!(null)))
+            .children(words(" this ").map(|word| word.italic()))
+            .child(div().debug_selector(|| "terminal-initial-hint-again".into()).italic().child("again."))
+            .into_any_element()
     }
 }

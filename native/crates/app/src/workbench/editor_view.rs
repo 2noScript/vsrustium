@@ -516,15 +516,15 @@ impl Workbench {
         let document = &editor.document();
         // `SearchEditorInput.getIcon`.
         if document.scheme == SEARCH_EDITOR_SCHEME {
-            return Some(self.icon("search", 16., 16., foreground).h(px(line_height)));
+            return self.predefined_file_icon("search", line_height, foreground);
         }
         // `MultiDiffEditorInput.getIcon`.
         if document.scheme == MULTI_DIFF_EDITOR_SCHEME {
-            return Some(self.icon("diff-multiple", 16., 16., foreground).h(px(line_height)));
+            return self.predefined_file_icon("diff-multiple", line_height, foreground);
         }
         // `ReplEditorInput.getIcon`.
         if document.scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME && self.host.notebooks.interactives.iter().any(|interactive| interactive.repl && interactive.notebook == document.path.to_string_lossy()) {
-            return Some(self.icon("debug-line-by-line", 16., 16., foreground).h(px(line_height)));
+            return self.predefined_file_icon("debug-line-by-line", line_height, foreground);
         }
         // walkThroughPart.css: the playground's `vs_code_editor_walkthrough.md` file icon is code-icon.svg.
         if document.scheme == super::welcome_page::WALKTHROUGH_SCHEME && self.is_playground(editor) {
@@ -533,14 +533,14 @@ impl Workbench {
         }
         // `ExtensionsInput.getIcon`.
         if document.scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME {
-            return Some(self.icon("extensions", 16., 16., foreground).h(px(line_height)));
+            return self.predefined_file_icon("extensions", line_height, foreground);
         }
         // releaseNotesEditor.ts opens its webview with `Codicon.vscode`.
         if self.is_release_notes(&document.path) {
             return Some(self.icon("vscode", 16., 16., foreground).h(px(line_height)));
         }
         if document.scheme == TERMINAL_EDITOR_SCHEME {
-            return self.terminal_editor_icon(editor, foreground).map(|icon| icon.h(px(line_height)));
+            return self.terminal_editor_icon(editor, line_height, foreground);
         }
         if let Some(icon) = self.webview_icon(&document.path) {
             return Some(div().flex().items_center().h(px(line_height)).child(gpui::img(icon.to_path_buf()).size(px(16.))));
@@ -550,6 +550,13 @@ impl Workbench {
             return self.file_icons.as_ref()?.file_icon(&resource, self.languages.language_of(&resource, ""), self.theme.kind, 13., line_height, foreground);
         }
         self.file_icons.as_ref()?.file_icon(&document.path, &document.language_id, self.theme.kind, 13., line_height, foreground)
+    }
+
+    /// getIconClasses.ts gives an editor's ThemeIcon `predefined-file-icon`: style.css draws it in the 13px label font, 3px
+    /// into its 16px box, and only with a file icon theme. Chrome centers the 1em ascent in the line, floored.
+    pub(super) fn predefined_file_icon(&self, name: &str, line_height: f32, color: Rgba) -> Option<Div> {
+        self.file_icons.as_ref()?;
+        Some(div().debug_selector(|| "predefined-file-icon".into()).w(px(16.)).h(px(line_height)).flex_none().pl(px(3.)).pt(px(((line_height - 13.) / 2.).floor())).child(self.icon(name, 13., 13., color)))
     }
 
     /// The file's path below its workspace folder, one item per segment (breadcrumbs.filePath relative), after the

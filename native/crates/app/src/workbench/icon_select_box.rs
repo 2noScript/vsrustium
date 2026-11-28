@@ -379,7 +379,7 @@ impl Workbench {
         let picker = self.icon_select.picker.as_ref().filter(|picker| matches!(picker.target, IconTarget::Terminal(_)))?;
         let (info, info_highlights) = picker.icon_info();
         let foreground = self.foreground_or("quickInput.foreground");
-        let info_label = self.highlighted_label(&info, &info_highlights, self.color("list.highlightForeground"), 16., foreground);
+        let info_label = self.highlighted_label(&info, &info_highlights, self.color("list.highlightForeground"), 16., foreground).debug_selector(|| "icon-select-id-label".into());
         let reset = div()
             .id("icon-select-reset")
             .cursor_pointer()
@@ -399,8 +399,8 @@ impl Workbench {
             .flex_col()
             .child(self.icon_select_search(window, cx))
             .child(self.icon_grid(picker, grid(width), PICKER_HEIGHT - 80., window, cx))
-            // `.icon-select-id-label`: 24px tall with 10px padding, at 0.8 opacity.
-            .child(div().h(px(44.)).p(px(10.)).opacity(0.8).child(info_label));
+            // `.icon-select-id-label`: 24px tall with 10px padding, at 0.8 opacity, in the workbench's 1.4em line.
+            .child(div().h(px(44.)).p(px(10.)).opacity(0.8).line_height(px(18.2)).child(info_label));
         let footer = div().mx(px(6.)).mb(px(6.)).child(div().my(px(6.)).border_t_1().border_color(self.color("pickerGroup.border"))).child(reset);
         Some(div().id("icon-select-box").child(container).child(footer).into_any_element())
     }
