@@ -811,20 +811,22 @@ impl Workbench {
         let show_actions = focused || selected || self.search.hovered.as_ref() == Some(key);
         let action_bar = div().pl(px(5.2)).pr(px(10.4)).flex_none().items_center().when(show_actions, |bar| bar.flex()).when(!show_actions, |bar| bar.hidden()).children(actions);
         let badge = count.filter(|_| !show_actions).map(|count| {
+            // Modern UI's .monaco-count-badge: label3 10px text, 4px 6px padding, at least 19x19, a full circle.
             div()
+                .debug_selector(|| "search-count-badge".into())
                 // An inline-block on the 22px line: its top sits 3px below the row's.
                 .self_start()
                 .mt(px(3.))
                 .mr(px(12.))
-                .min_w(px(18.))
-                .h(px(18.))
-                .px(px(5.))
+                .min_w(px(19.))
+                .h(px(19.))
+                .px(px(6.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(11.))
-                .text_size(px(11.))
+                .rounded_full()
+                .text_size(px(10.))
                 .bg(self.color("badge.background"))
                 .text_color(self.foreground_or("badge.foreground"))
                 .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))
