@@ -421,9 +421,9 @@ fn the_status_bar_keys_move_an_entry_focus_with_its_hover(cx: &mut TestAppContex
     let (workbench, cx) = open_workbench("hover-status-entries", cx);
     let state = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
-        workbench.update_in(cx, |workbench, window, _| (workbench.status_entry_focus.clone(), workbench.status_bar_focus.is_focused(window)))
+        workbench.update_in(cx, |workbench, window, _| (workbench.status_entry_focus.get(&window.window_handle().window_id()).cloned(), workbench.status_bar_focus.is_focused(window)))
     };
-    let entries = workbench.read_with(cx, |workbench, _| workbench.status_entry_bounds.borrow().iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+    let entries = workbench.read_with(cx, |workbench, _| workbench.status_entry_bounds.borrow().iter().map(|(_, id, _)| id.clone()).collect::<Vec<_>>());
     assert!(entries.len() > 1, "{entries:?}");
     let (first, last) = (Some(entries[0].clone()), Some(entries[entries.len() - 1].clone()));
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.status_bar_focus, cx));

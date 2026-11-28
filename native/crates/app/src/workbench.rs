@@ -482,10 +482,10 @@ pub struct Workbench {
     pub(crate) status_entries: Vec<crate::main_thread_status_bar::StatusEntry>,
     /// The status bar's entries as last drawn, hidden ones included, for its context menu (statusbarModel.ts `entries`).
     drawn_status_entries: std::cell::RefCell<Vec<status_entries::DrawnStatusEntry>>,
-    /// The drawn entries' ids and bounds in the bar's order, for statusbarModel.ts `focusNextEntry`.
-    status_entry_bounds: Rc<std::cell::RefCell<Vec<(String, gpui::Bounds<gpui::Pixels>)>>>,
-    /// statusbarModel.ts `getFocusedEntry`: the entry focused in the focused status bar.
-    status_entry_focus: Option<String>,
+    /// Each window's drawn entries, ids and bounds in the bar's order, for statusbarModel.ts `focusNextEntry`.
+    status_entry_bounds: Rc<std::cell::RefCell<Vec<(gpui::WindowId, String, gpui::Bounds<gpui::Pixels>)>>>,
+    /// statusbarModel.ts `getFocusedEntry`: per window, as each window has its own status bar part.
+    status_entry_focus: HashMap<gpui::WindowId, String>,
     action_bars: action_bar::ActionBars,
     pub hovers: hover::Hovers,
     /// What the application menu shows now.
@@ -812,7 +812,7 @@ impl Workbench {
             status_entries: Vec::new(),
             drawn_status_entries: Default::default(),
             status_entry_bounds: Default::default(),
-            status_entry_focus: None,
+            status_entry_focus: HashMap::new(),
             action_bars: Default::default(),
             hovers: hover::Hovers::default(),
             installed_menubar: None,
@@ -1847,7 +1847,8 @@ impl Workbench {
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
         self.drawn_status_entries.borrow_mut().clear();
-        self.status_entry_bounds.borrow_mut().clear();
+        let window_id = window.window_handle().window_id();
+        self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
         // statusbarpart.css: pointer only on items with a command; status.message has none.
         let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, item, cx));
         let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, item, cx));
@@ -1872,7 +1873,7 @@ impl Workbench {
             // statusbarpart.css: font-variant-numeric: tabular-nums.
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             // statusbarpart.css: a 1px `statusBar.focusBorder` outline inside the focused part, its bottom corners rounded on macOS.
-            .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && self.status_entry_focus.is_none()), |bar, border| {
+            .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
