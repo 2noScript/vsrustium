@@ -349,6 +349,17 @@ impl Workbench {
             .collect()
     }
 
+    /// `canChangeEnablement` of an installed extension.
+    pub(crate) fn can_change_enablement(&self, id: &str) -> bool {
+        let viewlet = &self.extensions_viewlet;
+        let Some(index) = viewlet.installed.iter().position(|extension| extension.id.eq_ignore_ascii_case(id)) else { return false };
+        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development);
+        let mut profile = self.profile_storage.lock().unwrap();
+        let mut workspace = self.workspace_storage.lock().unwrap();
+        let enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace) };
+        enablement.cannot_change(&inputs, index).is_none()
+    }
+
     /// A gallery result as the view shows it: the installed copy's state when it is installed.
     fn gallery_extension(&self, gallery: &GalleryExtension, local: &[Extension]) -> Extension {
         let lower = gallery.id.to_lowercase();
@@ -877,7 +888,7 @@ impl Workbench {
 
     /// `setEnablement` and the extension service's delta: enabled extensions start, disabled ones stop unless they
     /// already activated.
-    pub(super) fn set_extension_enablement(&mut self, ids: &[String], state: EnablementState, cx: &mut Context<Self>) -> Outcome {
+    pub(crate) fn set_extension_enablement(&mut self, ids: &[String], state: EnablementState, cx: &mut Context<Self>) -> Outcome {
         let viewlet = &self.extensions_viewlet;
         let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development);
         let changed: Result<Vec<usize>, String> = {
