@@ -421,7 +421,7 @@ impl Workbench {
     fn more_actions_button(&self, id: &'static str, menu: MenuId, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         self.icon("ellipsis", 22., 16., foreground)
             .id(id)
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(
@@ -519,7 +519,7 @@ impl Workbench {
             .px(px(2.))
             .flex()
             .items_center()
-            .rounded(px(5.))
+            .rounded(px(4.))
             .text_color(foreground)
             .font_weight(gpui::FontWeight::NORMAL)
             .text_size(px(11.))

@@ -156,7 +156,7 @@ impl Workbench {
             let more = self
                 .icon("toolbar-more", 22., 16., icon_color)
                 .id(gpui::SharedString::from(format!("comment-more-{}-{}-{}", widget.controller, widget.thread, comment["uniqueIdInThread"])))
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .child(self.hover_target("comment-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))

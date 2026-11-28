@@ -397,7 +397,7 @@ impl Workbench {
             .icon(collapse_icon, 22., 16., icon_color)
             .id("comment-thread-collapse")
             .ml(px(4.))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .child(self.hover_target("comment-thread-collapse-hover", HoverContent::Text(collapse_title.into()), HoverOptions::mouse()))

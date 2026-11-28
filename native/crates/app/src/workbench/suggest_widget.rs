@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, BoxShadow, Context, FontWeight, HighlightStyle, MouseButton, ScrollWheelEvent, StyledText, Task, Window, deferred, div, point, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, ScrollWheelEvent, StyledText, Task, Window, deferred, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -446,15 +446,19 @@ impl Workbench {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        let shown = items.len();
         for (offset, item) in items.into_iter().enumerate() {
             let index = top + offset;
-            list = list.child(self.suggest_row(&item, index, focused == Some(index), frozen, cx));
+            let row = self.suggest_row(&item, index, focused == Some(index), frozen, cx);
+            // roundedCorners.css: rows are 4px; suggestWidget.css clips the list to the widget's 8px inner corners, which
+            // GPUI cannot, so the first and last rows take them.
+            list = list.child(row.rounded(px(4.)).when(offset == 0, |row| row.rounded_t(px(RADIUS))).when(offset + 1 == shown, |row| row.rounded_b(px(RADIUS))));
         }
         list
     }
 
     /// suggestWidgetRenderer.ts `renderElement`.
-    fn suggest_row(&self, item: &CompletionItem, index: usize, focused: bool, frozen: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn suggest_row(&self, item: &CompletionItem, index: usize, focused: bool, frozen: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = if focused { self.foreground_or("editorSuggestWidget.selectedForeground") } else { self.foreground_or("editorSuggestWidget.foreground") };
         let (codicon, icon_color) = completion_kind_icon(item.kind);
         let icon_color = match (focused, icon_color) {

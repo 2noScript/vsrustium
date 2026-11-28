@@ -503,7 +503,7 @@ impl Workbench {
             let command = id.clone();
             bar = bar.child(
                 icon.id(gpui::SharedString::from(format!("quick-diff-{id}")))
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .cursor_pointer()
                     .hover(move |action| action.bg(hover))
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {

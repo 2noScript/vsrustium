@@ -87,7 +87,7 @@ impl UserExtensions {
         if let Some(engine) = manifest["engines"]["vscode"].as_str().filter(|engine| !engine.is_empty())
             && !is_engine_valid(engine, &self.product_version, None)
         {
-            bail!("Unable to install extension '{id}' as it is not compatible with VS Code '{}'.", self.product_version);
+            bail!("Unable to install extension '{id}' as it is not compatible with {} '{}'.", crate::product_name(), self.product_version);
         }
         let key = gallery.map_or_else(|| format!("{id}-{version}"), crate::gallery::extension_key);
         // The folder name comes from the VSIX: a `/` or `..` in `name` or `version` would reach outside the folder.
@@ -111,7 +111,7 @@ impl UserExtensions {
                 // Installing a VSIX always replaces the folder of the same version, installed or marked as removed.
                 self.unset_for_removal(&key)?;
                 if location.exists() {
-                    delete_folder(&location).with_context(|| format!("Please restart VS Code before reinstalling {}.", display_name(&manifest)))?;
+                    delete_folder(&location).with_context(|| format!("Please restart {} before reinstalling {}.", crate::product_name(), display_name(&manifest)))?;
                 }
                 self.extract(&archive, &location)?;
             }

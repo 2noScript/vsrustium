@@ -80,7 +80,7 @@ impl PartLayout {
 #[derive(Default)]
 pub(super) struct EditorGroups {
     /// The part whose layout the next four fields hold: the part of the active group.
-    part: u32,
+    pub(super) part: u32,
     /// The other parts' layouts by part id.
     pub(super) parked: Vec<(u32, PartLayout)>,
     /// Made at the first split, with the part's size the last frame measured.
@@ -92,6 +92,8 @@ pub(super) struct EditorGroups {
     views: HashMap<u32, GroupView>,
     /// Set while another group draws through the active group's code.
     pub(super) drawing_inactive: bool,
+    /// Set while a group of a split draws: its tab strip does not reach the part's top left or top right corner.
+    pub(super) drawing_inner_corners: [bool; 2],
     /// The active group while groups draw swapped in: a side by side editor's secondary group, active, draws inside
     /// its owner's swapped body.
     really_active: Option<u32>,
@@ -801,10 +803,12 @@ impl Workbench {
         let active = self.editors.id;
         let mut groups: Vec<Stateful<Div>> = Vec::new();
         for (group, rect) in places {
+            self.editor_groups.drawing_inner_corners = [rect.x > 0. || rect.y > 0., rect.x + rect.width < size.width - 0.5 || rect.y > 0.];
             let body = match group == active {
                 true => self.editor_group_body(window, cx),
                 false => self.inactive_group_body(group, window, cx),
             };
+            self.editor_groups.drawing_inner_corners = [false; 2];
             let area = div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.width)).h(px(rect.height)).overflow_hidden().flex().flex_col().child(body);
             groups.push(self.group_drop_area(group, area, cx));
         }

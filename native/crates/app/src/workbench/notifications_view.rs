@@ -39,6 +39,8 @@ const CENTER_OFFSET: f32 = 8.;
 /// window.ts `DEFAULT_CUSTOM_TITLEBAR_HEIGHT`, which the top right position adds.
 const TITLE_BAR_HEIGHT: f32 = 35.;
 const CENTER_HEADER_HEIGHT: f32 = 35.;
+/// The center's 8px corners inside its 1px border, which clip its header and rows.
+const CENTER_INNER_RADIUS: f32 = 7.;
 /// The status bar's 28px, its 24px items and 2px padding.
 const STATUS_BAR_HEIGHT: f32 = 28.;
 /// `NotificationsCenter.MAX_DIMENSIONS` height.
@@ -548,6 +550,9 @@ impl Workbench {
             .flex()
             .items_center()
             .bg(self.color("notificationCenterHeader.background"))
+            // The center clips its content to its 7px inner corners (overflow hidden); GPUI clips to rectangles only.
+            .rounded_t(px(CENTER_INNER_RADIUS))
+            .when(items.is_empty(), |header| header.rounded_b(px(CENTER_INNER_RADIUS)))
             .when_some(self.theme.color("notificationCenterHeader.foreground"), |header, color| header.text_color(color))
             .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(self.notification_toolbar_button("notifications-clear-all", "clear-all", "Clear All Notifications", Some("notifications.clearAll"), cx, |workbench, _, window, cx| {
@@ -567,6 +572,7 @@ impl Workbench {
         let rows = items.iter().enumerate().map(|(index, item)| {
             let row = self.notification_row(item, true, focused == Some(item.key), window, cx);
             row.when(index + 1 < items.len(), |row| row.border_b_1().border_color(self.color("notifications.border")))
+                .when(index + 1 == items.len(), |row| row.rounded_b(px(CENTER_INNER_RADIUS)))
         }).collect::<Vec<_>>();
         div()
             .id("notifications-center")
