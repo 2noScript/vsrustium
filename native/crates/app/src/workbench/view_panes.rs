@@ -14,7 +14,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::debug_view::{CALL_STACK_VIEW, DEBUG_CONTAINER, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
+use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
 use super::view_locations::{EXPLORER_CONTAINER, SCM_CONTAINER, SEARCH_CONTAINER, SEARCH_VIEW};
 use super::view_visibility::container_storage_id;
 use crate::split_view::{SashState, SplitView, View};
@@ -700,6 +700,7 @@ impl Workbench {
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
                 // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded.
                 .when(id == OPEN_EDITORS_VIEW, |header| header.children(self.open_editors_dirty_badge(cx)))
+                .when(id == BREAKPOINTS_VIEW, |header| header.children(self.breakpoints_hint()))
                 .children(description.filter(|_| expanded).map(|description| {
                     div().ml(px(10.)).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
                 }))

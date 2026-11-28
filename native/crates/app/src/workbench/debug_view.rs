@@ -9,6 +9,7 @@ use gpui::{ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, 
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
 use crate::debug::session::{State, Variable};
 use crate::input_box::InputBox;
@@ -292,6 +293,30 @@ impl Workbench {
         });
         let body = div().id(id).flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element();
         super::view_panes::ViewPane { id, title: title.into(), description: None, actions: bar, show_actions: false, body }
+    }
+
+    /// breakpointsView.ts `updateBreakpointsHint`: `$(warning)` 3px after the title while the focused session's
+    /// debugger has `strings.unverifiedBreakpoints` and an enabled breakpoint in one of its languages is unverified.
+    // shortcut: shown at once, not after the 4s `hintDelayer`; add the delay if it flickers while an adapter verifies.
+    pub(super) fn breakpoints_hint(&self) -> Option<gpui::AnyElement> {
+        let model = &self.debug.model;
+        if !model.breakpoints_activated {
+            return None;
+        }
+        let debugger = self.debug.debugger(self.debug.focused_session()?.configuration["type"].as_str()?)?;
+        let message = debugger.contribution["strings"]["unverifiedBreakpoints"].as_str()?;
+        let unverified = model.breakpoints.iter().any(|breakpoint| {
+            let dirty = self.editors.editors.iter().chain(&self.editors.models).any(|editor| editor.document().uri_string() == breakpoint.uri_string() && editor.is_dirty());
+            let path = crate::editor_history::file_path(&breakpoint.uri_string());
+            let language = path.and_then(|path| self.languages.guess_language(&path, "").map(str::to_owned));
+            breakpoint.base.enabled && !breakpoint.verified(dirty) && language.is_some_and(|language| debugger.interested_in_language(&language))
+        });
+        if !unverified {
+            return None;
+        }
+        let hover = HoverContent::Markdown(message.to_owned());
+        let hint = div().id("breakpoint-warning").debug_selector(|| "breakpoint-warning".into()).flex().items_center().ml(px(3.)).child(self.icon("warning", 16., 16., self.foreground_or("icon.foreground")));
+        Some(hint.child(self.hover_target("breakpoint-warning-hover", hover, HoverOptions::element())).into_any_element())
     }
 
     fn debug_row(&self, key: String, depth: usize, twistie: Option<bool>) -> gpui::Stateful<Div> {
@@ -762,6 +787,33 @@ mod tests {
         });
         assert_eq!(ids, [VARIABLES_VIEW, WATCH_VIEW, CALL_STACK_VIEW, LOADED_SCRIPTS_VIEW, BREAKPOINTS_VIEW]);
         assert!(sizes.iter().all(|size| *size >= super::super::view_panes::HEADER_SIZE), "{sizes:?}");
+    }
+
+    #[gpui::test]
+    fn the_breakpoints_header_warns_of_an_unverified_breakpoint_in_the_debuggers_language(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let javascript = exthost::scan::scan_extension(&app_root.join("extensions/javascript"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[javascript]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            let contribution = json!({ "languages": ["javascript"], "strings": { "unverifiedBreakpoints": "Some breakpoints are unbound." } });
+            workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution, extension_id: "a.node".into() });
+            workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({})));
+            workbench.debug.focus.session = Some("s".into());
+            let uri = json!({ "scheme": "file", "path": "/a.js" });
+            workbench.debug.model.add_breakpoints(&uri, vec![crate::debug::BreakpointData::at(5)]);
+            workbench.show_debug_view(cx);
+            workbench
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("breakpoint-warning").is_none(), "a breakpoint without session data counts as verified");
+        workbench.update(cx, |workbench, _| {
+            let id = workbench.debug.model.breakpoints[0].id().to_owned();
+            workbench.debug.model.set_breakpoint_session_data("s", &json!({}), Some(&[(id, json!({ "verified": false }))]));
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("breakpoint-warning").is_some());
     }
 
     #[test]
