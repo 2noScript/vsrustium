@@ -42,10 +42,11 @@ pub fn svg_path(app_root: &Path, name: &str) -> PathBuf {
 }
 
 /// iconRegistry.ts `_resolveIconDefinition`'s walk: `id`, then each registered default after it, ending at a codicon
-/// with a font character. The defaults come from port/tools/gen-icon-registry.ts.
+/// with a font character. The defaults come from port/tools/gen-icon-registry.ts. A ThemeIcon id's `~modifier`
+/// (`sync~spin`) is a CSS class of its own upstream, not part of the glyph's id.
 pub fn icon_ids(id: &str) -> Vec<&str> {
     static DEFAULTS: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("icon_registry.json")).expect("icon_registry.json is a map of ids"));
-    let mut ids = vec![id];
+    let mut ids = vec![id.split_once('~').map_or(id, |(id, _)| id)];
     while let Some(default) = DEFAULTS.get(*ids.last().expect("starts with id")) {
         ids.push(default);
     }
@@ -84,6 +85,7 @@ mod tests {
         assert_eq!(super::icon_ids("folding-manual-collapsed"), ["folding-manual-collapsed", "folding-collapsed", "chevron-right"]);
         assert_eq!(super::icon_ids("gear"), ["gear"]);
         assert_eq!(super::icon_ids("debug-start"), ["debug-start"]);
+        assert_eq!(super::icon_ids("sync~spin"), ["sync"]);
     }
 
     /// Every codicon and registered icon upstream knows draws the SVG of the code point codicon.css gives it, as
