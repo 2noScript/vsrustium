@@ -97,8 +97,12 @@ impl Workbench {
             workbench.run_on_active_editor(|editor| editor.trim_trailing_whitespace(trim_in_regex_and_strings), cx)
         });
         self.commands.register("editor.action.toggleTabFocusMode", |workbench, _, _, cx| {
-            // shortcut: GPUI has no screen reader announcements, so "Pressing Tab will now ..." is not read out; add one with them.
-            workbench.tab_focus_toggle = Some((workbench.tab_focus_configured(), !workbench.tab_focus_mode()));
+            let mode = !workbench.tab_focus_mode();
+            workbench.tab_focus_toggle = Some((workbench.tab_focus_configured(), mode));
+            workbench.aria_alert(match mode {
+                true => "Pressing Tab will now move focus to the next focusable element",
+                false => "Pressing Tab will now insert the tab character",
+            });
             cx.notify();
             Outcome::done()
         });
