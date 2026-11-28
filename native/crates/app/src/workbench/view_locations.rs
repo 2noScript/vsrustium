@@ -408,6 +408,9 @@ impl Workbench {
         if self.scm.input_focus.is_focused(window) || self.scm.list_focus.is_focused(window) {
             return Some(SCM_CHANGES_VIEW);
         }
+        if let Some((id, _)) = self.tree_views.focus.iter().find(|(_, focus)| focus.is_focused(window)) {
+            return Some(static_id(id));
+        }
         let focused_container = if self.problems_focus.is_focused(window) || self.problems.filter_focus.is_focused(window) {
             Some(super::problems_view::MARKERS_CONTAINER_ID)
         } else if self.output_focused(window) {
