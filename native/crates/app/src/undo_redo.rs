@@ -41,8 +41,8 @@ pub struct StackElement<E> {
     pub group: u64,
     /// `UndoRedoSource` id, 0 for none.
     pub source: u64,
-    /// `groupOrder` and `sourceOrder`: when it was pushed, in the order of every undo element (`next_undo_stamp`),
-    /// 0 for an element split off a workspace element.
+    /// `groupOrder` and `sourceOrder`: when it was pushed, in the order of every undo element (`next_undo_stamp`, which
+    /// the notebook's cell edits share), 0 for an element split off a workspace element.
     pub order: u64,
     resources: Vec<(String, String)>,
     kind: Kind,
@@ -76,6 +76,8 @@ pub enum Next<E> {
     ConfirmWorkspace(ConfirmWorkspaceUndo),
     /// The element's `undo()` or `redo()`: run `work`, then `finish` it, or `fail` it when it threw.
     Run(Running<E>),
+    /// `_invokeWorkspacePrepare` (modelUndoRedoParticipant.ts): load the models of `missing`, then `prepared`.
+    Prepare(Preparing),
 }
 
 pub struct ConfirmUndo {
@@ -91,6 +93,17 @@ pub struct ConfirmWorkspaceUndo {
     id: u64,
     /// `EditStackSnapshot`: the affected stacks with their versions, `None` for a missing one.
     snapshot: Vec<(String, Option<u64>)>,
+}
+
+/// A workspace element waiting for its missing models, its stacks locked meanwhile.
+pub struct Preparing {
+    /// The `(comparison key, label)` of each resource whose model went (`MultiModelEditStackElement.getMissingModels`).
+    pub missing: Vec<(String, String)>,
+    key: String,
+    id: u64,
+    snapshot: Vec<(String, Option<u64>)>,
+    direction: Direction,
+    undo_confirmed: bool,
 }
 
 pub struct Running<E> {
@@ -151,6 +164,16 @@ impl<E: Split> UndoRedoService<E> {
         self.elements[stack.past.last()?].actual.as_ref()
     }
 
+    /// `getLastElement` to append to (`EditStack._getOrCreateEditStackElement`).
+    pub fn last_element_mut(&mut self, key: &str) -> Option<&mut E> {
+        let stack = self.stacks.get(key)?;
+        if !stack.future.is_empty() {
+            return None;
+        }
+        let id = *stack.past.last()?;
+        self.elements.get_mut(&id)?.actual.as_mut()
+    }
+
     /// `getElements`: the past and future of the resource, a running element left out.
     pub fn elements(&self, key: &str) -> (Vec<&E>, Vec<&E>) {
         let Some(stack) = self.stacks.get(key) else { return (Vec::new(), Vec::new()) };
@@ -178,8 +201,14 @@ impl<E: Split> UndoRedoService<E> {
         self.closest_with_source(source, Direction::Redo).is_some()
     }
 
+    // shortcut: the notebook editor orders its cell edits against its cells' text elements by this until the cell edits
+    // are service elements too.
+    pub fn closest_order(&self, key: &str, direction: Direction) -> Option<u64> {
+        self.closest(key, direction).map(|element| element.order)
+    }
+
     /// `getClosestPastElement` / `getClosestFutureElement` of one resource's stack.
-    pub fn closest(&self, key: &str, direction: Direction) -> Option<&StackElement<E>> {
+    fn closest(&self, key: &str, direction: Direction) -> Option<&StackElement<E>> {
         let stack = self.stacks.get(key)?;
         let id = match direction {
             Direction::Undo => stack.past.last(),
@@ -190,7 +219,7 @@ impl<E: Split> UndoRedoService<E> {
 
     /// `_findClosestUndoElementInGroup` / `_findClosestRedoElementInGroup`: of the group's elements next on some
     /// stack, the one pushed last for undo, first for redo, with its resource's key.
-    pub fn closest_in_group(&self, group: u64, direction: Direction) -> Option<(String, &StackElement<E>)> {
+    fn closest_in_group(&self, group: u64, direction: Direction) -> Option<(String, &StackElement<E>)> {
         if group == 0 {
             return None;
         }
@@ -384,7 +413,7 @@ impl<E: Split> UndoRedoService<E> {
 
     /// `_undo`: an element of a group waits for the group's later ones; one of another source, or one that asks,
     /// asks first unless `undo_confirmed`.
-    pub fn undo_with(&mut self, key: &str, source: u64, undo_confirmed: bool) -> Next<E> {
+    fn undo_with(&mut self, key: &str, source: u64, undo_confirmed: bool) -> Next<E> {
         let Some(id) = self.stacks.get(key).and_then(|stack| stack.past.last().copied()) else { return Next::Done };
         let element = &self.elements[&id];
         if let Some((matched_key, matched)) = self.closest_in_group(element.group, Direction::Undo)
@@ -414,9 +443,31 @@ impl<E: Split> UndoRedoService<E> {
         self.execute_workspace(key, id, &snapshot, direction, undo_confirmed)
     }
 
-    /// The end of `_confirmAndExecuteWorkspaceUndo` / `_executeWorkspaceRedo`: checked again with the invalidated
-    /// resources, moved on every stack, locked while it runs.
+    /// The end of `_confirmAndExecuteWorkspaceUndo` / `_executeWorkspaceRedo`: the missing models are loaded with the
+    /// stacks locked, then it is checked again with the invalidated resources, moved on every stack, locked while it runs.
     fn execute_workspace(&mut self, key: &str, id: u64, snapshot: &[(String, Option<u64>)], direction: Direction, undo_confirmed: bool) -> Next<E> {
+        // modelService.ts invalidates a resource of an edit stack element exactly when it disposes its model.
+        let Kind::Workspace { invalidated, .. } = &self.elements[&id].kind else { unreachable!("a workspace element") };
+        if !invalidated.is_empty() {
+            let missing = invalidated.iter().map(|(key, label, _)| (key.clone(), label.clone())).collect();
+            let keys: Vec<String> = snapshot.iter().map(|(key, _)| key.clone()).collect();
+            self.lock(&keys);
+            return Next::Prepare(Preparing { missing, key: key.to_owned(), id, snapshot: snapshot.to_vec(), direction, undo_confirmed });
+        }
+        self.execute_prepared(key, id, snapshot, direction, undo_confirmed)
+    }
+
+    /// The models of `missing` are loaded (or could not be): the element goes on.
+    pub fn prepared(&mut self, preparing: Preparing) -> Next<E> {
+        let keys: Vec<String> = preparing.snapshot.iter().map(|(key, _)| key.clone()).collect();
+        self.release(&keys);
+        if !self.elements.contains_key(&preparing.id) {
+            return Next::Done;
+        }
+        self.execute_prepared(&preparing.key, preparing.id, &preparing.snapshot, preparing.direction, preparing.undo_confirmed)
+    }
+
+    fn execute_prepared(&mut self, key: &str, id: u64, snapshot: &[(String, Option<u64>)], direction: Direction, undo_confirmed: bool) -> Next<E> {
         if let Some(error) = self.check_workspace(key, id, snapshot, direction, true) {
             return error;
         }
@@ -448,14 +499,18 @@ impl<E: Split> UndoRedoService<E> {
 
     /// `_safeInvokeWithLocks` up to the invoke: the element's work goes to the caller.
     fn run(&mut self, id: u64, direction: Direction, keys: Vec<String>, undo_confirmed: bool) -> Next<E> {
-        for key in &keys {
+        self.lock(&keys);
+        let element = self.elements.get_mut(&id).expect("checked by the caller");
+        let work = element.actual.take().expect("an element on a stack top is not running");
+        Next::Run(Running { id, direction, work, group: element.group, undo_confirmed, locked: keys })
+    }
+
+    fn lock(&mut self, keys: &[String]) {
+        for key in keys {
             if let Some(stack) = self.stacks.get_mut(key) {
                 stack.locked = true;
             }
         }
-        let element = self.elements.get_mut(&id).expect("checked by the caller");
-        let work = element.actual.take().expect("an element on a stack top is not running");
-        Next::Run(Running { id, direction, work, group: element.group, undo_confirmed, locked: keys })
     }
 
     fn release(&mut self, keys: &[String]) {

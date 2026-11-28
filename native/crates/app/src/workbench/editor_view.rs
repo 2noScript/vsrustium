@@ -954,7 +954,7 @@ impl Workbench {
             .child(
                 shifted()
                     .children(middle_scroll_dot)
-                    .children(self.empty_editor_hint(editor, metrics.content_left(), cx))
+                    .children(self.empty_editor_hint(editor, metrics.content_left(), self.editors.viewport.width + metrics.content_left() + minimap_width, window, cx))
                     .children(self.sticky_scroll_widget(editor, metrics, window, cx))
                     // Messages and the overlay widgets are the focused editor's; the hover is any code editor's.
                     .children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -1025,6 +1025,7 @@ impl Workbench {
             }
         });
         let text_focus = cx.on_focus(&focus, window, move |workbench, window, cx| {
+            workbench.empty_editor_hint_text_focused(window, cx);
             let Some(editor) = workbench.editors.active_mut() else { return };
             // A picked command runs before GPUI reports the restored focus; upstream's delayed query, started on
             // focus, is cancelled by that command's edit (`onDidChangeModelContent` stops it).
@@ -1044,6 +1045,7 @@ impl Workbench {
             if !window.is_window_active() {
                 workbench.window_lost_focus_auto_save(cx);
             }
+            workbench.trigger_code_actions_on_focus_change(cx);
         });
         self.editor_focus_listeners = vec![blur, banner_blur, text_blur, text_focus, window_deactivated];
     }

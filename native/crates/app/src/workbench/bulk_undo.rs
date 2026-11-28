@@ -1,229 +1,177 @@
-//! undoRedoService.ts workspace elements of `workspace.applyEdit` and the other bulk edits: the text edits (bulkTextEdits.ts
-//! pushes one `MultiModelEditStackElement` for the models it edited), the file edits (`FileUndoRedoElement`, kept in
-//! the Explorer's `UndoRedoService`), and the `UndoRedoGroup` that runs every element of one workspace edit together.
-//! Undo in one model of a multi-file text edit offers to undo it in every file, Redo then redoes it in every file.
+//! The workbench's runs of undoRedoService.ts: `undo`/`redo` of the active text model or of the Explorer's source,
+//! with the confirmations they ask for, the closed models loaded first (modelUndoRedoParticipant.ts), and the file
+//! elements of `workspace.applyEdit` and the Explorer (`FileUndoRedoElement`), whose edits reverse on the host thread.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use files::operations::FileUndo;
 use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
+use serde_json::Value;
 
 use super::Workbench;
-use super::explorer_actions::run_undo_steps;
+use super::explorer_actions::{confirm, notify_error};
 use crate::commands::Outcome;
-use crate::undo_redo::{Direction, Next, Split};
-
-/// One text edit of a workspace edit: each model with its alternative version before and after the edit.
-pub(super) struct WorkspaceTextEdit {
-    pub label: String,
-    pub models: Vec<(String, PathBuf, u32, u32)>,
-    pub undone: bool,
-    /// `UndoRedoGroup` id of the workspace edit.
-    pub group: u64,
-    /// When it was pushed (`next_undo_stamp`), the order of the group's elements.
-    pub stamp: u64,
-}
-
-/// An element of an undo group: a workspace text edit by index, or a file element by the key of its resource.
-#[derive(Clone, PartialEq)]
-enum GroupElement {
-    Text(usize),
-    File(String),
-}
-
-/// `FileUndoRedoElement` does not split.
-impl Split for FileUndo {
-    fn split(&self) -> Vec<((String, String), Self)> {
-        Vec::new()
-    }
-}
+use crate::editor::edit_stack::{UndoElement, UndoService};
+use crate::host_sync::FileJob;
+use crate::undo_redo::{Direction, Next, Running};
 
 impl Workbench {
-    /// Called with the alternative versions of every model a workspace edit changed.
-    pub(super) fn push_workspace_text_edit(&mut self, label: String, models: Vec<(String, PathBuf, u32, u32)>, group: u64) {
-        if !models.is_empty() {
-            self.workspace_text_edits.push(WorkspaceTextEdit { label, models, undone: false, group, stamp: crate::editor::next_undo_stamp() });
-        }
-    }
-
     /// The file edits of `workspace.applyEdit` (`BulkFileEdits` with `UndoRedoSource.None`), on the stack of every
     /// file they touched.
     pub(crate) fn push_file_undo(&mut self, undo: FileUndo) {
         if undo.operations.iter().all(Vec::is_empty) {
             return;
         }
-        let resources = undo.resources().iter().map(|resource| (resource.path.to_lowercase(), resource.path.clone())).collect();
-        self.explorer.undo.push("Workspace Edit".into(), resources, undo.group, 0, false, undo);
+        let group = undo.group;
+        let element = UndoElement::File(undo);
+        self.editors.undo_redo.borrow_mut().push("Workspace Edit".into(), element.resources(), group, 0, false, element);
     }
 
-    /// `undo`/`redo` in the active editor (undoRedoService.ts `undo(resource)`): the later of the model's own last
-    /// change and the file element on its stack runs. An element whose group has another element ready runs the
-    /// group in order (`_isPartOfUndoGroup`, no split prompt); a multi-file text edit alone asks first. `None`
-    /// leaves the command to the editor alone.
-    pub(super) fn workspace_undo(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) -> Option<Outcome> {
-        let active = self.editors.active()?;
-        let (scheme, path) = (active.document().scheme.clone(), active.document().path.clone());
-        let text_stamp = match (direction, active.undo_stamps()) {
-            (Direction::Undo, (undo, _)) => undo,
-            (Direction::Redo, (_, redo)) => redo,
+    /// `UndoCommand` / `RedoCommand` in a text editor: `undo(model.uri)` / `redo(model.uri)`.
+    pub(super) fn text_undo(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some(active) = self.editors.active() else { return Outcome::done() };
+        let key = active.document().uri_string();
+        let service = active.text_model().undo_redo.clone();
+        let next = match direction {
+            Direction::Undo => service.borrow_mut().undo(&key),
+            Direction::Redo => service.borrow_mut().redo(&key),
         };
-        let key = path.to_string_lossy().to_lowercase();
-        let file = match scheme.as_str() {
-            "file" => self.explorer.undo.closest(&key, direction),
-            _ => None,
-        };
-        let file_first = file.filter(|file| match (direction, text_stamp) {
-            (_, None) => true,
-            (Direction::Undo, Some(stamp)) => file.order > stamp,
-            (Direction::Redo, Some(stamp)) => file.order < stamp,
-        });
-        let (element, group) = match file_first {
-            Some(file) => (GroupElement::File(key.clone()), file.group),
-            None => {
-                let index = self.workspace_text_edit_at(direction)?;
-                (GroupElement::Text(index), self.workspace_text_edits[index].group)
-            }
-        };
-        if self.ready_in_group(group, direction).iter().any(|(_, other)| *other != element) {
-            cx.spawn_in(window, async move |workbench, cx| run_undo_group(&workbench, cx, group, direction).await).detach();
-            return Some(Outcome::done());
-        }
-        match element {
-            GroupElement::Text(index) => Some(self.workspace_text_undo(index, direction, window, cx)),
-            GroupElement::File(key) => {
-                let next = match direction {
-                    Direction::Undo => self.explorer.undo.undo(&key),
-                    Direction::Redo => self.explorer.undo.redo(&key),
-                };
-                cx.spawn_in(window, async move |workbench, cx| {
-                    run_undo_steps(&workbench, cx, next).await;
-                })
-                .detach();
-                Some(Outcome::done())
-            }
-        }
-    }
-
-    /// `_confirmAndExecuteWorkspaceUndo` of a text edit: undo of a multi-file one asks "Would you like to undo '{0}'
-    /// across all files?" first.
-    fn workspace_text_undo(&mut self, index: usize, direction: Direction, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let element = &self.workspace_text_edits[index];
-        if direction == Direction::Redo || element.models.len() == 1 {
-            self.run_workspace_text_edit(index, direction, cx);
-            return Outcome::done();
-        }
-        let message = format!("Would you like to undo '{}' across all files?", element.label);
-        let buttons = [format!("Undo in {} Files", element.models.len()), "Undo this File".to_owned(), "Cancel".to_owned()];
-        let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
-        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &message, None, &buttons, None, cx);
-        cx.spawn_in(window, async move |workbench, cx| {
-            let Ok((button, _)) = answer.await else { return };
-            let _ = workbench.update(cx, |workbench, cx| match button {
-                0 => workbench.run_workspace_text_edit(index, Direction::Undo, cx),
-                1 => {
-                    workbench.workspace_text_edits.remove(index);
-                    drop(workbench.run_on_active_editor(crate::editor::OpenEditor::undo, cx));
-                }
-                _ => {}
-            });
-        })
-        .detach();
+        self.run_undo_steps(service, next, window, cx);
         Outcome::done()
     }
 
-    /// The edit the active model's undo or redo would take back: its last, still in effect in every model.
-    fn workspace_text_edit_at(&self, direction: Direction) -> Option<usize> {
-        let active = self.editors.active()?;
-        let (scheme, path) = (&active.document().scheme, &active.document().path);
-        let index = self.workspace_text_edits.iter().rposition(|element| element.models.iter().any(|(model_scheme, model_path, _, _)| model_scheme == scheme && model_path == path))?;
-        self.text_edit_in_place(&self.workspace_text_edits[index], direction).then_some(index)
-    }
-
-    /// Whether undo (or redo) can take the edit back in every model: each is at the version the edit left (or found).
-    fn text_edit_in_place(&self, element: &WorkspaceTextEdit, direction: Direction) -> bool {
-        let wanted_undone = direction == Direction::Redo;
-        element.undone == wanted_undone
-            && element.models.iter().all(|(scheme, path, before, after)| {
-                let at = if wanted_undone { *before } else { *after };
-                self.editors.model(scheme, path).is_some_and(|model| model.alternative_version_id() == at)
-            })
-    }
-
-    /// The group's elements that can run next in `direction`, with when they were pushed.
-    fn ready_in_group(&self, group: u64, direction: Direction) -> Vec<(u64, GroupElement)> {
-        let mut ready = Vec::new();
-        for (index, element) in self.workspace_text_edits.iter().enumerate() {
-            if element.group == group && self.text_edit_in_place(element, direction) {
-                ready.push((element.stamp, GroupElement::Text(index)));
+    /// The steps the service asks for: text elements run now, a confirmation, a closed model or a file element goes
+    /// on after this update.
+    pub(super) fn run_undo_steps(&mut self, service: UndoService, mut next: Next<UndoElement>, window: &mut Window, cx: &mut Context<Self>) {
+        let next = loop {
+            match next {
+                Next::Run(running) if !matches!(running.work, UndoElement::File(_)) => next = self.run_text_element(&service, running, cx),
+                other => break other,
             }
+        };
+        if matches!(next, Next::Done) && service.borrow().warnings.is_empty() {
+            return;
         }
-        if let Some((key, file)) = self.explorer.undo.closest_in_group(group, direction) {
-            ready.push((file.order, GroupElement::File(key)));
-        }
-        ready
+        cx.spawn_in(window, async move |workbench, cx| continue_undo_steps(&workbench, cx, service, next).await).detach();
     }
 
-    fn run_workspace_text_edit(&mut self, index: usize, direction: Direction, cx: &mut Context<Self>) {
-        let models = self.workspace_text_edits[index].models.clone();
-        let active = self.editors.active().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
-        for (scheme, path, _, _) in &models {
-            if active.as_ref().is_some_and(|(active_scheme, active_path)| active_scheme == scheme && active_path == path) {
-                let command = match direction {
-                    Direction::Undo => crate::editor::OpenEditor::undo,
-                    Direction::Redo => crate::editor::OpenEditor::redo,
-                };
-                drop(self.run_on_active_editor(command, cx));
+    /// A text element's `undo()` / `redo()` on each of its models, then the service goes on with its group.
+    fn run_text_element(&mut self, service: &UndoService, mut running: Running<UndoElement>, cx: &mut Context<Self>) -> Next<UndoElement> {
+        let direction = running.direction;
+        let mut elements = running.work.model_elements(direction == Direction::Undo);
+        // `SingleModelEditStackElement.undo` throws for a model that went without invalidating its elements.
+        if elements.iter().any(|element| self.editors.model(&element.scheme, &element.path).is_none()) {
+            drop(elements);
+            service.borrow_mut().fail(running);
+            return Next::Done;
+        }
+        let active = self.editors.active().map(|editor| editor.document().uri_string());
+        for element in elements.iter_mut() {
+            if active.as_ref() == Some(&element.key) {
+                drop(self.run_on_active_editor(|editor| editor.apply_stack_element(element, direction), cx));
                 continue;
             }
-            let Some(model) = self.editors.model_mut(scheme, path) else { continue };
-            let change = match direction {
-                Direction::Undo => model.undo(),
-                Direction::Redo => model.redo(),
-            };
-            if let Some(change) = change {
-                self.send_model_edit(scheme, path, &change);
+            let model = self.editors.model_mut(&element.scheme, &element.path).expect("checked above");
+            if let Some(change) = model.apply_stack_element(element, direction) {
+                self.send_model_edit(&element.scheme, &element.path, &change);
             }
         }
-        self.workspace_text_edits[index].undone = direction == Direction::Undo;
+        drop(elements);
         self.host.send_visible_ranges(&self.editors);
         cx.notify();
+        service.borrow_mut().finish(running)
+    }
+
+    /// `ModelUndoRedoParticipant.prepareUndoRedo`: the closed files' models open again; one that cannot be read
+    /// stays closed.
+    // shortcut: only `file` models load again, the other kept scheme (`fake-fs`) is the tests'.
+    fn load_missing_models(&mut self, missing: &[(String, String)], cx: &mut Context<Self>) {
+        let mut opened = false;
+        for (_, path) in missing {
+            let path = Path::new(path);
+            if self.editors.model("file", path).is_some() {
+                continue;
+            }
+            let Ok(document) = self.resolve_document("file", path, &Value::Null) else { continue };
+            self.editors.open_model(document);
+            opened = true;
+        }
+        if opened {
+            self.editors_changed(cx);
+        }
     }
 }
 
-/// `_continueUndoInGroup` / `_continueRedoInGroup`: the group's ready elements one after another, the one pushed last
-/// first for undo, first pushed first for redo, until none is left or one cannot run.
-pub(super) async fn run_undo_group(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, group: u64, direction: Direction) {
-    enum Step {
-        Ran,
-        File(Next<FileUndo>),
-    }
+async fn continue_undo_steps(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, service: UndoService, mut next: Next<UndoElement>) {
     loop {
-        let next = workbench.update(cx, |workbench, cx| {
-            let ready = workbench.ready_in_group(group, direction);
-            let next = match direction {
-                Direction::Undo => ready.into_iter().max_by_key(|(stamp, _)| *stamp),
-                Direction::Redo => ready.into_iter().min_by_key(|(stamp, _)| *stamp),
-            };
-            match next {
-                Some((_, GroupElement::Text(index))) => {
-                    workbench.run_workspace_text_edit(index, direction, cx);
-                    Some(Step::Ran)
-                }
-                Some((_, GroupElement::File(key))) => Some(Step::File(match direction {
-                    Direction::Undo => workbench.explorer.undo.undo_with(&key, 0, true),
-                    Direction::Redo => workbench.explorer.undo.redo(&key),
-                })),
-                None => None,
-            }
-        });
-        match next {
-            Ok(Some(Step::Ran)) => {}
-            Ok(Some(Step::File(steps))) => {
-                if run_undo_steps(workbench, cx, steps).await.is_none() {
+        let warnings = std::mem::take(&mut service.borrow_mut().warnings);
+        for warning in warnings {
+            notify_error(workbench, cx, warning).await;
+        }
+        next = match next {
+            Next::Done => return,
+            Next::Confirm(prompt) => {
+                if !confirm(workbench, cx, PromptLevel::Info, format!("Would you like to undo '{}'?", prompt.label), None, "Yes").await {
                     return;
                 }
+                service.borrow_mut().confirm_undo(prompt)
             }
-            _ => return,
+            Next::ConfirmWorkspace(prompt) => {
+                let message = format!("Would you like to undo '{}' across all files?", prompt.label);
+                let all_files = format!("Undo in {} Files", prompt.files);
+                let buttons = [all_files.as_str(), "Undo this File", "Cancel"];
+                let Ok(answer) = workbench.update_in(cx, |_, window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &message, None, &buttons, None, cx)) else { return };
+                match answer.await {
+                    Ok((0, _)) => service.borrow_mut().undo_in_all_files(prompt),
+                    Ok((1, _)) => service.borrow_mut().undo_this_file(prompt),
+                    _ => return,
+                }
+            }
+            Next::Prepare(preparing) => {
+                if workbench.update(cx, |workbench, cx| workbench.load_missing_models(&preparing.missing, cx)).is_err() {
+                    return;
+                }
+                service.borrow_mut().prepared(preparing)
+            }
+            Next::Run(running) => {
+                let Some(next) = run_element(workbench, cx, &service, running).await else { return };
+                next
+            }
+        };
+    }
+}
+
+/// A file element reverses on the host thread while the models follow its moves; a text element runs at once.
+/// `None` when the workbench went or the element failed, its error shown.
+async fn run_element(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, service: &UndoService, mut running: Running<UndoElement>) -> Option<Next<UndoElement>> {
+    if !matches!(running.work, UndoElement::File(_)) {
+        return workbench.update(cx, |workbench, cx| workbench.run_text_element(service, running, cx)).ok();
+    }
+    let UndoElement::File(undo) = &mut running.work else { unreachable!("checked above") };
+    let undo = std::mem::take(undo);
+    let receiver = workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Reverse(undo))).ok()?;
+    let result = receiver.await.unwrap_or_else(|_| Err(files::FileError { name: "Error".into(), message: "Canceled".into(), operation: None }));
+    let next = workbench
+        .update(cx, |workbench, cx| {
+            cx.notify();
+            match result {
+                Ok(undo) => {
+                    workbench.follow_explorer_moves(&undo);
+                    running.work = UndoElement::File(undo);
+                    Ok(service.borrow_mut().finish(running))
+                }
+                Err(error) => {
+                    service.borrow_mut().fail(running);
+                    Err(error.message)
+                }
+            }
+        })
+        .ok()?;
+    match next {
+        Ok(next) => Some(next),
+        Err(error) => {
+            notify_error(workbench, cx, error).await;
+            None
         }
     }
 }

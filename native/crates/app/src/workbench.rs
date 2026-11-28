@@ -70,6 +70,7 @@ pub(crate) mod extensions_view;
 mod bulk_undo;
 mod file_compare;
 mod file_dialogs;
+pub mod simple_file_dialog;
 mod file_participants;
 mod find_options_widget;
 mod find_widget;
@@ -350,6 +351,7 @@ pub struct Workbench {
     scrollbars: editor_view::Scrollbars,
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
+    empty_editor_hint: empty_editor_hint::EmptyEditorHint,
     minimap: minimap_view::Minimap,
     code_editors: code_editors::CodeEditors,
     cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
@@ -505,8 +507,6 @@ pub struct Workbench {
     resource_to_compare: Option<crate::diff_editor::Side>,
     /// fileActions.ts `CompareWithClipboardAction.SCHEME_COUNTER`.
     clipboard_compare_count: u32,
-    /// The multi-file text edits of `workspace.applyEdit`, the newest last.
-    workspace_text_edits: Vec<bulk_undo::WorkspaceTextEdit>,
     /// The APPLICATION_SHARED storage: trust and the recently opened list.
     pub shared_storage: Arc<Mutex<Storage>>,
     /// The recently opened list as last read, which the menu bar shows.
@@ -690,6 +690,7 @@ impl Workbench {
             scrollbars: Default::default(),
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
+            empty_editor_hint: empty_editor_hint::EmptyEditorHint::default(),
             minimap: Default::default(),
             code_editors: Default::default(),
             cursor_blink: Default::default(),
@@ -813,7 +814,6 @@ impl Workbench {
             workspace_trust: Default::default(),
             resource_to_compare: None,
             clipboard_compare_count: 0,
-            workspace_text_edits: Vec::new(),
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
             recently_opened: Default::default(),
             dialogs: Vec::new(),
@@ -844,6 +844,7 @@ impl Workbench {
         workbench.register_scroll_locking_commands();
         workbench.register_scm_view_mode_commands();
         workbench.register_merge_editor_commands();
+        workbench.register_empty_editor_hint_commands();
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
         workbench.register_scm_commands();

@@ -42,6 +42,10 @@ fn drive(service: &mut UndoRedoService<TestElement>, mut next: Next<TestElement>
                 }
                 service.confirm_undo(prompt)
             }
+            Next::Prepare(preparing) => {
+                log.push(format!("prepare {}", preparing.missing.len()));
+                service.prepared(preparing)
+            }
             Next::ConfirmWorkspace(prompt) => {
                 log.push(format!("confirm {} in {} files", prompt.label, prompt.files));
                 match answers.workspace {
@@ -280,7 +284,7 @@ fn an_invalid_element_flushes_its_stack() {
     assert_eq!(undo(&mut service, "a"), ["undo typing", "undo edit"], "valid again");
     service.push("edit".into(), resources(&["a", "b"]), 0, 0, false, element("edit"));
     service.set_elements_valid_flag("b", false, |_| true);
-    assert!(undo(&mut service, "a").is_empty());
+    assert_eq!(undo(&mut service, "a"), ["prepare 1"], "b's model could not load again");
     assert_eq!(std::mem::take(&mut service.warnings), ["Could not undo 'edit' across all files. The following files have been closed and modified on disk: b."]);
 }
 
