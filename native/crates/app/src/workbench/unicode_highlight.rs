@@ -151,7 +151,7 @@ impl Workbench {
             }));
         let close = div()
             .id("unicode-banner-close")
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|close| close.bg(self.color("toolbar.hoverBackground")))
             .child(self.icon("close", 22., 16., foreground))

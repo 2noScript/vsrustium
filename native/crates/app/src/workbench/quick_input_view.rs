@@ -596,7 +596,7 @@ impl Workbench {
         element
             .id(("quick-input-button", handle as u64))
             .cursor_pointer()
-            .rounded(px(5.))
+            .rounded(px(4.))
             .when(toggle == Some(true), |button| {
                 button.bg(self.color("inputOption.activeBackground")).border_1().border_color(self.color("inputOption.activeBorder"))
             })
@@ -700,7 +700,7 @@ impl Workbench {
             .h(px(25.))
             .flex()
             .items_center()
-            .rounded(px(6.))
+            .rounded(px(4.))
             .border_1()
             .border_color(border.unwrap_or(rgba(0x00000000)))
             .bg(self.color("input.background"))
@@ -866,7 +866,7 @@ impl Workbench {
                     self.icon(button.codicon.as_deref().unwrap_or("blank"), 20., 16., icon_color)
                         .id(("quick-input-item-button", index))
                         .mr(px(2.))
-                        .rounded(px(5.))
+                        .rounded(px(4.))
                         .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -950,7 +950,7 @@ impl Workbench {
                     self.icon(button.codicon.as_deref().unwrap_or("blank"), 20., 16., self.foreground_or("icon.foreground"))
                         .id(("quick-input-header-button", index))
                         .mr(px(2.))
-                        .rounded(px(5.))
+                        .rounded(px(4.))
                         .cursor_pointer()
                         .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {

@@ -300,7 +300,7 @@ impl Workbench {
                 .id(("language-status-pin", index))
                 .when(has_command, |pin| pin.ml(px(8.)))
                 .p(px(3.))
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|pin| pin.bg(toolbar_hover))
                 .child(self.icon(icon, 16., 16., foreground))

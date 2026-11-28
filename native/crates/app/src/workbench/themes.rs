@@ -312,6 +312,18 @@ impl Workbench {
         if restore {
             self.restore_color_theme(cx);
         }
+        self.sync_app_icon();
+    }
+
+    /// The Dock icon for `window.appIcon` and the system appearance, set when it differs from the last one.
+    pub fn sync_app_icon(&mut self) {
+        let look = self.setting("window.appIcon");
+        let bundled = self.app_root.ends_with("Contents/Resources/app");
+        let image = crate::app_icon::image(look.as_str().unwrap_or("default"), self.host_colors.dark, bundled);
+        if image != self.app_icon {
+            self.app_icon = image;
+            crate::app_icon::set(image);
+        }
     }
 
     /// `WorkbenchThemeService.setColorTheme`: applies the theme, tells the extension host its kind, and writes

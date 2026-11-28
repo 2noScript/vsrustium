@@ -105,7 +105,7 @@ impl Workbench {
         let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
         self.icon(icon, 22., 16., self.color("icon.foreground"))
             .id(command)
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .when(toggled, |button| button.bg(toggled_background))
             .when(!toggled, |button| button.hover(|button| button.bg(self.color("toolbar.hoverBackground"))))

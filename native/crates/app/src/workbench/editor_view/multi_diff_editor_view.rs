@@ -405,7 +405,7 @@ impl Workbench {
         let id = gpui::SharedString::from(format!("multi-diff-{command}-{}", args.first().map(Value::to_string).unwrap_or_default()));
         self.icon(icon, 22., 16., self.color("icon.foreground"))
             .id(id.clone())
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_click(cx.listener(move |workbench, _, window, cx| {

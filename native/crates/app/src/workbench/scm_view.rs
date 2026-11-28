@@ -510,7 +510,7 @@ impl Workbench {
                     .h(px(20.))
                     .flex()
                     .items_center()
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
@@ -838,7 +838,7 @@ impl Workbench {
         };
         let command = id.to_string();
         icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.first().map(Value::to_string).unwrap_or_default())))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)

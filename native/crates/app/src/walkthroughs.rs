@@ -594,13 +594,13 @@ pub fn built_in(app_root: &Path) -> Vec<Walkthrough> {
         .enumerate()
         .map(|(index, walkthrough)| Walkthrough {
             id: walkthrough.id.into(),
-            title: walkthrough.title.into(),
-            description: walkthrough.description.into(),
+            title: branded(walkthrough.title),
+            description: branded(walkthrough.description),
             is_featured: walkthrough.is_featured,
             next: walkthrough.next.map(Into::into),
             icon: Icon::Codicon(walkthrough.icon),
             when: walkthrough.when.map(Into::into),
-            page_title: walkthrough.page_title.into(),
+            page_title: branded(walkthrough.page_title),
             order: count - index,
             source: BUILT_IN_SOURCE.into(),
             steps: walkthrough.steps.iter().map(|step| built_in_step(step, &media_root)).collect(),
@@ -611,18 +611,23 @@ pub fn built_in(app_root: &Path) -> Vec<Walkthrough> {
 fn built_in_step(step: &BuiltInStep, media_root: &Path) -> Step {
     let (kind, alt_text) = step.media;
     let media = match kind.split_once(':') {
-        Some(("svg", file)) => Media::Svg { path: media_root.join(file), alt_text: alt_text.into() },
+        Some(("svg", file)) => Media::Svg { path: media_root.join(file), alt_text: branded(alt_text) },
         Some(("markdown", module)) => Media::Markdown { path: media_root.join(module), module: Some(module_name(module)), base: media_root.to_owned(), root: media_root.to_owned() },
         _ => unreachable!("built-in media is svg or markdown"),
     };
     Step {
         id: step.id.into(),
-        title: step.title.into(),
-        description: parse_description(step.description),
+        title: branded(step.title),
+        description: parse_description(&branded(step.description)),
         when: step.when.map(Into::into),
         completion_events: step.completion_events.iter().map(|event| event.to_string()).collect(),
         media,
     }
+}
+
+/// Upstream's built-in texts name the app "VS Code" outright; the port names itself.
+fn branded(text: &str) -> String {
+    text.replace("VS Code", crate::product::name_long())
 }
 
 fn module_name(module: &str) -> &'static str {
@@ -732,6 +737,15 @@ mod tests {
 
     fn plain_step(id: &str, description: &str, events: &[&str]) -> Step {
         Step { id: id.into(), title: id.into(), description: parse_description(description), when: None, completion_events: events.iter().map(|event| event.to_string()).collect(), media: Media::Svg { path: PathBuf::new(), alt_text: String::new() } }
+    }
+
+    #[test]
+    fn built_in_walkthroughs_name_the_product() {
+        let built_in = built_in(Path::new("/app"));
+        assert_eq!(built_in[0].title, "Get started with VSRustium");
+        assert_eq!(built_in[0].page_title, "Setup VSRustium");
+        let all = format!("{built_in:?}");
+        assert!(!all.contains("VS Code"), "{all}");
     }
 
     #[test]

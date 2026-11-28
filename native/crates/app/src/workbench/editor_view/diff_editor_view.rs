@@ -382,7 +382,7 @@ impl Workbench {
                 let element = self
                     .icon(icon, 22., 16., color)
                     .id(command)
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .when(toggled, |icon| icon.bg(toggled_background))
                     .when(enabled, |icon| {
                         let hover_background = if toggled { toggled_background } else { self.color("toolbar.hoverBackground") };

@@ -623,7 +623,7 @@ impl Workbench {
     fn merge_toolbar_button(&self, command: &'static str, icon: &str, title: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         self.icon(icon, 22., 16., self.color("icon.foreground"))
             .id(command)
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
