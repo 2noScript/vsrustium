@@ -1,7 +1,7 @@
 //! markdownRenderer.ts and editorMarkdownCodeBlockRenderer.ts from the parsed blocks: paragraphs, headings and
 //! lists in the UI font, code blocks tokenized in the editor font, links that open or run their command.
 
-use gpui::{Context, Div, FontStyle, FontWeight, InteractiveText, IntoElement, ParentElement, Rgba, StrikethroughStyle, Styled, StyledText, TextRun, div, px};
+use gpui::{AnyElement, BorderStyle, Bounds, Context, Div, FontStyle, FontWeight, InteractiveText, IntoElement, ParentElement, Pixels, Rgba, StrikethroughStyle, Styled, StyledText, TextLayout, TextRun, Window, canvas, div, point, px};
 use serde_json::Value;
 
 use super::Workbench;
@@ -17,6 +17,8 @@ pub(super) struct MarkdownStyle {
     pub font_size: f32,
     pub line_height: f32,
     pub foreground: Rgba,
+    /// `MarkdownRenderOptions.actionHandler`: what a link click does in place of `open_markdown_link`.
+    pub action_handler: Option<fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>)>,
 }
 
 impl Workbench {
@@ -53,11 +55,12 @@ impl Workbench {
                 list
             }
             Block::Quote(blocks) => self.markdown_blocks(id, blocks, style, model_language, cx).pl(px(10.)).border_l(px(5.)),
-            // hoverWidget.css `hr`: 1px at half the hover border's alpha, 4px above, -4px below, across the padding.
+            // hoverWidget.css `hr`: 1px at half the hover border's alpha across the padding; its 4px top margin
+            // collapses into the block margin above, its -4px bottom one leaves 4px below.
             Block::Rule => {
                 let mut color = self.color("editorHoverWidget.border");
                 color.a *= 0.5;
-                div().mt(px(4.)).mb(px(-4.)).mx(px(-8.)).h(px(1.)).bg(color)
+                div().mb(px(-4.)).mx(px(-8.)).h(px(1.)).bg(color)
             }
         }
     }
@@ -122,8 +125,8 @@ impl Workbench {
     }
 
     /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font on `textCodeBlock.background`,
-    /// links in `textLink.foreground` that open on click.
-    fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// links in `textLink.foreground` that open on click, a focused one in a 1px `focusBorder` outline.
+    fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> AnyElement {
         let link_color = self.color("textLink.foreground");
         let code_background = self.color("textCodeBlock.background");
         let mut runs = Vec::new();
@@ -168,11 +171,32 @@ impl Workbench {
         let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
         let targets: Vec<String> = links.into_iter().map(|(_, target)| target).collect();
         let text = StyledText::new(inline.text.clone()).with_runs(runs);
+        let layout = text.layout().clone();
         let workbench = cx.entity().downgrade();
-        InteractiveText::new(id.to_owned(), text).on_click(ranges, move |index, window, cx| {
+        let open = style.action_handler.unwrap_or(Workbench::open_markdown_link);
+        let text = InteractiveText::new(id.to_owned(), text).on_click(ranges, move |index, window, cx| {
             let target = targets[index].clone();
-            let _ = workbench.update(cx, |workbench, cx| workbench.open_markdown_link(&target, window, cx));
-        })
+            let _ = workbench.update(cx, |workbench, cx| open(workbench, &target, window, cx));
+        });
+        let focused: Vec<_> = inline.spans.iter().filter(|span| span.focused).map(|span| span.range.clone()).collect();
+        if focused.is_empty() {
+            return text.into_any_element();
+        }
+        // `.monaco-hover a:focus`: the outline goes around each row the link wraps to, inside its box.
+        let focus_border = self.color("focusBorder");
+        let outline = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                for range in &focused {
+                    for bounds in text_rows(&layout, range.clone()) {
+                        window.paint_quad(gpui::outline(bounds, focus_border, BorderStyle::Solid));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        div().relative().child(text).child(outline).into_any_element()
     }
 
     /// `openerService.open` of a rendered link: `command:` runs the command with the JSON arguments of its query,
@@ -196,6 +220,31 @@ impl Workbench {
         }
         cx.open_url(target);
     }
+}
+
+/// The box of `range` on each row of the laid out text. `position_for_index` puts a wrap boundary at the end of the
+/// row before it, so a row ends where the next index moves down.
+fn text_rows(layout: &TextLayout, range: std::ops::Range<usize>) -> Vec<Bounds<Pixels>> {
+    let line_height = layout.line_height();
+    let left = layout.bounds().origin.x;
+    let text = layout.text();
+    let indices = text[range.clone()].char_indices().map(|(index, _)| range.start + index).chain([range.end]);
+    let mut rows = Vec::new();
+    let mut row: Option<(gpui::Point<Pixels>, Pixels)> = None;
+    for index in indices {
+        let Some(position) = layout.position_for_index(index) else { continue };
+        row = match row {
+            Some((start, _)) if start.y == position.y => Some((start, position.x)),
+            Some((start, right)) => {
+                rows.push(Bounds::from_corners(start, point(right, start.y + line_height)));
+                Some((point(left, position.y), position.x))
+            }
+            None => Some((position, position.x)),
+        };
+    }
+    rows.extend(row.map(|(start, right)| Bounds::from_corners(start, point(right, start.y + line_height))));
+    rows.retain(|bounds| bounds.size.width > px(0.));
+    rows
 }
 
 /// The text and spans of `inline` within `range`, shifted to start at 0.

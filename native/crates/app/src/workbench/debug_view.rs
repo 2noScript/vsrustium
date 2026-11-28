@@ -297,7 +297,7 @@ impl Workbench {
 
     /// breakpointsView.ts `hintContainer`: `$(warning)` 3px after the title, shown by `update_breakpoints_hint`.
     pub(super) fn breakpoints_hint(&self) -> Option<gpui::AnyElement> {
-        let hover = HoverContent::Markdown(self.debug.breakpoints_hint.clone()?);
+        let hover = HoverContent::Markdown(json!({ "value": self.debug.breakpoints_hint.clone()?, "isTrusted": true }));
         let hint = div().id("breakpoint-warning").debug_selector(|| "breakpoint-warning".into()).flex().items_center().ml(px(3.)).child(self.icon("warning", 16., 16., self.foreground_or("icon.foreground")));
         Some(hint.child(self.hover_target("breakpoint-warning-hover", hover, HoverOptions::element())).into_any_element())
     }

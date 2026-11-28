@@ -119,7 +119,7 @@ impl Workbench {
             (Value::String(text), false) => div().whitespace_normal().child(text.clone()).into_any_element(),
             (markdown, false) => {
                 let blocks = parse(&MarkdownString::from_value(markdown));
-                let style = MarkdownStyle { font_size: 13., line_height: BODY_LINE, foreground };
+                let style = MarkdownStyle { font_size: 13., line_height: BODY_LINE, foreground, action_handler: None };
                 self.markdown_blocks(&format!("comment-{}-{}-{index}", widget.controller, widget.thread), &blocks, style, "", cx).into_any_element()
             }
         };

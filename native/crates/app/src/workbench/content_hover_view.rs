@@ -420,7 +420,7 @@ impl Workbench {
 
     /// markdownHoverParticipant.ts `renderMarkdown`: each non-empty markdown string in its own `.hover-contents`.
     fn markdown_hover_row(&self, contents: &[Value], index: usize, max_width: f32, model_language: &str, cx: &mut Context<Self>) -> (Div, String) {
-        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground") };
+        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None };
         let mut row = div().min_w_0().flex().flex_col();
         let mut texts = Vec::new();
         for (content_index, content) in contents.iter().enumerate() {

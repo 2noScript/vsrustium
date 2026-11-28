@@ -536,5 +536,6 @@ fn wiggle(delta: f32) -> Transformation {
             break;
         }
     }
-    Transformation::rotate(percentage(turn)).with_scaling(size(scale, scale))
+    // `percentage` asserts 0..=1 and the wiggle turns -0.04.
+    Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU)).with_scaling(size(scale, scale))
 }

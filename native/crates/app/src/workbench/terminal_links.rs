@@ -87,7 +87,7 @@ impl Workbench {
         let bottom_right = cell((last.0, last.1 + 1)) + point(px(0.), px(metrics.cell_height));
         let bounds = Bounds { origin: top_left, size: size(bottom_right.x - top_left.x, bottom_right.y - top_left.y) };
         let markdown = self.terminal_link_hover_text(&hovered);
-        self.show_managed_hover(("terminal-link", hovered.cells[0].0 as usize * 10_000 + hovered.cells[0].1), HoverContent::Markdown(markdown), HoverOptions::element(), bounds, window, cx);
+        self.show_managed_hover(("terminal-link", hovered.cells[0].0 as usize * 10_000 + hovered.cells[0].1), HoverContent::Markdown(serde_json::json!({ "value": markdown, "isTrusted": true })), HoverOptions::element(), bounds, window, cx);
     }
 
     /// `modifierDownCallback` and `modifierUpCallback`: the hovered link's underline follows the modifier.

@@ -534,7 +534,7 @@ fn the_accessible_view_reads_a_workbench_hover(cx: &mut TestAppContext) {
     let (workbench, cx, dir, _) = open(cx, "accessible-workbench-hover");
     workbench.update_in(cx, |workbench, window, cx| {
         let bounds = Bounds { origin: point(gpui::px(100.), gpui::px(100.)), size: size(gpui::px(50.), gpui::px(20.)) };
-        workbench.show_managed_hover("target", crate::workbench::hover::HoverContent::Markdown("Some [docs](https://example.com)".into()), crate::workbench::hover::HoverOptions::instant(), bounds, window, cx);
+        workbench.show_managed_hover("target", crate::workbench::hover::HoverContent::Markdown(serde_json::json!({ "value": "Some [docs](https://example.com)" })), crate::workbench::hover::HoverOptions::instant(), bounds, window, cx);
     });
     run_command(&workbench, "editor.action.accessibleView", cx);
     let (provider, help, lines, _) = accessible_view(&workbench, cx).expect("the view shows");

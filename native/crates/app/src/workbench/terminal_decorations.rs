@@ -265,7 +265,7 @@ impl Workbench {
                 .when_some(finished, |decoration, index| {
                     let hover = decoration_hover(&instance.commands[index], crate::terminal::now_ms());
                     decoration
-                        .child(self.hover_target(("terminal-decoration-hover", line as usize), HoverContent::Markdown(hover), HoverOptions::element()))
+                        .child(self.hover_target(("terminal-decoration-hover", line as usize), HoverContent::Markdown(json!({ "value": hover })), HoverOptions::element()))
                         .cursor_pointer()
                         .rounded(px(5.))
                         .hover(|decoration| decoration.bg(self.color("toolbar.hoverBackground")))
