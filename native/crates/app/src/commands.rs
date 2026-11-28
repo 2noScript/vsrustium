@@ -40,11 +40,40 @@ pub struct Commands {
 /// What `registerCommand` returns: disposing it removes that one registration, wherever it sits in its id's stack.
 pub type Registration = u64;
 
+/// `ICommandMetadata.args[].constraint` as a check of the JSON argument.
+pub type Constraint = fn(&Value) -> bool;
+
+/// `URI` as a constraint: a revived `UriComponents`.
+pub fn is_uri(value: &Value) -> bool {
+    value["scheme"].is_string()
+}
+
+/// position.ts `isIPosition`.
+pub fn is_position(value: &Value) -> bool {
+    value["lineNumber"].is_number() && value["column"].is_number()
+}
+
 impl Commands {
     pub fn register(&mut self, id: impl Into<String>, handler: impl Fn(&mut Workbench, Vec<Value>, &mut Window, &mut Context<Workbench>) -> Outcome + 'static) -> Registration {
         self.next_registration += 1;
         self.handlers.entry(id.into()).or_default().push((self.next_registration, Rc::new(handler)));
         self.next_registration
+    }
+
+    /// `registerCommand` with `metadata.args`: an argument its constraint rejects fails the command before the
+    /// handler runs (types.ts `validateConstraints`, over the arguments given).
+    pub fn register_with_constraints(
+        &mut self,
+        id: impl Into<String>,
+        constraints: &'static [Constraint],
+        handler: impl Fn(&mut Workbench, Vec<Value>, &mut Window, &mut Context<Workbench>) -> Outcome + 'static,
+    ) -> Registration {
+        self.register(id, move |workbench, args, window, cx| {
+            if args.iter().zip(constraints).any(|(arg, constraint)| !constraint(arg)) {
+                return Outcome::error("argument does not match one of these constraints: arg instanceof constraint, arg.constructor === constraint, nor constraint(arg) === true");
+            }
+            handler(workbench, args, window, cx)
+        })
     }
 
     /// Disposes one registration of `id`; the newest of the others runs from then on.

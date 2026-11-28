@@ -155,3 +155,33 @@ fn an_edit_in_the_editor_cancels_the_input(cx: &mut TestAppContext) {
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert!(workbench.rename.widget.is_none()));
 }
+
+/// rename.ts `acceptRenameInputWithPreview` (Cmd+Enter): the workspace edit, a file rename among its text edits,
+/// waits in the Refactor Preview; Apply runs it in order (bulkEditService.ts `apply` with `showPreview`).
+#[gpui::test]
+fn cmd_enter_previews_the_edit_and_apply_runs_its_file_and_text_edits(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx, false);
+    let uri = document_uri(&workbench, cx);
+    let dir = Path::new(uri["path"].as_str().unwrap()).parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("main.txt"), "").unwrap();
+    let file_uri = |name: &str| json!({ "$mid": 1, "scheme": "file", "path": dir.join(name).to_str().unwrap() });
+    run(&workbench, cx, "editor.action.rename");
+    workbench.update(cx, |workbench, _| workbench.rename.widget.as_mut().unwrap().input.set_value("start".into()));
+    run(&workbench, cx, "acceptRenameInputWithPreview");
+    let mut edit = rename_edit(&uri);
+    edit["edits"].as_array_mut().unwrap().insert(1, json!({ "oldResource": file_uri("main.txt"), "newResource": file_uri("start.txt") }));
+    answer(&receiver, "$provideRenameEdits", edit, cx);
+    assert_eq!(text(&workbench, cx), "main();\nfunction main() {}\n", "nothing applies before Apply");
+    workbench.update_in(cx, |workbench, window, _| assert_eq!(workbench.key_context(window)["refactorPreview.enabled"], json!(true)));
+
+    run(&workbench, cx, "refactorPreview.apply");
+    for message in receiver.try_iter() {
+        if let Some(work) = message.files {
+            work.run(&mut files::disk::Disk);
+        }
+    }
+    cx.run_until_parked();
+    assert_eq!(text(&workbench, cx), "start();\nfunction start() {}\n");
+    assert!(!dir.join("main.txt").exists() && dir.join("start.txt").exists(), "the file edit ran between the text edits");
+    std::fs::remove_file(dir.join("start.txt")).unwrap();
+}

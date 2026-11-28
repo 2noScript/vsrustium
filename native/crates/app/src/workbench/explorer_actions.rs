@@ -1243,7 +1243,7 @@ async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowCont
 /// `explorerService.applyBulkEdit`: the edits run with the extension host's participants and their undo joins
 /// the workbench undo stack under the Explorer's source.
 async fn apply_bulk_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, edits: Vec<FileEdit>, label: String, confirm_before_undo: bool) -> Result<(), String> {
-    let receiver = workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Apply(edits))).map_err(|error| error.to_string())?;
+    let receiver = workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Apply(edits, None))).map_err(|error| error.to_string())?;
     let undo = receiver.await.map_err(|_| "Canceled".to_string())?.map_err(|error| error.message)?;
     workbench
         .update(cx, |workbench, cx| {
