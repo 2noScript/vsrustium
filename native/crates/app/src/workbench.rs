@@ -594,7 +594,7 @@ impl Render for Workbench {
             .h(viewport.height)
             .flex()
             .flex_col()
-            .child(self.with_group(main_group, |workbench| workbench.title_bar(f32::from(viewport.width), window.is_window_active(), None, cx)))
+            .child(self.with_group(main_group, |workbench| workbench.title_bar(f32::from(viewport.width), window, None, cx)))
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, editor, window, cx))
             .children(status_bar);
@@ -1171,7 +1171,8 @@ impl Workbench {
 
     /// The window's title bar; an editor window's has its compact mode and always on top toggles in place of the
     /// layout controls, and its border. A compact one has no command center and shows the editor actions.
-    fn title_bar(&self, viewport_width: f32, active: bool, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
+    fn title_bar(&self, viewport_width: f32, window: &Window, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
+        let active = window.is_window_active();
         let auxiliary = editor_window.is_some();
         let compact = editor_window.is_some_and(|state| state.compact);
         // titlebarPart.ts `updateStyles` and titlebarpart.css `.inactive`: inactive colors, the contents at 0.6 opacity.
@@ -1202,8 +1203,7 @@ impl Workbench {
             .text_color(if active { self.color("commandCenter.foreground") } else { foreground })
             .hover(|center| center.bg(self.color("commandCenter.activeBackground")).border_color(self.color("commandCenter.activeBorder")).text_color(self.color("commandCenter.activeForeground")))
             .text_size(px(12.))
-            // windowTitle.ts `getCommandCenterLabel`: the workspace name after the title decorations.
-            .child(div().debug_selector(|| "command-center-label".into()).child(self.title_decorated(self.workspace().map_or("Search".into(), Workspace::label))))
+            .child(div().debug_selector(|| "command-center-label".into()).child(self.command_center_label()))
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
             // A Cmd+click belongs to the title's menu, which upstream takes in the capture phase.
@@ -1253,6 +1253,14 @@ impl Workbench {
         };
         // titlebarpart.css `.mac .titlebar-container`: line-height 22px.
         let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title);
+        // titlebarPart.ts `createActionToolBarMenus`: the editor actions and a separator before the layout actions, whose
+        // Customize Layout moves into the overflow then (layoutActions.ts `EditorActionsInTitleBar`).
+        let editor_actions = !auxiliary && self.title_bar_has_editor_actions();
+        let mut editor_action_items = Vec::new();
+        if editor_actions && self.editors.active_index().is_some() {
+            editor_action_items = self.editor_title_primary_actions(foreground, window, cx);
+            editor_action_items.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
+        }
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
         let layout_actions = [
             ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
@@ -1274,7 +1282,11 @@ impl Workbench {
             // Next Change).
             .when(compact, |right| right.children(self.diff_title_actions(cx).into_iter().filter(|(order, _)| *order < 12.).map(|(_, action)| action)))
             .when_some(editor_window.filter(|_| layout_control_enabled), |right, state| right.children(self.editor_window_title_actions(state, foreground, cx)))
-            .when(!auxiliary && layout_control_enabled, |right| right.children(layout_actions.map(|(name, title, command)| self.icon(name, 22., 16., foreground).cursor_pointer().child(self.action_hover(title, command, HoverOptions::instant())))))
+            .children(editor_action_items)
+            .when(!auxiliary && layout_control_enabled, |right| {
+                let layout_actions = layout_actions.into_iter().filter(|(_, _, command)| !editor_actions || *command != "workbench.action.customizeLayout");
+                right.children(layout_actions.map(|(name, title, command)| self.icon(name, 22., 16., foreground).debug_selector(move || command.to_owned()).cursor_pointer().child(self.action_hover(title, command, HoverOptions::instant()))))
+            })
             // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
             // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
             .when(!auxiliary && self.compact_activity_bar_location().is_some(), |right| {
@@ -1289,7 +1301,9 @@ impl Workbench {
                             workbench.show_context_menu_actions(actions, &context, workbench.manage_bounds.get(), Vec::new(), window, cx);
                         })),
                 )
-            });
+            })
+            // The toolbar's overflow ends it: the editor actions' secondary ones and Customize Layout.
+            .when(editor_actions && (layout_control_enabled || self.editors.active_index().is_some()), |right| right.child(self.editor_title_more_button(foreground, true, cx)));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         div()
@@ -1336,6 +1350,17 @@ impl Workbench {
             true => format!("[Extension Development Host] {title}"),
             false => title,
         }
+    }
+
+    /// windowTitle.ts `getCommandCenterLabel` with commandCenterControl.ts `showFileName: showTabs === 'none'`: the
+    /// active editor's short title, dirty marked, else the workspace name, else "Search", after the title decorations.
+    fn command_center_label(&self) -> String {
+        let file_name = self.editors.active().filter(|_| self.editor_show_tabs() == "none").map(|editor| {
+            let dirty = if self.editor_shows_dirty(editor) { "\u{25cf} " } else { "" };
+            format!("{dirty}{}", self.editor_name(editor))
+        });
+        let label = file_name.or_else(|| self.workspace().map(Workspace::label)).filter(|label| !label.is_empty());
+        self.title_decorated(label.unwrap_or_else(|| "Search".into()))
     }
 
     /// commandCenterControl.ts `getTooltip`; its submenu has no keybinding, so "Search {0} \u{2014} {1}".

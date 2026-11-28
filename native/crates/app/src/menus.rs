@@ -32,6 +32,12 @@ pub enum MenuId {
     MenubarHelpMenu,
     MenubarPreferencesMenu,
     MenubarAppearanceMenu,
+    /// `MenuId.EditorTabsBarShowTabsSubmenu`, its zen mode variant and `MenuId.EditorActionsPositionSubmenu`.
+    EditorTabsBarShowTabsSubmenu,
+    EditorTabsBarShowTabsZenModeSubmenu,
+    EditorActionsPositionSubmenu,
+    /// `MenuId.EditorTabsBarContext`: the context menu of the tab bar's empty space.
+    EditorTabsBarContext,
     ActivityBarPositionMenu,
     PanelPositionMenu,
     PanelAlignmentMenu,
@@ -300,6 +306,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarSelectionMenu, None, "editor.action.selectHighlights", "Select All &&Occurrences", "3_multi", 7., None, None),
     // quickAccess.contribution.ts
     (MenuId::MenubarViewMenu, None, "workbench.action.showCommands", "&&Command Palette...", "1_open", 1., None, None),
+    (MenuId::MenubarViewMenu, None, "workbench.action.openView", "&&Open View...", "1_open", 2., None, None),
     // layoutActions.ts, activitybarPart.ts and viewsService.ts `openCommandActionDescriptor` entries of the views the port has.
     (MenuId::MenubarViewMenu, Some(MenuId::MenubarAppearanceMenu), "", "&&Appearance", "2_appearance", 1., Some("!isSessionsWindow"), None),
     (MenuId::MenubarAppearanceMenu, None, "workbench.action.toggleSidebarPosition", "&&Move Primary Side Bar Right", "3_workbench_layout_move", 2., Some("config.workbench.sideBar.location != 'right' && !isSessionsWindow"), None),
@@ -308,6 +315,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     // panelActions.ts
     (MenuId::MenubarAppearanceMenu, Some(MenuId::PanelPositionMenu), "", "Panel Position", "3_workbench_layout_move", 4., Some("!isSessionsWindow"), None),
     (MenuId::MenubarAppearanceMenu, Some(MenuId::PanelAlignmentMenu), "", "Align Panel", "3_workbench_layout_move", 5., None, None),
+    // layoutActions.ts and workbench.zenMode.contribution.ts
+    (MenuId::MenubarAppearanceMenu, Some(MenuId::EditorTabsBarShowTabsSubmenu), "", "Tab Bar", "3_workbench_layout_move", 10., Some("!inZenMode && !isSessionsWindow"), None),
+    (MenuId::MenubarAppearanceMenu, Some(MenuId::EditorTabsBarShowTabsZenModeSubmenu), "", "Tab Bar", "3_workbench_layout_move", 10., Some("inZenMode"), None),
+    (MenuId::MenubarAppearanceMenu, Some(MenuId::EditorActionsPositionSubmenu), "", "Editor Actions Position", "3_workbench_layout_move", 11., Some("!isSessionsWindow"), None),
     (MenuId::MenubarViewMenu, None, "workbench.view.explorer", "&&Explorer", "3_sidebar", 0., Some("viewContainer.workbench.view.explorer.enabled"), Some("viewContainer.workbench.view.explorer.enabled")),
     (MenuId::MenubarViewMenu, None, "workbench.view.search", "&&Search", "3_sidebar", 1., Some("workbench.view.search.active"), Some("workbench.view.search.active")),
     (MenuId::MenubarViewMenu, None, "workbench.view.scm", "Source &&Control", "3_sidebar", 2., Some("workbench.scm.active"), Some("workbench.scm.active")),
@@ -474,6 +485,20 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorRight", "Split Right", "2_split", 40., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.newEmptyEditorWindow", "New Window", "3_window", 10., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.closeGroup", "Close", "5_close", 10., Some("multipleEditorGroups"), None),
+    // fileActions.contribution.ts, terminalMenus.ts and editor.contribution.ts: the tab bar's context menu.
+    (MenuId::EditorTabsBarContext, None, "workbench.action.files.newUntitledFile", "New Text File", "1_file", 10., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.quickOpen", "Open File...", "1_file", 20., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.createTerminalEditorSameGroup", "New Terminal", "1_zzz_file", 30., Some("terminalProcessSupported"), None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.splitEditorUp", "Split Up", "2_split", 10., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.splitEditorDown", "Split Down", "2_split", 20., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.splitEditorLeft", "Split Left", "2_split", 30., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.splitEditorRight", "Split Right", "2_split", 40., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.moveEditorGroupToNewWindow", "Move into New Window", "3_window", 10., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.copyEditorGroupToNewWindow", "Copy into New Window", "3_window", 20., None, None),
+    (MenuId::EditorTabsBarContext, Some(MenuId::EditorTabsBarShowTabsSubmenu), "", "Tab Bar", "4_config", 10., Some("!inZenMode"), None),
+    (MenuId::EditorTabsBarContext, Some(MenuId::EditorTabsBarShowTabsZenModeSubmenu), "", "Tab Bar", "4_config", 10., Some("inZenMode"), None),
+    (MenuId::EditorTabsBarContext, Some(MenuId::EditorActionsPositionSubmenu), "", "Editor Actions Position", "4_config", 20., None, None),
+    (MenuId::EditorTabsBarContext, None, "workbench.action.configureEditorTabs", "Configure Tabs", "9_configure", 10., None, None),
     (MenuId::EditorSplitMoveSubmenu, None, "workbench.action.splitEditorUp", "Split Up", "1_split", 10., None, None),
     (MenuId::EditorSplitMoveSubmenu, None, "workbench.action.splitEditorDown", "Split Down", "1_split", 20., None, None),
     (MenuId::EditorSplitMoveSubmenu, None, "workbench.action.splitEditorLeft", "Split Left", "1_split", 30., None, None),
@@ -600,7 +625,7 @@ const WORKBENCH_MENUS: &[Row] = &[
 /// windowActions.ts, layoutActions.ts, auxiliaryBarActions.ts, panelActions.ts, activitybarPart.ts, toggleMinimap.ts, stickyScrollActions.ts and
 /// toggleRenderControlCharacter.ts: the Appearance items the port has, checked by their `toggled`.
 type ToggleRow = (MenuId, &'static str, &'static str, &'static str, f64, &'static str, &'static str);
-const APPEARANCE_TOGGLES: [ToggleRow; 25] = [
+const APPEARANCE_TOGGLES: [ToggleRow; 34] = [
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleZenMode", "Zen Mode", "1_toggle_view", 2., "!isSessionsWindow", "inZenMode"),
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleCenteredLayout", "&&Centered Layout", "1_toggle_view", 3., "!isSessionsWindow", "isCenteredLayout"),
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleStatusbarVisibility", "S&&tatus Bar", "2_workbench_layout", 3., "!isSessionsWindow", "config.workbench.statusBar.visible == true"),
@@ -627,13 +652,33 @@ const APPEARANCE_TOGGLES: [ToggleRow; 25] = [
     (MenuId::MenubarAppearanceMenu, "breadcrumbs.toggle", "&&Breadcrumbs", "4_editor", 2., "", "config.breadcrumbs.enabled"),
     (MenuId::MenubarAppearanceMenu, "editor.action.toggleStickyScroll", "&&Sticky Scroll", "4_editor", 3., "", "config.editor.stickyScroll.enabled"),
     (MenuId::MenubarAppearanceMenu, "editor.action.toggleRenderControlCharacter", "Render &&Control Characters", "4_editor", 5., "", "config.editor.renderControlCharacters"),
+    // editor.contribution.ts: the Tab Bar and Editor Actions Position submenus.
+    (MenuId::EditorTabsBarShowTabsSubmenu, "workbench.action.showMultipleEditorTabs", "Multiple Tabs", "1_config", 10., "", "config.workbench.editor.showTabs == 'multiple'"),
+    (MenuId::EditorTabsBarShowTabsSubmenu, "workbench.action.showEditorTab", "Single Tab", "1_config", 20., "", "config.workbench.editor.showTabs == 'single'"),
+    (MenuId::EditorTabsBarShowTabsSubmenu, "workbench.action.hideEditorTabs", "Hidden", "1_config", 30., "", "config.workbench.editor.showTabs == 'none'"),
+    (MenuId::EditorTabsBarShowTabsZenModeSubmenu, "workbench.action.zenShowMultipleEditorTabs", "Multiple Tabs", "1_config", 10., "", "config.zenMode.showTabs == 'multiple'"),
+    (MenuId::EditorTabsBarShowTabsZenModeSubmenu, "workbench.action.zenShowEditorTab", "Single Tab", "1_config", 20., "", "config.zenMode.showTabs == 'single'"),
+    (MenuId::EditorTabsBarShowTabsZenModeSubmenu, "workbench.action.zenHideEditorTabs", "Hidden", "1_config", 30., "", "config.zenMode.showTabs == 'none'"),
+    (MenuId::EditorActionsPositionSubmenu, "workbench.action.editorActionsDefault", "Tab Bar", "1_config", 10., "config.workbench.editor.showTabs != 'none'", "config.workbench.editor.editorActionsLocation == 'default'"),
+    (
+        MenuId::EditorActionsPositionSubmenu,
+        "workbench.action.editorActionsTitleBar",
+        "Title Bar",
+        "1_config",
+        20.,
+        "",
+        "config.workbench.editor.editorActionsLocation == 'titleBar' || config.workbench.editor.showTabs == 'none' && config.workbench.editor.editorActionsLocation == 'default'",
+    ),
+    (MenuId::EditorActionsPositionSubmenu, "workbench.action.hideEditorActions", "Hidden", "1_config", 30., "", "config.workbench.editor.editorActionsLocation == 'hidden'"),
 ];
 
 /// themes.contribution.ts: `ThemesSubMenu` items.
 const THEMES_SUBMENU: [(&str, &str, f64); 3] = [("workbench.action.selectTheme", "Color Theme", 1.), ("workbench.action.selectIconTheme", "File Icon Theme", 2.), ("workbench.action.selectProductIconTheme", "Product Icon Theme", 3.)];
 
 /// titlebarActions.ts `ToggleTitleBarConfigAction`s of the title bar parts the port draws: setting, title, order,
-/// `when`. Editor Actions, Notifications and Integrated Browser toggle parts the port has not.
+/// `when`. Notifications and Integrated Browser toggle parts the port has not; Editor Actions is `EDITOR_ACTIONS_TOGGLE`.
+/// titlebarActions.ts `ToggleEditorActions`.
+pub const EDITOR_ACTIONS_TOGGLE: &str = "toggle.workbench.editor.editorActionsLocation";
 pub const TITLE_BAR_TOGGLES: [(&str, &str, f64, &str); 3] = [
     ("window.commandCenter", "Command Center", 1., "!isCompactTitleBar"),
     ("workbench.navigationControl.enabled", "Navigation Controls", 2., "!isCompactTitleBar && config.window.commandCenter"),
@@ -767,6 +812,12 @@ pub fn workbench_menus() -> Vec<MenuItem> {
             let entry = Entry::Command { id: format!("toggle.{setting}"), precondition: None, toggled, alt: None };
             items.push(MenuItem { menu, entry, title: title.to_string(), group: "2_config".into(), order, when: Expr::deserialize(when) });
         }
+    }
+    for menu in [MenuId::TitleBarContext, MenuId::TitleBarTitleContext] {
+        let toggled = Toggled::when(Expr::deserialize("config.workbench.editor.editorActionsLocation != 'hidden'"));
+        let entry = Entry::Command { id: EDITOR_ACTIONS_TOGGLE.into(), precondition: None, toggled, alt: None };
+        let when = Expr::deserialize("config.workbench.editor.showTabs == 'none' || config.workbench.editor.editorActionsLocation != 'default'");
+        items.push(MenuItem { menu, entry, title: "Editor Actions".into(), group: "2_config".into(), order: 3., when });
     }
     items.extend(crate::workbench::scm_actions::menu_items());
     items

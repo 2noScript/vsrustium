@@ -68,7 +68,7 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
     assert_eq!(actions, ["Text Editor *", "Markdown Editor", "-", "Set Default for '*.txt' [Text Editor *, Markdown Editor]"]);
     let title_menu = |cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.show_editor_title_menu(gpui::Bounds::default(), window, cx);
+            workbench.show_editor_title_menu(gpui::Bounds::default(), false, window, cx);
             let actions = workbench.context_menu.as_ref().map(|menu| titles(&menu.levels[0].actions)).unwrap_or_default();
             workbench.hide_context_menu(window, cx);
             actions.into_iter().rev().take(2).collect::<Vec<_>>()

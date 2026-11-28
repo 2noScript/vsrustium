@@ -433,13 +433,12 @@ impl Workbench {
         let Some(group) = self.part_active_group(part) else { return div().into_any_element() };
         self.editors.sync_editors();
         let viewport = window.viewport_size();
-        let active = window.is_window_active();
         let title = self.with_group(group, |workbench| workbench.window_title());
         window.set_window_title(&title);
         let always_on_top = crate::dialog::app_kit_window(window).is_some_and(|ns_window| ns_window.level() == objc2_app_kit::NSFloatingWindowLevel);
         let compact = self.is_compact_part(part);
         let editor_window = EditorWindowTitle { always_on_top, compact };
-        let title_bar = self.with_group(group, |workbench| workbench.title_bar(f32::from(viewport.width), active, Some(editor_window), cx));
+        let title_bar = self.with_group(group, |workbench| workbench.title_bar(f32::from(viewport.width), window, Some(editor_window), cx));
         let editor = self.in_part(part, |workbench| workbench.editor_groups_part(window, cx));
         let status_bar = self.with_group(group, |workbench| workbench.auxiliary_status_bar(window, cx));
         let overlays = match self.auxiliary_windows.active == Some(part) {

@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{Context, Div, ScrollDelta, ScrollHandle, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px};
+use gpui::{Context, Div, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px};
 
 use super::super::Workbench;
 use super::super::list_scroll::ListId;
@@ -116,6 +116,7 @@ impl Workbench {
             .h_full()
             .flex()
             .child(canvas(move |bounds, _, _| measured.area_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().size_full())
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
             .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.tab(index, index == active, row(index), cx))))
             // The tabs' overflow also clips vertically in GPUI, so the scrolled box reaches into the part's top
             // border row, where the active tab's fill starts.
