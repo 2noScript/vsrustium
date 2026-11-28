@@ -26,6 +26,8 @@ float dash_alpha(float t, float period, float length, float dash_velocity,
 float quarter_ellipse_sdf(float2 point, float2 radii);
 bool border_is_path(Edges_ScaledPixels border, float border_alpha);
 float msaa_outside_inner_corner(float2 point, float2 half_size, float2 border, float2 inner_radii);
+uint conic_segments(float2 radii);
+bool inside_conic_chords(float2 q, float2 radii, uint segments);
 float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_radii);
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
                Corners_ScaledPixels corner_radii);
@@ -464,17 +466,51 @@ bool border_is_path(Edges_ScaledPixels border, float border_alpha) {
 // corner: Chromium rasterizes border paths with 4x MSAA. `point` is the pixel center from the quad's origin.
 float msaa_outside_inner_corner(float2 point, float2 half_size, float2 border, float2 inner_radii) {
   const float2 samples[4] = {float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
+  uint segments = conic_segments(inner_radii);
   uint outside = 0;
   for (int i = 0; i < 4; i++) {
     float2 sample_point = floor(point) + samples[i];
     // Inward distance from the inner border rect's corner, mirrored into the corner like the caller's point.
     float2 q = half_size - fabs(sample_point - half_size) - border;
     bool inside = q.x >= 0.0 && q.y >= 0.0 &&
-      (q.x >= inner_radii.x || q.y >= inner_radii.y ||
-       length_squared((q - inner_radii) / inner_radii) <= 1.0);
+      (q.x >= inner_radii.x || q.y >= inner_radii.y || inside_conic_chords(q, inner_radii, segments));
     outside += inside ? 0 : 1;
   }
   return float(outside) / 4.0;
+}
+
+// Skia's tessellator splits the quarter ellipse conic (weight sqrt(1/2)) into the power of two segments at or
+// above Wang's formula at precision 4 (wangs_formula::conic, rounded up to a resolve level).
+uint conic_segments(float2 radii) {
+  const float w = M_SQRT1_2_F;
+  const float precision = 4.0;
+  // Control points (0, r.y), (0, 0), (r.x, 0), centered on their bounding box.
+  float2 c = radii * 0.5;
+  float2 p0 = float2(0.0, radii.y) - c, p1 = -c, p2 = float2(radii.x, 0.0) - c;
+  float max_len = sqrt(max(max(length_squared(p0), length_squared(p1)), length_squared(p2)));
+  float2 dp = p0 - 2.0 * w * p1 + p2;
+  float numer = length(dp) * precision + max(0.0, max_len * precision - 1.0) * fabs(2.0 - 2.0 * w);
+  float n = sqrt(numer / (4.0 * w * w));
+  return 1u << uint(ceil(log2(max(n, 1.0))));
+}
+
+// Whether `q` lies inside the chords of the conic (0, r.y), (0, 0), (r.x, 0), split uniformly in t.
+bool inside_conic_chords(float2 q, float2 radii, uint segments) {
+  const float w = M_SQRT1_2_F;
+  float2 previous = float2(0.0, radii.y);
+  for (uint i = 1; i <= segments; i++) {
+    float t = float(i) / float(segments);
+    float a = (1.0 - t) * (1.0 - t), b = 2.0 * w * t * (1.0 - t), c = t * t;
+    float2 next = (a * float2(0.0, radii.y) + c * float2(radii.x, 0.0)) / (a + b + c);
+    float2 edge = next - previous;
+    float2 to_q = q - previous;
+    // The chords run clockwise around the ellipse center at `radii`, so the inside is on the right.
+    if (edge.x * to_q.y - edge.y * to_q.x < 0.0) {
+      return false;
+    }
+    previous = next;
+  }
+  return true;
 }
 
 struct ShadowVertexOutput {
