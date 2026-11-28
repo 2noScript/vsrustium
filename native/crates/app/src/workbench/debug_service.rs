@@ -70,6 +70,10 @@ pub struct DebugService {
     chosen_environments: Map<String, Value>,
     /// The launch configuration the Run and Debug view's dropdown selects: its folder and name.
     pub selected: Option<(Option<PathBuf>, String)>,
+    /// breakpointsView.ts `hintContainer`: the unverified breakpoints message the Breakpoints header shows.
+    pub breakpoints_hint: Option<String>,
+    /// breakpointsView.ts `hintDelayer`, pending.
+    pub breakpoints_hint_delay: Option<gpui::Task<()>>,
 }
 
 impl DebugService {
@@ -300,6 +304,7 @@ impl Workbench {
                 self.send_all_breakpoints(&id, cx);
             }
         }
+        self.update_breakpoints_hint(cx);
         cx.notify();
     }
 
@@ -600,6 +605,7 @@ impl Workbench {
                     for (id, breakpoint) in answered {
                         set_one_session_data(&mut workbench.debug.model, &session_id, &capabilities, &id, &breakpoint);
                     }
+                    workbench.update_breakpoints_hint(cx);
                     cx.notify();
                 });
             }
@@ -621,6 +627,7 @@ impl Workbench {
             Some("removed") => clear_one_session_data(model, session_id, &id),
             _ => set_one_session_data(model, session_id, &capabilities, &id, breakpoint),
         }
+        self.update_breakpoints_hint(cx);
         cx.notify();
     }
 
@@ -778,6 +785,7 @@ impl Workbench {
         if session_changed {
             let dto = self.debug.focused_session().map(|session| self.debug.session_dto(session));
             self.host.send("ExtHostDebugService", "$acceptDebugSessionActiveChanged", vec![dto.unwrap_or(Value::Null)]);
+            self.update_breakpoints_hint(cx);
         }
         self.send_stack_frame_focus();
         self.debug.scopes.clear();
@@ -1032,6 +1040,7 @@ impl Workbench {
         self.debug.model.set_breakpoint_session_data(session_id, &capabilities, None);
         self.debug.model.set_exception_breakpoint_fallback_session(session_id);
         self.debug.model.remove_exception_breakpoints_for_session(session_id);
+        self.update_breakpoints_hint(cx);
         if self.debug.focus.session.as_deref() == Some(session_id) {
             self.debug.focus = self.debug.focus_target(None, None);
             self.close_exception_widget(cx);

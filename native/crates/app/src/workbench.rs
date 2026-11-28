@@ -6,6 +6,7 @@ pub mod accessibility;
 pub mod accessible_view;
 pub mod new_file;
 mod actions;
+mod activity_bar_menu;
 mod breakpoint_widget;
 mod bulk_text_edits;
 mod configuration;
@@ -839,6 +840,7 @@ impl Workbench {
         workbench.register_sticky_scroll_commands();
         workbench.register_context_commands();
         workbench.register_run_commands();
+        workbench.register_activity_bar_context_menu_commands();
         workbench.register_quick_input_commands();
         workbench.register_quick_access_commands();
         workbench.register_theme_commands();
@@ -979,6 +981,7 @@ impl Workbench {
         })
         .detach();
         workbench.customize_theme();
+        workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
     }
 
@@ -1304,7 +1307,8 @@ impl Workbench {
         let left = self.arrangement().side_bar == layout::Position::Left;
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
         let inactive = self.color("activityBar.inactiveForeground");
-        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command));
+        let unpinned = self.unpinned_containers();
+        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command));
         let items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let icon = if active { self.active_view_icon(icon) } else { self.icon(icon, 36., 24., inactive) };
@@ -1356,6 +1360,7 @@ impl Workbench {
             )
             // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
             .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .cursor_pointer()
@@ -1373,7 +1378,7 @@ impl Workbench {
 
     /// The Testing container shows once a controller registers (testing.contribution.ts `TestingContextKeys.providerCount`).
     fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        if self.testing.controllers.is_empty() {
+        if self.testing.controllers.is_empty() || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
@@ -1729,10 +1734,11 @@ impl Workbench {
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let problems = self.problems_status_item(foreground, cx);
+        let restricted_mode = self.restricted_mode_status_item(foreground, cx);
+        let left_bell = self.notifications_status_item(true, foreground, cx);
+        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY);
+        let problems = self.problems_status_item(problems_first, foreground, cx);
         let height = self.status_bar_height();
-        // floatingPanels.css: the edge labels' padding is 6px, 4px in compact density, around the 16px icon.
-        let edge_item = if self.compact_density() { 24. } else { 28. };
         div()
             .relative()
             .h(px(height))
@@ -1752,7 +1758,7 @@ impl Workbench {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(div().h(px(height - 4.)).flex().child(self.icon("remote", edge_item, 16., foreground).h_full().cursor_pointer().child(self.hover_target("status.host", HoverContent::Text("Open a Remote Window".into()), HoverOptions::status_bar()))).children(self.restricted_mode_status_item(foreground, cx)).children(self.notifications_status_item(true, foreground, cx)).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).child(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message()).children(self.window_progress_entry(cx.background_executor().now()).map(|entry| self.extension_status_item(&entry, foreground, cx))).children(self.terminal_recording_status_entry().map(|entry| self.extension_status_item(&entry, foreground, cx))))
+            .child(div().h(px(height - 4.)).flex().children(restricted_mode).children(left_bell).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).child(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message()).children(self.window_progress_entry(cx.background_executor().now()).map(|entry| self.extension_status_item(&entry, foreground, cx))).children(self.terminal_recording_status_entry().map(|entry| self.extension_status_item(&entry, foreground, cx))))
             .child(div().h(px(height - 4.)).flex().child(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx)).child(self.editor_status_items(foreground, window, cx)).child(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx)).children(self.notifications_status_item(false, foreground, cx)))
     }
 

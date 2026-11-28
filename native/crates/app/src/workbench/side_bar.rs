@@ -56,7 +56,8 @@ impl Workbench {
     /// background, the checked one in the side bar's color and connected to its content.
     fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
         let hover = HoverOptions::composite_bar(if footer { HoverPosition::Above } else { HoverPosition::Below });
-        let containers = VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command));
+        let unpinned = self.unpinned_containers();
+        let containers = VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command));
         let tabs: Vec<_> = containers.map(|(_, icon, title, command, view)| {
             let active = view.is_some_and(|view| view == self.side_bar_view);
             let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };

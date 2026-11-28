@@ -222,20 +222,27 @@ impl Workbench {
     }
 
     /// The `status.problems` entry: `$(error) N $(warning) N`, `$(info) N` only with infos.
-    pub(super) fn problems_status_item(&self, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn problems_status_item(&self, first_visible: bool, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let stats = self.diagnostics.service.statistics();
         let mut counts = vec![("error", stats.errors), ("warning", stats.warnings)];
         if stats.infos > 0 {
             counts.push(("info", stats.infos));
         }
         let (margin, padding) = self.status_item_spacing();
+        // floatingPanels.css: the `first-visible-item` label has no margin and 6px padding, 4px in compact density.
+        let (margin_left, padding_left) = match first_visible {
+            true => (0., if self.compact_density() { 4. } else { 6. }),
+            false => (margin, padding),
+        };
         let mut item = div()
             .id("status.problems")
             .relative()
             .h_full()
             .cursor_pointer()
-            .mx(px(margin))
-            .px(px(padding))
+            .ml(px(margin_left))
+            .mr(px(margin))
+            .pl(px(padding_left))
+            .pr(px(padding))
             .flex()
             .items_center()
             .on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("workbench.actions.view.toggleProblems", Vec::new(), window, cx))));

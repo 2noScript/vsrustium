@@ -196,6 +196,17 @@ fn clicks_cancel_pending_hovers_and_alt_locks_a_shown_one(cx: &mut TestAppContex
     assert_eq!(shown(&workbench, cx), None, "releasing Alt away from the hover hides it");
 }
 
+/// The remote indicator (remoteIndicator.ts, `status.host`) is not in the status bar: workbench/contrib/remote is
+/// removed by decision (port/notes.md). Problems is the first visible item, its label at the 12px inset without margin.
+#[gpui::test]
+fn the_status_bar_has_no_remote_indicator(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-remote", cx);
+    let height = cx.update(|window, _| window.viewport_size().height);
+    cx.simulate_mouse_move(point(px(13.), height - px(11.)), None, Modifiers::none());
+    wait(cx, 1500);
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("No Problems"));
+}
+
 #[gpui::test]
 fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover", cx);

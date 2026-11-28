@@ -326,6 +326,34 @@ fn auto_lock_groups_locks_a_new_group_of_a_listed_editor(cx: &mut TestAppContext
     assert_eq!(locked, [false, true]);
 }
 
+/// editorGroupView.ts: with `workbench.editor.enablePreview` off a single click opens pinned, and turning it off
+/// (Toggle Keep Editors) pins the preview editor; a settings change turning it on again brings previews back.
+#[gpui::test]
+fn previews_off_pins_every_opened_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("no-preview", &[], cx);
+    let open_preview = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = dir.join(name);
+        std::fs::write(&path, "hello").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, false, window, cx));
+    };
+    open_preview("a.txt", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        drop(workbench.execute_command("workbench.action.toggleKeepEditors", Vec::new(), window, cx));
+    });
+    open_preview("b.txt", cx);
+    open_preview("c.txt", cx);
+    workbench.update(cx, |workbench, cx| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value("workbench.editor.enablePreview", None, config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    });
+    open_preview("d.txt", cx);
+    let previews = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.preview).collect::<Vec<_>>());
+    assert_eq!(previews, [false, false, false, true]);
+}
+
 /// editorGroupFinder.ts `handleGroupActivation`: SIDE_GROUP passes over a locked side group unless it has the
 /// opening editor.
 #[gpui::test]
@@ -376,4 +404,32 @@ fn the_empty_window_watermark_lists_its_entries(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("watermark", &[], cx);
     let labels = workbench.read_with(cx, |workbench, _| workbench.watermark_entries(1).into_iter().map(|entry| entry.0).collect::<Vec<_>>());
     assert_eq!(labels, ["Show All Commands", "Open Recent", "Open File or Folder", "New Untitled Text File"]);
+}
+
+const TAB_LABELS: [&str; 6] = [".gitignore", "a.ts", "b.tsx", "d.py", "Dockerfile", "e.rs"];
+
+struct TabLabels;
+
+impl gpui::Render for TabLabels {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, Styled, div, px};
+        div().flex().text_size(px(13.)).children(TAB_LABELS.map(|label| div().debug_selector(move || label.into()).child(label)))
+    }
+}
+
+/// Chromium lays text out in 1/64px units, so six tab labels in a row end within a device pixel of their shaped
+/// widths each; whole-point widths pushed the sixth tab about 4pt right (port/fixtures/ui-pair/icons/seti.json).
+#[gpui::test]
+fn tab_labels_keep_their_fractional_widths(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| TabLabels);
+    cx.run_until_parked();
+    for label in TAB_LABELS {
+        let shaped = cx.update(|window, _| {
+            let style = window.text_style();
+            let run = gpui::TextRun { len: label.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(label.into(), gpui::px(13.), &[run], None).width
+        });
+        let width = cx.debug_bounds(label).unwrap().size.width;
+        assert!(width - shaped < gpui::px(0.5), "{label}: {width:?} for {shaped:?}");
+    }
 }

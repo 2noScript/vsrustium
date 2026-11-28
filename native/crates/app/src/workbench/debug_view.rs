@@ -295,10 +295,34 @@ impl Workbench {
         super::view_panes::ViewPane { id, title: title.into(), description: None, actions: bar, show_actions: false, body }
     }
 
-    /// breakpointsView.ts `updateBreakpointsHint`: `$(warning)` 3px after the title while the focused session's
-    /// debugger has `strings.unverifiedBreakpoints` and an enabled breakpoint in one of its languages is unverified.
-    // shortcut: shown at once, not after the 4s `hintDelayer`; add the delay if it flickers while an adapter verifies.
+    /// breakpointsView.ts `hintContainer`: `$(warning)` 3px after the title, shown by `update_breakpoints_hint`.
     pub(super) fn breakpoints_hint(&self) -> Option<gpui::AnyElement> {
+        let hover = HoverContent::Markdown(self.debug.breakpoints_hint.clone()?);
+        let hint = div().id("breakpoint-warning").debug_selector(|| "breakpoint-warning".into()).flex().items_center().ml(px(3.)).child(self.icon("warning", 16., 16., self.foreground_or("icon.foreground")));
+        Some(hint.child(self.hover_target("breakpoint-warning-hover", hover, HoverOptions::element())).into_any_element())
+    }
+
+    /// breakpointsView.ts `updateBreakpointsHint`, run on each breakpoints change and focused session change: while
+    /// the warning applies it shows after the 4s `hintDelayer` (each run starts the delay again), else it hides.
+    pub(crate) fn update_breakpoints_hint(&mut self, cx: &mut Context<Self>) {
+        if self.unverified_breakpoints_message().is_none() {
+            self.debug.breakpoints_hint = None;
+            self.debug.breakpoints_hint_delay = None;
+            return;
+        }
+        let delay = cx.background_executor().timer(std::time::Duration::from_millis(4000));
+        self.debug.breakpoints_hint_delay = Some(cx.spawn(async move |this, cx| {
+            delay.await;
+            let _ = this.update(cx, |workbench, cx| {
+                workbench.debug.breakpoints_hint = workbench.unverified_breakpoints_message();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The focused session's debugger's `strings.unverifiedBreakpoints` while breakpoints are active and an enabled
+    /// breakpoint in one of its languages is unverified.
+    fn unverified_breakpoints_message(&self) -> Option<String> {
         let model = &self.debug.model;
         if !model.breakpoints_activated {
             return None;
@@ -311,12 +335,7 @@ impl Workbench {
             let language = path.and_then(|path| self.languages.guess_language(&path, "").map(str::to_owned));
             breakpoint.base.enabled && !breakpoint.verified(dirty) && language.is_some_and(|language| debugger.interested_in_language(&language))
         });
-        if !unverified {
-            return None;
-        }
-        let hover = HoverContent::Markdown(message.to_owned());
-        let hint = div().id("breakpoint-warning").debug_selector(|| "breakpoint-warning".into()).flex().items_center().ml(px(3.)).child(self.icon("warning", 16., 16., self.foreground_or("icon.foreground")));
-        Some(hint.child(self.hover_target("breakpoint-warning-hover", hover, HoverOptions::element())).into_any_element())
+        unverified.then(|| message.to_owned())
     }
 
     fn debug_row(&self, key: String, depth: usize, twistie: Option<bool>) -> gpui::Stateful<Div> {
@@ -808,12 +827,19 @@ mod tests {
         });
         cx.update(|window, cx| drop(window.draw(cx)));
         assert!(cx.debug_bounds("breakpoint-warning").is_none(), "a breakpoint without session data counts as verified");
-        workbench.update(cx, |workbench, _| {
+        workbench.update(cx, |workbench, cx| {
             let id = workbench.debug.model.breakpoints[0].id().to_owned();
-            workbench.debug.model.set_breakpoint_session_data("s", &json!({}), Some(&[(id, json!({ "verified": false }))]));
+            let change = workbench.debug.model.set_breakpoint_session_data("s", &json!({}), Some(&[(id, json!({ "verified": false }))]));
+            workbench.breakpoints_changed(change, false, cx);
         });
-        cx.update(|window, cx| drop(window.draw(cx)));
-        assert!(cx.debug_bounds("breakpoint-warning").is_some());
+        let hint_after = |ms: u64, cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+            cx.run_until_parked();
+            cx.update(|window, cx| drop(window.draw(cx)));
+            cx.debug_bounds("breakpoint-warning").is_some()
+        };
+        assert!(!hint_after(3999, cx), "the hint waits for the 4s hintDelayer");
+        assert!(hint_after(1, cx));
     }
 
     #[test]
