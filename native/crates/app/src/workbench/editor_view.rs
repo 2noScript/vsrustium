@@ -1042,6 +1042,7 @@ impl Workbench {
             if !window.is_window_active() {
                 workbench.window_lost_focus_auto_save(cx);
             }
+            workbench.trigger_code_actions_on_focus_change(cx);
         });
         self.editor_focus_listeners = vec![blur, banner_blur, text_blur, text_focus, window_deactivated];
     }

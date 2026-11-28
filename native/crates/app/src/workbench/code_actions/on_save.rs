@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui::{Context, Task};
+use gpui::{AnyWindowHandle, Context, Task};
 use serde_json::{Value, json};
 
 use super::*;
@@ -23,8 +23,28 @@ impl Workbench {
             return None;
         }
         self.run_save_participants(scheme, path, reason, SavePhase::BeforeFormat);
+        Some(self.apply_on_save_actions(scheme, path, kinds, excludes, window, cx))
+    }
+
+    /// `triggerCodeActionsCommand` on window focus and active editor changes: with
+    /// `editor.codeActions.triggerOnFocusChange` and `files.autoSave` `afterDelay`, the active editor's `always`
+    /// source kinds run, without exclusions.
+    pub(in crate::workbench) fn trigger_code_actions_on_focus_change(&mut self, cx: &mut Context<Self>) {
+        if self.setting("editor.codeActions.triggerOnFocusChange") != true || self.setting("files.autoSave") != "afterDelay" {
+            return;
+        }
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+        let Some(editor) = self.editors.active() else { return };
+        let Value::Object(setting) = self.language_setting(editor, "editor.codeActionsOnSave") else { return };
+        let kinds = setting.iter().filter(|(kind, value)| *value == "always" && contains("source", kind)).map(|(kind, _)| kind.clone()).collect();
+        let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
+        self.apply_on_save_actions(&scheme, &path, kinds, Vec::new(), window, cx).detach();
+    }
+
+    /// `applyOnSaveActions`: each kind's actions over the whole file, one kind after the other.
+    fn apply_on_save_actions(&mut self, scheme: &str, path: &Path, kinds: Vec<String>, excludes: Vec<String>, window: AnyWindowHandle, cx: &mut Context<Self>) -> Task<()> {
         let (scheme, path) = (scheme.to_owned(), path.to_owned());
-        Some(cx.spawn(async move |workbench, cx| {
+        cx.spawn(async move |workbench, cx| {
             for kind in kinds {
                 let filter = Filter { include: Some(kind), excludes: excludes.clone(), include_source_actions: true, only_preferred: false };
                 let trigger = Trigger { kind: AUTO, source: Source::Default, filter: filter.clone(), auto_apply: None, not_available: None, window: Some(window) };
@@ -41,7 +61,7 @@ impl Workbench {
                 }
                 let _ = workbench.update(cx, |workbench, _| workbench.release_code_action_set(set));
             }
-        }))
+        })
     }
 }
 
