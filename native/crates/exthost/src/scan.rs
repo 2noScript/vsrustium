@@ -61,6 +61,12 @@ pub fn scan_extension(folder: &Path, is_builtin: bool) -> anyhow::Result<Scanned
     object.insert("extensionLocation".into(), file_uri(folder));
     object.insert("targetPlatform".into(), json!("undefined"));
     object.insert("preRelease".into(), json!(false));
+    // extensionsScannerService.ts: a proposal may carry its version, `name@2`; the description keeps the name.
+    if let Some(proposals) = object.get("enabledApiProposals").and_then(Value::as_array).cloned() {
+        let names: Vec<Value> = proposals.iter().filter_map(Value::as_str).map(|proposal| json!(proposal.split('@').next())).collect();
+        object.insert("originalEnabledApiProposals".into(), Value::Array(proposals));
+        object.insert("enabledApiProposals".into(), Value::Array(names));
+    }
 
     Ok(ScannedExtension { id, location: folder.to_path_buf(), description: manifest })
 }
@@ -119,5 +125,15 @@ mod tests {
         let ids: Vec<String> = scan_builtin_extensions(&dir).unwrap().into_iter().map(|e| e.id).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(ids, ["vscode.git"]);
+    }
+
+    #[test]
+    fn keeps_the_name_of_a_versioned_proposal() {
+        let dir = std::env::temp_dir().join(format!("scan-proposals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name":"a","publisher":"p","enabledApiProposals":["chatProvider@4","activeComment"]}"#).unwrap();
+        let description = scan_extension(&dir, false).unwrap().description;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((&description["enabledApiProposals"], &description["originalEnabledApiProposals"]), (&json!(["chatProvider", "activeComment"]), &json!(["chatProvider@4", "activeComment"])));
     }
 }

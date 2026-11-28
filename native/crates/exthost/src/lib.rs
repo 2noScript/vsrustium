@@ -15,6 +15,7 @@ pub mod main_thread_files;
 pub mod main_thread_secret_state;
 pub mod main_thread_storage;
 pub mod main_thread_workspace;
+pub mod proposed_api;
 pub mod proxy_ids;
 pub mod request;
 pub mod rpc;

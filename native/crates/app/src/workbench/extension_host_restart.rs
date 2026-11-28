@@ -79,6 +79,7 @@ impl Workbench {
         {
             eprintln!("[extensions] {error:#}");
         }
+        exthost::proposed_api::update_enabled_api_proposals(&mut installed);
         let developed = viewlet.development.clone();
         let disabled = {
             let mut profile = self.profile_storage.lock().unwrap();
