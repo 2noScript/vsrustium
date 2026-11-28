@@ -77,6 +77,7 @@ mod auto_save;
 pub(crate) mod host;
 mod power;
 pub(crate) mod command_line;
+mod shell_command;
 mod relauncher;
 mod update;
 mod update_title_bar;
@@ -951,6 +952,7 @@ impl Workbench {
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();
+        workbench.register_shell_command_commands();
         workbench.register_lifecycle_commands();
         workbench.register_banner_commands();
         workbench.register_url_commands();
