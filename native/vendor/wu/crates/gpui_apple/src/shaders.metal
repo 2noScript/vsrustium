@@ -24,6 +24,8 @@ float corner_dash_velocity(float dv1, float dv2);
 float dash_alpha(float t, float period, float length, float dash_velocity,
                  float antialias_threshold);
 float quarter_ellipse_sdf(float2 point, float2 radii);
+bool border_is_path(Edges_ScaledPixels border, float border_alpha);
+float msaa_outside_inner_corner(float2 point, float2 half_size, float2 border, float2 inner_radii);
 float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_radii);
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
                Corners_ScaledPixels corner_radii);
@@ -33,6 +35,7 @@ float2 erf(float2 x);
 float blur_along_x(float x, float y, float sigma, float corner,
                    float2 half_size);
 float4 over(float4 below, float4 above);
+float4 premultiplied_8bit(float4 color);
 float radians(float degrees);
 float edge_fade_alpha(float2 position, EdgeFadeParams fade);
 float4 fill_color(Background background, float2 position, Bounds_ScaledPixels bounds,
@@ -179,7 +182,7 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
 
   // Fast path for points that must be part of the background
   if (is_within_inner_straight_border && !is_near_rounded_corner) {
-    return background_color;
+    return premultiplied_8bit(background_color);
   }
 
   // Signed distance of the point to the outside edge of the quad's border
@@ -201,11 +204,15 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
   } else if (is_beyond_inner_straight_border) {
     // Fast path for points that must be outside the inner edge
     inner_sdf = -1.0;
+  } else if (border_is_path(quad.border_widths, input.border_color.a)) {
+    float2 inner_radii = max(float2(0.0), float2(corner_radius) - border);
+    inner_sdf = antialias_threshold -
+      msaa_outside_inner_corner(point, half_size, border, inner_radii);
   } else if (reduced_border.x == reduced_border.y) {
     // Fast path for circular inner edge.
     inner_sdf = -(outer_sdf + reduced_border.x);
   } else {
-    float2 ellipse_radii = max(float2(0.0), float2(corner_radius) - reduced_border);
+    float2 ellipse_radii = max(float2(0.0), float2(corner_radius) - border);
     inner_sdf = quarter_ellipse_sdf(corner_center_to_point, ellipse_radii);
   }
 
@@ -398,7 +405,11 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                 saturate(antialias_threshold - inner_sdf));
   }
 
-  return color * float4(1.0, 1.0, 1.0, saturate(antialias_threshold - outer_sdf));
+  color.a *= saturate(antialias_threshold - outer_sdf);
+  // Chromium rasterizes translucent paint into an 8-bit premultiplied layer; opaque paint blends unquantized.
+  bool translucent_fill = background_color.a > 0.0 && background_color.a < 1.0;
+  bool translucent_border = input.border_color.a > 0.0 && input.border_color.a < 1.0;
+  return translucent_fill || translucent_border ? premultiplied_8bit(color) : color;
 }
 
 // Returns the dash velocity of a corner given the dash velocity of the two
@@ -435,20 +446,36 @@ float dash_alpha(
   return saturate(antialias_threshold - signed_distance / dash_velocity);
 }
 
-// This approximates distance to the nearest point to a quarter ellipse in a way
-// that is sufficient for anti-aliasing when the ellipse is not very eccentric.
-// The components of `point` are expected to be positive.
-//
-// Negative on the outside and positive on the inside.
+// Distance to a quarter ellipse as Skia's EllipticalRRectEffect measures it: the implicit function over its
+// gradient's length. Negative on the outside and positive on the inside.
 float quarter_ellipse_sdf(float2 point, float2 radii) {
-  // Scale the space to treat the ellipse like a unit circle
-  float2 circle_vec = point / radii;
-  float unit_circle_sdf = length(circle_vec) - 1.0;
-  // Approximate up-scaling of the length by using the average of the radii.
-  //
-  // TODO: A better solution would be to use the gradient of the implicit
-  // function for an ellipse to approximate a scaling factor.
-  return unit_circle_sdf * (radii.x + radii.y) * -0.5;
+  float2 z = point / (radii * radii);
+  float implicit = dot(z, point) - 1.0;
+  return -implicit * rsqrt(max(4.0 * dot(z, z), 1e-4));
+}
+
+// Whether Chromium rasterizes this rounded border as a path (4x MSAA), not as an analytic ring: it does for a
+// translucent border and for borders of different widths, as port/fixtures/corners/lab.json measures.
+bool border_is_path(Edges_ScaledPixels border, float border_alpha) {
+  bool uniform = border.top == border.right && border.right == border.bottom && border.bottom == border.left;
+  return border.top + border.right + border.bottom + border.left > 0.0 && (border_alpha < 1.0 || !uniform);
+}
+
+// The share of the pixel's 4x MSAA samples (the standard Metal and D3D positions) outside the inner border rrect's
+// corner: Chromium rasterizes border paths with 4x MSAA. `point` is the pixel center from the quad's origin.
+float msaa_outside_inner_corner(float2 point, float2 half_size, float2 border, float2 inner_radii) {
+  const float2 samples[4] = {float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
+  uint outside = 0;
+  for (int i = 0; i < 4; i++) {
+    float2 sample_point = floor(point) + samples[i];
+    // Inward distance from the inner border rect's corner, mirrored into the corner like the caller's point.
+    float2 q = half_size - fabs(sample_point - half_size) - border;
+    bool inside = q.x >= 0.0 && q.y >= 0.0 &&
+      (q.x >= inner_radii.x || q.y >= inner_radii.y ||
+       length_squared((q - inner_radii) / inner_radii) <= 1.0);
+    outside += inside ? 0 : 1;
+  }
+  return float(outside) / 4.0;
 }
 
 struct ShadowVertexOutput {
@@ -1161,6 +1188,15 @@ float4 distance_from_clip_rect_transformed(float2 unit_vertex, Bounds_ScaledPixe
                 clip_bounds.origin.x + clip_bounds.size.width - transformed_position.x,
                 transformed_position.y - clip_bounds.origin.y,
                 clip_bounds.origin.y + clip_bounds.size.height - transformed_position.y);
+}
+
+// The straight color whose blend matches an 8-bit premultiplied source: #5a5d5e50 over #181818 gives 44, not 45.
+float4 premultiplied_8bit(float4 color) {
+  float alpha = round(color.a * 255.0) / 255.0;
+  if (alpha == 0.0) {
+    return float4(0.0);
+  }
+  return float4(round(color.rgb * alpha * 255.0) / (255.0 * alpha), alpha);
 }
 
 float4 over(float4 below, float4 above) {
