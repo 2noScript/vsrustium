@@ -108,13 +108,6 @@ impl Default for History {
     }
 }
 
-/// A stamp later than every one before, for the undo/redo service's elements and the notebook edits they interleave
-/// with (undoRedoService.ts orders a resource group's elements by when they were pushed).
-pub fn next_undo_stamp() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 #[derive(Clone, Debug)]
 pub struct Replace {
     pub start: Position,
@@ -180,9 +173,15 @@ impl OpenEditor {
         self.selections[0]
     }
 
+    /// The stack of the model's elements: `getUriComparisonKey` of its URI.
+    pub fn undo_key(&self) -> String {
+        let document = self.document();
+        self.text_model().undo_redo.borrow().get_uri_comparison_key(&document.scheme, &document.path)
+    }
+
     /// `pushStackElement`: the next edit starts a new undo element.
     pub fn push_undo_stop(&mut self) {
-        let key = self.document().uri_string();
+        let key = self.undo_key();
         if let Some(element) = self.text_model().undo_redo.borrow_mut().last_element_mut(&key) {
             element.close();
         }
@@ -724,7 +723,7 @@ impl OpenEditor {
     /// The undo/redo service's `undo(resource)` / `redo(resource)` for a caller without the workbench, which runs the
     /// elements that ask or span several resources.
     fn undo_redo_own_element(&mut self, direction: Direction) -> Option<ContentChanged> {
-        let key = self.document().uri_string();
+        let key = self.undo_key();
         let service = self.text_model().undo_redo.clone();
         let next = match direction {
             Direction::Undo => service.borrow_mut().undo(&key),
@@ -839,7 +838,7 @@ impl OpenEditor {
     /// linkedEditing.ts `_syncRanges`: `popUndoStop`, the edits, and the previous edit type kept, so the edits join
     /// the typing's undo group and the typing after them still does.
     pub fn execute_edits_in_last_undo_group(&mut self, edits: Vec<(Position, Position, String, bool)>, reason: EditReason) -> Option<ContentChanged> {
-        let key = self.document().uri_string();
+        let key = self.undo_key();
         if let Some(element) = self.text_model().undo_redo.borrow_mut().last_element_mut(&key) {
             element.open();
         }
@@ -990,10 +989,10 @@ impl OpenEditor {
 
     /// The cursors the commands computed end the element the edit just joined (`afterCursorState`).
     fn set_after_cursor_state(&mut self) {
-        let key = self.document().uri_string();
+        let (key, uri) = (self.undo_key(), self.document().uri_string());
         let service = self.text_model().undo_redo.clone();
         let mut service = service.borrow_mut();
-        let element = service.last_element_mut(&key).and_then(|element| element.append_target(&key)).expect("the edit just joined an open element");
+        let element = service.last_element_mut(&key).and_then(|element| element.append_target(&uri)).expect("the edit just joined an open element");
         element.after_cursor_state = self.selections.clone();
     }
 
@@ -1056,7 +1055,8 @@ impl OpenEditor {
     /// `EditStack.pushEditOperation`: the edits join the model's open element on the undo/redo service, or a new
     /// "Typing" element, which drops the stack's redo elements.
     fn push_edit_operation(&mut self, edits: Vec<AppliedEdit>, version_id: u32, selections_before: Vec<Selection>) {
-        let (key, scheme, path) = {
+        let key = self.undo_key();
+        let (uri, scheme, path) = {
             let document = self.document();
             (document.uri_string(), document.scheme.clone(), document.path.clone())
         };
@@ -1068,11 +1068,11 @@ impl OpenEditor {
             model.initial_undo_redo_snapshot = Some(service.create_snapshot(&key));
         }
         drop(model);
-        if let Some(element) = service.last_element_mut(&key).and_then(|element| element.append_target(&key)) {
+        if let Some(element) = service.last_element_mut(&key).and_then(|element| element.append_target(&uri)) {
             element.append(edits, version_id, self.selections.clone());
             return;
         }
-        let mut element = SingleModelEditStackElement::new(&scheme, path, alternative_before, selections_before);
+        let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, selections_before);
         element.append(edits, version_id, self.selections.clone());
         service.push("Typing".into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
     }

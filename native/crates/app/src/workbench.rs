@@ -834,6 +834,7 @@ impl Workbench {
         workbench.editors.disposed.settings = Some(workbench.settings.clone());
         workbench.register_workbench_actions();
         workbench.register_notebook_commands();
+        workbench.update_cell_undo_redo_comparison_key();
         workbench.register_interactive_commands();
         workbench.register_repl_commands();
         workbench.register_diff_editor_commands();

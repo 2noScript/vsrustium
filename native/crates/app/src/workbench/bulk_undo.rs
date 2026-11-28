@@ -30,7 +30,7 @@ impl Workbench {
     /// `UndoCommand` / `RedoCommand` in a text editor: `undo(model.uri)` / `redo(model.uri)`.
     pub(super) fn text_undo(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(active) = self.editors.active() else { return Outcome::done() };
-        let key = active.document().uri_string();
+        let key = active.undo_key();
         let service = active.text_model().undo_redo.clone();
         let next = match direction {
             Direction::Undo => service.borrow_mut().undo(&key),
@@ -45,7 +45,7 @@ impl Workbench {
     pub(super) fn run_undo_steps(&mut self, service: UndoService, mut next: Next<UndoElement>, window: &mut Window, cx: &mut Context<Self>) {
         let next = loop {
             match next {
-                Next::Run(running) if !matches!(running.work, UndoElement::File(_)) => next = self.run_text_element(&service, running, cx),
+                Next::Run(running) if !runs_on_the_host(&running.work) => next = self.run_text_element(&service, running, cx),
                 other => break other,
             }
         };
@@ -55,9 +55,18 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| continue_undo_steps(&workbench, cx, service, next).await).detach();
     }
 
-    /// A text element's `undo()` / `redo()` on each of its models, then the service goes on with its group.
+    /// A text or cells element's `undo()` / `redo()` on each of its models, then the service goes on with its group.
     fn run_text_element(&mut self, service: &UndoService, mut running: Running<UndoElement>, cx: &mut Context<Self>) -> Next<UndoElement> {
         let direction = running.direction;
+        if let UndoElement::Cells { notebook, undo, redo } = &running.work {
+            if let Err(error) = self.run_cells_element(&crate::notebook::uri_string(notebook), undo, redo, direction, cx) {
+                let mut service = service.borrow_mut();
+                service.fail(running);
+                service.warnings.push(error);
+                return Next::Done;
+            }
+            return service.borrow_mut().finish(running);
+        }
         let mut elements = running.work.model_elements(direction == Direction::Undo);
         // `SingleModelEditStackElement.undo` throws for a model that went without invalidating its elements.
         if elements.iter().any(|element| self.editors.model(&element.scheme, &element.path).is_none()) {
@@ -67,7 +76,7 @@ impl Workbench {
         }
         let active = self.editors.active().map(|editor| editor.document().uri_string());
         for element in elements.iter_mut() {
-            if active.as_ref() == Some(&element.key) {
+            if active.as_ref() == Some(&element.uri) {
                 drop(self.run_on_active_editor(|editor| editor.apply_stack_element(element, direction), cx));
                 continue;
             }
@@ -141,11 +150,39 @@ async fn continue_undo_steps(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWi
     }
 }
 
-/// A file element reverses on the host thread while the models follow its moves; a text element runs at once.
-/// `None` when the workbench went or the element failed, its error shown.
+/// File elements and custom document edits finish on another thread.
+fn runs_on_the_host(element: &UndoElement) -> bool {
+    matches!(element, UndoElement::File(_) | UndoElement::CustomEdit { .. })
+}
+
+/// A file element reverses on the host thread while the models follow its moves, a custom document edit waits for
+/// the extension's `$undo` / `$redo`; a text element runs at once. `None` when the workbench went or the element
+/// failed, its error shown.
 async fn run_element(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, service: &UndoService, mut running: Running<UndoElement>) -> Option<Next<UndoElement>> {
-    if !matches!(running.work, UndoElement::File(_)) {
+    if !runs_on_the_host(&running.work) {
         return workbench.update(cx, |workbench, cx| workbench.run_text_element(service, running, cx)).ok();
+    }
+    if let UndoElement::CustomEdit { resource, view_type } = &running.work {
+        let redo = running.direction == Direction::Redo;
+        let receiver = workbench.update(cx, |workbench, cx| workbench.run_custom_document_edit(resource, view_type, redo, cx)).ok()?;
+        let result = match receiver {
+            Some(receiver) => receiver.await.unwrap_or(Ok(Value::Null)),
+            None => Ok(Value::Null),
+        };
+        let next = workbench.update(cx, |_, _| match result {
+            Ok(_) => Ok(service.borrow_mut().finish(running)),
+            Err(error) => {
+                service.borrow_mut().fail(running);
+                Err(error["message"].as_str().unwrap_or("Error").to_owned())
+            }
+        });
+        return match next.ok()? {
+            Ok(next) => Some(next),
+            Err(error) => {
+                notify_error(workbench, cx, error).await;
+                None
+            }
+        };
     }
     let UndoElement::File(undo) = &mut running.work else { unreachable!("checked above") };
     let undo = std::mem::take(undo);
