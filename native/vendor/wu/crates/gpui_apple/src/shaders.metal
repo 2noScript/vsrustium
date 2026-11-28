@@ -664,8 +664,9 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
                                       shadow.element_corner_radii);
     alpha *= saturate(0.5 - element_distance);
   } else {
-    // CSS box-shadow: an outer shadow is clipped out of the border box, with the edge's own antialiasing.
-    alpha *= 1. - rrect_coverage(input.position.xy, shadow.element_bounds, shadow.element_corner_radii);
+    // CSS box-shadow is clipped out of the border box. Chromium rasterizes with MSAA, so a pixel on the edge keeps
+    // the shadow in its samples outside the box; only pixels the box fully covers lose it.
+    alpha *= rrect_coverage(input.position.xy, shadow.element_bounds, shadow.element_corner_radii) < 1. ? 1. : 0.;
   }
 
   return input.color * float4(1., 1., 1., alpha);
@@ -1448,9 +1449,9 @@ float rrect_coverage(float2 pixel, Bounds_ScaledPixels bounds, Corners_ScaledPix
 }
 
 // Chromium blurs a backdrop-filter's input cropped to the element's bounds and mirrored past them (SkTileMode::kMirror),
-// so content outside the element never bleeds in. `region` is that crop in drawable pixels, `origin` the scratch
-// texture's top left in drawable pixels.
-vertex float4 backdrop_mirror_vertex(uint vertex_id [[vertex_id]]) {
+// so content outside the element never bleeds in. `region` is that crop in the pixels of the image the blur reads (the
+// drawable, or its downscale when `levels` > 0), `origin` the scratch texture's top left in those pixels.
+vertex float4 backdrop_downscale_vertex(uint vertex_id [[vertex_id]]) {
   float2 corner = float2((vertex_id << 1) & 2, vertex_id & 2);
   return float4(corner * float2(2., -2.) + float2(-1., 1.), 0., 1.);
 }
@@ -1461,13 +1462,53 @@ int mirror_into(int x, int low, int high) {
   return low + (t < high - low ? t : period - 1 - t);
 }
 
-fragment float4 backdrop_mirror_fragment(float4 position [[position]],
-                                         constant int4 &region [[buffer(0)]],
-                                         constant int2 &origin [[buffer(1)]],
-                                         texture2d<float> source [[texture(0)]]) {
+// One axis of Skia's progressive downscale (SkImageFilterTypes.cpp `FilterResult::rescale`): each level samples the one
+// above it bilinearly, clamped to its pixels. `steps[(level - 1) * 2 + axis]` maps a level's texel centers onto the
+// level above as (scale, offset, lowest texel, highest texel). Returns the drawable texels behind `texel` and weights.
+int downscale_taps(int texel, int levels, constant float4 *steps, int axis, thread int *index, thread float *weight) {
+  index[0] = texel;
+  weight[0] = 1.;
+  int count = 1;
+  for (int level = levels; level > 0; level--) {
+    float4 step = steps[(level - 1) * 2 + axis];
+    for (int tap = count - 1; tap >= 0; tap--) {
+      float u = clamp((float(index[tap]) + 0.5) * step.x + step.y, step.z, step.w);
+      float base = floor(u);
+      float w = weight[tap];
+      index[2 * tap] = int(base);
+      index[2 * tap + 1] = int(min(base + 1., step.w));
+      weight[2 * tap] = w * (1. - (u - base));
+      weight[2 * tap + 1] = w * (u - base);
+    }
+    count *= 2;
+  }
+  return count;
+}
+
+fragment float4 backdrop_downscale_fragment(float4 position [[position]],
+                                            constant int4 &region [[buffer(0)]],
+                                            constant int2 &origin [[buffer(1)]],
+                                            constant int &levels [[buffer(2)]],
+                                            constant float4 *steps [[buffer(3)]],
+                                            texture2d<float> source [[texture(0)]]) {
   int2 pixel = int2(floor(position.xy)) + origin;
-  return source.read(uint2(mirror_into(pixel.x, region.x, region.z),
-                           mirror_into(pixel.y, region.y, region.w)));
+  int2 texel = int2(mirror_into(pixel.x, region.x, region.z), mirror_into(pixel.y, region.y, region.w));
+  if (levels == 0) {
+    return source.read(uint2(texel));
+  }
+  int x_index[32];
+  float x_weight[32];
+  int y_index[32];
+  float y_weight[32];
+  int x_count = downscale_taps(texel.x, levels, steps, 0, x_index, x_weight);
+  int y_count = downscale_taps(texel.y, levels, steps, 1, y_index, y_weight);
+  float4 sum = float4(0.);
+  for (int y = 0; y < y_count; y++) {
+    for (int x = 0; x < x_count; x++) {
+      sum += source.read(uint2(x_index[x], y_index[y])) * (x_weight[x] * y_weight[y]);
+    }
+  }
+  return sum;
 }
 
 struct BackdropBlurVertexOutput {
