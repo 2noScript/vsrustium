@@ -51,7 +51,7 @@ impl Workbench {
             None => {}
         }
         match &change {
-            Some(change) => self.host.send_content_change(&self.editors, self.editors.active_index().expect("only the active editor is edited"), change),
+            Some(change) => self.host.send_content_change(&self.editors, self.editors.active().expect("only the active editor is edited"), change),
             None if moved => self.host.send_selection(self.editors.active().expect("still open"), source),
             None => {}
         }

@@ -319,10 +319,9 @@ impl HostSync {
         self.send("ExtHostEditorTabs", "$acceptTabOperation", vec![operation]);
     }
 
-    /// Tells the host the text of the editor at `index` changed (mainThreadDocuments.ts ModelTracker), then the
+    /// Tells the host the text of code editor `editor` changed (mainThreadDocuments.ts ModelTracker), then the
     /// dirty state and tabs when it flipped, then where the cursor went.
-    pub fn send_content_change(&mut self, group: &EditorGroup, index: usize, change: &ContentChanged) {
-        let editor = group.tab_model(index);
+    pub fn send_content_change(&mut self, group: &EditorGroup, editor: &OpenEditor, change: &ContentChanged) {
         self.send_model_change(group, editor, change);
         self.send_selection(editor, "keyboard");
     }
@@ -863,7 +862,7 @@ mod tests {
         let editor = group.active_mut().unwrap();
         editor.move_to(Position::new(0, 5), false);
         let change = editor.type_text("!").unwrap();
-        sync.send_content_change(&group, group.active_index().unwrap(), &change);
+        sync.send_content_change(&group, group.active().unwrap(), &change);
         let sent = drain(&receiver);
         let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
         assert_eq!(methods, ["$acceptModelChanged", "$acceptDirtyStateChanged", "$acceptTabOperation", "$acceptEditorPropertiesChanged"]);
@@ -878,11 +877,11 @@ mod tests {
 
         // Still dirty: no dirty state or tab update.
         let change = group.active_mut().unwrap().type_text("?").unwrap();
-        sync.send_content_change(&group, group.active_index().unwrap(), &change);
+        sync.send_content_change(&group, group.active().unwrap(), &change);
         assert_eq!(drain(&receiver).len(), 2);
 
         let change = group.active_mut().unwrap().undo().unwrap();
-        sync.send_content_change(&group, group.active_index().unwrap(), &change);
+        sync.send_content_change(&group, group.active().unwrap(), &change);
         let sent = drain(&receiver);
         assert_eq!((sent[0].args[1]["isUndoing"].clone(), sent[0].args[1]["detailedReason"].clone()), (json!(true), json!({ "source": "applyEdits" })));
         assert_eq!(sent[1].args[1], false);
@@ -945,7 +944,7 @@ mod tests {
         let editor = group.active_mut().unwrap();
         editor.move_to(Position::new(1, 0), false);
         let change = editor.type_text("const broken: number = 'text';\n").unwrap();
-        sync.send_content_change(&group, group.active_index().unwrap(), &change);
+        sync.send_content_change(&group, group.active().unwrap(), &change);
         forward(&mut session);
         pump_until(&mut session, 60, &|session| diagnostics(session) > before);
         assert!(diagnostics(&session) > before, "no diagnostics after the edit; console: {:#?}", session.log.console);

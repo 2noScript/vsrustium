@@ -237,7 +237,7 @@ fn a_read_only_file_has_no_gutter(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, px};
-    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-editing", cx);
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-editing", cx);
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
     let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
@@ -267,6 +267,8 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     cx.simulate_input("x");
     cx.run_until_parked();
     assert_eq!(line("b.txt", cx), "TWOx");
+    let changed: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$acceptModelChanged").map(|message| message.args[0]["path"].clone()).collect();
+    assert_eq!(changed, [json!(dir.join("b.txt"))], "the host sees the edit of the file, not of the multi diff tab");
     assert_eq!(tab(cx), (true, false), "the edit makes the tab dirty and pins it");
     let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
     run("undo", cx);
