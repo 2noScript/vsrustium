@@ -190,6 +190,34 @@ fn a_wheel_over_an_unfocused_snippet_scrolls_that_snippet(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_smooth_wheel_over_an_unfocused_snippet_animates_that_snippet(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench(cx);
+    let snippet = |index: usize, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.snippet_models()[index].document().path.clone(), workbench.snippet_models()[index].model_id));
+    let ((first, first_id), (second, second_id)) = (snippet(0, cx), snippet(1, cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings.lock().unwrap().update_value("editor.smoothScrolling", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap();
+        workbench.focus_snippet(first, window, cx);
+        drop(workbench.execute_command("type", vec![json!({ "text": "x".repeat(400) })], window, cx));
+        drop(workbench.execute_command("cursorHome", vec![], window, cx));
+        workbench.focus_snippet(second, window, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let scroll_left = |id: u32, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.editor_by_id(id).unwrap().scroll.left);
+    assert_eq!(scroll_left(first_id, cx), 0.);
+    let bounds = cx.debug_bounds(Box::leak(format!("snippet-editor-{first_id}").into_boxed_str())).unwrap();
+    // AppKit line deltas: a physical wheel notch, which scrolls smoothly.
+    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(point(-2., 0.)), ..Default::default() });
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().model_id, second_id));
+    assert!(scroll_left(first_id, cx) > 0., "the animation scrolled the first snippet");
+    assert_eq!(scroll_left(second_id, cx), 0.);
+}
+
+#[gpui::test]
 fn the_focused_snippet_cursor_blinks_and_shows_after_a_move(cx: &mut TestAppContext) {
     let (workbench, cx, _) = workbench(cx);
     let first = workbench.read_with(cx, |workbench, _| workbench.snippet_models()[0].document().path.clone());
