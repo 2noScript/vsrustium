@@ -267,6 +267,36 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
     assert_eq!(shown(cx), None);
 }
 
+/// hoverService.ts `_createHover` with `persistence.sticky` (updateTitleBarEntry.ts' tooltip): the hover is locked and
+/// adds no key listeners, so neither a key nor Alt released away from it hides it, no other target's hover replaces
+/// it, and only a press outside it does.
+#[gpui::test]
+fn a_sticky_hover_stays_until_a_press_outside_it(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-sticky", cx);
+    let width = cx.update(|window, _| window.viewport_size().width);
+    let panel = point(width - px(49.), px(18.5));
+    let outside = point(width / 2., px(300.));
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.status_bar_focus, cx);
+        let bounds = Bounds { origin: point(px(100.), px(100.)), size: size(px(50.), px(20.)) };
+        workbench.show_managed_hover("sticky", super::HoverContent::Text("Sticky".into()), HoverOptions::instant().sticky(), bounds, window, cx);
+    });
+    cx.simulate_mouse_move(outside, None, Modifiers::none());
+    cx.simulate_keystrokes("x");
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Sticky"), "a key leaves it");
+    cx.simulate_mouse_move(panel, None, Modifiers::none());
+    wait(cx, 1500);
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Sticky"), "another target's hover does not replace it");
+    cx.simulate_mouse_move(outside, None, Modifiers::none());
+    cx.simulate_modifiers_change(Modifiers::alt());
+    cx.simulate_modifiers_change(Modifiers::none());
+    wait(cx, 300);
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Sticky"), "Alt released away from it leaves it");
+    cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    assert_eq!(shown(&workbench, cx), None, "a press outside hides it");
+}
+
 /// Chromium's fake mouse move: a target uncovered by a closing context menu gets its hover with the pointer still.
 #[gpui::test]
 fn a_target_under_a_closing_context_menu_gets_its_hover(cx: &mut TestAppContext) {

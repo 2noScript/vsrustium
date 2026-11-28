@@ -253,9 +253,13 @@ impl Workbench {
             }
             _ if keystroke.key == "tab" && !(keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt) && self.move_tab_focus(keystroke.modifiers.shift, window, cx) => {
                 cx.stop_propagation();
-                self.dismiss_hover(cx);
+                if !self.hovers.is_sticky() {
+                    self.dismiss_hover(cx);
+                }
             }
-            // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets.
+            // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets; a sticky hover
+            // registers no key listener.
+            _ if self.hovers.is_sticky() => {}
             _ => self.hide_hover_on_key_down(window, cx),
         }
     }

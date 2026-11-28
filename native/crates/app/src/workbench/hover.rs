@@ -193,6 +193,11 @@ impl Hovers {
         self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky && shown.target.id == ElementId::from(id.to_owned()))
     }
 
+    /// `persistence.sticky`: the shown hover is locked and listens to no key (hoverService.ts `_createHover`).
+    pub fn is_sticky(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky)
+    }
+
     /// Called as the workbench renders: the frame about to paint records its targets again.
     pub fn forget_painted_targets(&self) {
         self.painted.borrow_mut().clear();
@@ -310,6 +315,10 @@ impl Workbench {
 
     fn show_hover(&mut self, fade_in: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.hovers.target.clone().filter(|_| !self.hovers.dismissed) else { return };
+        // `_createHover`: no other hover while a locked (sticky) one shows.
+        if self.hovers.is_sticky() && self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id != target.id) {
+            return;
+        }
         self.hovers.pending = None;
         self.hovers.hiding = None;
         self.hovers.shown_count += 1;
@@ -437,7 +446,7 @@ impl Workbench {
     /// hoverService.ts `_keyDown` and `_keyUp` of Alt: Alt locks the shown hover; releasing it hides the hover
     /// unless the pointer is on it or its target.
     pub(super) fn hover_modifiers_changed(&mut self, alt: bool, cx: &mut Context<Self>) {
-        if self.hovers.shown.is_none() || alt == self.hovers.locked {
+        if self.hovers.shown.is_none() || self.hovers.is_sticky() || alt == self.hovers.locked {
             return;
         }
         self.hovers.locked = alt;
