@@ -7,10 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use config::workspace::Workspace;
+use gpui::Modifiers;
 use serde_json::Value;
 
 use crate::filters::{self, Matches};
 use crate::input_box::InputBox;
+use crate::keybindings::Chord;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -32,6 +34,8 @@ pub enum Event {
     TriggerButton(i64, Option<bool>),
     /// An item's or a header's button: its handle and the button's index.
     TriggerItemButton(i64, i64, Option<bool>),
+    /// `onDidCustom`: the custom button was pressed.
+    Custom,
 }
 
 /// A `TransferQuickInputButton`; its icon is a codicon id or an image file.
@@ -96,6 +100,8 @@ pub struct Item {
     pub icon_path: Option<IconPath>,
     /// `iconClasses` of a file (`getIconClasses(resource)`): the file icon theme draws its icon.
     pub file_icon: Option<PathBuf>,
+    /// `FileKind.FOLDER` for `file_icon`: the folder icon of the theme.
+    pub folder_icon: bool,
     /// `iconClasses` of a language (`getIconClassesForLanguageId`).
     pub language_icon: Option<String>,
     pub buttons: Vec<Button>,
@@ -174,6 +180,13 @@ pub struct QuickInput {
     pub value_selection: Option<(usize, usize)>,
     pub can_select_many: bool,
     pub can_accept_in_background: bool,
+    /// `ok === true`: the OK button shows without `can_select_many` too (`'default'` shows it only with it).
+    pub ok: bool,
+    /// `okLabel`, "OK" when unset.
+    pub ok_label: Option<String>,
+    /// `customButton` with its `customLabel`; `customButtonSecondary` draws it in the secondary colors.
+    pub custom_label: Option<String>,
+    pub custom_secondary: bool,
     pub match_on_label: bool,
     pub match_on_description: bool,
     pub match_on_detail: bool,
@@ -187,6 +200,10 @@ pub struct QuickInput {
     /// Counts the `items` and `activeItems` assignments; each resets the list's scroll unless it is kept.
     pub list_updates: u64,
     pub item_activation: ItemActivation,
+    /// `quickNavigate`: the one-chord keybindings whose modifier, released, accepts the active item.
+    pub quick_navigate: Vec<Chord>,
+    /// The modifiers held at the last change, to tell which one a change released.
+    pub held_modifiers: Modifiers,
     pub buttons: Vec<Button>,
     items: Vec<Entry>,
     generation: u64,
@@ -229,6 +246,10 @@ impl QuickInput {
             value_selection: None,
             can_select_many: false,
             can_accept_in_background: false,
+            ok: false,
+            ok_label: None,
+            custom_label: None,
+            custom_secondary: false,
             match_on_label: true,
             match_on_description: false,
             match_on_detail: false,
@@ -239,6 +260,8 @@ impl QuickInput {
             keep_scroll_position: false,
             list_updates: 0,
             item_activation: ItemActivation::First,
+            quick_navigate: Vec::new(),
+            held_modifiers: Modifiers::default(),
             buttons: Vec::new(),
             items: Vec::new(),
             generation: 0,
@@ -410,6 +433,27 @@ impl QuickInput {
             }
         }
         self.events.push(Event::Accept(false));
+    }
+
+    /// `registerQuickNavigation`: releasing a modifier of a quick navigate keybinding accepts the active item, once.
+    pub fn modifiers_changed(&mut self, held: Modifiers) {
+        let was = std::mem::replace(&mut self.held_modifiers, held);
+        if self.can_select_many || self.quick_navigate.is_empty() {
+            return;
+        }
+        let released = |was: bool, now: bool| was && !now;
+        // The shift check is optimistic: shift released with another modifier held navigates back instead.
+        let shift_released = released(was.shift, held.shift) && !(held.control || held.alt || held.platform);
+        let triggered = self.quick_navigate.iter().any(|chord| {
+            (chord.shift && shift_released) || (chord.alt && released(was.alt, held.alt)) || (chord.ctrl && released(was.control, held.control)) || (chord.meta && released(was.platform, held.platform))
+        });
+        if !triggered {
+            return;
+        }
+        if !self.active_items.is_empty() {
+            self.accept(false);
+        }
+        self.quick_navigate.clear();
     }
 
     /// `accept(inBackground)` of the current input (`quickInput.accept`, `quickInput.acceptInBackground`).

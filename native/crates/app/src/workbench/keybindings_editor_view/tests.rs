@@ -225,7 +225,7 @@ fn keys_define_a_keybinding_that_lands_in_keybindings_json(cx: &mut TestAppConte
 fn writes_wait_until_an_open_keybindings_json_is_saved(cx: &mut TestAppContext) {
     let content = "// Place your key bindings in this file to override the defaults\n[\n  { \"key\": \"cmd+k cmd+j\", \"command\": \"workbench.action.clearCommandHistory\" }\n]";
     let (workbench, cx, file) = keybindings_editor_window(cx, "dirty", content);
-    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
     cx.simulate_input("x");
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().is_dirty()));
 

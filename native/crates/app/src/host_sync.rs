@@ -753,9 +753,10 @@ mod tests {
     fn a_file_in_another_case_finds_the_editor_opened_first() {
         let mut group = EditorGroup::default();
         group.open(document("/w/Readme.md", "markdown"), false);
-        assert_eq!(group.find(std::path::Path::new("/w/README.md")), Some(0));
-        assert_eq!(group.find(std::path::Path::new("/w/Readme.md")), Some(0));
-        assert_eq!(group.find(std::path::Path::new("/W2/readme.md")), None);
+        assert_eq!(group.find("file", std::path::Path::new("/w/README.md")), Some(0));
+        assert_eq!(group.find("file", std::path::Path::new("/w/Readme.md")), Some(0));
+        assert_eq!(group.find("file", std::path::Path::new("/W2/readme.md")), None);
+        assert_eq!(group.find(files::user_data::SCHEME, std::path::Path::new("/w/Readme.md")), None);
     }
 
     #[test]

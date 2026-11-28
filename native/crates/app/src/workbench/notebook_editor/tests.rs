@@ -63,9 +63,16 @@ fn sources(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> V
     })
 }
 
+/// notebook.contribution.ts: with `notebook.undoRedoPerCell` off a cell's text edits go on the notebook's stack, so
+/// undo in a cell editor takes cell edits and text edits in the order they happened.
 #[gpui::test]
-fn undo_takes_cell_edits_and_cell_text_edits_in_the_order_they_happened(cx: &mut TestAppContext) {
+fn without_undo_redo_per_cell_undo_takes_cell_edits_and_cell_text_edits_in_order(cx: &mut TestAppContext) {
     let (workbench, cx) = notebook_workbench(cx);
+    workbench.update(cx, |workbench, cx| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value("notebook.undoRedoPerCell", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    });
     run(&workbench, "type", cx);
     assert_eq!(sources(&workbench, cx), ["1x"]);
     run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
@@ -80,6 +87,124 @@ fn undo_takes_cell_edits_and_cell_text_edits_in_the_order_they_happened(cx: &mut
     assert_eq!(sources(&workbench, cx), ["1x", ""]);
 }
 
+/// The default `notebook.undoRedoPerCell`: a cell editor undoes its own cell's text, the cell list the notebook's
+/// cell edits.
+#[gpui::test]
+fn a_cell_editor_undoes_its_cell_and_the_cell_list_the_cell_edits(cx: &mut TestAppContext) {
+    let (workbench, cx) = notebook_workbench(cx);
+    run(&workbench, "type", cx);
+    run(&workbench, "notebook.cell.insertCodeCellBelow", cx);
+    assert_eq!(sources(&workbench, cx), ["1x", ""]);
+    run(&workbench, "undo", cx);
+    assert_eq!(sources(&workbench, cx), ["1x", ""], "the new cell's editor has nothing to undo");
+    focus_cell_list(&workbench, cx);
+    run(&workbench, "undo", cx);
+    assert_eq!(sources(&workbench, cx), ["1x"]);
+    run(&workbench, "undo", cx);
+    assert_eq!(sources(&workbench, cx), ["1x"], "the text edit is on its cell's stack");
+}
+
+fn focus_cell_list(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.notebook_views.list_focus, cx));
+    cx.run_until_parked();
+}
+
+/// `applyEdits` of `cell_edits` on the notebook as one undo step (bulkCellEdits.ts).
+fn apply_cell_edits(workbench: &gpui::Entity<Workbench>, cell_edits: serde_json::Value, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, cx| {
+        let resource = workbench.host.notebooks.models[0].uri.clone();
+        let edits: Vec<_> = cell_edits.as_array().unwrap().iter().map(|edit| json!({ "resource": resource, "cellEdit": edit })).collect();
+        workbench.apply_workspace_cell_edits(&edits, files::operations::new_undo_group(), cx).unwrap();
+    });
+}
+
+fn markup_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
+    let cells = json!([
+        { "cellKind": 1, "language": "markdown", "source": "# header 1", "outputs": [], "metadata": {} },
+        { "cellKind": 1, "language": "markdown", "source": "body", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    focus_cell_list(&workbench, cx);
+    (workbench, cx)
+}
+
+fn length_and_version(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (usize, u64) {
+    workbench.read_with(cx, |workbench, _| (workbench.host.notebooks.models[0].cells.len(), workbench.host.notebooks.models[0].version_id))
+}
+
+/// notebookUndoRedo.test.ts `Basics`.
+#[gpui::test]
+fn notebook_undo_redo_basics(cx: &mut TestAppContext) {
+    let (workbench, cx) = markup_workbench(cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 2, "cells": [] }]), cx);
+    assert_eq!(length_and_version(&workbench, cx), (0, 1));
+    run(&workbench, "undo", cx);
+    assert_eq!(length_and_version(&workbench, cx), (2, 2));
+    run(&workbench, "redo", cx);
+    assert_eq!(length_and_version(&workbench, cx), (0, 3));
+    let header = json!({ "cellKind": 1, "language": "markdown", "source": "# header 3", "outputs": [], "metadata": {} });
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 0, "cells": [header] }]), cx);
+    assert_eq!(length_and_version(&workbench, cx), (1, 4));
+    run(&workbench, "undo", cx);
+    assert_eq!(length_and_version(&workbench, cx), (0, 5));
+}
+
+/// notebookUndoRedo.test.ts `Invalid replace count should not throw` and `Invalid replace count should not affect
+/// undo/redo`.
+#[gpui::test]
+fn an_invalid_replace_count_neither_throws_nor_affects_undo_redo(cx: &mut TestAppContext) {
+    let (workbench, cx) = markup_workbench(cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 2, "cells": [] }]), cx);
+    let header = json!({ "cellKind": 1, "language": "markdown", "source": "# header 2", "outputs": [], "metadata": {} });
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 2, "cells": [header] }]), cx);
+    assert_eq!(length_and_version(&workbench, cx).0, 1);
+    run(&workbench, "undo", cx);
+    run(&workbench, "undo", cx);
+    assert_eq!(length_and_version(&workbench, cx).0, 2);
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 1, "count": 2, "cells": [] }]), cx);
+    assert_eq!(length_and_version(&workbench, cx).0, 1);
+}
+
+/// notebookUndoRedo.test.ts `Replace beyond length`.
+#[gpui::test]
+fn notebook_undo_of_a_replace_beyond_the_length(cx: &mut TestAppContext) {
+    let (workbench, cx) = markup_workbench(cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 1, "count": 2, "cells": [] }]), cx);
+    assert_eq!(length_and_version(&workbench, cx).0, 1);
+    run(&workbench, "undo", cx);
+    assert_eq!(length_and_version(&workbench, cx).0, 2);
+}
+
+/// notebookUndoRedo.test.ts `Batch edits`.
+#[gpui::test]
+fn notebook_undo_redo_of_batch_edits(cx: &mut TestAppContext) {
+    let (workbench, cx) = markup_workbench(cx);
+    let header = json!({ "cellKind": 1, "language": "markdown", "source": "# header 2", "outputs": [], "metadata": {} });
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 2, "count": 0, "cells": [header] }, { "editType": 3, "index": 0, "metadata": { "inputCollapsed": false } }]), cx);
+    let first_metadata = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].metadata.clone());
+    assert_eq!(first_metadata(cx), json!({ "inputCollapsed": false }));
+    run(&workbench, "undo", cx);
+    assert_eq!(length_and_version(&workbench, cx).0, 2);
+    assert_eq!(first_metadata(cx), json!({}));
+    run(&workbench, "redo", cx);
+    assert_eq!(length_and_version(&workbench, cx).0, 3);
+    assert_eq!(first_metadata(cx), json!({ "inputCollapsed": false }));
+}
+
+/// notebookTextModel.ts `dispose`: `removeElements(this.uri)`.
+#[gpui::test]
+fn a_released_notebook_drops_its_undo_stack(cx: &mut TestAppContext) {
+    let (workbench, cx) = markup_workbench(cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 1, "cells": [] }]), cx);
+    let key = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].uri_string());
+    let has_elements = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.undo_redo.borrow().has_elements(&key));
+    assert!(has_elements(cx));
+    workbench.update(cx, |workbench, _| workbench.host.notebooks.models[0].dirty = false);
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models.is_empty()), "the notebook is released");
+    assert!(!has_elements(cx));
+}
+
 #[gpui::test]
 fn cell_edits_of_a_workspace_edit_are_one_undo_step(cx: &mut TestAppContext) {
     let cells = json!([
@@ -87,15 +212,8 @@ fn cell_edits_of_a_workspace_edit_are_one_undo_step(cx: &mut TestAppContext) {
         { "cellKind": 2, "language": "python", "source": "b", "outputs": [], "metadata": {} },
     ]);
     let (workbench, cx, _) = workbench_with_cells(cells, cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        window.focus(&workbench.editor_focus, cx);
-        let resource = workbench.host.notebooks.models[0].uri.clone();
-        let edits = [
-            json!({ "resource": resource, "cellEdit": { "editType": 1, "index": 0, "count": 1, "cells": [] } }),
-            json!({ "resource": resource, "cellEdit": { "editType": 4, "index": 1, "language": "rust" } }),
-        ];
-        workbench.apply_workspace_cell_edits(&edits, cx).unwrap();
-    });
+    focus_cell_list(&workbench, cx);
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 1, "cells": [] }, { "editType": 4, "index": 1, "language": "rust" }]), cx);
     assert_eq!(sources(&workbench, cx), ["b"]);
     run(&workbench, "undo", cx);
     assert_eq!(sources(&workbench, cx), ["a", "b"]);
@@ -104,6 +222,50 @@ fn cell_edits_of_a_workspace_edit_are_one_undo_step(cx: &mut TestAppContext) {
     run(&workbench, "redo", cx);
     assert_eq!(sources(&workbench, cx), ["b"]);
     assert_eq!(languages(cx), ["rust"]);
+}
+
+/// bulkCellEdits.ts passes the workspace edit's `undoRedoGroup`: its cell edits and its text edit of a cell, on two
+/// stacks, are one undo step.
+#[gpui::test]
+fn the_cell_and_text_edits_of_a_workspace_edit_undo_together(cx: &mut TestAppContext) {
+    let (workbench, cx) = notebook_workbench(cx);
+    focus_cell_list(&workbench, cx);
+    workbench.update(cx, |workbench, cx| {
+        let group = files::operations::new_undo_group();
+        let model = &workbench.host.notebooks.models[0];
+        let text_edit = json!([{ "resource": model.cells[0].uri, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "1" } }]);
+        let cell_edit = [json!({ "resource": model.uri, "cellEdit": { "editType": 4, "index": 0, "language": "rust" } })];
+        workbench.apply_workspace_text_edits(&text_edit, &json!([]), group, cx).unwrap();
+        workbench.apply_workspace_cell_edits(&cell_edit, group, cx).unwrap();
+    });
+    let language = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].language.clone());
+    assert_eq!((sources(&workbench, cx), language(cx)), (vec!["1x".to_owned()], "rust".to_owned()));
+    run(&workbench, "undo", cx);
+    assert_eq!((sources(&workbench, cx), language(cx)), (vec!["x".to_owned()], "python".to_owned()));
+    run(&workbench, "redo", cx);
+    assert_eq!((sources(&workbench, cx), language(cx)), (vec!["1x".to_owned()], "rust".to_owned()));
+}
+
+/// `StackOperation.label` of the edits a workspace edit applied: `SpliceCellsEdit` names the cells actually removed
+/// (a count past the end is clipped), and an edit that changes nothing pushes no operation.
+#[gpui::test]
+fn a_cell_edit_is_labeled_by_the_operations_it_pushed(cx: &mut TestAppContext) {
+    let (workbench, cx) = markup_workbench(cx);
+    let label = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let key = workbench.host.notebooks.models[0].uri_string();
+            workbench.editors.undo_redo.borrow().last_label(&key).unwrap().to_owned()
+        })
+    };
+    let cell = json!({ "cellKind": 1, "language": "markdown", "source": "", "outputs": [], "metadata": {} });
+    apply_cell_edits(&workbench, json!([{ "editType": 4, "index": 0, "language": "markdown" }, { "editType": 6, "index": 0, "length": 1, "newIdx": 1 }]), cx);
+    assert_eq!(label(cx), "Move Cell");
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 0, "cells": [cell.clone(), cell] }]), cx);
+    assert_eq!(label(cx), "Insert Cells");
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 3, "count": 5, "cells": [] }]), cx);
+    assert_eq!(label(cx), "Delete Cell");
+    apply_cell_edits(&workbench, json!([{ "editType": 4, "index": 0, "language": "python" }, { "editType": 4, "index": 1, "language": "python" }]), cx);
+    assert_eq!(label(cx), "edit");
 }
 
 #[gpui::test]
@@ -537,6 +699,7 @@ fn the_cell_language_picker_changes_the_language_and_the_kind(cx: &mut TestAppCo
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notebook.cell.changeLanguage", vec![json!({ "start": 0, "end": 1 }), json!("rust")], window, cx)));
     cx.run_until_parked();
     assert_eq!(cell(cx), (crate::notebook::CODE, "rust".into(), "x".into()));
+    focus_cell_list(&workbench, cx);
     run(&workbench, "undo", cx);
     assert_eq!(cell(cx).0, crate::notebook::MARKUP);
     run(&workbench, "undo", cx);
@@ -767,7 +930,7 @@ fn the_cell_toolbar_commands(cx: &mut TestAppContext) {
     run_on_cell(&workbench, "notebook.cell.moveUp", 2, cx);
     let kinds = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells.iter().map(|cell| cell.kind).collect::<Vec<_>>());
     assert_eq!(kinds(cx), [crate::notebook::CODE, crate::notebook::MARKUP, crate::notebook::CODE]);
-    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    focus_cell_list(&workbench, cx);
     run(&workbench, "undo", cx);
     assert_eq!(kinds(cx), [crate::notebook::CODE, crate::notebook::CODE, crate::notebook::MARKUP]);
     run_on_cell(&workbench, "notebook.cell.insertMarkdownCellAbove", 0, cx);

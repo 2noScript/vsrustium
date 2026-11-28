@@ -110,7 +110,7 @@ impl Workbench {
 
     /// `isInterestingEditorModel`.
     pub(super) fn is_user_keybindings(&self, editor: &OpenEditor) -> bool {
-        editor.document().scheme == "file" && self.keybindings.user_file.as_ref() == Some(&editor.document().path)
+        editor.document().scheme == files::user_data::SCHEME && self.keybindings.user_file.as_ref() == Some(&editor.document().path)
     }
 
     /// `showDefineKeybindingWidget` and `DefineKeybindingOverlayWidget.start`.

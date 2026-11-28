@@ -72,7 +72,7 @@ impl Workbench {
             if tasks.len() == 1 && is_no_op {
                 return Ok(Value::Null);
             }
-            elements.push(SingleModelEditStackElement::new(scheme, path.clone(), model.alternative_version_id(), model.selections.clone()));
+            elements.push(SingleModelEditStackElement::new(model.undo_key(), scheme, path.clone(), model.alternative_version_id(), model.selections.clone()));
         }
         let Some(first) = elements.first() else { return Ok(Value::Null) };
         let first_key = first.key.clone();

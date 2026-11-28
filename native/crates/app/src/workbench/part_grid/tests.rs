@@ -299,7 +299,7 @@ fn opening_an_editor_restores_a_maximized_part(cx: &mut TestAppContext) {
     std::fs::write(dir.join("b.txt"), "b").unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
     let run = |command: &str, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
-    let open_file = |name: &str, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.open_file_in_active_group(dir.join(name), true, window, cx));
+    let open_file = |name: &str, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.open_file_in_active_group("file", dir.join(name), true, window, cx));
 
     open_file("a.txt", window_cx);
     run("workbench.action.toggleMaximizedAuxiliaryBar", window_cx);

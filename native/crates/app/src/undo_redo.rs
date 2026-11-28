@@ -5,7 +5,8 @@
 //! passes the step back. Resources are `(comparison key, label)` pairs, as `getUriComparisonKey` and
 //! `getResourceLabel` give them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 /// `IWorkspaceUndoRedoElement.split`: one resource element per resource, none when the element cannot split. The
 /// parts keep the element's label, as `MultiModelEditStackElement.split` gives them.
@@ -41,13 +42,15 @@ pub struct StackElement<E> {
     pub group: u64,
     /// `UndoRedoSource` id, 0 for none.
     pub source: u64,
-    /// `groupOrder` and `sourceOrder`: when it was pushed, in the order of every undo element (`next_undo_stamp`, which
-    /// the notebook's cell edits share), 0 for an element split off a workspace element.
+    /// `groupOrder` and `sourceOrder`: when it was pushed, in the order of every undo element, 0 for an element split
+    /// off a workspace element.
     pub order: u64,
     resources: Vec<(String, String)>,
     kind: Kind,
     /// `None` while the element runs.
     actual: Option<E>,
+    /// `actual.split()` taken when it started running: upstream splits a running element too.
+    running_parts: Vec<((String, String), E)>,
 }
 
 /// `ResourceEditStack`: `past` and `future` hold element ids, the closest last.
@@ -119,13 +122,34 @@ pub struct UndoRedoService<E> {
     elements: BTreeMap<u64, StackElement<E>>,
     stacks: BTreeMap<String, ResourceEditStack>,
     next_id: u64,
+    next_order: u64,
+    uri_comparison_key_computers: HashMap<String, fn(&Path) -> String>,
     /// `notificationService.warn` messages, for the caller to show.
     pub warnings: Vec<String>,
 }
 
 impl<E> Default for UndoRedoService<E> {
     fn default() -> Self {
-        UndoRedoService { elements: BTreeMap::new(), stacks: BTreeMap::new(), next_id: 1, warnings: Vec::new() }
+        UndoRedoService { elements: BTreeMap::new(), stacks: BTreeMap::new(), next_id: 1, next_order: 1, uri_comparison_key_computers: HashMap::new(), warnings: Vec::new() }
+    }
+}
+
+impl<E> UndoRedoService<E> {
+    /// `registerUriComparisonKeyComputer`: the resources of `scheme` share the stack `computer` names for their path.
+    pub fn register_uri_comparison_key_computer(&mut self, scheme: &str, computer: fn(&Path) -> String) {
+        self.uri_comparison_key_computers.insert(scheme.to_owned(), computer);
+    }
+
+    pub fn unregister_uri_comparison_key_computer(&mut self, scheme: &str) {
+        self.uri_comparison_key_computers.remove(scheme);
+    }
+
+    /// `getUriComparisonKey`: the URI string, unless a computer is registered for the scheme.
+    pub fn get_uri_comparison_key(&self, scheme: &str, path: &Path) -> String {
+        match self.uri_comparison_key_computers.get(scheme) {
+            Some(computer) => computer(path),
+            None => crate::editor::uri_string(scheme, path),
+        }
     }
 }
 
@@ -138,8 +162,9 @@ impl<E: Split> UndoRedoService<E> {
             1 => Kind::Resource { is_valid: true },
             _ => Kind::Workspace { removed: Vec::new(), invalidated: Vec::new() },
         };
-        let order = crate::editor::next_undo_stamp();
-        let id = self.insert(StackElement { id: 0, label, confirm_before_undo, group, source, order, resources, kind, actual: Some(actual) });
+        let order = self.next_order;
+        self.next_order += 1;
+        let id = self.insert(StackElement { id: 0, label, confirm_before_undo, group, source, order, resources, kind, actual: Some(actual), running_parts: Vec::new() });
         let resources = self.elements[&id].resources.clone();
         for (key, label) in resources {
             let stack = self.stacks.entry(key.clone()).or_insert_with(|| ResourceEditStack { label, past: Vec::new(), future: Vec::new(), locked: false, version: 1 });
@@ -164,6 +189,11 @@ impl<E: Split> UndoRedoService<E> {
         self.elements[stack.past.last()?].actual.as_ref()
     }
 
+    /// `getLastElement(resource).label`.
+    #[cfg(test)]
+    pub fn last_label(&self, key: &str) -> Option<&str> {
+        Some(&self.elements[self.stacks.get(key)?.past.last()?].label)
+    }
     /// `getLastElement` to append to (`EditStack._getOrCreateEditStackElement`).
     pub fn last_element_mut(&mut self, key: &str) -> Option<&mut E> {
         let stack = self.stacks.get(key)?;
@@ -199,12 +229,6 @@ impl<E: Split> UndoRedoService<E> {
 
     pub fn can_redo_source(&self, source: u64) -> bool {
         self.closest_with_source(source, Direction::Redo).is_some()
-    }
-
-    // shortcut: the notebook editor orders its cell edits against its cells' text elements by this until the cell edits
-    // are service elements too.
-    pub fn closest_order(&self, key: &str, direction: Direction) -> Option<u64> {
-        self.closest(key, direction).map(|element| element.order)
     }
 
     /// `getClosestPastElement` / `getClosestFutureElement` of one resource's stack.
@@ -384,6 +408,7 @@ impl<E: Split> UndoRedoService<E> {
         self.release(&running.locked);
         if let Some(element) = self.elements.get_mut(&running.id) {
             element.actual = Some(running.work);
+            element.running_parts.clear();
         }
         self.collect_garbage();
         let Some((key, _)) = self.closest_in_group(running.group, running.direction) else { return Next::Done };
@@ -502,6 +527,9 @@ impl<E: Split> UndoRedoService<E> {
         self.lock(&keys);
         let element = self.elements.get_mut(&id).expect("checked by the caller");
         let work = element.actual.take().expect("an element on a stack top is not running");
+        if matches!(element.kind, Kind::Workspace { .. }) {
+            element.running_parts = work.split();
+        }
         Next::Run(Running { id, direction, work, group: element.group, undo_confirmed, locked: keys })
     }
 
@@ -590,22 +618,27 @@ impl<E: Split> UndoRedoService<E> {
         Next::Done
     }
 
-    // shortcut: a running element (its work taken) does not split and flushes instead, upstream splits it; only a
-    // redo started while the same element's undo still runs differs.
     fn can_split(&self, id: u64) -> bool {
-        self.elements[&id].actual.as_ref().is_some_and(|actual| !actual.split().is_empty())
+        let element = &self.elements[&id];
+        match &element.actual {
+            Some(actual) => !actual.split().is_empty(),
+            None => !element.running_parts.is_empty(),
+        }
     }
 
     /// `_splitPastWorkspaceElement` / `_splitFutureWorkspaceElement`: on each stack but the ignored ones, the
     /// element's part for that resource takes its place, or it goes when there is none.
     fn split_workspace_element(&mut self, id: u64, direction: Direction, ignore: &[String]) {
-        let element = &self.elements[&id];
-        let parts = element.actual.as_ref().expect("checked by can_split").split();
+        let element = self.elements.get_mut(&id).expect("checked by can_split");
+        let parts = match &element.actual {
+            Some(actual) => actual.split(),
+            None => std::mem::take(&mut element.running_parts),
+        };
         let label = element.label.clone();
         let resources = element.resources.clone();
         let mut individual = BTreeMap::new();
         for ((key, resource_label), actual) in parts {
-            let part = StackElement { id: 0, label: label.clone(), confirm_before_undo: false, group: 0, source: 0, order: 0, resources: vec![(key.clone(), resource_label)], kind: Kind::Resource { is_valid: true }, actual: Some(actual) };
+            let part = StackElement { id: 0, label: label.clone(), confirm_before_undo: false, group: 0, source: 0, order: 0, resources: vec![(key.clone(), resource_label)], kind: Kind::Resource { is_valid: true }, actual: Some(actual), running_parts: Vec::new() };
             individual.insert(key, part);
         }
         for (key, _) in resources {

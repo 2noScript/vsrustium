@@ -244,3 +244,22 @@ fn a_write_locked_file_saves_after_overwrite(cx: &mut TestAppContext) {
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o200, 0o200);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A `vscode-userdata` model reads, saves and follows its file on disk through FileUserDataProvider, as `file` ones do.
+#[gpui::test]
+fn user_data_models_save_and_follow_their_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("user-data", "{}", cx);
+    let file = dir.join("User/settings.json");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
+    let scheme = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().scheme.clone());
+    assert_eq!(scheme, files::user_data::SCHEME);
+    assert_eq!(active_text(&workbench, cx), ("{}".to_string(), false));
+    type_text(&workbench, "x", cx);
+    run(&workbench, "workbench.action.files.save", Vec::new(), cx);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x{}");
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, "{ \"a\": 1 }").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
+    assert_eq!(active_text(&workbench, cx), ("{ \"a\": 1 }".to_string(), false));
+    std::fs::remove_dir_all(dir).unwrap();
+}

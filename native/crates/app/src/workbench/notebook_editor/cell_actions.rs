@@ -385,7 +385,7 @@ impl Workbench {
     pub(super) fn edit_notebook_cells(&mut self, key: &str, edits: Vec<Value>, focus: Option<usize>, cx: &mut Context<Self>) -> bool {
         let Ok(applied) = self.apply_notebook_edits(key, &edits, cx) else { return false };
         if !applied.undo.is_empty() {
-            self.push_cells_undo(key, applied.undo, edits);
+            self.push_cells_undo(key, applied.undo, edits, 0);
         }
         if let Some(focus) = focus
             && let Some(editor) = self.host.notebooks.editors.iter_mut().find(|editor| editor.notebook == key)

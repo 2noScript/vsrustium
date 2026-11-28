@@ -123,7 +123,7 @@ impl DebugService {
     }
 
     /// debugViewModel.ts `getStackFrameThreadAndSessionToFocus`: the first stopped thread's top frame with a source.
-    fn focus_target(&self, session_id: Option<&str>, thread_id: Option<i64>) -> DebugFocus {
+    pub(super) fn focus_target(&self, session_id: Option<&str>, thread_id: Option<i64>) -> DebugFocus {
         let session = session_id.and_then(|id| self.session(id)).or_else(|| self.sessions.iter().find(|session| session.state(None) == State::Stopped)).or(self.sessions.first());
         let Some(session) = session else { return DebugFocus::default() };
         let thread = thread_id.and_then(|id| session.thread(id)).or_else(|| session.threads.iter().find(|thread| thread.stopped)).or(session.threads.first());

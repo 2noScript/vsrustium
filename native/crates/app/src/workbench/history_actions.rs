@@ -19,6 +19,7 @@ const MAX_RECENTLY_CLOSED: usize = 20;
 /// `IRecentlyClosedEditor`: a closed file editor by its resource, group and tab index.
 pub(super) struct ClosedEditor {
     group: u32,
+    scheme: String,
     path: PathBuf,
     index: usize,
 }
@@ -189,7 +190,7 @@ impl Workbench {
                 self.editors.activate(index);
                 self.editors_changed(cx);
             }
-            None if entry.scheme == "file" => self.open_file(entry.path.clone(), true, window, cx),
+            None if crate::editor::on_disk(&entry.scheme) => self.open_disk_resource(&entry.scheme.clone(), entry.path.clone(), true, window, cx),
             None => return,
         }
         window.focus(&self.editor_focus, cx);
@@ -215,14 +216,14 @@ impl Workbench {
 
     /// A deleted file leaves the stacks and the recently closed editors (`onDidFilesChange` DELETED).
     pub(super) fn file_deleted_from_history(&mut self, path: &std::path::Path) {
-        self.remove_from_navigation(|entry| entry.scheme == "file" && entry.path.starts_with(path));
+        self.remove_from_navigation(|entry| crate::editor::on_disk(&entry.scheme) && entry.path.starts_with(path));
         self.history.closed.retain(|closed| !closed.path.starts_with(path));
     }
 
     /// historyService.ts `onEditorClosed`: a closed file editor can be reopened (not one replaced or moved).
-    pub(super) fn remember_closed_editor(&mut self, group: u32, path: PathBuf, index: usize) {
-        self.history.closed.retain(|closed| closed.path != path);
-        self.history.closed.push(ClosedEditor { group, path, index });
+    pub(super) fn remember_closed_editor(&mut self, group: u32, scheme: String, path: PathBuf, index: usize) {
+        self.history.closed.retain(|closed| (&closed.scheme, &closed.path) != (&scheme, &path));
+        self.history.closed.push(ClosedEditor { group, scheme, path, index });
         if self.history.closed.len() > MAX_RECENTLY_CLOSED {
             self.history.closed.remove(0);
         }
@@ -231,14 +232,14 @@ impl Workbench {
     /// `reopenLastClosedEditor`: the last closed editor not open in the active group, pinned, at its old index.
     fn reopen_closed_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(closed) = self.history.closed.pop() {
-            if self.editors.find(&closed.path).is_some() || !closed.path.exists() {
+            if self.editors.find(&closed.scheme, &closed.path).is_some() || !closed.path.exists() {
                 continue;
             }
             if closed.group != self.editors.id && self.groups_in_grid_order().contains(&closed.group) {
                 self.focus_group(closed.group, window, cx);
             }
-            self.open_file(closed.path.clone(), true, window, cx);
-            if let Some(from) = self.editors.find(&closed.path) {
+            self.open_disk_resource(&closed.scheme, closed.path.clone(), true, window, cx);
+            if let Some(from) = self.editors.find(&closed.scheme, &closed.path) {
                 self.editors.move_editor(from, closed.index);
                 self.editors_changed(cx);
             }

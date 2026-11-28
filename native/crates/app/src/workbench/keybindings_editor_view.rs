@@ -785,7 +785,7 @@ impl Workbench {
 
     fn write_keybindings_file(&mut self, entry: &Entry, change: Change, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(file) = self.keybindings.user_file.clone() else { return Err("no keybindings.json".into()) };
-        let open_editor = self.editors.find(&file);
+        let open_editor = self.editors.find(files::user_data::SCHEME, &file);
         if open_editor.is_some_and(|index| self.editors.editors[index].is_dirty()) {
             return Err(DIRTY_FILE_ERROR.into());
         }

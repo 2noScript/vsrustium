@@ -60,26 +60,19 @@ fn shell_command_link(app_root: &Path, bin: &Path) -> Result<ShellCommandLink, S
     Ok(ShellCommandLink { source: bin.join(application_name()), target })
 }
 
-/// `installShellCommand`; `Ok(false)` when the user cancelled the privileges prompt.
-// Upstream always links through `osascript` with administrator privileges; the port links directly when it can and
-// asks only when the folder is not writable.
+/// `installShellCommand`: unless the link is there already, always through `osascript` with administrator
+/// privileges; `Ok(false)` when the user cancelled the privileges prompt.
 async fn install_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowContext) -> Result<bool, String> {
     if is_installed(link).map_err(|error| error.to_string())? {
         return Ok(true);
     }
-    match link_without_privileges(link) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            let message = format!("{} will now prompt with 'osascript' for Administrator privileges to install the shell command.", product::name_short());
-            if !confirm_escalation(&message, cx).await {
-                return Ok(false);
-            }
-            let script = install_script(link);
-            run_with_administrator_privileges(&script, cx).await.map_err(|_| format!("Unable to install the shell command '{}'.", link.source.display()))?;
-            Ok(true)
-        }
-        Err(error) => Err(error.to_string()),
+    let message = format!("{} will now prompt with 'osascript' for Administrator privileges to install the shell command.", product::name_short());
+    if !confirm_escalation(&message, cx).await {
+        return Ok(false);
     }
+    let script = install_script(link);
+    run_with_administrator_privileges(&script, cx).await.map_err(|_| format!("Unable to install the shell command '{}'.", link.source.display()))?;
+    Ok(true)
 }
 
 /// `uninstallShellCommand`; `Ok(false)` when the user cancelled the privileges prompt.
@@ -107,16 +100,6 @@ fn is_installed(link: &ShellCommandLink) -> std::io::Result<bool> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-/// `mkdir -p <bin> && ln -sf <target> <source>` as the user.
-fn link_without_privileges(link: &ShellCommandLink) -> std::io::Result<()> {
-    std::fs::create_dir_all(link.source.parent().expect("the command is in a folder"))?;
-    match std::fs::remove_file(&link.source) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    std::os::unix::fs::symlink(&link.target, &link.source)
 }
 
 fn install_script(link: &ShellCommandLink) -> String {

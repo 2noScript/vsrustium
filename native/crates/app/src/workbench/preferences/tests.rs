@@ -91,7 +91,7 @@ fn an_open_settings_file_marks_its_unknown_settings_until_it_closes(cx: &mut Tes
     assert_eq!(markers(&workbench, cx), Vec::new(), "the renderer waits 200ms");
     cx.executor().advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();
-    let resource = crate::editor::uri_string("file", &dir.join("User/settings.json"));
+    let resource = crate::editor::uri_string(files::user_data::SCHEME, &dir.join("User/settings.json"));
     assert_eq!(markers(&workbench, cx), vec![(resource, "Unknown Configuration Setting".to_string(), 3, 31)]);
 
     run(&workbench, cx, "workbench.action.closeActiveEditor", vec![]);
