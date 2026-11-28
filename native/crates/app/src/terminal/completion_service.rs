@@ -99,7 +99,7 @@ pub struct TerminalCompletionResourceOptions {
 
 impl TerminalCompletionResourceOptions {
     /// A `TerminalCompletionResourceOptionsDto`. `None` for a non-`file` cwd or a `\` path separator.
-    /// shortcut: remote and Windows file systems are not read, add them with a remote file service.
+    /// Remote file systems are removed (remote decision) and Windows paths do not occur on macOS.
     pub fn from_dto(dto: &Value) -> Option<Self> {
         if dto["cwd"]["scheme"] != "file" || dto["pathSeparator"] != "/" {
             return None;

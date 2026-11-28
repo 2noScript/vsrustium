@@ -313,8 +313,7 @@ pub fn compare_anything(one: &str, other: &str, look_for: &str) -> Ordering {
 }
 
 /// `compareFileNames`: numeric, case-insensitive order; equal names under that order sort by code unit.
-/// shortcut: Intl.Collator's locale rules (accents, punctuation weights) are not available in Rust std;
-/// digits compare by value and other chars by lowercase code point.
+/// Rust std has no Intl.Collator locale rules (accents, punctuation weights): digits compare by value, other chars by lowercase code point.
 pub fn compare_file_names(a: &str, b: &str) -> Ordering {
     let mut a_chars = a.chars().peekable();
     let mut b_chars = b.chars().peekable();

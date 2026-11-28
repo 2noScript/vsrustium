@@ -980,3 +980,9 @@ Scope as in port/roadmap.md section 19.
 - A list with dynamic row heights (settings tree) advances each row by its rounded height, as listView.ts `probeDynamicHeight` reads `offsetHeight` (`ListState::with_whole_pixel_item_heights`): fractional rows (105.61, 116.02) drifted the settings rows up to 3 dp from the reference further down the page.
   - Known difference: a boolean setting's description lines (Format On Save) sit 1 dp above the reference's (ink y 796/832/869 vs 797/833/870, run cmph12); every other description and the checkbox match. The boxes agree: ref-dom puts each row's description 35.40625px into the row and its first line's text 36.90625px in, flex (bool) and block rows alike, and the port lays both out at 70.8125 dp into the row (painted at 288.5px and 394.5px, 106px apart as in Chromium). Blink paints the flex `.setting-item-description` text 1 dp lower than the same line in a block one; which rounding step does that is not found.
 - The content hover's contents take their rounded width + 2, as contentHoverWidget.ts `handleContentsChanged` sets `offsetWidth + 2` inside the 1px border: without it the hover was 2px narrower than the reference.
+
+## Accepted platform differences
+
+GPUI or Rust std limits Artur accepted as differences from 1.147.0; one line each.
+- Terminal persistence serializes the alternate screen when one is active, not the normal buffer: alacritty_terminal keeps `Term::inactive_grid` private (terminal/serialize.rs).
+- No ICU collation in Rust std: `localeCompare` (command palette, terminal suggest `ignorePunctuation`) and `compareFileNames` follow a few ASCII rules; non-ASCII punctuation and accents sort by code point.

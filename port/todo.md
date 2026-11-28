@@ -162,14 +162,6 @@ Class 3:
 - [ ] tf_idf.rs:150 `\p{Letter}` through `regex` (platform/quickinput) S
 - [ ] output/filter.rs:100 hidden areas (workbench/contrib/output) M: last, after the editor audit lands hidden areas; report if it never does
 
-Class 1: `$setPerformanceMarks` (ledger text, main_thread.rs:61); terminal/completion_model.rs:201 (upstream HACK, reword).
-- [ ] Prove and reword these.
-
-Class 2: terminal/serialize.rs:15 (alacritty_terminal private inactive grid); terminal/completion_model.rs:274, command_palette.rs:545, filters.rs:316 (ICU).
-- [ ] Rewrite these and add the notes entries.
-
-Class 4: main_thread_workspace.rs:150 (mainthread/MainThreadSearch removed); terminal/completion_service.rs:102 (remote, macOS only).
-- [ ] Reword these.
 
 ## Later
 
