@@ -146,7 +146,8 @@ async function failureCases() {
 		serveFeeds(attempt, n1);
 		const before = count(run.log, error);
 		await palette(child.pid, 'Check for Updates');
-		check(name, await waitUntil(() => count(run.log, error) > before, 90_000));
+		// A download with its verification: 150 s, as for latest.
+		check(name, await waitUntil(() => count(run.log, error) > before, 150_000));
 	}
 	check('failures: N unchanged', version(run.app) === '1.147.0' && !existsSync(join(shipit, 'update/extracted')));
 	serveFeeds(n1, n1);
