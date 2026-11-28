@@ -19,7 +19,8 @@ impl Render for Lab {
         div().size_full().bg(color(&self.0["page"])).children(cases.iter().enumerate().flat_map(|(index, case)| {
             let (left, top) = lab_case_origin(index);
             // A square of `under` color behind the box, for probes on a contrasting background.
-            let under = case.get("under").map(|under| div().absolute().left(px(left - 6.)).top(px(top - 6.)).size(px(44.)).bg(color(under)));
+            let under_width = case.get("underWidth").map_or(44., |width| width.as_f64().unwrap() as f32);
+            let under = case.get("under").map(|under| div().absolute().left(px(left - 6.)).top(px(top - 6.)).w(px(under_width)).h(px(44.)).bg(color(under)));
             under.into_iter().chain([lab_box(index, case)])
         }))
     }
@@ -35,8 +36,11 @@ fn lab_box(index: usize, case: &Value) -> Div {
         .left(px(left + case.get("dx").map_or(0., number)))
         .top(px(top + case.get("dy").map_or(0., number)))
         .w(px(case.get("w").map_or(32., number)))
-        .h(px(case.get("h").map_or(32., number)))
-        .bg(color(&case["bg"]));
+        .h(px(case.get("h").map_or(32., number)));
+    let backdrop = case.get("backdrop").map(number);
+    if backdrop.is_none() {
+        element = element.bg(color(&case["bg"]));
+    }
     let style = element.style();
     style.corner_radii.top_left = Some(px(radii[0]).into());
     style.corner_radii.top_right = Some(px(radii[1]).into());
@@ -58,6 +62,18 @@ fn lab_box(index: usize, case: &Value) -> Div {
             spread_radius: px(number(&shadow["spread"])),
             inset: false,
         }]);
+    }
+    // frostedGlass.css's `::before`, as Workbench::frosted_glass paints it.
+    if let Some(blur) = backdrop {
+        let fill = color(&case["bg"]);
+        let radii = gpui::Corners::all(px(radii[0] - borders[0]));
+        element = element.child(
+            gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+                window.paint_backdrop_blur(bounds, radii, px(blur), fill);
+            })
+            .absolute()
+            .inset_0(),
+        );
     }
     // GPUI clips children to rectangles only: a child in a rounded corner takes the parent's inner radius instead.
     if let Some(child) = case.get("child") {
@@ -86,9 +102,10 @@ fn color(value: &Value) -> gpui::Rgba {
     rgba(u32::from_str_radix(&hex, 16).unwrap())
 }
 
-// The lab page rasterizes in an MSAA pass (it has path-drawn borders), the workbench mostly does not; GPUI follows the
-// workbench, so the 45-degree edge pixels of `probe fill r4`, `probe fill r16` and `input r4 b1 focus` differ by this much.
-const MAX_DIFFERENCE: u8 = 14;
+// `input r4 b1 focus`: the inner corner's last pixels by 4. `backdrop blur`: Skia blurs a downscaled backdrop (1 to 2
+// levels inside) and clips it on the corner arc differently from AnalyticRRect (up to 9 there).
+const MAX_DIFFERENCE: u8 = 4;
+const MAX_BACKDROP_DIFFERENCE: u8 = 9;
 
 #[test]
 fn rounded_quads_match_chromium() {
@@ -118,7 +135,7 @@ fn rounded_quads_match_chromium() {
                 max = max.max(difference);
             }
         }
-        failed |= max > MAX_DIFFERENCE;
+        failed |= max > if case.get("backdrop").is_some() { MAX_BACKDROP_DIFFERENCE } else { MAX_DIFFERENCE };
         report += &format!("{:<28} AE {differing:>4} max {max:>3}\n", case["name"].as_str().unwrap());
     }
     println!("{report}");

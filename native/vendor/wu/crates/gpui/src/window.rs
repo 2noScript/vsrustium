@@ -4409,13 +4409,15 @@ impl Window {
         }
     }
 
-    /// Blur everything already painted beneath `bounds`. Content painted afterwards stays sharp.
+    /// Blur everything already painted beneath `bounds`, then paint `tint` over it; both take the rounded clip together.
+    /// Content painted afterwards stays sharp.
     /// Nested blurs need their own [`Self::paint_layer`] so each one captures only what is below it.
     pub fn paint_backdrop_blur(
         &mut self,
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         blur_radius: Pixels,
+        tint: impl Into<Hsla>,
     ) {
         self.invalidator.debug_assert_paint();
         let scale_factor = self.scale_factor();
@@ -4439,6 +4441,7 @@ impl Window {
             bounds: bounds.scale(scale_factor),
             content_mask,
             corner_radii: corner_radii.scale(scale_factor),
+            tint: tint.into(),
         });
     }
 

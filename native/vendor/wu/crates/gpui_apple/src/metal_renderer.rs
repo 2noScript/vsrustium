@@ -151,6 +151,7 @@ pub struct MetalRenderer {
     path_sprites_pipeline_state: metal::RenderPipelineState,
     shadows_pipeline_state: metal::RenderPipelineState,
     backdrop_blur_pipeline_state: metal::RenderPipelineState,
+    backdrop_mirror_pipeline_state: metal::RenderPipelineState,
     backdrop_textures: Vec<BackdropTextures>,
     backdrop_kernels: Vec<(f32, *mut objc::runtime::Object)>,
     blur_free_frames: u32,
@@ -337,12 +338,20 @@ impl MetalRenderer {
             "shadow_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
-        let backdrop_blur_pipeline_state = build_pipeline_state_no_blend(
+        let backdrop_blur_pipeline_state = build_pipeline_state(
             &device,
             &library,
             "backdrop_blur",
             "backdrop_blur_vertex",
             "backdrop_blur_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        );
+        let backdrop_mirror_pipeline_state = build_pipeline_state_no_blend(
+            &device,
+            &library,
+            "backdrop_mirror",
+            "backdrop_mirror_vertex",
+            "backdrop_mirror_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
         let quads_pipeline_state = build_pipeline_state(
@@ -403,6 +412,7 @@ impl MetalRenderer {
             path_sprites_pipeline_state,
             shadows_pipeline_state,
             backdrop_blur_pipeline_state,
+            backdrop_mirror_pipeline_state,
             backdrop_textures: Vec::new(),
             backdrop_kernels: Vec::new(),
             blur_free_frames: 0,
@@ -973,17 +983,17 @@ impl MetalRenderer {
             return command_encoder;
         }
         let sigma = blur.blur_radius.0.max(1.0);
-        // The gaussian reaches about 3 sigma, so only that padded region needs a snapshot.
-        let padding = (sigma * 3.0).ceil() + 2.0;
-        let visible = blur.bounds.intersect(&blur.content_mask.bounds);
+        // The gaussian reaches about 3 sigma: the scratch holds the region and that much mirrored around it.
+        let padding = (sigma * 3.0).ceil() as i64 + 2;
         let drawable_width = texture.width() as i64;
         let drawable_height = texture.height() as i64;
-        let left = ((visible.origin.x.0 - padding).floor() as i64).max(0);
-        let top = ((visible.origin.y.0 - padding).floor() as i64).max(0);
-        let right = ((visible.origin.x.0 + visible.size.width.0 + padding).ceil() as i64)
-            .min(drawable_width);
-        let bottom = ((visible.origin.y.0 + visible.size.height.0 + padding).ceil() as i64)
-            .min(drawable_height);
+        let region = [
+            (blur.bounds.origin.x.0.round() as i64).max(0),
+            (blur.bounds.origin.y.0.round() as i64).max(0),
+            ((blur.bounds.origin.x.0 + blur.bounds.size.width.0).round() as i64).min(drawable_width),
+            ((blur.bounds.origin.y.0 + blur.bounds.size.height.0).round() as i64).min(drawable_height),
+        ];
+        let [left, top, right, bottom] = region;
         if right <= left || bottom <= top {
             return command_encoder;
         }
@@ -993,36 +1003,27 @@ impl MetalRenderer {
 
         command_encoder.end_encoding();
         let (scratch, blurred) = self.ensure_backdrop_scratch(
-            (right - left) as u64,
-            (bottom - top) as u64,
+            (right - left + 2 * padding) as u64,
+            (bottom - top + 2 * padding) as u64,
             drawable_width as u64,
             drawable_height as u64,
             texture.pixel_format(),
         );
-        // Copy a full scratch-sized window so the clamped blur edges never sample stale texels.
-        let copy_x = left.min(drawable_width - scratch.width() as i64).max(0) as u64;
-        let copy_y = top.min(drawable_height - scratch.height() as i64).max(0) as u64;
-        let blit = command_buffer.new_blit_command_encoder();
-        blit.copy_from_texture(
-            texture,
-            0,
-            0,
-            metal::MTLOrigin {
-                x: copy_x,
-                y: copy_y,
-                z: 0,
-            },
-            metal::MTLSize {
-                width: scratch.width(),
-                height: scratch.height(),
-                depth: 1,
-            },
+        // The whole scratch is written, so the blur never samples stale texels.
+        let region = region.map(|value| value as i32);
+        let origin = [left as i32 - padding as i32, top as i32 - padding as i32];
+        let mirror = new_command_encoder_for_texture(
+            command_buffer,
             &scratch,
-            0,
-            0,
-            metal::MTLOrigin { x: 0, y: 0, z: 0 },
+            size(DevicePixels(scratch.width() as i32), DevicePixels(scratch.height() as i32)),
+            None,
         );
-        blit.end_encoding();
+        mirror.set_render_pipeline_state(&self.backdrop_mirror_pipeline_state);
+        mirror.set_fragment_bytes(0, mem::size_of_val(&region) as u64, region.as_ptr() as *const _);
+        mirror.set_fragment_bytes(1, mem::size_of_val(&origin) as u64, origin.as_ptr() as *const _);
+        mirror.set_fragment_texture(0, Some(texture));
+        mirror.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 3);
+        mirror.end_encoding();
         unsafe {
             let _: () = msg_send![
                 kernel,
@@ -1035,8 +1036,8 @@ impl MetalRenderer {
         let command_encoder =
             new_command_encoder_for_texture(command_buffer, texture, viewport_size, None);
         let source_rect = [
-            copy_x as f32,
-            copy_y as f32,
+            origin[0] as f32,
+            origin[1] as f32,
             scratch.width() as f32,
             scratch.height() as f32,
         ];
@@ -1086,17 +1087,9 @@ impl MetalRenderer {
         drawable_height: u64,
         format: MTLPixelFormat,
     ) -> (metal::Texture, metal::Texture) {
-        let width = (needed_width.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM)
-            * BACKDROP_TEXTURE_SIZE_QUANTUM)
-            .min(drawable_width);
-        let height = (needed_height.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM)
-            * BACKDROP_TEXTURE_SIZE_QUANTUM)
-            .min(drawable_height);
-        self.backdrop_textures.retain(|textures| {
-            textures.scratch.width() <= drawable_width
-                && textures.scratch.height() <= drawable_height
-                && textures.scratch.pixel_format() == format
-        });
+        let width = needed_width.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM) * BACKDROP_TEXTURE_SIZE_QUANTUM;
+        let height = needed_height.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM) * BACKDROP_TEXTURE_SIZE_QUANTUM;
+        self.backdrop_textures.retain(|textures| textures.scratch.pixel_format() == format);
         let cached = self
             .backdrop_textures
             .iter()
@@ -1128,7 +1121,7 @@ impl MetalRenderer {
             descriptor.set_pixel_format(format);
             descriptor.set_width(width);
             descriptor.set_height(height);
-            descriptor.set_usage(metal::MTLTextureUsage::ShaderRead);
+            descriptor.set_usage(metal::MTLTextureUsage::ShaderRead | metal::MTLTextureUsage::RenderTarget);
             descriptor.set_storage_mode(metal::MTLStorageMode::Private);
             let scratch = self.device.new_texture(&descriptor);
             descriptor.set_usage(
@@ -2252,6 +2245,7 @@ mod backdrop_blur_tests {
             bounds: blur_bounds,
             content_mask: ContentMask { bounds: viewport() },
             corner_radii: Corners::default(),
+            tint: transparent_black(),
         });
         scene.pop_layer();
     }
@@ -2516,7 +2510,8 @@ mod backdrop_blur_tests {
         push_blur(&mut scene, bounds(0., 160., 160., 160.), 20.);
         let actual = render(&mut scene);
 
-        let diff = max_abs_diff(&expected, &actual, (0..152, 168..312));
+        // The crop mirrors at its top and bottom edges, which bends the ramp there; the window edge is the left one.
+        let diff = max_abs_diff(&expected, &actual, (0..152, 200..280));
         assert!(
             diff <= 3,
             "vignette or shift at window edge: max diff {diff}"
@@ -2539,7 +2534,8 @@ mod backdrop_blur_tests {
         let actual = render(&mut scene);
 
         let first_diff = max_abs_diff(&expected, &actual, (48..152, 48..132));
-        let second_diff = max_abs_diff(&expected, &actual, (308..552, 208..392));
+        // 40px in from the crop's mirrored left and right edges, where the ramp bends.
+        let second_diff = max_abs_diff(&expected, &actual, (340..520, 208..392));
         assert!(
             first_diff <= 3 && second_diff <= 3,
             "blur regions shifted: {first_diff} / {second_diff}"
@@ -2603,6 +2599,49 @@ mod backdrop_blur_tests {
             assert!(renderer.backdrop_textures.is_empty());
             assert!(renderer.backdrop_kernels.is_empty());
         });
+    }
+
+    // Chromium blurs a backdrop with SkTileMode::kMirror on the element's bounds: a dark box next to it does not bleed in.
+    #[test]
+    fn a_backdrop_blur_does_not_take_in_content_outside_its_bounds() {
+        if metal::Device::system_default().is_none() {
+            return;
+        }
+        let mut scene = Scene::default();
+        push_quad(&mut scene, bounds(0., 0., 200., VIEW_HEIGHT as f32), 0.);
+        push_quad(&mut scene, bounds(200., 0., 440., VIEW_HEIGHT as f32), 1.);
+        push_blur(&mut scene, bounds(200., 200., 100., 100.), 12.);
+        let image = render(&mut scene);
+        assert_eq!(image.get_pixel(202, 250)[0], 255);
+    }
+
+    // CSS Backgrounds 3, box-shadow: an outer shadow is clipped outside the border box, so a translucent element shows
+    // what is under it, not its own shadow.
+    #[test]
+    fn a_drop_shadow_does_not_paint_under_its_element() {
+        if metal::Device::system_default().is_none() {
+            return;
+        }
+        let mut scene = Scene::default();
+        push_quad(&mut scene, viewport(), 1.);
+        let element = bounds(200., 200., 100., 100.);
+        let radius = ScaledPixels(16.);
+        scene.insert_primitive(Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(6.),
+            bounds: element,
+            corner_radii: Corners::all(radius),
+            content_mask: ContentMask { bounds: viewport() },
+            color: Hsla { h: 0., s: 0., l: 0., a: 1. },
+            element_bounds: element,
+            element_corner_radii: Corners::all(radius),
+            inset: 0,
+            pad: 0,
+        });
+        let image = render(&mut scene);
+        assert_eq!(image.get_pixel(250, 250)[0], 255, "inside the element");
+        assert_eq!(image.get_pixel(210, 210)[0], 255, "inside the rounded corner");
+        assert!(image.get_pixel(198, 250)[0] < 200, "the shadow outside the edge");
     }
 
     #[test]
