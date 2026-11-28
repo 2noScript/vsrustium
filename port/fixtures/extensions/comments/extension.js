@@ -51,4 +51,25 @@ exports.activate = async function (context) {
 		}),
 	);
 	await vscode.commands.executeCommand('workbench.action.focusCommentsPanel');
+	await openDiff(context, uri);
 };
+
+// a.ts before its change: line 2 subtracts and the last line is missing.
+const ORIGINAL = 'function add(left: number, right: number) {\n\treturn left - right;\n}\nconst total = add(1, 2);\n';
+
+// The `portComments.openDiff` setting shows a.ts in a diff on its `modified` or `original` side, or in a `multi` diff.
+async function openDiff(context, file) {
+	context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('port-orig', { provideTextDocumentContent: () => ORIGINAL }));
+	const mode = vscode.workspace.getConfiguration('portComments').get('openDiff');
+	const original = vscode.Uri.from({ scheme: 'port-orig', path: '/a.ts' });
+	if (mode === 'multi') {
+		await vscode.commands.executeCommand('_workbench.openMultiDiffEditor', { title: 'Changes', resources: [{ originalUri: original, modifiedUri: file }] });
+	} else if (mode === 'original') {
+		// A file on the modified side, so its breadcrumbs and Revert Block show as in the `modified` mode.
+		const modified = vscode.Uri.joinPath(file, '../b.ts');
+		await vscode.workspace.fs.writeFile(modified, new TextEncoder().encode(ORIGINAL));
+		await vscode.commands.executeCommand('vscode.diff', file, modified, 'a.ts (original side)');
+	} else if (mode === 'modified') {
+		await vscode.commands.executeCommand('vscode.diff', original, file, 'a.ts (modified side)');
+	}
+}

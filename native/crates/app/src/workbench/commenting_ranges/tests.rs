@@ -22,8 +22,9 @@ fn a_commenting_range_click_creates_a_template_thread(cx: &mut TestAppContext) {
     assert_eq!([in_range(0, cx), in_range(1, cx), in_range(2, cx)], [false, true, true]);
 
     workbench.update_in(cx, |workbench, window, cx| {
-        workbench.commenting_glyph_mouse_down(2);
-        workbench.commenting_glyph_mouse_up(2, gpui::Point::default(), window, cx);
+        let model_id = workbench.editors.active().unwrap().model_id;
+        workbench.commenting_glyph_mouse_down(model_id, 2);
+        workbench.commenting_glyph_mouse_up(model_id, 2, gpui::Point::default(), window, cx);
     });
     let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$createCommentThreadTemplate").collect();
     assert_eq!(calls.len(), 1);
