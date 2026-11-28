@@ -1,24 +1,24 @@
 //! mainThreadComments.ts: the comment controllers extensions register and their threads, kept for the Comments
 //! view (workbench/comments_view.rs).
 
-use gpui::{Context, FocusHandle, Window};
+use gpui::{Context, Window};
 use serde_json::Value;
 
 use super::Workbench;
 use super::comment_thread_widget::{Place, Reply, ThreadWidget};
-use super::input_box_view::InputView;
 use crate::commands::Outcome;
 
 #[cfg(test)]
 mod tests;
+
+/// `Schemas.commentsInput`: the models of the comment reply and edit editors.
+pub const INPUT_SCHEME: &str = "comment";
 
 pub(super) struct Comments {
     pub(super) controllers: Vec<Controller>,
     pub(super) collapsed: std::collections::HashSet<String>,
     pub(super) widgets: Vec<ThreadWidget>,
     pub(super) reply: Option<Reply>,
-    pub(super) reply_view: InputView,
-    pub(super) reply_focus: FocusHandle,
     pub(super) view: super::comments_view::ViewState,
     pub(super) commenting: super::commenting_ranges::CommentingRanges,
     /// Toggle Editor Commenting turned commenting off (`commentingEnabled` false): no glyphs, ranges or threads show.
@@ -28,19 +28,22 @@ pub(super) struct Comments {
     pub(super) floating: super::comment_thread_floating::FloatingWidgets,
     /// The thread whose widget the pointer is over (`setCurrentCommentThread`).
     pub(super) hovered: Option<(u64, u64)>,
+    /// commentReply.ts `INMEM_MODEL_ID`: numbers the reply models of threads without comments.
+    pub(super) input_models: u64,
 }
 
 impl Comments {
     pub(super) fn new(cx: &mut Context<Workbench>) -> Comments {
-        let reply_focus = cx.focus_handle();
         let view = super::comments_view::ViewState::new(cx);
-        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), reply: None, reply_view: InputView::default(), reply_focus, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None }
+        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), reply: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, input_models: 0 }
     }
 }
 
 /// `MainThreadCommentController`.
 pub(super) struct Controller {
     pub(super) handle: u64,
+    pub(super) id: String,
+    pub(super) extension_id: String,
     pub(super) label: String,
     /// `CommentControllerFeatures.contextValue`, the `commentController` context key.
     pub(super) context_value: Option<String>,
@@ -55,6 +58,7 @@ pub(super) struct Controller {
 #[derive(Clone, Debug)]
 pub(super) struct Thread {
     pub(super) handle: u64,
+    pub(super) thread_id: String,
     pub(super) resource: Value,
     pub(super) range: Option<Value>,
     pub(super) label: Option<String>,
@@ -80,7 +84,7 @@ impl Workbench {
         match method {
             "$registerCommentController" => {
                 let text = |index: usize| arg(index).as_str().unwrap_or_default().to_owned();
-                self.comments.controllers.push(Controller { handle, label: text(2), context_value: None, reaction_handler: false, has_commenting_ranges: false, threads: Vec::new() });
+                self.comments.controllers.push(Controller { handle, id: text(1), extension_id: text(3), label: text(2), context_value: None, reaction_handler: false, has_commenting_ranges: false, threads: Vec::new() });
             }
             "$updateCommentControllerFeatures" => {
                 if let Some(controller) = self.comment_controller_mut(handle) {
@@ -94,7 +98,7 @@ impl Workbench {
                 let range = Some(arg(4)).filter(|range| !range.is_null());
                 let comments = arg(5).as_array().cloned().unwrap_or_default();
                 // `MainThreadCommentThread`: a new thread is collapsed and can be replied to.
-                let mut thread = Thread { handle: arg(1).as_u64().unwrap_or_default(), resource: arg(3), range, label: None, context_value: None, comments, collapse_state: 0, revealed: false, can_reply: Value::Bool(true), state: None, is_template: arg(7) == true, state_styled_in: Vec::new() };
+                let mut thread = Thread { handle: arg(1).as_u64().unwrap_or_default(), thread_id: arg(2).as_str().unwrap_or_default().to_owned(), resource: arg(3), range, label: None, context_value: None, comments, collapse_state: 0, revealed: false, can_reply: Value::Bool(true), state: None, is_template: arg(7) == true, state_styled_in: Vec::new() };
                 // commentsController.ts `shouldReveal`: a new template without comments shows, its reply form focused,
                 // without touching its Collapsed state, so a later collapse changes nothing and the zone stays.
                 let reveal = thread.is_template && thread.comments.is_empty();

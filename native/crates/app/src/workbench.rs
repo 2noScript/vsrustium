@@ -191,7 +191,7 @@ mod comment_node;
 mod comment_thread_floating;
 mod comment_thread_floating_layout;
 mod comment_thread_widget;
-mod comments;
+pub mod comments;
 mod comments_view;
 mod color_picker;
 mod standalone_color_picker;

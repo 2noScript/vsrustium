@@ -62,7 +62,7 @@ impl Workbench {
 
     /// A press on an unfocused code editor of the active tab focuses it (codeEditorWidget.ts: the DOM focus moves).
     pub(super) fn focus_code_editor(&mut self, model_id: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editors.focus_multi_diff_side(model_id) {
+        if !self.comment_editor_focus_moved(model_id, window, cx) && !self.editors.focus_multi_diff_side(model_id) {
             let original = self.editors.active_diff().and_then(|diff| diff.original_editor.as_ref()).is_some_and(|editor| editor.model_id == model_id);
             self.editors.focus_diff_side(original);
         }
@@ -70,6 +70,12 @@ impl Workbench {
         self.find_editor_changed();
         window.focus(&self.editor_focus, cx);
         cx.notify();
+    }
+
+    /// A closed code editor's area goes; the focus moves on first if it had it.
+    pub(super) fn drop_code_editor(&mut self, model_id: u32) {
+        self.code_editor_focus_moved();
+        self.code_editors.parked.remove(&(self.editors.id, model_id));
     }
 
     /// Runs `run` with `model_id`, a code editor of the group without the focus, as the active editor in its own area.
@@ -143,6 +149,13 @@ impl Workbench {
         self.code_editors.parked.get(&(self.editors.id, model_id)).map_or(self.first_viewport(), |area| area.viewport)
     }
 
+    /// The viewport of the active tab's pane editor, whether it has the focus, draws now or is parked.
+    pub(super) fn pane_editor_viewport(&self) -> Viewport {
+        let Some(pane) = self.editors.pane_editor().map(|editor| editor.model_id) else { return self.editors.viewport };
+        let owns = self.editors.drawn.map_or(self.code_editors.owners.get(&self.editors.id) == Some(&pane), |drawn| drawn == pane);
+        if owns { self.editors.viewport } else { self.code_editor_viewport(pane) }
+    }
+
     /// A first layout: the focused editor's size until its own is measured, without the space its find widget keeps.
     fn first_viewport(&self) -> Viewport {
         Viewport { top_whitespace: 0., ..self.editors.viewport }
@@ -173,6 +186,13 @@ impl Workbench {
             }
             wanted_group != group
         });
+        // A focused comment editor draws in a view zone of its tab's code editor, so before it, which then draws unfocused.
+        if let Some(focused) = self.editors.active().filter(|editor| editor.document().scheme == super::comments::INPUT_SCHEME) {
+            let area = self.text_area(focused, window, cx).into_any_element();
+            self.code_editors.drawn.borrow_mut().insert(focused.model_id, area);
+            let pane = self.editors.pane_editor().map(|editor| editor.model_id);
+            ids.extend(pane.filter(|id| !ids.contains(id)));
+        }
         let was_inactive = std::mem::replace(&mut self.editor_groups.drawing_inactive, true);
         for id in ids {
             if self.editors.editor_by_id(id).is_none() || self.editors.active().is_some_and(|editor| editor.model_id == id) {

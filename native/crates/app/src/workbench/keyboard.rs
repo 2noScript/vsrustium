@@ -343,6 +343,9 @@ impl Workbench {
         context.insert("editorFocus".into(), json!(editor_focused || self.sticky_scroll.is_focused(window) || find_focused || replace_focused || button_focused || self.rename_input_focused(window)));
         context.insert("editorTextFocus".into(), json!(editor_focused));
         context.insert("textInputFocus".into(), json!(editor_focused));
+        // simpleCommentEditor.ts `ctxCommentEditorFocused`.
+        let comment_editor = self.editors.active().is_some_and(|editor| editor.document().scheme == super::comments::INPUT_SCHEME);
+        context.insert("commentEditorFocused".into(), json!(editor_focused && comment_editor));
         // walkThroughPart.ts WALK_THROUGH_FOCUS: the page's content element, not one of its editors, has the focus.
         if self.playground_focused(window) {
             context.insert("interactivePlaygroundFocus".into(), json!(true));
@@ -460,7 +463,9 @@ impl Workbench {
             context.insert("editorColumnSelection".into(), self.setting("editor.columnSelection"));
             context.insert("foldingEnabled".into(), self.setting("editor.folding"));
             context.insert("editorLangId".into(), json!(editor.document().language_id));
-            context.insert("resourceLangId".into(), json!(editor.document().language_id));
+            // ResourceContextKey follows the editor input, not a focused comment editor in it.
+            let resource = self.editors.pane_editor().expect("an active editor is in a pane").document();
+            context.insert("resourceLangId".into(), json!(resource.language_id));
             self.sticky_scroll_context(window, &mut context);
             self.cancellable_operation_context(&mut context);
             // findModel.ts CONTEXT_FIND_WIDGET_VISIBLE, CONTEXT_FIND_INPUT_FOCUSED, CONTEXT_REPLACE_INPUT_FOCUSED.
@@ -474,10 +479,10 @@ impl Workbench {
                 context.insert("historyNavigationForwardsEnabled".into(), json!(true));
                 context.insert("historyNavigationBackwardsEnabled".into(), json!(true));
             }
-            context.insert("isFileSystemResource".into(), json!(editor.document().scheme == "file"));
-            let path = &editor.document().path;
-            context.insert("resource".into(), json!(crate::editor::uri_string(&editor.document().scheme, path)));
-            context.insert("resourceScheme".into(), json!(editor.document().scheme));
+            context.insert("isFileSystemResource".into(), json!(resource.scheme == "file"));
+            let path = &resource.path;
+            context.insert("resource".into(), json!(crate::editor::uri_string(&resource.scheme, path)));
+            context.insert("resourceScheme".into(), json!(resource.scheme));
             context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
             context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
             // A notebook editor's resource keys are its notebook's (ResourceContextKey of the editor input), not a cell's.

@@ -714,7 +714,7 @@ impl Workbench {
             let reactions = reaction_handler || comment["commentReactions"].as_array().into_iter().flatten().any(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0);
             let chrome = COMMENT_CHROME + if reactions { REACTIONS_ROW } else { 0. };
             match editing {
-                true => comments.push((chrome + EDIT_FORM, Vec::new())),
+                true => comments.push((chrome + EDIT_FORM + self.comment_editor_height(), Vec::new())),
                 false => comments.push((chrome, lines)),
             }
         }
@@ -723,7 +723,7 @@ impl Workbench {
         let form = match (can_reply, replying) {
             (false, _) => 0.,
             (true, false) => REPLY_BUTTON_FORM,
-            (true, true) => REPLY_EDITOR_FORM,
+            (true, true) => REPLY_EDITOR_FORM + self.comment_editor_height(),
         };
         let widths = ContentWidths { minimum: frame + head_minimum.max(reply_minimum), natural: frame + head_natural.max(reply_minimum).max(body_natural) };
         let is_new = thread.comments.is_empty();
@@ -876,7 +876,7 @@ impl Workbench {
     }
 
     /// The floating widgets of the host's editor and their connectors, the one in front last.
-    pub(super) fn floating_comment_widgets(&self, host: &FloatingHost, content_left: f32, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn floating_comment_widgets(&self, host: &FloatingHost, content_left: f32, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == host.model_id) else { return Vec::new() };
         let mut widgets: Vec<&ThreadWidget> = self.comments.widgets.iter().filter(|widget| widget.model_id == editor.model_id && matches!(&widget.place, Place::Floating(floating) if floating.layout.is_some())).collect();
         let front = self.comments.floating.front;
@@ -904,7 +904,7 @@ impl Workbench {
         let corner_inset = CORNER_RADIUS * (1. - std::f32::consts::FRAC_1_SQRT_2);
         let anchor = Point { x: floating.left + corner_inset - origin_x, y: floating.top - host.scroll.top + corner_inset };
         let line = connector_points(&rows, anchor);
-        let active = self.theme.kind.is_high_contrast() || self.comments.reply.as_ref().is_some_and(|reply| reply.controller == widget.controller && reply.thread == widget.thread) && self.comments.reply_focus.is_focused(window);
+        let active = self.theme.kind.is_high_contrast() || self.comments.reply.as_ref().is_some_and(|reply| reply.controller == widget.controller && reply.thread == widget.thread) && self.comment_editor_focused(window);
         let color = self.comment_thread_state_color(thread);
         let (stroke, fill) = if active { (color, color) } else { (Rgba { a: color.a * 0.5, ..color }, Rgba { a: color.a * 0.5, ..color }) };
         let element = canvas(
@@ -947,7 +947,7 @@ impl Workbench {
         Some(element.into_any_element())
     }
 
-    fn floating_comment_widget(&self, widget: &ThreadWidget, host: &FloatingHost, content_left: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn floating_comment_widget(&self, widget: &ThreadWidget, host: &FloatingHost, content_left: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Place::Floating(floating) = &widget.place else { return None };
         let thread = self.comment_thread(widget.controller, widget.thread)?;
         let key = (widget.controller, widget.thread, widget.model_id);

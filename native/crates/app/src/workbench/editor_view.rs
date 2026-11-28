@@ -81,7 +81,7 @@ const FOLD_CONTROLS_FADE: Duration = Duration::from_millis(500);
 impl Workbench {
     /// `secondary`: the drawn secondary side when the active editor is a side by side editor.
     pub(super) fn text_editor_part(&self, secondary: Option<gpui::AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let editor = self.editors.active().expect("text editor part is drawn only with an editor open");
+        let editor = self.editors.pane_editor().expect("text editor part is drawn only with an editor open");
         if !self.editor_groups.drawing_inactive {
             self.schedule_unusual_line_terminators_check(editor, window, cx);
         }
@@ -125,6 +125,8 @@ impl Workbench {
                 None => match (self.editors.active_merge(), secondary) {
                     (Some(merge), _) => part.child(self.merge_editor_body(merge, editor, window, cx)),
                     (None, Some(secondary)) => part.child(self.side_by_side_body(secondary, editor, window, cx)),
+                    // The comment editor in it has the focus: it drew before the part, unfocused.
+                    (None, None) if self.editors.active().is_some_and(|active| !std::ptr::eq(active, editor)) => part.children(self.unicode_banner(editor, cx)).children(self.code_editor_area(editor, window, cx)),
                     (None, None) => part.children(self.unicode_banner(editor, cx)).child(self.text_area(editor, window, cx).opacity(self.unfocused_editor_opacity(window))),
                 },
             })
@@ -223,14 +225,18 @@ impl Workbench {
         if self.active_notebook_editor().is_some() {
             context.remove("editorLangId");
         }
+        // A focused comment editor's language is in its own scoped context; the title sees the pane's editor.
+        if let Some(editor) = self.editors.pane_editor().filter(|_| self.editors.active().is_some_and(is_comment_input)) {
+            context.insert("editorLangId".into(), json!(editor.document().language_id));
+        }
         actions.extend(self.multi_diff_title_actions(&context, cx));
         actions.extend(self.merge_title_actions(cx));
         actions.extend(self.terminal_editor_title_action(cx).map(|action| (0., action)));
-        let resource = self.editors.active().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
+        let resource = self.editors.pane_editor().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
         // preferences.contribution.ts `_workbench.openUserSettingsEditor` (order 1) on a user settings.json outside a
         // diff editor, and editor.contribution.ts Toggle Layout of a side by side editor, left of Split Editor.
-        let settings_file = self.editors.active_diff().is_none() && self.editors.active().is_some_and(|editor| self.is_user_settings_file(&editor.document().path));
+        let settings_file = self.editors.active_diff().is_none() && self.editors.pane_editor().is_some_and(|editor| self.is_user_settings_file(&editor.document().path));
         let side_by_side = self.editors.side_group().is_some();
         for (order, icon, title, command, shown) in [(1., "go-to-file", "Open Settings (UI)", "workbench.action.openSettings2", settings_file), (f64::MAX, "editor-layout", "Toggle Layout", "workbench.action.toggleSplitEditorInGroupLayout", side_by_side)] {
             if shown {
@@ -660,9 +666,11 @@ impl Workbench {
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.editors.active_diff().is_some() {
             metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
-        } else if self.is_interactive_input(editor) {
-            // simpleEditorOptions.ts: lineDecorationsWidth 0 and no folding.
+        } else if self.is_interactive_input(editor) || is_comment_input(editor) {
+            // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
+            // editor also has no glyph margin (ui-pair steps-comment-reply-editor.json).
             metrics.decorations_width = 0.;
+            metrics.glyph_margin = !is_comment_input(editor);
         } else if editor.document().scheme == crate::notebook::CELL_SCHEME {
             // cellEditorOptions.ts: lineDecorationsWidth 0, only the folding controls.
             metrics.decorations_width = DECORATIONS_WIDTH - 10.;
@@ -699,7 +707,7 @@ impl Workbench {
             _ if editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
             _ if self.zen_mode_hides_line_numbers() => LineNumbers::Off,
             // simpleEditorOptions.ts: an interactive window's or REPL editor's input has none.
-            _ if self.is_interactive_input(editor) => LineNumbers::Off,
+            _ if self.is_interactive_input(editor) || is_comment_input(editor) => LineNumbers::Off,
             // cellEditorOptions.ts: a cell editor's line numbers follow its own `lineNumbers`, else `notebook.lineNumbers`.
             _ if editor.document().scheme == crate::notebook::CELL_SCHEME => match self.cell_line_numbers(&editor.document().uri_string()) {
                 true => LineNumbers::On,
@@ -1384,7 +1392,7 @@ impl Workbench {
         // outputView.ts `OutputEditor.getConfigurationOverrides`: renderLineHighlight none.
         // cellEditorOptions.ts: renderLineHighlightOnlyWhenFocus.
         // simpleEditorOptions.ts: an interactive input's is none.
-        let line_highlight = editor.document().scheme != crate::output::OUTPUT_SCHEME && (!in_cell || focused) && !self.is_interactive_input(editor);
+        let line_highlight = editor.document().scheme != crate::output::OUTPUT_SCHEME && (!in_cell || focused) && !self.is_interactive_input(editor) && !is_comment_input(editor);
         let char_width = metrics.char_width;
         let fold_controls = self.fold_controls.opacity(Instant::now());
         let settings_file = self.edits_settings_file(editor);
@@ -2127,10 +2135,10 @@ impl Workbench {
     }
 
     /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, walkThroughPart.ts
-    /// `getEditorOptions` in the playground's editors.
+    /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
@@ -2180,6 +2188,8 @@ impl Workbench {
         let decoration_marks = self.text_decoration_ruler_marks(editor);
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
+        // simpleCommentEditor.ts also sets `scrollBeyondLastLine: false`.
+        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor);
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;
@@ -2198,9 +2208,9 @@ impl Workbench {
                 let canvas_height = (f32::from(bounds.size.height) * scale).floor();
                 let viewport_height = f32::from(bounds.size.height);
                 // scrollBeyondLastLine: the last line can scroll to the top of the viewport.
-                let scroll_height = match in_multi_diff {
-                    true => line_top(line_count).max(viewport_height),
-                    false => line_top(line_count) + viewport_height - line_height,
+                let scroll_height = match scroll_beyond_last_line {
+                    false => line_top(line_count).max(viewport_height),
+                    true => line_top(line_count) + viewport_height - line_height,
                 };
                 let ratio = canvas_height / scroll_height;
                 let lanes = RulerLanes::new(canvas_width);
@@ -2439,7 +2449,7 @@ impl Workbench {
     fn active_text_editor_control(&self) -> Option<&OpenEditor> {
         match self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
             Some(modified) => Some(modified),
-            None => self.editors.active(),
+            None => self.editors.pane_editor(),
         }
     }
 
@@ -2474,6 +2484,7 @@ pub(super) struct EditorMetrics {
     line_numbers_width: f32,
     /// The line decorations lane: lineDecorationsWidth plus the folding controls, without them in a diff editor.
     decorations_width: f32,
+    glyph_margin: bool,
 }
 
 /// editorOptions.ts `RenderLineNumbersType` from `editor.lineNumbers`.
@@ -2483,6 +2494,11 @@ pub(super) enum LineNumbers {
     On,
     Relative,
     Interval,
+}
+
+/// A comment's reply or edit editor (simpleCommentEditor.ts).
+fn is_comment_input(editor: &OpenEditor) -> bool {
+    editor.document().scheme == super::comments::INPUT_SCHEME
 }
 
 /// lineNumbers.ts `_getLineRenderLineNumber` for the zero-based `line` with the primary cursor on `cursor_line`.
@@ -2498,9 +2514,9 @@ fn line_number_label(render: LineNumbers, line: usize, cursor_line: usize, line_
 }
 
 impl EditorMetrics {
-    /// One glyph lane as wide as a line is high (editorOptions.ts layout).
+    /// One glyph lane as wide as a line is high (editorOptions.ts layout), none with `glyphMargin: false`.
     fn glyph_margin_width(&self) -> f32 {
-        self.line_height
+        if self.glyph_margin { self.line_height } else { 0. }
     }
 
     pub(super) fn content_left(&self) -> f32 {
@@ -2521,7 +2537,7 @@ impl EditorMetrics {
         let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).expect("Menlo has ASCII glyphs").width);
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
-        EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH }
+        EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }
 }
 

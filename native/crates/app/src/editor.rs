@@ -806,6 +806,9 @@ pub struct EditorGroup {
     /// model id: the model the group's code editor edits, the focused one (`INotebookEditor.activeCodeEditor`).
     /// The others draw as `embedded_code_editor`s without the focus.
     pub stacked_editors: HashMap<u32, crate::diff_editor::Side>,
+    /// A comment's reply or edit editor with the focus (simpleCommentEditor.ts), as (tab, its model id): the code
+    /// editor while its tab is active, drawn in a view zone of the tab's own.
+    pub comment_editor: Option<(u32, u32)>,
     /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
     /// `active` answers with it.
     pub drawn: Option<u32>,
@@ -827,8 +830,19 @@ impl EditorGroup {
         if let Some(id) = self.drawn {
             return self.editor_by_id(id);
         }
-        let tab = self.active_tab()?;
-        self.code_editor_of(tab)
+        if let Some(id) = self.focused_comment_editor() {
+            return self.editor_by_id(id);
+        }
+        self.pane_editor()
+    }
+
+    /// The code editor the active tab's pane shows, without a focused comment editor in it.
+    pub fn pane_editor(&self) -> Option<&OpenEditor> {
+        self.code_editor_of(self.active_tab()?)
+    }
+
+    fn focused_comment_editor(&self) -> Option<u32> {
+        self.comment_editor.filter(|(tab, _)| self.recent.first() == Some(tab)).map(|(_, id)| id)
     }
 
     /// The code editor a tab shows: a diff's focused side editor, a merge editor's result model, else the tab itself.
@@ -861,7 +875,7 @@ impl EditorGroup {
     }
 
     pub fn active_mut(&mut self) -> Option<&mut OpenEditor> {
-        if let Some(id) = self.drawn {
+        if let Some(id) = self.drawn.or(self.focused_comment_editor()) {
             return self.code_editor_mut(id);
         }
         let id = *self.recent.first()?;
@@ -1170,7 +1184,7 @@ impl EditorGroup {
 
     /// The model a group's code editor edits, as `active` answers for the active group, and its viewport.
     pub fn group_active(&self, id: u32) -> Option<(&OpenEditor, Viewport)> {
-        let Some(group) = self.group(id) else { return self.active().map(|editor| (editor, self.viewport)) };
+        let Some(group) = self.group(id) else { return self.pane_editor().map(|editor| (editor, self.viewport)) };
         let tab = &group.editors[group.active_index()?];
         let editor = self.code_editor_of(tab)?;
         Some((editor, group.viewport))

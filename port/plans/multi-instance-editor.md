@@ -88,5 +88,13 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
   editor edited finds again once bound (`FindController::edited_elsewhere`, by version id). An unfocused code editor
   and another group's editor draw their own widget and find decorations, without tracking the shared focus handles
   (`each_group_keeps_its_own_find_widget_and_shares_the_history`, `the_original_side_takes_the_focus_selection_and_find`).
+- Done: comment reply and edit inputs are code editors (simpleCommentEditor.ts, commentReply.ts, commentNode.ts). The
+  input is a `comment`-scheme markdown model (`comments::INPUT_SCHEME`), out of the tabs; `EditorGroup::comment_editor`
+  is the focused one and `active()` answers with it, so typing, cursor, suggest and find run in it; the tab's own
+  editor draws unfocused in the group. Features that describe the tab (outline, commenting ranges, title actions,
+  resource keys) read `pane_editor()`. Host sync sends its document, no text editor (`isSimpleWidget`). Its options:
+  no glyph margin, line numbers or folding, `scrollBeyondLastLine` false, height from `calculateEditorHeight`
+  (`an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions`,
+  `a_comment_switched_to_editing_runs_the_edit_actions`; ui-pair steps-comment-reply-editor.json).
 - Deferred (manager, session 87944dab): the notebook cell and playground instance pass, and the ui-pair pairs for the
   diff original side.

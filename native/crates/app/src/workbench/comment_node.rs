@@ -4,16 +4,14 @@
 //! reactions with a count follow the body and toggle through the controller's reaction handler, whose picker lists
 //! the comment's reactions as `reaction.command.<label>` commands.
 
-use gpui::{AnyElement, Context, KeyDownEvent, MouseButton, Window, div, img, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, Window, div, img, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::comment_thread_widget::{BODY_LINE, Reply, ThreadWidget};
 use super::comments::Thread;
 use super::hover::{HoverContent, HoverOptions};
-use super::input_box_view::{InputId, InputLook};
 use super::markdown_view::MarkdownStyle;
-use crate::input_box::InputBox;
 use crate::markdown::{MarkdownString, parse};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
@@ -45,14 +43,11 @@ impl Workbench {
         }
         let editing = |reply: &Reply| reply.controller == controller && reply.thread == thread && reply.comment.is_some_and(|id| closed.contains(&id));
         if self.comments.reply.as_ref().is_some_and(editing) {
-            self.comments.reply = None;
+            self.close_comment_editor();
+            self.editors_changed(cx);
         }
         if let Some((id, text)) = opened {
-            let mut input = InputBox::default();
-            input.set_value(text);
-            self.comments.reply = Some(Reply { controller, thread, comment: Some(id), input });
-            self.comments.reply_view.reset();
-            window.focus(&self.comments.reply_focus, cx);
+            self.open_comment_editor(controller, thread, Some(id), &text, window, cx);
         }
     }
 
@@ -74,11 +69,13 @@ impl Workbench {
     /// The edit form's `CommentFormActions` run: the command gets the `CommentThreadNode` (`MarshalledId`, 11) with
     /// the typed text, then the form closes (`removeCommentEditor`).
     fn run_comment_edit_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reply) = self.comments.reply.take() else { return };
+        let text = self.comment_editor_text();
+        let Some(reply) = self.close_comment_editor() else { return };
         let thread = json!({ "$mid": 7, "commentControlHandle": reply.controller, "commentThreadHandle": reply.thread });
-        let argument = json!({ "thread": thread, "commentUniqueId": reply.comment, "text": reply.input.value, "$mid": 11 });
+        let argument = json!({ "thread": thread, "commentUniqueId": reply.comment, "text": text, "$mid": 11 });
         self.run_code_lens_command(id, vec![argument], window, cx);
         self.sync_comment_widgets();
+        self.editors_changed(cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }
@@ -106,7 +103,7 @@ impl Workbench {
 
     /// `CommentNode`: the author, the comment's label and its title actions, then the body (plain text, rendered
     /// markdown, or the edit form), then the reactions.
-    pub(super) fn comment_node(&self, widget: &ThreadWidget, thread: &Thread, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn comment_node(&self, widget: &ThreadWidget, thread: &Thread, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let comment = &thread.comments[index];
         let foreground = self.foreground_or("foreground");
         let header = div()
@@ -170,26 +167,8 @@ impl Workbench {
     }
 
     /// The edit container: the input with the text, then the `comments/comment/context` buttons, the first primary.
-    fn comment_edit_form(&self, widget: &ThreadWidget, thread: &Thread, comment: &Value, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let focused = self.comments.reply_focus.is_focused(window);
-        let outline = if focused { self.color("focusBorder") } else { self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")) };
-        let input = div()
-            .h(px(102.))
-            .pl(px(12.))
-            .py(px(6.))
-            .rounded(px(3.))
-            .border_1()
-            .border_color(outline)
-            .bg(self.color("editorCommentsWidget.replyInputBackground"))
-            // simpleCommentEditor.ts: the editor's font family and size.
-            .font_family("Menlo")
-            .text_size(px(12.))
-            .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| match (event.keystroke.key.as_str(), event.keystroke.modifiers.platform) {
-                ("enter", true) => workbench.submit_comment_edit(window, cx),
-                ("escape", _) => drop(workbench.execute_command("workbench.action.hideComment", Vec::new(), window, cx)),
-                _ => {}
-            }))
-            .child(div().h(px(18.)).flex().child(self.input_text(InputId::CommentReply, InputLook { password: false, placeholder: None, focused }, cx)));
+    fn comment_edit_form(&self, widget: &ThreadWidget, thread: &Thread, comment: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let input = self.comment_editor_box(None, window, cx);
         let context = self.comment_context(widget.controller, thread, comment, window);
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentActions, &context).into_iter().enumerate() {

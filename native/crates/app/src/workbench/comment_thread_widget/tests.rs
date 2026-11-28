@@ -8,19 +8,22 @@ use crate::menus::{Entry, MenuItem};
 use crate::workbench::goto_symbol::tests::open;
 
 /// An expanded thread gets a zone below its range, the glyph toggle removes it, and the reply form grows it; a
-/// reply button runs its command with the `CommentReply` and hides the form.
+/// reply button runs its command with the `CommentReply` and hides the form. The reply is a code editor with the
+/// focus: typed text reaches its model and Cmd+Enter submits it (simpleCommentEditor.ts, `editor.action.submitComment`).
 #[gpui::test]
 fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut TestAppContext) {
-    let (workbench, cx, _, dir) = open(cx, "comment-thread-widget", "one\ntwo\nthree\n");
+    let (workbench, cx, host, dir) = open(cx, "comment-thread-widget", "one\ntwo\nthree\n");
+    workbench.update_in(cx, |workbench, _, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx));
     let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$updateCommentingRanges", vec![json!(1)], cx);
     let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
     let zones = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
-        workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().view_zones.iter().map(|zone| (zone.anchor, zone.height)).collect::<Vec<_>>())
+        workbench.read_with(cx, |workbench, _| workbench.editors.pane_editor().unwrap().view_zones.iter().map(|zone| (zone.anchor, zone.height)).collect::<Vec<_>>())
     };
     assert!(zones(&workbench, cx).is_empty());
     let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
@@ -39,16 +42,70 @@ fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut Tes
         let entry = Entry::Command { id: "test.reply".into(), precondition: None, toggled: None, alt: None };
         workbench.menus.push(MenuItem { menu: MenuId::CommentThreadActions, entry, title: "Reply".into(), group: "inline".into(), order: 0., when: None });
         workbench.expand_comment_reply(1, 7, window, cx);
-        workbench.edit_comment_reply_input(|input| input.insert(None, "Agreed"), cx);
     });
+    cx.run_until_parked();
+    cx.simulate_input("Agreed");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("!");
+    let comment_editor = workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.comment_editor_text(), "Agreed\n!");
+        assert_eq!(workbench.key_context(window)["commentEditorFocused"], json!(true));
+        assert_eq!(workbench.editors.pane_editor().unwrap().document().scheme, "file");
+        // The editor pane's resource and editor type stay the file's.
+        assert_eq!(workbench.key_context(window)["resourceScheme"], json!("file"));
+        assert_eq!(workbench.active_editor_type().unwrap().0["scheme"], json!("file"));
+        // simpleCommentEditor.ts: no line numbers, glyph margin, decorations or folding before the text.
+        assert_eq!(workbench.editor_metrics(workbench.comment_editor().unwrap(), window).content_left(), 0.);
+        crate::host_sync::snapshot_id(workbench.comment_editor().unwrap())
+    });
+    // mainThreadDocumentsAndEditors.ts: the input's model is a document, its simple widget editor no text editor; it
+    // has no comments contribution asking for commenting ranges.
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let sent: Vec<String> = host.try_iter().map(|message| format!("{} {}", message.method, json!(message.args))).collect();
+    assert!(sent.iter().any(|message| message.contains("addedDocuments") && message.contains("commentinput-")));
+    // mainThreadDocuments.ts asks the text file service, which has no `comment` model: never dirty.
+    assert!(!sent.iter().any(|message| message.contains("$acceptDirtyStateChanged") && message.contains("commentinput-")), "{sent:#?}");
+    assert!(sent.iter().any(|message| message.contains("$provideCommentingRanges")));
+    assert!(!sent.iter().any(|message| message.contains("$provideCommentingRanges") && message.contains("commentinput-")), "{sent:#?}");
+    assert!(!sent.iter().any(|message| message.contains(&format!("\"{comment_editor}\""))), "{sent:#?}");
     assert!(zones(&workbench, cx)[0].1 > shown[0].1);
-    workbench.update_in(cx, |workbench, window, cx| workbench.submit_comment_reply(window, cx));
+    // calculateEditorHeight: 5 lines fit the 90px editor, each line past them adds 18px.
+    let replying = zones(&workbench, cx)[0].1;
+    cx.simulate_keystrokes("enter enter enter enter enter");
+    assert_eq!(zones(&workbench, cx)[0].1, replying + 36.);
+    // scrollBeyondLastLine false: grown to its 7 lines, the editor has nothing left to scroll.
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        assert_eq!(viewport.height, 126.);
+        assert_eq!(workbench.comment_editor().unwrap().scroll_height(viewport), 126.);
+    });
+    cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
+    assert_eq!(zones(&workbench, cx)[0].1, replying);
+    cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     let thread = json!({ "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 });
-    assert_eq!(*ran.lock().unwrap(), vec![json!({ "thread": thread, "text": "Agreed", "$mid": 9 })]);
+    assert_eq!(*ran.lock().unwrap(), vec![json!({ "thread": thread, "text": "Agreed\n!", "$mid": 9 })]);
     assert_eq!(zones(&workbench, cx)[0].1, shown[0].1);
+    workbench.read_with(cx, |workbench, _| assert!(workbench.comment_editor().is_none() && workbench.editors.models.iter().all(|model| model.document().scheme != INPUT_SCHEME)));
 
     workbench.update_in(cx, |workbench, _, cx| workbench.toggle_comment_thread(1, 7, cx));
+    assert!(zones(&workbench, cx).is_empty());
+
+    // Escape in the reply's editor collapses the thread (`workbench.action.hideComment`), and the text editor takes
+    // the keyboard.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.toggle_comment_thread(1, 7, cx);
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.comment_editor().is_none());
+        assert_eq!(workbench.key_context(window)["commentEditorFocused"], json!(false));
+        assert_eq!(workbench.editors.active().unwrap().document().scheme, "file");
+    });
     assert!(zones(&workbench, cx).is_empty());
 }
 
@@ -82,6 +139,7 @@ fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
     let comment = |body: Value| json!({ "body": body, "userName": "Ann" });
     let thread = |comments: Vec<Value>| Thread {
         handle: 1,
+        thread_id: String::new(),
         resource: Value::Null,
         range: None,
         label: None,
@@ -95,7 +153,7 @@ fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
         state_styled_in: Vec::new(),
     };
     // 22 head + 1 + (42 + 18) + 48 form + 6 arrow + 4 frame + 8 = 149, 9 lines of 18.
-    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), None, false, 18.), 162.);
+    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), None, false, 90., 18.), 162.);
     // A markdown body of two paragraphs counts two lines: 167, 10 lines.
-    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), None, false, 18.), 180.);
+    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), None, false, 90., 18.), 180.);
 }

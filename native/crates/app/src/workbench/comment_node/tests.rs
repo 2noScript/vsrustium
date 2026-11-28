@@ -12,6 +12,7 @@ use crate::workbench::goto_symbol::tests::open;
 #[gpui::test]
 fn a_comment_switched_to_editing_runs_the_edit_actions(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comment-node", "one\ntwo\nthree\n");
+    workbench.update_in(cx, |workbench, _, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx));
     let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
@@ -24,7 +25,7 @@ fn a_comment_switched_to_editing_runs_the_edit_actions(cx: &mut TestAppContext) 
     let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([comment(1)]), json!({ "value": "test.ext" }), json!(false)], cx);
     update(1, cx);
-    let editing = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.reply.as_ref().map(|reply| (reply.comment, reply.input.value.clone())));
+    let editing = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.reply.as_ref().map(|reply| (reply.comment, workbench.comment_editor_text())));
     assert_eq!(editing(cx), None);
 
     let ran = Arc::new(Mutex::new(Vec::new()));
@@ -39,10 +40,9 @@ fn a_comment_switched_to_editing_runs_the_edit_actions(cx: &mut TestAppContext) 
     });
     update(EDITING, cx);
     assert_eq!(editing(cx), Some((Some(3), "Looks good".to_owned())));
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.edit_comment_reply_input(|input| input.insert(None, "!"), cx);
-        workbench.submit_comment_edit(window, cx);
-    });
+    cx.run_until_parked();
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     let thread = json!({ "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 });
     assert_eq!(*ran.lock().unwrap(), vec![json!({ "thread": thread, "commentUniqueId": 3, "text": "Looks good!", "$mid": 11 })]);

@@ -699,7 +699,7 @@ impl Workbench {
             }
             let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size);
             content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
-            let metrics = EditorMetrics { font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0. };
+            let metrics = EditorMetrics { font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
             block = block.child(
                 div()

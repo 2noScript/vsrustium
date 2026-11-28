@@ -75,6 +75,10 @@ impl Workbench {
             if scheme == "untitled" {
                 self.host.send_tabs(&self.editors);
             }
+            // commentReply.ts `onDidChangeModelContent`: the comment editor grows or shrinks by its lines.
+            if scheme == super::comments::INPUT_SCHEME {
+                self.sync_comment_widgets();
+            }
             self.schedule_keybinding_marks(cx);
             self.schedule_unsupported_settings_markers(cx);
         }

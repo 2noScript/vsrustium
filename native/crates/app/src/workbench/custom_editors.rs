@@ -282,7 +282,7 @@ impl Workbench {
         if let Some(model) = self.active_notebook_editor().and_then(|editor| self.host.notebooks.model(&editor.notebook)) {
             return Some((model.uri.clone(), model.view_type.clone()));
         }
-        let editor = self.editors.active()?;
+        let editor = self.editors.pane_editor()?;
         // terminalMainContribution.ts registers the terminal editor `exclusive`: `getEditors` lists none for it.
         if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME {
             return None;

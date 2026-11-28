@@ -113,6 +113,8 @@ impl Workbench {
         let word_wrap = match editor.word_wrap.toggled {
             Some(true) => "on".to_string(),
             Some(false) => "off".to_string(),
+            // simpleCommentEditor.ts `getEditorOptions`: wordWrap on.
+            None if editor.document().scheme == super::comments::INPUT_SCHEME => "on".to_string(),
             None => value("editor.wordWrap").as_str().unwrap_or("off").to_string(),
         };
         let word_wrap_column = value("editor.wordWrapColumn").as_u64().unwrap_or(80).max(1) as usize;

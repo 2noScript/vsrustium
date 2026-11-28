@@ -559,6 +559,7 @@ mod tests {
     fn the_filter_takes_the_state_then_the_text() {
         let thread = |state: Option<u64>, body: &str, author: &str| Thread {
             handle: 1,
+            thread_id: String::new(),
             resource: Value::Null,
             range: None,
             label: None,

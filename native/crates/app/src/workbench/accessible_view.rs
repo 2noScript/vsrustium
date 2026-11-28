@@ -123,7 +123,7 @@ impl Workbench {
         self.commands.register("editor.action.accessibilityHelp", |workbench, _, window, cx| {
             if workbench.accessibility.view.shown.as_ref().is_some_and(|shown| !shown.help) {
                 workbench.show_accessible_view_help(window, cx);
-            } else if workbench.comments.reply_focus.is_focused(window) {
+            } else if workbench.comment_editor_focused(window) {
                 workbench.show_accessible_view(Provider::Comments, true, window, cx);
             } else if workbench.content_hover_visible() {
                 workbench.show_accessible_view(Provider::Hover, true, window, cx);
@@ -528,7 +528,10 @@ impl Workbench {
                 window.focus(&self.notifications.focus, cx);
             }
             Provider::Editor | Provider::Hover => window.focus(&self.editor_focus, cx),
-            Provider::Comments => window.focus(&self.comments.reply_focus, cx),
+            Provider::Comments => match self.comment_editor().map(|editor| editor.model_id) {
+                Some(model_id) => self.focus_code_editor(model_id, window, cx),
+                None => window.focus(&self.editor_focus, cx),
+            },
             Provider::Terminal(_) | Provider::TerminalHelp(_) => window.focus(&self.terminal_view.focus, cx),
         }
         self.accessibility.view.previous_focus = None;

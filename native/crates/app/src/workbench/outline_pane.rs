@@ -92,7 +92,7 @@ impl Workbench {
     /// outline again; the previous tree stays until the answer, the loading message shows after 100ms.
     pub(super) fn refresh_outline_pane(&mut self, cx: &mut Context<Self>) {
         self.reveal_outline_active_element(false, cx);
-        let key = self.editors.active().map(|editor| (editor.model_id, editor.text_model().version_id));
+        let key = self.editors.pane_editor().map(|editor| (editor.model_id, editor.text_model().version_id));
         if self.outline_pane.key == key {
             return;
         }
@@ -107,7 +107,7 @@ impl Workbench {
             self.outline_pane._request = None;
             return;
         };
-        let name = self.editors.active().expect("checked above").document().name();
+        let name = self.editors.pane_editor().expect("checked above").document().name();
         if !matches!(&self.outline_pane.status, Status::Ready { model_id: shown, .. } if *shown == model_id) {
             let name = name.clone();
             self.outline_pane._loading = Some(cx.spawn(async move |workbench, cx| {
@@ -391,7 +391,7 @@ impl Workbench {
     /// outlinePane.ts `revealActiveElement`: with Follow Cursor, the element around the cursor of the shown model
     /// is revealed (its parents expanded) and selected, once per cursor move unless `force`.
     pub(super) fn reveal_outline_active_element(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
+        let Some(editor) = self.editors.pane_editor() else { return };
         let head = editor.selection().head;
         let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return };
         let followed = Some((*model_id, head));

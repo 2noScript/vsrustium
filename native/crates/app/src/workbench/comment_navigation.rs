@@ -65,6 +65,15 @@ impl Workbench {
             workbench.reveal_nearest_commenting_range(true, window, cx);
             Outcome::done()
         });
+        // `CommentCommandId.Submit`: the focused reply or edit form's first enabled action.
+        self.commands.register("editor.action.submitComment", |workbench, _, window, cx| {
+            match workbench.comments.reply.as_ref().map(|reply| reply.comment.is_some()) {
+                Some(true) => workbench.submit_comment_edit(window, cx),
+                Some(false) => workbench.submit_comment_reply(window, cx),
+                None => {}
+            }
+            Outcome::done()
+        });
         // `CommentCommandId.Hide` in a comment input: `getParentThread().collapse()` selects the thread's range.
         self.commands.register("workbench.action.hideComment", |workbench, _, window, cx| {
             let Some((controller, thread)) = workbench.comments.reply.as_ref().map(|reply| (reply.controller, reply.thread)) else { return Outcome::done() };

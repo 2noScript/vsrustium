@@ -57,7 +57,7 @@ impl Workbench {
     pub(super) fn register_commenting_commands(&mut self) {
         // commentsEditorContribution.ts `CommentCommandId.Add`: the selection, or the cursor's line.
         self.commands.register("workbench.action.addComment", |workbench, args, window, cx| {
-            let Some(editor) = workbench.editors.active() else { return Outcome::done() };
+            let Some(editor) = workbench.editors.pane_editor() else { return Outcome::done() };
             let range = match args.first().map(|arg| &arg["range"]) {
                 Some(range) if range.is_object() => Some((line_of(range, "startLineNumber"), line_of(range, "endLineNumber"))),
                 _ => Some((editor.selection().start().line, editor.selection().end().line)).filter(|_| args.first().is_none_or(|arg| arg["fileComment"] != true)),
@@ -73,7 +73,7 @@ impl Workbench {
     pub(super) fn commenting_context(&self, context: &mut std::collections::HashMap<String, Value>) {
         context.insert("workspaceHasCommenting".into(), json!(self.comments_view_registered()));
         context.insert("commentingEnabled".into(), json!(!self.comments.commenting_disabled));
-        let Some(editor) = self.editors.active() else { return };
+        let Some(editor) = self.editors.pane_editor() else { return };
         let line = editor.selection().head.line;
         let ranges = self.commenting_ranges_of(editor);
         context.insert("activeEditorHasCommentingRange".into(), json!(ranges.clone().next().is_some()));
@@ -100,7 +100,7 @@ impl Workbench {
 
     /// `getCommentCommandInfo`: the comment commands, when the active editor has commenting ranges.
     pub(super) fn comment_command_info(&self) -> Option<&'static str> {
-        let editor = self.editors.active()?;
+        let editor = self.editors.pane_editor()?;
         self.commenting_ranges_of(editor).next().is_some().then_some(COMMENT_COMMAND_INFO)
     }
 
@@ -118,7 +118,8 @@ impl Workbench {
     /// one, and a diff editor's original, which has its own comments controller upstream); with `delay` (an edit)
     /// the request waits `CONTENT_CHANGE_DELAY`.
     pub(super) fn refresh_commenting_ranges(&mut self, delay: bool, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else {
+        // A comment editor has no comments contribution (simpleCommentEditor.ts): its pane's editor keeps the ranges.
+        let Some(editor) = self.editors.pane_editor() else {
             self.comments.commenting.ranges.clear();
             self.comments.commenting.request = None;
             return;

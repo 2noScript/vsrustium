@@ -142,7 +142,7 @@ impl Workbench {
         let playground_open = self.playground_open();
         self.editors.release_models_except(Instant::now(), |model| {
             let scheme = model.document().scheme.clone();
-            matches!(scheme.as_str(), crate::notebook::CELL_SCHEME | super::interactive::INPUT_SCHEME)
+            matches!(scheme.as_str(), crate::notebook::CELL_SCHEME | super::interactive::INPUT_SCHEME | super::comments::INPUT_SCHEME)
                 || (playground_open && scheme == super::walkthrough_part::SNIPPET_SCHEME)
                 || scm_inputs.iter().any(|(scheme, path)| model.document().is(scheme, path))
         });

@@ -1172,6 +1172,7 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "editorOverviewRuler.commentUnresolvedForeground" => (Key("editorOverviewRuler.commentForeground"), Key("editorOverviewRuler.commentForeground"), Key("editorOverviewRuler.commentForeground")),
         "editorOverviewRuler.commentDraftForeground" => (Key("editorOverviewRuler.commentUnresolvedForeground"), Key("editorOverviewRuler.commentUnresolvedForeground"), Key("editorOverviewRuler.commentUnresolvedForeground")),
         "editorGhostText.foreground" => (Hex("#ffffff56"), Hex("#0007"), None),
+        "editor.placeholder.foreground" => (Key("editorGhostText.foreground"), Key("editorGhostText.foreground"), Key("editorGhostText.foreground")),
         "editorGhostText.border" => (None, None, Transparent(&Hex("#FFFFFF"), 0.8)),
         "editorInlayHint.background" => (Transparent(&Key("badge.background"), 0.1), Transparent(&Key("badge.background"), 0.1), Transparent(&Hex("#FFFFFF"), 0.1)),
         "editorInlayHint.typeForeground" | "editorInlayHint.parameterForeground" => (Key("editorInlayHint.foreground"), Key("editorInlayHint.foreground"), Key("editorInlayHint.foreground")),
