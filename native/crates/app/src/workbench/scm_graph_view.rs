@@ -298,6 +298,9 @@ impl Workbench {
         let lanes = view_model.input_swimlanes.len().max(view_model.output_swimlanes.len()).max(1);
         let is_head = self.scm_graph.refs[0].as_ref().and_then(|current| current.revision.as_deref()) == Some(history_item.id.as_str());
         let all_badges = self.setting("scm.graph.badges").as_str() == Some("all");
+        let foreground = self.foreground_or("sideBar.foreground");
+        // scmHistoryViewPane.ts creates the row's IconLabel with `supportIcons`.
+        let subject = self.highlighted_label(&history_item.subject, &[], foreground, 16., foreground);
         let label = div()
             .flex_1()
             .min_w_0()
@@ -305,7 +308,7 @@ impl Workbench {
             .items_center()
             .overflow_hidden()
             .whitespace_nowrap()
-            .child(div().flex_none().when(is_head, |name| name.font_weight(FontWeight::SEMIBOLD)).child(history_item.subject.clone()))
+            .child(div().flex_none().when(is_head, |name| name.font_weight(FontWeight::SEMIBOLD)).child(subject))
             .children(history_item.author.clone().map(|author| div().ml(px(6.)).text_size(px(12.)).opacity(0.7).child(author)));
         let badges = badges(&history_item.references, all_badges).into_iter().filter_map(|(reference, count, show_name)| self.scm_history_badge(reference, count, show_name));
         let selected = self.scm_graph.selected.as_ref() == Some(&history_item.id);

@@ -49,7 +49,6 @@ pub fn svg_name(codicon: &str) -> &str {
         "symbol-value" => "symbol-enum",
         "symbol-text" => "symbol-key",
         "symbol-reference" => "go-to-file",
-        "symbol-customcolor" => "add",
         "symbol-folder" => "folder",
         "symbol-type-parameter" => "symbol-parameter",
         "symbol-null" => "symbol-boolean",
@@ -90,6 +89,39 @@ pub fn codicon(kind: u64) -> &'static str {
         "symbol-type-parameter",
     ];
     BY_KIND.get(kind as usize).copied().unwrap_or("symbol-property")
+}
+
+/// languages.ts `symbolKindNames`; an unknown kind has none, as `undefined` there.
+pub fn kind_name(kind: u64) -> Option<&'static str> {
+    const BY_KIND: [&str; 26] = [
+        "file",
+        "module",
+        "namespace",
+        "package",
+        "class",
+        "method",
+        "property",
+        "field",
+        "constructor",
+        "enumeration",
+        "interface",
+        "function",
+        "variable",
+        "constant",
+        "string",
+        "number",
+        "boolean",
+        "array",
+        "object",
+        "key",
+        "null",
+        "enumeration member",
+        "struct",
+        "event",
+        "operator",
+        "type parameter",
+    ];
+    BY_KIND.get(kind as usize).copied()
 }
 
 /// symbolIcons.css: the `symbolIcon.*Foreground` key of a `.codicon-symbol-*` class.

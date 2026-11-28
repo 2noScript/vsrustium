@@ -133,9 +133,11 @@ impl Workbench {
         Some(body)
     }
 
-    /// A `.button-container` with its `monaco-text-button`, at most 300px wide; button.css dims a disabled one.
+    /// A `.button-container` with its `monaco-text-button` (`supportIcons`), at most 300px wide; button.css dims a
+    /// disabled one.
     fn view_welcome_button(&self, index: usize, label: &str, href: &str, enabled: bool, cx: &mut Context<Self>) -> Div {
         let hover = self.color("button.hoverBackground");
+        let foreground = self.color("button.foreground");
         let href = href.to_owned();
         div().w_full().max_w(px(300.)).mt(px(13.)).child(
             div()
@@ -148,9 +150,9 @@ impl Workbench {
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .bg(self.color("button.background"))
-                .text_color(self.color("button.foreground"))
+                .text_color(foreground)
                 .when_some(self.theme.color("button.border"), |button, border| button.border_1().border_color(border))
-                .child(label.to_owned())
+                .child(self.button_label(label, foreground))
                 .when(!enabled, |button| button.opacity(0.4))
                 .when(enabled, |button| {
                     button.cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(move |workbench, _, window, cx| {
@@ -240,5 +242,38 @@ mod tests {
         assert!(shown(false)[0].content.ends_with(OPEN_FOLDER));
         assert!(shown(true)[0].content.contains("add a folder"));
         assert_eq!(shown(true).len(), 1);
+    }
+
+    /// viewPane.ts gives a welcome button `supportIcons`: github's `[$(github) Publish to GitHub](...)`.
+    #[gpui::test]
+    fn a_welcome_button_draws_its_label_icons(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![extension(json!([]), json!([{ "view": "explorer", "contents": "[$(github) Publish to GitHub](command:github.publish)" }]))];
+            workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+            workbench
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("codicon-github").is_some());
+    }
+
+    struct Paragraph;
+
+    impl gpui::Render for Paragraph {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            div().flex().flex_col().child(div().debug_selector(|| "paragraph".into()).text_size(px(13.)).line_height(px(18.2)).child(["a"; 10].join("\n")))
+        }
+    }
+
+    /// views.css `.welcome-view-content` text at the workbench's 1.4em: Chromium stacks fractional line boxes, so ten
+    /// lines are 182px tall, not ten lines snapped to 18px.
+    #[gpui::test]
+    fn wrapped_lines_keep_their_fractional_line_height(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Paragraph);
+        cx.run_until_parked();
+        let height = cx.debug_bounds("paragraph").unwrap().size.height;
+        assert!((height - px(182.)).abs() < px(0.01), "{height:?}");
     }
 }

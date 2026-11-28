@@ -508,7 +508,7 @@ impl Workbench {
                     .whitespace_nowrap()
                     .text_color(file_foreground)
                     .child(div().flex_none().child(name.to_string()))
-                    .child(div().ml(px(6.5)).text_size(px(11.7)).opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().child(self.peek_folder_label(folder)));
+                    .child(super::icon_label::label_description().opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().child(self.peek_folder_label(folder)));
                 let badge = div()
                     .mr(px(12.))
                     .min_w(px(18.))

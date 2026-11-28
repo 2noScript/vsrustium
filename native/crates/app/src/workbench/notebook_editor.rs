@@ -1055,7 +1055,7 @@ impl Workbench {
             chain.drain(..chain.len().saturating_sub(1));
         }
         let show_icons = self.setting("breadcrumbs.icons") != false;
-        let items = chain.into_iter().map(|entry| (show_icons.then(|| self.outline_entry_icon(model, entry, foreground, line_height)).flatten(), entry.label.clone())).collect();
+        let items = chain.into_iter().map(|entry| (show_icons.then(|| self.outline_entry_icon(model, entry, foreground, line_height)).flatten(), format!(" {}", entry.label))).collect();
         Some((path, items))
     }
 
@@ -1064,7 +1064,8 @@ impl Workbench {
     pub(super) fn outline_entry_icon(&self, model: &NotebookModel, entry: &outline::Entry, foreground: gpui::Rgba, line_height: f32) -> Option<Div> {
         let language = &model.cells[entry.cell].language;
         if !entry.markup && entry.icon == "code" && let Some(icon) = self.file_icons.as_ref().and_then(|icons| icons.language_icon(language, self.theme.kind, 13., line_height, foreground)) {
-            return Some(icon);
+            // The file icon is the label's `::before`, 6px padding-right (iconlabel.css); a codicon has none.
+            return Some(icon.mr(px(6.)));
         }
         Some(self.icon(entry.icon, 16., 16., foreground).flex_none())
     }

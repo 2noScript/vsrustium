@@ -207,33 +207,9 @@ impl Workbench {
 
     /// listWidget.ts `focusNextPage` and `focusPreviousPage`: the last (first) row of the page, else one page on.
     fn focus_explorer_page(&mut self, down: bool, focus: Option<usize>, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let viewport = self.explorer.scroll.bounds().size.height;
-        let max_scroll_top = (ROW_HEIGHT * paths.len() as f32 - viewport).max(px(0.));
-        let edge_row = |scroll_top: Pixels| -> usize {
-            let index = |y: Pixels| ((y / ROW_HEIGHT).floor() as usize).min(paths.len() - 1);
-            match down {
-                true => index(scroll_top + viewport).saturating_sub(1),
-                false if scroll_top <= px(0.) => 0,
-                false => (index(scroll_top - px(1.)) + 1).min(paths.len() - 1),
-            }
-        };
-        let scroll_top = -self.explorer.scroll.offset().y;
-        let edge = edge_row(scroll_top);
-        let on_page = match down {
-            true => focus.is_none_or(|focus| edge > focus),
-            false => focus.is_none_or(|focus| focus >= edge),
-        };
-        let target = if focus != Some(edge) && on_page {
-            edge
-        } else {
-            let step = if down && focus.is_some_and(|focus| edge > focus) { viewport - ROW_HEIGHT } else { viewport };
-            let next_scroll_top = if down { scroll_top + step } else { scroll_top - step }.clamp(px(0.), max_scroll_top);
-            if next_scroll_top == scroll_top {
-                return;
-            }
-            self.explorer.scroll.set_offset(gpui::point(px(0.), -next_scroll_top));
-            edge_row(next_scroll_top)
-        };
+        let list = crate::list_tree::ListScroll { count: paths.len(), row_height: f32::from(ROW_HEIGHT), viewport: f32::from(self.explorer.scroll.bounds().size.height), scroll_top: -f32::from(self.explorer.scroll.offset().y) };
+        let Some((target, scroll_top)) = crate::list_tree::page_focus(list, down, focus) else { return };
+        self.explorer.scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
         let tree = self.folder.as_mut().expect("the Explorer has rows");
         tree.focus(Some(paths[target].clone()));
         self.reveal_explorer_focus(false);

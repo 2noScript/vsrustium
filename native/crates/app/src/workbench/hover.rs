@@ -487,7 +487,7 @@ impl Workbench {
         let at = move |a: f32, o: f32| point(px(center.x + along.x * a + outward.x * o), px(center.y + along.y * a + outward.y * o));
         let mut background = self.color("editorHoverWidget.background");
         if !self.theme.kind.is_high_contrast() {
-            background.a *= 0.92;
+            background.a *= self.frosted_glass_opacity();
         }
         let border = self.color("editorHoverWidget.border");
         canvas(

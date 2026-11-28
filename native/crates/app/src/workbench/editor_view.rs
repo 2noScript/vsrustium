@@ -37,6 +37,7 @@ use serde_json::json;
 use super::Workbench;
 use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
+use super::terminal_editor::TERMINAL_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
 use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
@@ -106,19 +107,20 @@ impl Workbench {
                 crate::output::OUTPUT_SCHEME => part.child(self.output_title_actions(window, cx)),
                 MULTI_DIFF_EDITOR_SCHEME => part.child(self.multi_diff_editor_body(window, cx)),
                 // breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider.
-                "untitled" => part,
+                "untitled" | TERMINAL_EDITOR_SCHEME => part,
                 // mergeEditor.ts: the merge editor has no breadcrumbs.
                 _ if self.editors.active_merge().is_some() => part,
                 _ if compact || self.setting("breadcrumbs.enabled") == json!(false) => part,
-                _ => part.child(self.breadcrumbs(editor, cx).opacity(self.unfocused_editor_opacity(window))),
+                _ => part.child(self.breadcrumbs(editor, window, cx).opacity(self.unfocused_editor_opacity(window))),
             })
             .map(|part| match self.editors.active_diff() {
-                Some(diff) => part.child(self.diff_editor_body(diff, editor, window, cx)),
+                Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
                 None if self.playground_active() => part,
                 None if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) => part,
                 None if self.shows_webview(editor) => part.child(self.webview_editor_body(editor)),
                 None if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) => part.child(self.notebook_editor_body(window, cx)),
                 None if editor.document().scheme == MULTI_DIFF_EDITOR_SCHEME => part,
+                None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),
                 None if editor.document().open_error.is_some() => part.child(self.editor_placeholder(cx)),
                 None => match (self.editors.active_merge(), secondary) {
                     (Some(merge), _) => part.child(self.merge_editor_body(merge, editor, window, cx)),
@@ -223,6 +225,7 @@ impl Workbench {
         }
         actions.extend(self.multi_diff_title_actions(&context, cx));
         actions.extend(self.merge_title_actions(cx));
+        actions.extend(self.terminal_editor_title_action(cx).map(|action| (0., action)));
         let resource = self.editors.active().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
         // preferences.contribution.ts `_workbench.openUserSettingsEditor` (order 1) on a user settings.json outside a
@@ -298,7 +301,7 @@ impl Workbench {
         // `getTitle(Verbosity.LONG)`: a search editor's and a webview's is its name.
         let title = match (self.editors.diffs.get(&editor.model_id), editor.document().scheme.as_str()) {
             (Some(diff), _) => diff.title(|side| crate::quick_input::path_label(crate::editor::split_query(&side.scheme, &side.path).0, None)),
-            (None, SEARCH_EDITOR_SCHEME | WEBVIEW_PANEL_SCHEME | super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME) => self.editor_name(editor),
+            (None, SEARCH_EDITOR_SCHEME | WEBVIEW_PANEL_SCHEME | super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME) => self.editor_name(editor),
             // labels.ts: an untitled label's title is its name and its path.
             (None, "untitled") if !editor.text_model().associated_file => match self.untitled_description(editor) {
                 Some(path) => format!("{} \u{2022} {path}", self.editor_name(editor)),
@@ -373,7 +376,7 @@ impl Workbench {
             .children(self.untitled_description(editor).map(|description| {
                 // iconlabel.css `.label-description`: 0.9em at 0.7 opacity (0.95 in light themes), 0.5em after the name.
                 let opacity = if self.theme.kind == ThemeKind::Light { 0.95 } else { 0.7 };
-                div().ml(px(6.5)).text_size(px(11.7)).opacity(opacity).child(description)
+                super::icon_label::label_description().opacity(opacity).child(description)
             }));
         let tab_scheme = self.editors.editors[index].document().scheme.clone();
         let file_icon = match matches!(tab_scheme.as_str(), crate::notebook::NOTEBOOK_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) {
@@ -536,6 +539,9 @@ impl Workbench {
         if self.is_release_notes(&document.path) {
             return Some(self.icon("vscode", 16., 16., foreground).h(px(line_height)));
         }
+        if document.scheme == TERMINAL_EDITOR_SCHEME {
+            return self.terminal_editor_icon(editor, foreground).map(|icon| icon.h(px(line_height)));
+        }
         if let Some(icon) = self.webview_icon(&document.path) {
             return Some(div().flex().items_center().h(px(line_height)).child(gpui::img(icon.to_path_buf()).size(px(16.))));
         }
@@ -548,7 +554,7 @@ impl Workbench {
 
     /// The file's path below its workspace folder, one item per segment (breadcrumbs.filePath relative), after the
     /// folder's name in a workspace (`BreadcrumbsModel._initFilePathInfo`).
-    pub(super) fn breadcrumbs(&self, editor: &OpenEditor, cx: &mut Context<Self>) -> Div {
+    pub(super) fn breadcrumbs(&self, editor: &OpenEditor, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("breadcrumb.foreground");
         // A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
         let is_notebook = matches!(editor.document().scheme.as_str(), crate::notebook::CELL_SCHEME | crate::notebook::NOTEBOOK_EDITOR_SCHEME);
@@ -573,7 +579,7 @@ impl Workbench {
         }
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
-            Some(items) => items.into_iter().map(|(icon, name)| (icon.map(|icon| icon.mr(px(6.))), name)).collect(),
+            Some(items) => items,
             None => self
                 .breadcrumb_symbols(editor)
                 .into_iter()
@@ -600,12 +606,14 @@ impl Workbench {
         // first one starts 16px in, measured against the reference with ui-pair.
         let items = file_items.chain(symbol_items).enumerate().map(|(index, (icon, segment))| {
             div()
+                .debug_selector(move || format!("breadcrumb-item-{index}"))
                 .flex()
                 .items_center()
                 .when(index == 0, |item| item.pl(px(16.)))
                 .whitespace_nowrap()
                 .when_some(icon, |item, icon| item.child(icon))
-                .child(segment)
+                // GPUI rounds a text's box up to a whole pixel; Chromium puts the separator at the label's exact width.
+                .child(div().w(px(label_width(&segment, window))).child(segment))
                 .when(index < last, |item| item.child(self.icon("chevron-right", 16., 16., foreground)))
         });
         // editorGroupView.ts: the title's bottom border, drawn over the breadcrumbs' last row.
@@ -639,7 +647,7 @@ impl Workbench {
         let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.editors.active_diff().is_some() {
-            metrics.decorations_width = self.diff_side_decorations_width(editor, metrics.char_width);
+            metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
         } else if self.is_interactive_input(editor) {
             // simpleEditorOptions.ts: lineDecorationsWidth 0 and no folding.
             metrics.decorations_width = 0.;
@@ -790,6 +798,8 @@ impl Workbench {
                 workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), cx);
             }))
             .capture_any_mouse_down(cx.listener(|workbench, event: &MouseDownEvent, _, cx| {
+                // In a diff editor this is the modified side: a press focuses it.
+                workbench.editors.focus_diff_side(false);
                 workbench.hide_content_hover(cx);
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
@@ -1257,9 +1267,9 @@ impl Workbench {
     }
 
     pub(super) fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        // Of a notebook's cells or the playground's snippets only the focused one has the code editor's focus.
+        // Of a notebook's cells, the playground's snippets or a diff's sides only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
-        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
+        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some();
         let focused = self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
@@ -2186,7 +2196,7 @@ impl Workbench {
             if let Some(crate::editor::OpenError::Binary(size)) = editor.document().open_error {
                 items.push((super::media_preview::format_size(size), "", ""));
             }
-        } else if let Some(editor) = self.editors.active().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME)) {
+        } else if let Some(editor) = self.editors.active().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
             items.extend(Self::editor_status_entries(editor, &self.languages));
         }
@@ -2320,12 +2330,16 @@ impl EditorMetrics {
     /// `typicalHalfwidthCharacterWidth` and `maxDigitWidth` of that font. The line numbers are as wide as the
     /// longest number, at least lineNumbersMinChars digits, rounded, and 0 wide when off (editorOptions.ts).
     pub(super) fn measure(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32) -> Self {
+        Self::measure_with_min_chars(window, line_count, line_numbers, zoom, LINE_NUMBERS_MIN_CHARS)
+    }
+
+    pub(super) fn measure_with_min_chars(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32, min_chars: usize) -> Self {
         let (font_size, line_height) = (EDITOR_FONT_SIZE * zoom, LINE_HEIGHT * zoom);
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font(EDITOR_FONT));
         let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).expect("Menlo has ASCII glyphs").width);
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
-        let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(LINE_NUMBERS_MIN_CHARS) };
+        let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
         EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH }
     }
 }
@@ -2344,6 +2358,11 @@ struct LineColors {
     primary_cursor: Rgba,
     secondary_cursor: Rgba,
     selection: Rgba,
+}
+
+pub(super) fn label_width(text: &str, window: &Window) -> f32 {
+    let run = window.text_style().to_run(text.len());
+    f32::from(window.text_system().shape_line(text.to_owned().into(), px(13.), &[run], None).width)
 }
 
 /// editorStatus.ts `getSelectionLabel`: the primary cursor's line and visible column for one cursor, the

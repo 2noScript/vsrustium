@@ -124,7 +124,7 @@ fn the_title_more_menu_and_the_empty_group_menu_show_their_items(cx: &mut TestAp
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeEditorsInGroup", vec![], window, cx)));
     cx.run_until_parked();
     workbench.update_in(cx, |workbench, window, cx| workbench.show_empty_group_context_menu(group, point(px(400.), px(300.)), window, cx));
-    assert_eq!(menu_titles(&workbench, cx), ["New Text File", "Open File...", "---", "Split Up", "Split Down", "Split Left", "Split Right", "---", "New Window", "---", "Lock Group"]);
+    assert_eq!(menu_titles(&workbench, cx), ["New Text File", "Open File...", "---", "New Terminal", "---", "Split Up", "Split Down", "Split Left", "Split Right", "---", "New Window", "---", "Lock Group"]);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editor_groups.title_menu_group), None);
 }
 

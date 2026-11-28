@@ -122,6 +122,10 @@ impl Workbench {
     }
 
     pub(super) fn active_editor_readonly(&self) -> Option<Readonly> {
+        // diffEditorOptions.ts `originalEditable` defaults to false: the original editor is read-only.
+        if self.editors.active_diff().is_some_and(|diff| diff.original_focused) {
+            return Some(Readonly::Editor);
+        }
         let editor = self.editors.active()?;
         self.readonly(&editor.document().scheme, &editor.document().path)
     }
