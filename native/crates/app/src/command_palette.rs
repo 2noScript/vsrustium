@@ -341,6 +341,7 @@ pub const EDITOR_ACTIONS: &[(&str, &str, Option<&str>)] = &[
     ("editor.action.moveSelectionToNextFindMatch", "Move Last Selection to Next Find Match", None),
     ("editor.action.moveSelectionToPreviousFindMatch", "Move Last Selection to Previous Find Match", None),
     ("editor.action.selectHighlights", "Select All Occurrences of Find Match", None),
+    ("editor.action.resetSuggestSize", "Reset Suggest Widget Size", None),
     ("editor.action.changeAll", "Change All Occurrences", Some("!editorReadonly && editorTextFocus")),
     ("editor.action.rename", "Rename Symbol", Some("!editorReadonly && editorHasRenameProvider")),
     ("editor.action.linkedEditing", "Start Linked Editing", Some("!editorReadonly && editorHasRenameProvider")),
