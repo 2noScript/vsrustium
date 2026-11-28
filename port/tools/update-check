@@ -252,7 +252,8 @@ async function readOnly() {
 	try {
 		const run = { root: mount, app: join(mount, 'volume/VSRustium.app'), data: userData(mount, { 'update.mode': 'manual' }), log: join(mount, 'app.log') };
 		const child = launch(run);
-		await Bun.sleep(8000);
+		// update.ts registers Check for Updates for the idle state; under load the window takes longer than any fixed sleep.
+		check('read-only: idle', await waitFor(run.log, 'update#setState idle', 90_000));
 		await palette(child.pid, 'Check for Updates');
 		check('read-only: refused', await waitFor(run.log, 'Cannot update while running on a read-only volume', 30_000));
 		await Bun.sleep(1000);
