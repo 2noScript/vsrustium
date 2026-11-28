@@ -264,7 +264,7 @@ impl Workbench {
                 let Some(handle) = self.quick_inputs.get(quick_input).and_then(|input| input.active_handles().first().copied()) else { return };
                 let pick = &picks[handle as usize];
                 let text = match kind {
-                    RecentKind::Cwd => format!("cd {}", prepare_path_for_shell(&pick.raw_label)),
+                    RecentKind::Cwd => format!("cd {}", self.terminal_view.instance(instance).map_or(pick.raw_label.clone(), |terminal| terminal.prepare_path_for_shell(&pick.raw_label))),
                     RecentKind::Command => pick.raw_label.clone(),
                 };
                 // Option held: the command is typed, not run, and the terminal takes the focus.
@@ -416,15 +416,6 @@ pub(super) fn collapse_tilde_path(path: Option<&str>, home: &str) -> String {
     match path.strip_prefix(home) {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
         _ => path.to_owned(),
-    }
-}
-
-/// terminalInstance.ts `preparePathForShell` for posix shells: quotes a path with special characters.
-pub(super) fn prepare_path_for_shell(path: &str) -> String {
-    if path.contains(['\\', '\'', '"', ' ', '$', '`', '(', ')', '&', ';', '|', '<', '>', '*', '?', '!', '#', '~']) {
-        format!("'{}'", path.replace('\'', "\\'"))
-    } else {
-        path.to_owned()
     }
 }
 

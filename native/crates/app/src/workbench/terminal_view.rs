@@ -2,6 +2,8 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -26,7 +28,7 @@ use super::task_service::WaitOnExit;
 use crate::commands::Outcome;
 use crate::keybindings::Resolution;
 use crate::main_thread_quick_open::Owner;
-use crate::menus::MenuId;
+use crate::menus::{MenuAction, MenuId};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, Severity};
 use crate::terminal::colors::TerminalColors;
 use crate::terminal::environment_collection::EnvironmentCollections;
@@ -99,6 +101,8 @@ pub struct TerminalView {
     pub(super) link_modifier: bool,
     /// The instances whose initial hint a key or a click dismissed for good.
     pub(super) initial_hint_dismissed: std::collections::HashSet<u32>,
+    /// Where the title's "..." painted, the anchor of its menu.
+    more_actions_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 
 #[derive(Default)]
@@ -170,6 +174,7 @@ impl TerminalView {
             hovered_link: None,
             link_modifier: false,
             initial_hint_dismissed: Default::default(),
+            more_actions_bounds: Default::default(),
         }
     }
 
@@ -291,6 +296,14 @@ impl Workbench {
                 instance.clear();
             }
             cx.notify();
+            Outcome::done()
+        });
+        self.commands.register("workbench.action.terminal.runSelectedText", |workbench, _, window, cx| {
+            workbench.run_selected_text_in_terminal(window, cx);
+            Outcome::done()
+        });
+        self.commands.register("workbench.action.terminal.runActiveFile", |workbench, _, window, cx| {
+            workbench.run_active_file_in_terminal(window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.copySelection", |workbench, _, _, cx| {
@@ -572,6 +585,10 @@ impl Workbench {
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.
     fn pump_terminal_events(&mut self, id: u32, mut receiver: UnboundedReceiver<PtyEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        // The pty-read thread would wake this task off the test scheduler's thread, which aborts `cargo test`.
+        if cfg!(test) {
+            return;
+        }
         cx.spawn_in(window, async move |workbench, cx| {
             while let Some(event) = receiver.next().await {
                 let mut events = vec![event];
@@ -992,7 +1009,8 @@ impl Workbench {
         let show_inline_actions = self.setting("terminal.integrated.tabs.hideCondition") != "never" && (!tabs_enabled || shown_for("terminal.integrated.tabs.showActions"));
         let active = self.terminal_view.active_instance_id().and_then(|id| self.terminal_view.instance(id));
         let foreground = self.foreground_or("icon.foreground");
-        // `getSingleTabLabel`: `$(icon) title`, then the primary status's icon; the label takes its severity's color.
+        // `getSingleTabLabel`: `$(icon) title`, then the primary status's icon; the label takes its severity's color. The
+        // leading icon keeps `icon.foreground` (style.css `.monaco-workbench .codicon`), the status icon inherits.
         let active_title = active.map(|instance| {
             let status = instance.primary_status();
             let color = status.and_then(|status| self.terminal_status_color(status.severity));
@@ -1002,7 +1020,7 @@ impl Workbench {
                 .items_center()
                 .gap(px(4.))
                 .text_color(text_color)
-                .child(self.terminal_instance_icon(instance, color.unwrap_or(foreground)))
+                .child(self.terminal_instance_icon(instance, foreground))
                 .child(self.single_tab_title(instance))
                 .children(status.and_then(|status| status.icon).map(|icon| self.terminal_status_icon(instance.id, icon, color.unwrap_or(foreground))))
         });
@@ -1030,11 +1048,13 @@ impl Workbench {
                         })),
                 )
             })
-            // dropdown.css `.monaco-dropdown-with-primary`: New Terminal and its 12px profile chevron side by side.
-            .child(div().flex().child(self.search_action("add", "workbench.action.terminal.new", true, cx)).child(self.terminal_profile_chevron(foreground, cx)))
+            // dropdown.css `.monaco-dropdown-with-primary`: New Terminal and its 12px profile chevron side by side. The width is
+            // fixed (22 + 16 - 3): taffy sizes a row with a negative-margin child to 0.
+            .child(div().w(px(35.)).flex_none().flex().items_center().child(self.search_action("add", "workbench.action.terminal.new", true, cx).debug_selector(|| "terminal-new".into())).child(self.terminal_profile_chevron(foreground, cx).debug_selector(|| "terminal-new-profile".into())))
             .when(show_inline_actions, |actions| {
-                actions.child(self.turned_action("split-horizontal", self.panel_title_icon_turns(), "workbench.action.terminal.split", true, cx)).child(self.search_action("trash", "workbench.action.terminal.kill", true, cx))
+                actions.child(self.turned_action("split-horizontal", self.panel_title_icon_turns(), "workbench.action.terminal.split", true, cx).debug_selector(|| "terminal-split".into())).child(self.search_action("trash", "workbench.action.terminal.kill", true, cx))
             })
+            .child(self.terminal_more_actions(foreground, cx).debug_selector(|| "terminal-more".into()))
     }
 
     /// terminalIcon.ts: the instance's codicon (`terminal` without one) in its `color` (`getColorClass`).
@@ -1098,10 +1118,91 @@ impl Workbench {
 
     fn terminal_profile_chevron(&self, foreground: gpui::Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
-        self.icon("chevron-down", 16., 12., foreground).id("workbench.action.terminal.newWithProfile").rounded(px(4.)).cursor_pointer().hover(|action| action.bg(hover)).on_click(cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| {
+        // dropdown.css: the 16x22 chevron overlaps the primary action by 3px (`margin-left: -3px`).
+        self.icon("chevron-down", 16., 12., foreground).h(px(22.)).ml(px(-3.)).id("workbench.action.terminal.newWithProfile").rounded(px(4.)).cursor_pointer().hover(|action| action.bg(hover)).on_click(cx.listener(|workbench, _: &gpui::ClickEvent, window, cx| {
             cx.stop_propagation();
             workbench.execute_command("workbench.action.terminal.newWithProfile", Vec::new(), window, cx);
         }))
+    }
+
+    /// The title's "...": terminalMenus.ts's `isHiddenByDefault` ViewTitle items (Start Dictation left out, speech is
+    /// removed), then terminal.history.contribution.ts's `shellIntegration` group.
+    fn terminal_more_actions(&self, foreground: gpui::Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let hover = self.color("toolbar.hoverBackground");
+        self.icon("toolbar-more", 22., 16., foreground)
+            .id("terminal-more-actions")
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|action| action.bg(hover))
+            .child(super::output_view::bounds_tracker(self.terminal_view.more_actions_bounds.clone()))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let command = |id: &str, title: &str| MenuAction::Command { id: format!("workbench.action.terminal.{id}"), title: title.into(), enabled: true, checked: false, alt: None };
+                let actions = vec![
+                    command("scrollToPreviousCommand", "Scroll to Previous Command"),
+                    command("scrollToNextCommand", "Scroll to Next Command"),
+                    command("clear", "Clear Terminal"),
+                    command("runActiveFile", "Run Active File"),
+                    command("runSelectedText", "Run Selected Text"),
+                    MenuAction::Separator,
+                    command("goToRecentDirectory", "Go to Recent Directory..."),
+                    command("runRecentCommand", "Run Recent Command..."),
+                ];
+                let anchor = workbench.terminal_view.more_actions_bounds.get();
+                workbench.show_context_menu_right_aligned(actions, anchor, window, cx);
+            }))
+            .child(self.hover_target("terminal-more-actions-hover", super::hover::HoverContent::Text("Views and More Actions...".into()), super::hover::HoverOptions::action_item()))
+    }
+
+    /// terminalActions.ts RunSelectedText: the selection, or the trimmed line of an empty one, run in the active
+    /// terminal (bracketed when the shell asked for it), which shows without the focus.
+    fn run_selected_text_in_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.editors.active().map(|editor| {
+            let (selection, lines) = (editor.selection(), &editor.document().lines);
+            match selection.is_empty() {
+                true => lines[selection.anchor.line].trim().to_owned(),
+                false => crate::editor::text_between(lines, selection.start(), selection.end()),
+            }
+        }) else {
+            return;
+        };
+        let id = self.active_or_create_terminal(window, cx);
+        let instance = self.terminal_view.instance_mut(id).expect("just made active");
+        let text = match instance.term.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE) {
+            true => format!("\x1b[200~{text}\x1b[201~"),
+            false => text,
+        };
+        instance.send_text(&text, true);
+        self.open_panel_view(TERMINAL_VIEW_ID, cx);
+    }
+
+    /// terminalActions.ts RunActiveFile: the active file's path, quoted for the shell, run in the active terminal.
+    fn run_active_file_in_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((on_disk, path)) = self.editors.active().map(|editor| {
+            let document = editor.document();
+            (matches!(document.scheme.as_str(), "file" | "vscode-userdata"), document.path.to_string_lossy().into_owned())
+        }) else {
+            return;
+        };
+        if !on_disk {
+            return self.notify_warning("Only files on disk can be run in the terminal");
+        }
+        let id = self.active_or_create_terminal(window, cx);
+        let instance = self.terminal_view.instance_mut(id).expect("just made active");
+        let path = instance.prepare_path_for_shell(&path);
+        instance.send_text(&path, true);
+        self.open_panel_view(TERMINAL_VIEW_ID, cx);
+    }
+
+    /// terminalService.ts `getActiveOrCreateInstance`: a new terminal of the default profile when none is active.
+    fn active_or_create_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> u32 {
+        if let Some(id) = self.terminal_view.active_instance_id() {
+            return id;
+        }
+        let launch = self.shell_launch_config(&self.default_terminal_profile(), self.terminal_initial_cwd());
+        let id = self.add_terminal(launch, None, window, cx);
+        self.sync_terminals_to_host();
+        id
     }
 
     fn terminal_tabs_shown(&self) -> bool {
@@ -1213,7 +1314,7 @@ impl Workbench {
             find_match: self.color("terminal.findMatchBackground"),
             find_highlight: self.color("terminal.findMatchHighlightBackground"),
         };
-        let (cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, f32::from(bounds.size.height));
+        let (cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, f32::from(bounds.size.height) - 2. * grid::PADDING_BLOCK);
         let config = self.terminal_config();
         self.terminal_view.pane_bounds.insert(id, bounds);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };

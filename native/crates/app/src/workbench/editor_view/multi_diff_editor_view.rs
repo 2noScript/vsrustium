@@ -18,7 +18,7 @@ use super::unchanged_regions_view::{BAR_BOX, PLACEHOLDER_HEIGHT};
 use super::{EDITOR_FONT, EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
-use crate::diff_editor::{Side, ZoneSide, diff_options};
+use crate::diff_editor::{Side, ZoneSide, additional_heights, diff_options};
 use crate::editor::{LINE_HEIGHT, OpenEditor, TextDocument, expand_tabs, split_query, uri_value};
 use crate::menus::{Entry, MenuId};
 use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, HEADER_HEIGHT, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, sticky_header_top};
@@ -379,7 +379,14 @@ impl Workbench {
             return Vec::new();
         }
         let (Some(original), Some(modified)) = (self.multi_diff_lines(&file.original), self.multi_diff_lines(&file.modified)) else { return Vec::new() };
-        file.rows(&original, modified.len(), side_by_side)
+        let zones = |side: &Option<Side>| self.multi_diff_model(side).map_or(Vec::new(), |model| additional_heights(model.view_zones_after_lines()));
+        // commentsController.ts `isEditorInlineOriginal`: the inline original has no comments, so no zones.
+        let original_zones = if side_by_side { zones(&file.original) } else { Vec::new() };
+        file.rows(&original, modified.len(), side_by_side, &original_zones, &zones(&file.modified))
+    }
+
+    fn multi_diff_model(&self, side: &Option<Side>) -> Option<&OpenEditor> {
+        side.as_ref().and_then(|side| self.editors.model(&side.scheme, &side.path))
     }
 
     /// A file's header and, expanded, its diff's content height or the binary file placeholder's.
@@ -506,9 +513,9 @@ impl Workbench {
                     rows.push(self.multi_diff_binary_placeholder(index, file, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(BINARY_PLACEHOLDER_HEIGHT)));
                 }
                 for row in file_rows {
-                    let row_height = if matches!(row, Row::Hidden { .. }) { PLACEHOLDER_HEIGHT } else { line_height };
+                    let row_height = row.height(line_height, PLACEHOLDER_HEIGHT);
                     if visible(top, top + row_height) {
-                        let element = self.multi_diff_row(id, index, file, row, side_by_side, cursor, metrics, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(row_height));
+                        let element = self.multi_diff_row(id, index, file, row, side_by_side, cursor, metrics, window, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(row_height));
                         if matches!(row, Row::Hidden { .. }) { placeholders.push(element) } else { rows.push(element) }
                     }
                     top += row_height;
@@ -546,7 +553,9 @@ impl Workbench {
     /// A file's editor metrics: line numbers as wide as the longer side's last number.
     fn multi_diff_metrics(&self, file: &FileDiff, window: &mut Window) -> EditorMetrics {
         let line_count = [&file.original, &file.modified].into_iter().filter_map(|side| self.multi_diff_lines(side)).map(|lines| lines.len()).max().unwrap_or(1);
-        EditorMetrics::measure(window, line_count, super::LineNumbers::On, self.editor_zoom.multiplier())
+        let mut metrics = EditorMetrics::measure(window, line_count, super::LineNumbers::On, self.editor_zoom.multiplier());
+        metrics.decorations_width = diff_decorations_width(metrics.char_width);
+        metrics
     }
 
     /// diffEditorItemTemplate.ts header: the collapse chevron, the file's icon, name and folder, the status flag, the
@@ -657,48 +666,81 @@ impl Workbench {
     }
 
     /// One row of a file: side by side the original cell (or its fill) and the modified one; inline one cell with
-    /// both line numbers; or a hidden region's placeholder. `cursor` is the file's cursor line, if it is active.
+    /// both line numbers; a hidden region's placeholder; or the view zones below a row. `cursor` is the file's cursor
+    /// line, if it is active. Each side's editor reserves its comment lane (`diff_side_decorations_width`); inline,
+    /// the deleted lines sit in the modified editor.
     #[allow(clippy::too_many_arguments, reason = "the row's place, its file and the shared metrics")]
-    fn multi_diff_row(&self, id: u32, index: usize, file: &FileDiff, row: Row, side_by_side: bool, cursor: Option<usize>, metrics: EditorMetrics, cx: &mut Context<Self>) -> Div {
-        let model = |side: &Option<Side>| side.as_ref().and_then(|side| self.editors.model(&side.scheme, &side.path));
-        let (original, modified) = (model(&file.original), model(&file.modified));
+    fn multi_diff_row(&self, id: u32, index: usize, file: &FileDiff, row: Row, side_by_side: bool, cursor: Option<usize>, metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (original, modified) = (self.multi_diff_model(&file.original), self.multi_diff_model(&file.modified));
         let is_cursor = |line: usize| cursor == Some(line + 1);
+        let metrics_of = |editor: Option<&OpenEditor>| EditorMetrics { decorations_width: editor.map_or(metrics.decorations_width, |editor| self.diff_side_decorations_width(editor, metrics.char_width)), ..metrics };
+        let (original_metrics, modified_metrics) = (metrics_of(original), metrics_of(modified));
+        let width = (self.diff_part_width.get() / 2.).floor();
+        let border = self.theme.color("diffEditor.border");
+        let pair = |original_cell: Div, modified_cell: Div| {
+            div()
+                .flex()
+                .child(original_cell.w(px(width)).flex_none())
+                .child(modified_cell.flex_1().min_w_0().when_some(border, |cell, border| cell.border_l_1().border_color(border)))
+        };
         match row {
-            Row::Hidden { region, .. } => self.multi_diff_hidden(id, index, file, region, metrics, cx),
+            Row::Hidden { region, .. } => self.multi_diff_hidden(id, index, file, region, modified_metrics, cx),
+            Row::Zones { original: original_line, modified: modified_line, height } if side_by_side => pair(
+                self.multi_diff_zones(original, original_line, height, width, original_metrics, window, cx),
+                self.multi_diff_zones(modified, modified_line, height, self.diff_part_width.get() - width, modified_metrics, window, cx),
+            ),
+            Row::Zones { modified: modified_line, height, .. } => self.multi_diff_zones(modified, modified_line, height, self.diff_part_width.get(), modified_metrics, window, cx),
             Row::Line { original: original_line, modified: modified_line } if side_by_side => {
-                let width = (self.diff_part_width.get() / 2.).floor();
-                let border = self.theme.color("diffEditor.border");
-                let cell = |side: ZoneSide, model: Option<&OpenEditor>, line: Option<usize>, highlighted: bool| match line {
-                    Some(line) => self.multi_diff_line(file, side, model, line, &[Some(line)], highlighted, metrics),
+                let mut cell = |side: ZoneSide, model: Option<&OpenEditor>, line: Option<usize>, highlighted: bool, metrics: EditorMetrics| match line {
+                    Some(line) => self.multi_diff_line(file, side, model, line, &[Some(line)], highlighted, true, metrics, window, cx),
                     None => self.multi_diff_fill(metrics),
                 };
                 let highlighted = modified_line.is_some_and(is_cursor);
-                div()
-                    .flex()
-                    .child(cell(ZoneSide::Original, original, original_line, false).w(px(width)).flex_none())
-                    .child(cell(ZoneSide::Modified, modified, modified_line, highlighted).flex_1().min_w_0().when_some(border, |cell, border| cell.border_l_1().border_color(border)))
+                let original_cell = cell(ZoneSide::Original, original, original_line, false, original_metrics);
+                pair(original_cell, cell(ZoneSide::Modified, modified, modified_line, highlighted, modified_metrics))
             }
-            Row::Line { original: original_line, modified: Some(line) } => self.multi_diff_line(file, ZoneSide::Modified, modified, line, &[original_line, Some(line)], is_cursor(line), metrics),
+            Row::Line { original: original_line, modified: Some(line) } => self.multi_diff_line(file, ZoneSide::Modified, modified, line, &[original_line, Some(line)], is_cursor(line), true, modified_metrics, window, cx),
             Row::Line { original: original_line, modified: None } => {
                 let line = original_line.expect("a row shows at least one line");
-                self.multi_diff_line(file, ZoneSide::Original, original, line, &[Some(line), None], false, metrics)
+                self.multi_diff_line(file, ZoneSide::Original, original, line, &[Some(line), None], false, false, modified_metrics, window, cx)
             }
         }
     }
 
+    /// The view zones of `editor` below 0-based `line` (none: the other side's), stacked as viewZones.ts orders them,
+    /// with the thread widgets over the comment zones; the rest of the row is the alignment's diagonal fill.
+    #[allow(clippy::too_many_arguments, reason = "the zones' place and the side's metrics")]
+    fn multi_diff_zones(&self, editor: Option<&OpenEditor>, line: Option<usize>, height: f32, width: f32, metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
+        let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + metrics.decorations_width;
+        let mut cell = div().relative().h(px(height)).bg(self.color("editor.background"));
+        let mut top = 0.;
+        if let (Some(editor), Some(line)) = (editor, line) {
+            for (zone, (after, zone_height)) in editor.view_zones.iter().zip(editor.view_zones_after_lines()) {
+                if after == line + 1 {
+                    cell = cell.children(self.comment_zone_widget(editor, zone.id, top, width, content_left, metrics.char_width, window, cx));
+                    top += zone_height;
+                }
+            }
+        }
+        let fill = self.theme.color("diffEditor.diagonalFill").filter(|_| top < height);
+        cell.children(fill.map(|color| diagonal_fill(color).absolute().top(px(top)).bottom_0().right_0().left(px(content_left))))
+    }
+
     /// One read-only line of `side` (0-based `index`): margin background and sign, the `numbers` lanes, the cursor
     /// line's highlight, unchanged code, line and character backgrounds of its change, indent guides and the
-    /// highlighted text, as diff_editor_view.rs `original_line` draws the original side.
+    /// highlighted text, as diff_editor_view.rs `original_line` draws the original side. A line of its own editor
+    /// (`comments`; not the inline deleted lines) has the comment glyph, the thread ranges and the hover.
     #[allow(clippy::too_many_arguments, reason = "the line, its lanes and the shared metrics")]
-    fn multi_diff_line(&self, file: &FileDiff, side: ZoneSide, model: Option<&OpenEditor>, index: usize, numbers: &[Option<usize>], highlighted: bool, metrics: EditorMetrics) -> Div {
+    fn multi_diff_line(&self, file: &FileDiff, side: ZoneSide, model: Option<&OpenEditor>, index: usize, numbers: &[Option<usize>], highlighted: bool, comments: bool, metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
         let line_number = index + 1;
         let changes = file.diff.as_ref().map_or(&[][..], |diff| &diff.diff.changes[..]);
         let change = changes.iter().find(|change| match side {
             ZoneSide::Original => change.original.contains(line_number),
             ZoneSide::Modified => change.modified.contains(line_number),
         });
-        let decorations_width = diff_decorations_width(metrics.char_width);
+        let decorations_width = metrics.decorations_width;
         let content_left = metrics.glyph_margin_width() + numbers.len() as f32 * metrics.line_numbers_width + decorations_width;
+        let commented = model.filter(|_| comments);
         let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left));
         if highlighted {
             content = content.child(match self.theme.color("editor.lineHighlightBackground") {
@@ -724,6 +766,9 @@ impl Workbench {
                 content = content.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
             }
         }
+        if let Some(editor) = commented {
+            content = content.children(self.comment_range_highlights(editor, index, metrics.char_width, window));
+        }
         if let (Some(model), Some(text)) = (model, text) {
             let tab_size = model.document().indentation.tab_size;
             for level in 0..model.text_model().guides.get(index).copied().unwrap_or(0) {
@@ -748,11 +793,17 @@ impl Workbench {
             .children(numbers.iter().map(|number| div().w(px(metrics.line_numbers_width)).flex_none().text_right().text_color(number_color).children(number.map(|number| (number + 1).to_string()))))
             .child(div().w(px(decorations_width)).flex_none().when(change.is_some() && self.diff_render_indicators(), |lane| lane.child(self.diff_sign(side, metrics))))
             .child(content)
+            .when_some(commented, |row, editor| {
+                // Inline the glyph follows both line number lanes.
+                let glyph_metrics = EditorMetrics { line_numbers_width: numbers.len() as f32 * metrics.line_numbers_width, ..metrics };
+                let line = (editor.model_id, index);
+                row.children(self.comment_glyph(editor, index, glyph_metrics, cx)).on_mouse_move(cx.listener(move |workbench, _: &gpui::MouseMoveEvent, _, cx| workbench.commenting_hover_moved(Some(line), cx)))
+            })
     }
 
     /// `createFakeLinesDiv`: the diagonal fill of the side without a line.
     fn multi_diff_fill(&self, metrics: EditorMetrics) -> Div {
-        let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + diff_decorations_width(metrics.char_width);
+        let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + metrics.decorations_width;
         let color = self.theme.color("diffEditor.diagonalFill");
         div().relative().h(px(metrics.line_height)).bg(self.color("editor.background")).children(color.map(|color| diagonal_fill(color).absolute().top_0().bottom_0().right_0().left(px(content_left))))
     }
@@ -762,7 +813,7 @@ impl Workbench {
     /// show `revealLineCount` more lines on their side.
     // shortcut: the bars click but do not drag, and no outline breadcrumbs; until requested.
     fn multi_diff_hidden(&self, id: u32, index: usize, file: &FileDiff, region: usize, metrics: EditorMetrics, cx: &mut Context<Self>) -> Div {
-        let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + diff_decorations_width(metrics.char_width);
+        let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + metrics.decorations_width;
         let hidden_count = file.unchanged[region].hidden_modified().len();
         let element_id = |part: &str| gpui::SharedString::from(format!("multi-diff-hidden-{index}-{region}-{part}"));
         let change = move |workbench: &mut Workbench, cx: &mut Context<Workbench>, change: &dyn Fn(&mut crate::diff_editor::unchanged_regions::UnchangedRegion, usize)| {
@@ -837,7 +888,7 @@ fn side_of(uri: &Value) -> Result<Option<Side>, Value> {
 }
 
 fn rows_height(rows: &[Row], line_height: f32) -> f32 {
-    rows.iter().map(|row| if matches!(row, Row::Hidden { .. }) { PLACEHOLDER_HEIGHT } else { line_height }).sum()
+    rows.iter().map(|row| row.height(line_height, PLACEHOLDER_HEIGHT)).sum()
 }
 
 #[cfg(test)]

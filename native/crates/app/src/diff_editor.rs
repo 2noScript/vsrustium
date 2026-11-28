@@ -155,18 +155,39 @@ pub fn diff_options(setting: impl Fn(&str) -> serde_json::Value) -> DiffOptions 
 pub struct Alignment {
     pub original: LineRange,
     pub modified: LineRange,
+    pub original_height: f32,
+    pub modified_height: f32,
     pub changed: bool,
 }
 
-/// `computeRangeAlignment` without other view zones or wrapped lines: per change, the stretches the inner changes
-/// break it into when `inner_hunk_alignment` (side by side), else the whole change.
-pub fn range_alignment(diff: &LinesDiff, original_lines: &[String], inner_hunk_alignment: bool) -> Vec<Alignment> {
+/// `getAdditionalLineHeights` without wrapped lines: the other view zones' heights by the 1-based line they follow
+/// (0 above the first line), sorted, the zones of one line together.
+pub fn additional_heights(zones: impl Iterator<Item = (usize, f32)>) -> Vec<(usize, f32)> {
+    let mut zones: Vec<(usize, f32)> = zones.collect();
+    zones.sort_by_key(|zone| zone.0);
+    let mut joined: Vec<(usize, f32)> = Vec::new();
+    for (line, height) in zones {
+        match joined.last_mut() {
+            Some(last) if last.0 == line => last.1 += height,
+            _ => joined.push((line, height)),
+        }
+    }
+    joined
+}
+
+/// `computeRangeAlignment` without wrapped lines: per change, the stretches the inner changes break it into when
+/// `inner_hunk_alignment` (side by side), else the whole change; outside the changes, one line of each side per other
+/// view zone (`additional_heights`), so the zones of one side leave room in the other.
+pub fn range_alignment(diff: &LinesDiff, original_lines: &[String], inner_hunk_alignment: bool, original_zones: &[(usize, f32)], modified_zones: &[(usize, f32)], line_height: f32) -> Vec<Alignment> {
+    let mut queues = ZoneQueues { original: original_zones, modified: modified_zones, line_height };
     let mut result = Vec::new();
+    let (mut last_original_line, mut last_modified_line) = (0, 0);
     for change in &diff.changes {
+        queues.align_outside(change.original.start, change.modified.start, last_original_line, last_modified_line, &mut result);
         let mut first = true;
         let mut last_original = change.original.start;
         let mut last_modified = change.modified.start;
-        let mut emit = |original_end: usize, modified_end: usize, force: bool, result: &mut Vec<Alignment>| {
+        let mut emit = |original_end: usize, modified_end: usize, force: bool, queues: &mut ZoneQueues, result: &mut Vec<Alignment>| {
             if original_end < last_original || modified_end < last_modified {
                 return;
             }
@@ -180,24 +201,81 @@ pub fn range_alignment(diff: &LinesDiff, original_lines: &[String], inner_hunk_a
             if original.is_empty() && modified.is_empty() {
                 return;
             }
-            result.push(Alignment { original, modified, changed: true });
+            let original_height = original.len() as f32 * line_height + take_before(&mut queues.original, original_end);
+            let modified_height = modified.len() as f32 * line_height + take_before(&mut queues.modified, modified_end);
+            result.push(Alignment { original, modified, original_height, modified_height, changed: true });
             last_original = original_end;
             last_modified = modified_end;
         };
         if inner_hunk_alignment {
             for inner in change.inner_changes.iter().flatten() {
                 if inner.original.start.column > 1 && inner.modified.start.column > 1 {
-                    emit(inner.original.start.line, inner.modified.start.line, false, &mut result);
+                    emit(inner.original.start.line, inner.modified.start.line, false, &mut queues, &mut result);
                 }
                 let max_column = original_lines.get(inner.original.end.line - 1).map_or(usize::MAX, |line| line.chars().count() + 1);
                 if inner.original.end.column < max_column {
-                    emit(inner.original.end.line, inner.modified.end.line, false, &mut result);
+                    emit(inner.original.end.line, inner.modified.end.line, false, &mut queues, &mut result);
                 }
             }
         }
-        emit(change.original.end, change.modified.end, true, &mut result);
+        emit(change.original.end, change.modified.end, true, &mut queues, &mut result);
+        (last_original_line, last_modified_line) = (change.original.end, change.modified.end);
     }
+    queues.align_outside(usize::MAX, usize::MAX, last_original_line, last_modified_line, &mut result);
     result
+}
+
+/// The other view zones of both sides not aligned yet.
+struct ZoneQueues<'a> {
+    original: &'a [(usize, f32)],
+    modified: &'a [(usize, f32)],
+    line_height: f32,
+}
+
+impl ZoneQueues<'_> {
+    /// `handleAlignmentsOutsideOfDiffs`: each zone before the lines, nearest first, aligned with the line of the other
+    /// side as far from the last change (zones on both lines at once together).
+    fn align_outside(&mut self, until_original: usize, until_modified: usize, last_original: usize, last_modified: usize, result: &mut Vec<Alignment>) {
+        loop {
+            let original = self.original.first().copied().filter(|zone| zone.0 < until_original);
+            let modified = self.modified.first().copied().filter(|zone| zone.0 < until_modified);
+            let distance = |zone: Option<(usize, f32)>, last: usize| zone.map_or(usize::MAX, |zone| zone.0 - last);
+            let (original_distance, modified_distance) = (distance(original, last_original), distance(modified, last_modified));
+            let (original, modified) = match (original, modified) {
+                (None, None) => break,
+                _ if original_distance < modified_distance => {
+                    let original = original.expect("nearer than none");
+                    self.original = &self.original[1..];
+                    (original, (original.0 - last_original + last_modified, 0.))
+                }
+                _ if original_distance > modified_distance => {
+                    let modified = modified.expect("nearer than none");
+                    self.modified = &self.modified[1..];
+                    ((modified.0 - last_modified + last_original, 0.), modified)
+                }
+                (Some(original), Some(modified)) => {
+                    (self.original, self.modified) = (&self.original[1..], &self.modified[1..]);
+                    (original, modified)
+                }
+                _ => unreachable!("equal distances are of two zones"),
+            };
+            result.push(Alignment {
+                original: LineRange::new(original.0, original.0 + 1),
+                modified: LineRange::new(modified.0, modified.0 + 1),
+                original_height: self.line_height + original.1,
+                modified_height: self.line_height + modified.1,
+                changed: false,
+            });
+        }
+    }
+}
+
+/// `takeWhile(v => v.lineNumber < end)`: the heights of the zones before `end`, taken off the queue.
+fn take_before(queue: &mut &[(usize, f32)], end: usize) -> f32 {
+    let count = queue.iter().take_while(|zone| zone.0 < end).count();
+    let height = queue[..count].iter().map(|zone| zone.1).sum();
+    *queue = &queue[count..];
+    height
 }
 
 /// Which editor a view zone goes in.
@@ -216,36 +294,37 @@ pub enum ZoneContent {
     Deleted { original: LineRange, change: usize },
 }
 
-/// A view zone of the diff: below `after_line` (1-based, 0 above the first line), `lines` line heights tall.
+/// A view zone of the diff: below `after_line` (1-based, 0 above the first line), `height` pixels tall.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiffZone {
     pub side: ZoneSide,
     pub after_line: usize,
-    pub lines: usize,
+    pub height: f32,
     pub content: ZoneContent,
 }
 
-/// The view zones of `diffEditorViewZones.ts` for `alignments`: side by side, the diagonal fill under the shorter side
-/// of each stretch; inline, the deleted lines above each change of the modified editor, and in the original editor,
-/// which shows only its line numbers, the space of the inserted lines below each change.
-pub fn view_zones(diff: &LinesDiff, alignments: &[Alignment], side_by_side: bool) -> Vec<DiffZone> {
+/// The view zones of `diffEditorViewZones.ts` for `alignments`: the diagonal fill under the shorter side of each
+/// stretch; inline, a change shows its deleted lines above it in the modified editor, and the original editor, which
+/// shows only its line numbers, the space of the modified lines below it.
+pub fn view_zones(diff: &LinesDiff, alignments: &[Alignment], side_by_side: bool, line_height: f32) -> Vec<DiffZone> {
     let mut zones = Vec::new();
-    for alignment in alignments.iter().filter(|alignment| alignment.changed) {
-        if !side_by_side {
+    for alignment in alignments {
+        if alignment.changed && !side_by_side {
             if !alignment.original.is_empty() {
                 let change = diff.changes.iter().position(|change| change.original.start <= alignment.original.start && alignment.original.end <= change.original.end).unwrap_or(0);
-                zones.push(DiffZone { side: ZoneSide::Modified, after_line: alignment.modified.start - 1, lines: alignment.original.len(), content: ZoneContent::Deleted { original: alignment.original, change } });
+                let height = alignment.original.len() as f32 * line_height;
+                zones.push(DiffZone { side: ZoneSide::Modified, after_line: alignment.modified.start - 1, height, content: ZoneContent::Deleted { original: alignment.original, change } });
             }
-            if !alignment.modified.is_empty() {
-                zones.push(DiffZone { side: ZoneSide::Original, after_line: alignment.original.end - 1, lines: alignment.modified.len(), content: ZoneContent::Fill });
+            if alignment.modified_height > 0. {
+                zones.push(DiffZone { side: ZoneSide::Original, after_line: alignment.original.end - 1, height: alignment.modified_height, content: ZoneContent::Fill });
             }
             continue;
         }
-        let (original, modified) = (alignment.original.len(), alignment.modified.len());
-        if modified > original {
-            zones.push(DiffZone { side: ZoneSide::Original, after_line: alignment.original.end - 1, lines: modified - original, content: ZoneContent::Fill });
-        } else if original > modified {
-            zones.push(DiffZone { side: ZoneSide::Modified, after_line: alignment.modified.end - 1, lines: original - modified, content: ZoneContent::Fill });
+        let delta = alignment.modified_height - alignment.original_height;
+        if delta > 0. {
+            zones.push(DiffZone { side: ZoneSide::Original, after_line: alignment.original.end - 1, height: delta, content: ZoneContent::Fill });
+        } else if delta < 0. {
+            zones.push(DiffZone { side: ZoneSide::Modified, after_line: alignment.modified.end - 1, height: -delta, content: ZoneContent::Fill });
         }
     }
     zones
@@ -259,25 +338,29 @@ mod tests {
         text.split('\n').map(str::to_string).collect()
     }
 
+    fn aligned(diff: &LinesDiff, original: &[String]) -> Vec<Alignment> {
+        range_alignment(diff, original, true, &[], &[], 1.)
+    }
+
     #[test]
     fn an_insertion_fills_the_original_side_both_side_by_side_and_inline() {
         let (original, modified) = (lines("a\nb\nc"), lines("a\nx\ny\nb\nc"));
         let diff = diff::compute_diff(&original, &modified, DiffOptions::default());
-        let alignments = range_alignment(&diff, &original, true);
-        assert_eq!(alignments, vec![Alignment { original: LineRange::new(2, 2), modified: LineRange::new(2, 4), changed: true }]);
-        assert_eq!(view_zones(&diff, &alignments, true), vec![DiffZone { side: ZoneSide::Original, after_line: 1, lines: 2, content: ZoneContent::Fill }]);
-        assert_eq!(view_zones(&diff, &alignments, false), vec![DiffZone { side: ZoneSide::Original, after_line: 1, lines: 2, content: ZoneContent::Fill }]);
+        let alignments = aligned(&diff, &original);
+        assert_eq!(alignments, vec![Alignment { original: LineRange::new(2, 2), modified: LineRange::new(2, 4), original_height: 0., modified_height: 2., changed: true }]);
+        assert_eq!(view_zones(&diff, &alignments, true, 1.), vec![DiffZone { side: ZoneSide::Original, after_line: 1, height: 2., content: ZoneContent::Fill }]);
+        assert_eq!(view_zones(&diff, &alignments, false, 1.), vec![DiffZone { side: ZoneSide::Original, after_line: 1, height: 2., content: ZoneContent::Fill }]);
     }
 
     #[test]
     fn a_deletion_fills_the_modified_side_and_inline_shows_the_deleted_lines_above() {
         let (original, modified) = (lines("a\nb\nc\nd"), lines("a\nd"));
         let diff = diff::compute_diff(&original, &modified, DiffOptions::default());
-        let alignments = range_alignment(&diff, &original, true);
-        assert_eq!(view_zones(&diff, &alignments, true), vec![DiffZone { side: ZoneSide::Modified, after_line: 1, lines: 2, content: ZoneContent::Fill }]);
+        let alignments = aligned(&diff, &original);
+        assert_eq!(view_zones(&diff, &alignments, true, 1.), vec![DiffZone { side: ZoneSide::Modified, after_line: 1, height: 2., content: ZoneContent::Fill }]);
         assert_eq!(
-            view_zones(&diff, &alignments, false),
-            vec![DiffZone { side: ZoneSide::Modified, after_line: 1, lines: 2, content: ZoneContent::Deleted { original: LineRange::new(2, 4), change: 0 } }]
+            view_zones(&diff, &alignments, false, 1.),
+            vec![DiffZone { side: ZoneSide::Modified, after_line: 1, height: 2., content: ZoneContent::Deleted { original: LineRange::new(2, 4), change: 0 } }]
         );
     }
 
@@ -286,8 +369,22 @@ mod tests {
         // Two changed lines, each with unchanged text after its change: one stretch per line, the fill under line 2.
         let (original, modified) = (lines("let a = 1;\nlet b = 1;\nz"), lines("let a = 2;\nlet b = 2;\nnew one\nnew two\nz"));
         let diff = diff::compute_diff(&original, &modified, DiffOptions::default());
-        let alignments = range_alignment(&diff, &original, true);
+        let alignments = aligned(&diff, &original);
         assert_eq!(alignments.first().map(|a| (a.original, a.modified)), Some((LineRange::new(1, 2), LineRange::new(1, 2))));
-        assert_eq!(view_zones(&diff, &alignments, true).iter().map(|zone| (zone.side, zone.after_line, zone.lines)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 2, 2)]);
+        assert_eq!(view_zones(&diff, &alignments, true, 1.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 2, 2.)]);
+    }
+
+    #[test]
+    fn another_view_zone_of_one_side_fills_the_other() {
+        // A 50px zone below unchanged modified line 1 and a 30px one in the change (below modified line 3); line height 10.
+        let (original, modified) = (lines("a\nb\nc"), lines("a\nb\nx\nc"));
+        let diff = diff::compute_diff(&original, &modified, DiffOptions::default());
+        let zones = additional_heights([(3, 20.), (1, 50.), (3, 10.)].into_iter());
+        assert_eq!(zones, vec![(1, 50.), (3, 30.)]);
+        let alignments = range_alignment(&diff, &original, true, &[], &zones, 10.);
+        assert_eq!(view_zones(&diff, &alignments, true, 10.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Original, 1, 50.), (ZoneSide::Original, 2, 40.)]);
+        // The original side's zone below line 1 fills the modified side instead.
+        let alignments = range_alignment(&diff, &original, true, &[(1, 50.)], &[], 10.);
+        assert_eq!(view_zones(&diff, &alignments, true, 10.).iter().map(|zone| (zone.side, zone.after_line, zone.height)).collect::<Vec<_>>(), vec![(ZoneSide::Modified, 1, 50.), (ZoneSide::Original, 2, 10.)]);
     }
 }

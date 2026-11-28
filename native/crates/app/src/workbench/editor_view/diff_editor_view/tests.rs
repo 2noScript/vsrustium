@@ -246,3 +246,34 @@ fn a_whitespace_only_diff_offers_to_show_whitespace(cx: &mut TestAppContext) {
     assert!(hint_after("c.txt", cx), "trailing whitespace only");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// commentsController.ts runs in the original editor too: its model's commenting ranges are asked for, and a thread
+/// zone there leaves the same room in the modified side (diffEditorViewZones.ts `handleAlignmentsOutsideOfDiffs`).
+#[gpui::test]
+fn a_thread_on_the_original_side_opens_room_in_the_modified_side(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("diff-original-comment", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a.clone(), b.clone()], window, cx)));
+    cx.run_until_parked();
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$updateCommentingRanges", vec![json!(1)], cx);
+    cx.run_until_parked();
+    let asked: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$provideCommentingRanges").map(|message| message.args[1]["path"].clone()).collect();
+    assert_eq!(asked, [b["path"].clone(), a["path"].clone()]);
+
+    let line1 = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(9), json!("t"), a.clone(), line1, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    request("$updateCommentThread", vec![json!(1), json!(9), json!("t"), a, json!({ "collapseState": 1 })], cx);
+    let (comment, fills) = workbench.update(cx, |workbench, _| {
+        workbench.update_diff_editor();
+        let comment: Vec<(usize, f32)> = workbench.editors.model("file", &dir.join("a.txt")).unwrap().view_zones_after_lines().collect();
+        let fills: Vec<(usize, f32)> = workbench.editors.active_diff().unwrap().zones.iter().filter(|zone| zone.side == crate::diff_editor::ZoneSide::Modified).map(|zone| (zone.after_line, zone.height)).collect();
+        (comment, fills)
+    });
+    assert_eq!(comment.len(), 1);
+    assert!(fills.contains(&comment[0]), "{fills:?} has the thread's {comment:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -166,6 +166,8 @@ fn clear_keeps_the_cursor_line_as_the_first_line() {
 fn exit_messages_follow_parse_exit_result() {
     let launch = ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into(), "-i".into()], cwd: std::env::temp_dir(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
+    // A loaded `cargo test` can take longer than ERROR_LAUNCH_THRESHOLD to spawn the login shell.
+    instance.launched = std::time::Instant::now();
     assert_eq!(instance.exit_message(0), None);
     assert_eq!(instance.exit_message(1).as_deref(), Some("The terminal process \"/bin/zsh '-l', '-i'\" failed to launch (exit code: 1)."));
     instance.kill();
@@ -204,4 +206,25 @@ fn the_primary_status_is_the_most_severe() {
     assert_eq!(instance.primary_status().map(|status| status.id), Some("a"));
     instance.remove_status("a");
     assert_eq!(instance.statuses.iter().map(|status| status.id).collect::<Vec<_>>(), ["b", "c"]);
+}
+
+/// terminalEnvironment.test.ts `escapeNonWindowsPath`: expanding characters are dropped and a quote in the name does
+/// not end the quoting, so a file name cannot run a second command.
+#[test]
+fn paths_are_quoted_for_the_shell_that_reads_them() {
+    assert_eq!(escape_non_windows_path("/a/b c.py", Some("zsh")), "'/a/b c.py'");
+    assert_eq!(escape_non_windows_path("/a/x'; touch p; '.py", Some("zsh")), "'/a/x'\\'' touch p '\\''.py'");
+    assert_eq!(escape_non_windows_path("/a/it's \"q\"", Some("bash")), "$'/a/it\\'s \"q\"'");
+    assert_eq!(escape_non_windows_path("/a/$(id)`id`", None), "'/a/(id)id'");
+    assert_eq!(escape_non_windows_path("/a/it's", Some("fish")), "'/a/it\\'s'");
+    assert_eq!(escape_non_windows_path("/a/it's", Some("pwsh")), "'/a/it''s'");
+    assert_eq!(escape_non_windows_path("/a\\b", Some("zsh")), "'/a\\\\b'");
+}
+
+#[test]
+fn a_power_shell_terminal_runs_a_path_with_its_call_operator() {
+    let launch = ShellLaunchConfig { executable: "/usr/local/bin/pwsh".into(), cwd: std::env::temp_dir(), extension_pty: true, ..Default::default() };
+    let (instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
+    assert_eq!(instance.prepare_path_for_shell("/a/b c.ps1"), "& '/a/b c.ps1'");
+    assert_eq!(instance.prepare_path_for_shell("/a/b\u{7}.ps1"), "'/a/b.ps1'");
 }

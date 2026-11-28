@@ -555,6 +555,7 @@ mod tests {
             can_reply: json!(true),
             state,
             is_template: false,
+            state_styled_in: Vec::new(),
         };
         let filters = |text: &str, show_resolved: bool| Filters { text: text.into(), show_resolved, show_unresolved: true, sort_by_updated: false };
         let resolved = thread(Some(1), "Rename total", "Cid");

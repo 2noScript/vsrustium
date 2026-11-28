@@ -416,7 +416,7 @@ impl ProcessExplorer {
         let viewport = window.viewport_size();
         let viewport = Size { width: f32::from(viewport.width), height: f32::from(viewport.height) };
         let anchor = Bounds { origin: point(f32::from(position.x), f32::from(position.y)), size: Size { width: 2., height: 2. } };
-        let origin = layout2d(viewport, Size { width: menu_width(window), height: menu_height() }, anchor, LayoutAnchorPosition::Before);
+        let origin = layout2d(viewport, Size { width: menu_width(window), height: menu_height() }, anchor, LayoutAnchorPosition::Before, LayoutAnchorPosition::Before);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let blur = cx.on_blur(&focus, window, |explorer, window, cx| explorer.hide_menu(window, cx));

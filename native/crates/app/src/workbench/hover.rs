@@ -658,7 +658,7 @@ pub fn layout_hover(viewport: Size<f32>, target: Bounds<f32>, size: Size<f32>, o
     // The context view anchors the hover at (x, y), below it only for BELOW.
     let position = if side == HoverPosition::Below { LayoutAnchorPosition::Before } else { LayoutAnchorPosition::After };
     let anchor = Bounds { origin: point(x, y), size: Size { width: 1., height: 2. } };
-    let origin = layout2d(viewport, size, anchor, position);
+    let origin = layout2d(viewport, size, anchor, position, LayoutAnchorPosition::Before);
     let origin = point(f32::from(origin.x), f32::from(origin.y));
 
     // setHoverPointerPosition

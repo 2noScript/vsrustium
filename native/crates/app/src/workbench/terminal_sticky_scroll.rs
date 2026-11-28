@@ -2,7 +2,6 @@
 //! command line kept over the top of the terminal while its output scrolls, Toggle Sticky Scroll, and the
 //! overlay's click (reveal the command), context menu and hover.
 
-use alacritty_terminal::grid::Dimensions;
 use gpui::{Bounds, Context, MouseButton, MouseDownEvent, div, prelude::*, px};
 use serde_json::{Value, json};
 
@@ -68,8 +67,7 @@ impl Workbench {
         let sticky = self.terminal_sticky_scroll(id)?;
         let pane = *self.terminal_view.pane_bounds.get(&id)?;
         let metrics = self.terminal_view.metrics.as_ref()?;
-        let rows = self.terminal_view.instance(id)?.term.screen_lines();
-        let overlay = grid::sticky_scroll_bounds(pane, rows, &sticky, metrics, self.terminal_scrollbar_width());
+        let overlay = grid::sticky_scroll_bounds(pane, &sticky, metrics, self.terminal_scrollbar_width());
         let local = Bounds::new(overlay.origin - pane.origin, overlay.size);
         let (reveal_start, reveal_end) = sticky.reveal;
         Some(
