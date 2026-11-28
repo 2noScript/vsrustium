@@ -48,7 +48,7 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let view_line = editor.position_view_line(progress.position, false);
         let segment = editor.segment(view_line);
-        let left = editor.segment_visible_column(segment, progress.position.column) * char_width - editor.scroll.left + content_left;
+        let left = editor.segment_pixel_left(segment, progress.position.column, char_width) - editor.scroll.left + content_left;
         let top = editor.line_top(view_line, viewport) - editor.scroll.top;
         let line_height = viewport.line_height;
         // inlineProgressWidget.css: 80% of the editor font, 90% hovered; the macOS line height is 1.5 font sizes.

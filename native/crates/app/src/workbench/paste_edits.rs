@@ -483,7 +483,7 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let view_line = editor.position_view_line(widget.position, false);
         let segment = editor.segment(view_line);
-        let left = editor.segment_visible_column(segment, widget.position.column) * char_width - editor.scroll.left + content_left;
+        let left = editor.segment_pixel_left(segment, widget.position.column, char_width) - editor.scroll.left + content_left;
         let top = editor.line_top(view_line, viewport) - editor.scroll.top + viewport.line_height;
         let button = self
             .icon("insert", 22., 16., self.color("button.foreground"))

@@ -116,7 +116,7 @@ impl Workbench {
     pub(super) fn standalone_color_picker_widget(&self, editor: &crate::editor::OpenEditor, content_left: f32, char_width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let standalone = self.color_detector.standalone.as_ref().filter(|standalone| standalone.picker.model_id == editor.model_id)?;
         let view_line = editor.position_view_line(standalone.position, false);
-        let left = editor.segment_visible_column(editor.segment(view_line), standalone.position.column) * char_width - editor.scroll.left + content_left;
+        let left = editor.segment_pixel_left(editor.segment(view_line), standalone.position.column, char_width) - editor.scroll.left + content_left;
         let anchor_top = editor.line_top(view_line, self.editors.viewport) - editor.scroll.top;
         let height = super::color_picker::STANDALONE_HEIGHT + 2.;
         let editor_bounds = self.text_area_bounds.get();
