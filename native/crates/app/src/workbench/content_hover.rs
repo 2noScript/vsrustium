@@ -53,6 +53,8 @@ pub(super) struct ContentHover {
     verbosity_requests: HashMap<u64, (i64, Task<()>)>,
     /// Per rendered part with verbosity actions: how far the row reaches below the hover's visible part.
     pub(super) verbosity_overflow: Rc<std::cell::RefCell<HashMap<usize, f32>>>,
+    /// contentHoverWidget.ts `showAt` with `shouldFocus`: the widget takes the focus when it next renders.
+    focus_on_show: bool,
 }
 
 /// `HoverRangeAnchor` on one model line: the chars `start..end`, or the empty range at a position.
@@ -106,6 +108,8 @@ struct Operation {
     anchor: Anchor,
     source: HoverSource,
     insist: bool,
+    /// `shouldFocus`.
+    focus: bool,
     initial_mouse: Option<Point<f32>>,
     state: State,
     pending_providers: usize,
@@ -203,13 +207,14 @@ impl Workbench {
     }
 
     /// `_onEditorMouseMove`: a move over the text area or the widget.
-    pub(super) fn content_hover_mouse_moved(&mut self, target: MouseTarget, position: Point<Pixels>, modifiers: Modifiers, pressed: bool, cx: &mut Context<Self>) {
+    pub(super) fn content_hover_mouse_moved(&mut self, target: MouseTarget, position: Point<Pixels>, modifiers: Modifiers, pressed: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let settings = self.hover_settings(editor);
         let on_widget = matches!(target, MouseTarget::Widget);
         let resizing = self.content_hover.resize.is_some();
+        let focused = self.content_hover_focus.is_focused(window);
         // A drag that selects text hides the hover and computes none.
-        if pressed && !on_widget && !resizing {
+        if pressed && !on_widget && !resizing && !focused {
             self.content_hover.reschedule = None;
             self.hide_content_hover(cx);
             return;
@@ -217,7 +222,7 @@ impl Workbench {
         let mouse = MouseMove { target, position: position.map(f32::from), modifiers };
         self.content_hover.last_move = Some(mouse);
         let visible_from_keyboard = self.content_hover.shown.as_ref().is_some_and(|shown| shown.keyboard);
-        if resizing || settings.sticky && (on_widget || visible_from_keyboard) {
+        if resizing || focused || settings.sticky && (on_widget || visible_from_keyboard) {
             self.content_hover.reschedule = None;
             return;
         }
@@ -258,7 +263,7 @@ impl Workbench {
                 MouseTarget::Text { line, visible } => anchor_at(editor, line, visible),
                 MouseTarget::Widget | MouseTarget::Other => None,
             };
-            if self.start_showing_or_update_hover(anchor, Mode::Delayed, HoverSource::Mouse, Some(mouse.position), cx) {
+            if self.start_showing_or_update_hover(anchor, Mode::Delayed, HoverSource::Mouse, false, Some(mouse.position), cx) {
                 return;
             }
         }
@@ -283,7 +288,7 @@ impl Workbench {
         let Some(origin) = origin else {
             let anchored = |anchor: Option<Anchor>| anchor.is_some_and(|anchor| anchor.model_id == model_id);
             if anchored(self.content_hover.shown.as_ref().map(|shown| shown.anchor)) || anchored(self.content_hover.operation.as_ref().map(|operation| operation.anchor)) {
-                self.content_hover_mouse_left(event.position, cx);
+                self.content_hover_mouse_left(event.position, window, cx);
             }
             return;
         };
@@ -292,17 +297,17 @@ impl Workbench {
                 (line, visible, true) => MouseTarget::Text { line, visible },
                 (_, _, false) => MouseTarget::Other,
             };
-            workbench.content_hover_mouse_moved(target, event.position, event.modifiers, false, cx);
+            workbench.content_hover_mouse_moved(target, event.position, event.modifiers, false, window, cx);
         });
     }
 
     /// `_onEditorMouseLeave`: leaving the text area for anywhere but the widget hides it.
-    pub(super) fn content_hover_mouse_left(&mut self, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn content_hover_mouse_left(&mut self, mouse: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         self.content_hover.reschedule = None;
         self.content_hover.last_move = None;
         let mouse = mouse.map(f32::from);
         let on_widget = self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && bounds.contains(&mouse));
-        if on_widget || self.content_hover.resize.is_some() {
+        if on_widget || self.content_hover.resize.is_some() || self.content_hover_focus.is_focused(window) {
             return;
         }
         self.hide_content_hover(cx);
@@ -327,16 +332,28 @@ impl Workbench {
     }
 
     /// The listeners of the hover's code editor, run on every render: `onDidChangeModel` (it did not draw last frame)
-    /// and `_onEditorScrollChanged` hide the hover.
-    pub(super) fn follow_content_hover_editor(&mut self) {
-        let Some(shown) = &self.content_hover.shown else { return };
-        let drawn = self.content_hover.drawn.replace(false);
-        if !drawn || self.editor_scroll(shown.anchor.model_id) != shown.scroll {
-            self.content_hover.operation = None;
-            self.content_hover.reschedule = None;
-            self.content_hover.shown = None;
-            self.content_hover.widget_bounds.set(None);
-            self.content_hover.resize = None;
+    /// and `_onEditorScrollChanged` hide the hover. The widget takes the focus `showAt` gives it, and `hide` gives
+    /// the focus the widget held back to the editor.
+    pub(super) fn follow_content_hover_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shown) = &self.content_hover.shown {
+            let drawn = self.content_hover.drawn.replace(false);
+            if !drawn || self.editor_scroll(shown.anchor.model_id) != shown.scroll {
+                self.content_hover.operation = None;
+                self.content_hover.reschedule = None;
+                self.content_hover.shown = None;
+                self.content_hover.widget_bounds.set(None);
+                self.content_hover.resize = None;
+            }
+        }
+        let focus_on_show = std::mem::take(&mut self.content_hover.focus_on_show);
+        if self.content_hover.shown.is_none() {
+            if self.content_hover_focus.is_focused(window) {
+                window.focus(&self.editor_focus, cx);
+            }
+            return;
+        }
+        if focus_on_show {
+            window.focus(&self.content_hover_focus, cx);
         }
     }
 
@@ -351,12 +368,19 @@ impl Workbench {
     }
 
     pub(super) fn register_content_hover_commands(&mut self) {
-        // hoverActions.ts ShowOrFocusHoverAction, with `focus` FocusIfVisible.
-        // shortcut: the hover takes no keyboard focus yet, so a second run leaves it as it is; port its focus and
-        // scroll commands with the hover's keyboard navigation.
-        self.commands.register("editor.action.showHover", |workbench, _, _, cx| {
-            if workbench.content_hover.shown.is_none() {
-                workbench.show_content_hover_at_cursor(cx);
+        // hoverActions.ts ShowOrFocusHoverAction: `focus` is noAutoFocus, focusIfVisible (the default),
+        // autoFocusImmediately, or `true` for autoFocusImmediately.
+        self.commands.register("editor.action.showHover", |workbench, args, window, cx| {
+            let focus = match args.first().map(|args| &args["focus"]) {
+                Some(Value::String(focus)) if matches!(focus.as_str(), "noAutoFocus" | "autoFocusImmediately") => focus.clone(),
+                Some(Value::Bool(true)) => "autoFocusImmediately".to_owned(),
+                _ => "focusIfVisible".to_owned(),
+            };
+            let accessibility_support = workbench.is_screen_reader_optimized();
+            match workbench.content_hover.shown.is_some() {
+                true if focus != "noAutoFocus" => window.focus(&workbench.content_hover_focus, cx),
+                true => workbench.show_content_hover_at_cursor(accessibility_support, cx),
+                false => workbench.show_content_hover_at_cursor(accessibility_support || focus == "autoFocusImmediately", cx),
             }
             crate::commands::Outcome::done()
         });
@@ -429,32 +453,32 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `showContentHover` at the primary cursor, `Immediate` from the keyboard.
-    pub(super) fn show_content_hover_at_cursor(&mut self, cx: &mut Context<Self>) {
+    /// `showContentHover` at the primary cursor, `Immediate` from the keyboard; `focus` focuses the widget it shows.
+    pub(super) fn show_content_hover_at_cursor(&mut self, focus: bool, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let head = editor.selection().head;
         let anchor = Anchor { model_id: editor.model_id, line: head.line, start: head.column, end: head.column };
-        self.start_showing_or_update_hover(Some(anchor), Mode::Immediate, HoverSource::Keyboard, None, cx);
+        self.start_showing_or_update_hover(Some(anchor), Mode::Immediate, HoverSource::Keyboard, focus, None, cx);
     }
 
     /// `showContentHover` at `position` with `Immediate` mode (hoverColorPickerContribution.ts on a click).
     pub(super) fn show_content_hover_at(&mut self, position: Position, source: HoverSource, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let anchor = Anchor { model_id: editor.model_id, line: position.line, start: position.column, end: position.column };
-        self.start_showing_or_update_hover(Some(anchor), Mode::Immediate, source, None, cx);
+        self.start_showing_or_update_hover(Some(anchor), Mode::Immediate, source, false, None, cx);
     }
 
     /// `_startShowingOrUpdateHover`: whether the hover shows or will show for `anchor`.
-    fn start_showing_or_update_hover(&mut self, anchor: Option<Anchor>, mode: Mode, source: HoverSource, mouse: Option<Point<f32>>, cx: &mut Context<Self>) -> bool {
+    fn start_showing_or_update_hover(&mut self, anchor: Option<Anchor>, mode: Mode, source: HoverSource, focus: bool, mouse: Option<Point<f32>>, cx: &mut Context<Self>) -> bool {
         if self.content_hover.shown.is_none() {
             let Some(anchor) = anchor else { return false };
-            self.start_hover_operation(anchor, mode, source, false, mouse, cx);
+            self.start_hover_operation(anchor, mode, source, focus, false, mouse, cx);
             return true;
         }
         let sticky = self.editors.active().is_some_and(|editor| self.hover_settings(editor).sticky);
         if sticky && mouse.is_some_and(|mouse| self.mouse_getting_closer(mouse)) {
             if let Some(anchor) = anchor {
-                self.start_hover_operation(anchor, mode, source, true, mouse, cx);
+                self.start_hover_operation(anchor, mode, source, focus, true, mouse, cx);
             }
             return true;
         }
@@ -469,14 +493,14 @@ impl Workbench {
         // HoverRangeAnchor.canAdoptVisibleHover: the parts still covering the anchor on the same line stay.
         if shown.anchor.model_id != anchor.model_id || shown.anchor.line != anchor.line {
             self.set_content_hover_result(None, cx);
-            self.start_hover_operation(anchor, mode, source, false, mouse, cx);
+            self.start_hover_operation(anchor, mode, source, focus, false, mouse, cx);
             return true;
         }
         let parts = shown.parts.iter().filter(|part| part.start.column <= anchor.start && part.end.column >= anchor.end).cloned().collect();
         let complete = shown.complete;
         let scroll = self.editor_scroll(anchor.model_id);
         self.set_content_hover_result(Some(Shown { anchor, parts, complete, keyboard: source == HoverSource::Keyboard, initial_mouse: mouse, closest_distance: None, scroll }), cx);
-        self.start_hover_operation(anchor, mode, source, false, mouse, cx);
+        self.start_hover_operation(anchor, mode, source, focus, false, mouse, cx);
         true
     }
 
@@ -500,7 +524,7 @@ impl Workbench {
     }
 
     /// `_startHoverOperationIfNecessary` and `HoverOperation.start`.
-    fn start_hover_operation(&mut self, anchor: Anchor, mode: Mode, source: HoverSource, insist: bool, mouse: Option<Point<f32>>, cx: &mut Context<Self>) {
+    fn start_hover_operation(&mut self, anchor: Anchor, mode: Mode, source: HoverSource, focus: bool, insist: bool, mouse: Option<Point<f32>>, cx: &mut Context<Self>) {
         if self.content_hover.operation.as_ref().is_some_and(|operation| operation.anchor == anchor && operation.source == source) {
             return;
         }
@@ -509,7 +533,7 @@ impl Workbench {
         self.content_hover.serial += 1;
         let serial = self.content_hover.serial;
         let state = if mode == Mode::Delayed { State::FirstWait } else { State::WaitingForAsync };
-        self.content_hover.operation = Some(Operation { anchor, source, insist, initial_mouse: mouse, state, pending_providers: 0, parts: Vec::new(), serial, _tasks: Vec::new() });
+        self.content_hover.operation = Some(Operation { anchor, source, insist, focus, initial_mouse: mouse, state, pending_providers: 0, parts: Vec::new(), serial, _tasks: Vec::new() });
         if mode == Mode::Immediate {
             self.trigger_async_hover(serial, cx);
             self.trigger_sync_hover(serial, cx);
@@ -670,11 +694,12 @@ impl Workbench {
             parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None });
         }
         let complete = operation.state == State::Idle;
-        let (insist, keyboard, initial_mouse) = (operation.insist, operation.source == HoverSource::Keyboard, operation.initial_mouse);
+        let (insist, focus, keyboard, initial_mouse) = (operation.insist, operation.focus, operation.source == HoverSource::Keyboard, operation.initial_mouse);
         let scroll = self.editor_scroll(anchor.model_id);
         let result = || Shown { anchor, parts: parts.clone(), complete, keyboard, initial_mouse, closest_distance: None, scroll };
         if !self.content_hover.shown.as_ref().is_some_and(|shown| shown.complete) {
             self.set_content_hover_result(Some(result()), cx);
+            self.content_hover.focus_on_show |= focus;
             if !complete {
                 return;
             }
@@ -683,6 +708,7 @@ impl Workbench {
             return;
         }
         self.set_content_hover_result(Some(result()), cx);
+        self.content_hover.focus_on_show |= focus;
     }
 
     /// `_setCurrentResult`: an empty result hides the widget.

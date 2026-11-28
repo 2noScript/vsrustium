@@ -215,3 +215,121 @@ fn the_verbosity_actions_ask_the_provider_for_a_more_verbose_hover(cx: &mut Test
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `open` with a hover provider for every document.
+fn open_with_provider<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
+    let (workbench, cx, dir, messages) = open(cx, name);
+    workbench.update(cx, |workbench, _| workbench.language_features.register("$registerHoverProvider", vec![json!(3), json!("*")]));
+    (workbench, cx, dir, messages)
+}
+
+/// Runs `editor.action.showHover` with `args`; the provider answers with `docs` over the first word.
+fn run_show_hover(workbench: &gpui::Entity<Workbench>, messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, args: Vec<Value>, cx: &mut gpui::VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", args, window, cx));
+    cx.run_until_parked();
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    answer_hovers(messages, json!({ "contents": [{ "value": "docs" }], "range": range }), cx);
+}
+
+/// `editorHoverFocused`, `editorFocus` and `editorTextFocus`.
+fn focus_keys(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> [bool; 3] {
+    workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        ["editorHoverFocused", "editorFocus", "editorTextFocus"].map(|key| context[key] == true)
+    })
+}
+
+/// A keyboard hover with the focus in it, and a point of the text area below the text, away from the hover.
+fn focused_hover(workbench: &gpui::Entity<Workbench>, messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, cx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    run_show_hover(workbench, messages, vec![], cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.content_hover_focus, cx));
+    cx.run_until_parked();
+    let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    let bounds = cx.debug_bounds(format!("text-area-{id}").leak()).expect("the text area draws");
+    bounds.origin + point(bounds.size.width / 2., bounds.size.height - gpui::px(20.))
+}
+
+/// hoverActions.ts ShowOrFocusHoverAction: the first run shows the hover, a second focuses it; the hover is part of
+/// the editor's DOM, so `editorFocus` holds and `editorTextFocus` does not.
+#[gpui::test]
+fn showing_the_hover_again_focuses_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-again");
+    run_show_hover(&workbench, &messages, vec![], cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+    assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the first run leaves the focus in the text");
+    run_show_hover(&workbench, &messages, vec![], cx);
+    assert_eq!(focus_keys(&workbench, cx), [true, true, false]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `focus`: autoFocusImmediately focuses the hover it shows; noAutoFocus never focuses it.
+#[gpui::test]
+fn the_focus_argument_picks_when_the_hover_takes_the_focus(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-argument");
+    run_show_hover(&workbench, &messages, vec![json!({ "focus": "autoFocusImmediately" })], cx);
+    assert_eq!(focus_keys(&workbench, cx), [true, true, false], "the shown hover has the focus");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.hide_content_hover(cx);
+        window.focus(&workbench.editor_focus, cx);
+    });
+    run_show_hover(&workbench, &messages, vec![json!({ "focus": "noAutoFocus" })], cx);
+    run_show_hover(&workbench, &messages, vec![json!({ "focus": "noAutoFocus" })], cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+    assert_eq!(focus_keys(&workbench, cx), [false, true, true]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHoverWidgetWrapper.ts: Escape in the hover hides it, and contentHoverWidget.ts `hide` focuses the editor.
+#[gpui::test]
+fn escape_in_the_hover_hides_it_and_focuses_the_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-escape");
+    focused_hover(&workbench, &messages, cx);
+    assert_eq!(focus_keys(&workbench, cx), [true, true, false]);
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "Escape hides the hover");
+    assert_eq!(focus_keys(&workbench, cx), [false, true, true]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHoverController.ts `_shouldKeepHoverWidgetVisible`: with `editor.hover.sticky` off, a mouse move over the
+/// text away from a focused hover keeps it.
+#[gpui::test]
+fn a_focused_hover_stays_while_the_mouse_moves_over_the_text(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-move");
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("editor.hover.sticky", json!(false)));
+    let below_text = focused_hover(&workbench, &messages, cx);
+    cx.simulate_mouse_move(below_text, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the focused hover stays");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `_onEditorMouseLeave` keeps a focused hover when the mouse leaves the editor.
+#[gpui::test]
+fn a_focused_hover_stays_when_the_mouse_leaves_the_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-leave");
+    let below_text = focused_hover(&workbench, &messages, cx);
+    cx.simulate_mouse_move(below_text, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    let bounds = cx.debug_bounds(format!("text-area-{id}").leak()).unwrap();
+    cx.simulate_mouse_move(bounds.origin - point(gpui::px(0.), gpui::px(10.)), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the focused hover stays");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `_onEditorMouseDown` runs while the hover still has the focus: a click in the text keeps it.
+#[gpui::test]
+fn a_click_in_the_text_keeps_a_focused_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-click");
+    let below_text = focused_hover(&workbench, &messages, cx);
+    cx.simulate_click(below_text, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the focused hover stays");
+    assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the click focuses the text");
+    std::fs::remove_dir_all(dir).unwrap();
+}

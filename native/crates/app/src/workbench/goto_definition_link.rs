@@ -213,14 +213,14 @@ impl Workbench {
         self.definition_link.from_cursor = Some(head);
         self.definition_link.hover_after_lookup = pending;
         if !pending {
-            self.show_content_hover_at_cursor(cx);
+            self.show_content_hover_at_cursor(true, cx);
         }
     }
 
     fn definitions_found(&mut self, state: (u32, u32, f32, f32), line: usize, word: Range<usize>, links: Vec<Location>, cx: &mut Context<Self>) {
         self.set_definition_link(state, line, word, links, cx);
         if std::mem::take(&mut self.definition_link.hover_after_lookup) {
-            self.show_content_hover_at_cursor(cx);
+            self.show_content_hover_at_cursor(true, cx);
         }
     }
 

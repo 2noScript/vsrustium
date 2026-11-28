@@ -812,27 +812,31 @@ impl Workbench {
                     true => workbench.reveal_scrollbars(cx),
                     false => {
                         workbench.hide_scrollbars(cx);
-                        workbench.content_hover_mouse_left(window.mouse_position(), cx);
+                        workbench.content_hover_mouse_left(window.mouse_position(), window, cx);
                         workbench.definition_link_mouse_left();
                         workbench.commenting_hover_moved(None, cx);
                     }
                 }
             }))
             // The line's row sets `row_target` first: moves bubble from the row up to the text area.
-            .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, window, cx| {
                 let row_target = workbench.content_hover.row_target.take();
                 workbench.links_mouse_moved(row_target, event.modifiers, cx);
                 let target = match row_target {
                     Some((line, visible)) => super::content_hover::MouseTarget::Text { line, visible },
                     None => super::content_hover::MouseTarget::Other,
                 };
-                workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), cx);
+                workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
             }))
             .capture_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                // `_onEditorMouseDown` runs before the click moves the focus: a focused hover stays.
+                let hover_focused = workbench.content_hover_focus.is_focused(window);
                 if let Some(id) = drawn {
                     workbench.focus_code_editor(id, window, cx);
                 }
-                workbench.hide_content_hover(cx);
+                if !hover_focused {
+                    workbench.hide_content_hover(cx);
+                }
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
                 }

@@ -102,6 +102,7 @@ impl Workbench {
             capped: self.content_hover.natural_width.get().is_some_and(|width| width + 2. >= max_width - 0.5),
         };
         let high_contrast = self.theme.kind.is_high_contrast();
+        let focused = self.content_hover_focus.is_focused(window);
         let widget_bounds = self.content_hover.widget_bounds.clone();
         let natural_width = self.content_hover.natural_width.clone();
         let set_width = natural_width.get();
@@ -123,6 +124,8 @@ impl Workbench {
         .inset_0();
         let widget = div()
             .id("content-hover")
+            .debug_selector(|| "content-hover".into())
+            .track_focus(&self.content_hover_focus)
             .absolute()
             .left(px(left))
             .top(px(top))
@@ -153,10 +156,13 @@ impl Workbench {
                     inset: false,
                 }])
             })
-            .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, _, cx| {
-                workbench.content_hover_mouse_moved(MouseTarget::Widget, event.position, event.modifiers, event.pressed_button.is_some(), cx);
+            .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, window, cx| {
+                workbench.content_hover_mouse_moved(MouseTarget::Widget, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
             }))
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_any_mouse_down(cx.listener(|workbench, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&workbench.content_hover_focus, cx);
+            }))
             // contentHoverWidgetWrapper.ts `_onMouseLeave`: leaving the widget for outside the editor hides it.
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
                 let mouse = window.mouse_position().map(f32::from);
@@ -166,6 +172,8 @@ impl Workbench {
             }))
             .child(measure)
             .child(self.content_hover_rows(shown, editor, user_size.map_or(max_width, |(width, _)| width), max_height, user_size.map(|(_, height)| height - 2.), window, cx))
+            // workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused widget.
+            .when(focused, |widget| widget.child(div().absolute().inset_0().rounded(px(RADIUS - 1.)).border_1().border_color(self.color("focusBorder"))))
             .when_some(user_size.map(|(width, height)| Size { width, height }).or(measured), |widget, drawn| widget.children(self.content_hover_sashes(drawn, above, limits, cx)));
         let widget = widget.with_animation(("content-hover-fade-in", self.content_hover.shows), Animation::new(Duration::from_millis(100)), |widget, delta| widget.opacity(delta));
         Some(deferred(widget).with_priority(1).into_any_element())
