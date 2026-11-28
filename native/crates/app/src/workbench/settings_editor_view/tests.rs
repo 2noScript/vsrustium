@@ -41,6 +41,14 @@ fn the_rows_take_chromiums_heights(cx: &mut TestAppContext) {
     assert!(heights.iter().zip(chromium).all(|(height, chromium)| (f32::from(*height) - chromium).abs() < 0.5), "{heights:?}");
 }
 
+/// listView.ts sizes a row by its `offsetHeight`, whole CSS px: Font Size's 105.61px row puts Format On Save 106px down.
+#[gpui::test]
+fn a_row_starts_at_the_whole_px_height_of_the_rows_above(cx: &mut TestAppContext) {
+    let (_workbench, cx) = settings_editor_window(cx);
+    let [first, second] = ["setting-item-1", "setting-item-2"].map(|name| cx.debug_bounds(name).unwrap().origin.y);
+    assert_eq!(second - first, gpui::px(106.));
+}
+
 /// inputBox.css: Editor: Font Size's input is 25px tall, its text 7px in (a 1px border, 6px of padding).
 #[gpui::test]
 fn the_number_input_takes_input_box_css(cx: &mut TestAppContext) {

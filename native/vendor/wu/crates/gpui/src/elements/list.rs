@@ -1099,7 +1099,7 @@ impl StateInner {
         for (ix, item) in cursor.enumerate() {
             let size = item.size().unwrap_or_else(|| {
                 let mut element = render_item(ix, window, cx);
-                element.layout_as_root(available_item_space, window, cx)
+                layout_item(&mut element, available_item_space, window, cx)
             });
 
             measured_items.push(ListItem::Measured {
@@ -1214,7 +1214,7 @@ impl StateInner {
             {
                 let item_index = scroll_top.item_ix + ix;
                 let mut element = render_item(item_index, window, cx);
-                let element_size = element.layout_as_root(available_item_space, window, cx);
+                let element_size = layout_item(&mut element, available_item_space, window, cx);
                 size = Some(element_size);
 
                 // If there's a pending scroll adjustment for the scroll-top
@@ -1284,7 +1284,7 @@ impl StateInner {
                 if let Some(item) = cursor.item() {
                     let item_index = cursor.start().0;
                     let mut element = render_item(item_index, window, cx);
-                    let element_size = element.layout_as_root(available_item_space, window, cx);
+                    let element_size = layout_item(&mut element, available_item_space, window, cx);
                     let focus_handle = item.focus_handle();
                     rendered_height += element_size.height;
                     measured_items.push_front(ListItem::Measured {
@@ -1342,7 +1342,7 @@ impl StateInner {
                     *size
                 } else {
                     let mut element = render_item(cursor.start().0, window, cx);
-                    element.layout_as_root(available_item_space, window, cx)
+                    layout_item(&mut element, available_item_space, window, cx)
                 };
 
                 leading_overdraw += size.height;
@@ -1387,7 +1387,7 @@ impl StateInner {
                 if item.contains_focused(window, cx) {
                     let item_index = cursor.start().0;
                     let mut element = render_item(cursor.start().0, window, cx);
-                    let size = element.layout_as_root(available_item_space, window, cx);
+                    let size = layout_item(&mut element, available_item_space, window, cx);
                     item_layouts.push_back(ItemLayout {
                         index: item_index,
                         element,
@@ -1470,7 +1470,7 @@ impl StateInner {
                                             bounds.size.width.into(),
                                             AvailableSpace::MinContent,
                                         );
-                                        element.layout_as_root(item_available_size, window, cx)
+                                        layout_item(&mut element, item_available_size, window, cx)
                                     });
                                     item_ix = cursor.start().0;
                                     offset_in_item += size.height;
@@ -1498,7 +1498,7 @@ impl StateInner {
                                     let mut item = render_item(cursor.start().0, window, cx);
                                     let item_available_size =
                                         size(bounds.size.width.into(), AvailableSpace::MinContent);
-                                    item.layout_as_root(item_available_size, window, cx)
+                                    layout_item(&mut item, item_available_size, window, cx)
                                 });
                                 height -= size.height;
                             }
@@ -1574,6 +1574,17 @@ impl StateInner {
             self.logical_scroll_top = Some(scroll_top);
         }
     }
+}
+
+/// Lays out a list item measured the way VS Code's list view measures a row, by `offsetHeight`: whole CSS px.
+fn layout_item(
+    element: &mut AnyElement,
+    available_space: Size<AvailableSpace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Size<Pixels> {
+    let size = element.layout_as_root(available_space, window, cx);
+    Size { width: size.width, height: size.height.round() }
 }
 
 impl std::fmt::Debug for ListItem {
