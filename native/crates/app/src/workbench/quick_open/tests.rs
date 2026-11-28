@@ -186,7 +186,7 @@ fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppCo
     cx.simulate_input("util");
     cx.run_until_parked();
     let left = |selector: &'static str, cx: &mut gpui::VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
-    // NoopTextSystem shapes "util.ts" 54.6px wide at 13px, where GPUI's text box rounds up to 54.609375px; + 5.85 lands on 60.5 at 2x.
+    // NoopTextSystem shapes "util.ts" 54.6px wide at 13px; a text box rounded up to 55px put the description at 61.
     assert_eq!(left("quick-input-description", cx) - left("quick-input-label", cx), 60.5);
 }
 

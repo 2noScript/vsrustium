@@ -49,7 +49,7 @@ impl TreeGuides {
         let mut layer = div().absolute().top_0().bottom_0().left_0();
         for (level, active) in guides.into_iter().enumerate() {
             let color = if active { self.active } else { self.inactive };
-            let guide = div().absolute().top_0().bottom_0().left(px(inset + GUIDES_LEFT + level as f32 * self.indent)).w(px(1.)).bg(color);
+            let guide = div().absolute().top_0().bottom_0().left(px(inset + GUIDES_LEFT + level as f32 * self.indent)).w(px(1.)).bg(color).debug_selector(|| "tree-guide".into());
             let guide = match (&self.hover_group, active || self.mode == GuidesMode::Always) {
                 (Some(group), false) => guide.invisible().group_hover(group.clone(), |guide| guide.visible()),
                 _ => guide,

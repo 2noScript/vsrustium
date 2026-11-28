@@ -2,7 +2,7 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
     util::{
-        ceil_to_layout_unit, round_half_toward_zero, round_stroke_to_device_pixel,
+        ceil_to_layout_unit, round_half_up, round_stroke_to_device_pixel,
         round_to_device_pixel,
     },
 };
@@ -261,7 +261,7 @@ impl TaffyLayoutEngine {
 
                     let measured_size: Size<Pixels> =
                         (node_context.measure)(known_dimensions, available_space, window, cx);
-                    snap_measured_size_to_layout_units(measured_size, scale_factor).into()
+                    measured_size.map(|d| ceil_to_layout_unit(d.0.max(0.0), scale_factor)).into()
                 },
             )
             .expect(EXPECT_MESSAGE);
@@ -284,14 +284,13 @@ impl TaffyLayoutEngine {
     // by `scale_factor`, so that snapping targets physical pixels. Bounds
     // are divided by `scale_factor` before being returned to GPUI.
     //
-    // Midpoints are rounded toward zero. This is a stylistic choice: a
-    // 1-logical-pixel line at 150% scale should render as 1 dp rather than
-    // 2 dp.
+    // Midpoints round up, as Chromium's LayoutUnit::Round: authored lengths
+    // keep 1/64px, so a 0.25px offset at 2x reaches here as a 0.5 dp edge.
     //
     // Pixel snapping is done in two phases:
     //
     //  1. Pre-layout metric snapping. Before Taffy computes layout, all
-    //     authored absolute lengths are rounded in `to_taffy`. This
+    //     authored absolute lengths go to 1/64 device px in `to_taffy`. This
     //     includes borders, padding, gaps, and explicit sizes.
     //     Custom-measured leaf nodes have their measured sizes rounded up
     //     to 1/64 device px, Chromium's LayoutUnit; whole px added up to
@@ -370,8 +369,8 @@ impl TaffyLayoutEngine {
 
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
         let snapped_bounds = Bounds::from_corners(
-            absolute_outer_origin.map(round_half_toward_zero),
-            absolute_far.map(round_half_toward_zero),
+            absolute_outer_origin.map(round_half_up),
+            absolute_far.map(round_half_up),
         );
 
         let bounds = (snapped_bounds / scale_factor).map(Pixels);
@@ -408,10 +407,6 @@ impl From<LayoutId> for NodeId {
     fn from(layout_id: LayoutId) -> NodeId {
         layout_id.0
     }
-}
-
-fn snap_measured_size_to_layout_units(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_layout_unit(d.0.max(0.0), scale_factor))
 }
 
 fn border_widths_to_taffy(
@@ -523,7 +518,9 @@ impl ToTaffy<taffy::style::Style> for Style {
 
 impl ToTaffy<f32> for AbsoluteLength {
     fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> f32 {
-        round_to_device_pixel(self.to_pixels(rem_size).0, scale_factor)
+        // Chromium keeps a margin or padding in 1/64px LayoutUnits; only box edges snap, in `layout_bounds`.
+        // A device pixel round here put a 5.85px description margin 0.15px late, on top of the edge snap.
+        ceil_to_layout_unit(self.to_pixels(rem_size).0, scale_factor)
     }
 }
 

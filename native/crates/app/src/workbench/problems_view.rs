@@ -762,6 +762,7 @@ impl Workbench {
         let key = resource.resource.clone();
         div()
             .id(gpui::SharedString::from(format!("problems-resource-{key}")))
+            .debug_selector(|| "problems-resource-row".into())
             .h(px(ROW_HEIGHT))
             .flex_none()
             .flex()
@@ -770,22 +771,26 @@ impl Workbench {
             .rounded(px(4.))
             .pl(px(11.))
             .cursor_pointer()
-            .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground).mr(px(2.)))
+            .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground).mr(px(3.)))
             .children(icon.map(|icon| icon.mr(px(6.))))
-            .child(self.filter_match(&name, &shown.highlights.uri))
+            .child(self.filter_match(&name, &shown.highlights.uri).debug_selector(|| "problems-resource-name".into()))
             .children(description.map(|description| super::icon_label::label_description().opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(description)))
             .child(
                 div()
-                    .ml(px(8.))
-                    .min_w(px(18.))
-                    .h(px(18.))
-                    .px(px(5.))
+                    .debug_selector(|| "problems-resource-badge".into())
+                    // markersTreeViewer.ts count-badge-wrapper: 10px after the label; countBadge.css: 19px round, 10px text.
+                    // Inline in the 22px line, the badge's bottom is the row's: 3px from the top, not centered.
+                    .ml(px(10.))
+                    .self_end()
+                    .min_w(px(19.))
+                    .h(px(19.))
+                    .px(px(6.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(11.))
-                    .text_size(px(11.))
+                    .rounded_full()
+                    .text_size(px(10.))
                     .bg(self.color("badge.background"))
                     .text_color(self.foreground_or("badge.foreground"))
                     // `updateCount`: the visible markers.
@@ -1036,5 +1041,28 @@ mod tests {
         cx.run_until_parked();
         let cursor = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
         assert_eq!(cursor, crate::editor::Position::new(1, 0), "Enter opens the selected marker");
+    }
+
+    /// The resource row's name after the twistie (tree.css: 8px indent, 16px wide, 6px after, moved 3px right),
+    /// centered on its own line height, not one rounded to device pixels: Chromium's baseline, a device pixel lower.
+    #[gpui::test]
+    fn the_resource_name_sits_after_the_twistie_at_its_exact_line_height(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        let (workbench, cx, _, _) = open(cx, "problems-name", "one\n");
+        workbench.update(cx, |workbench, cx| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let marker = json!({ "severity": ERROR, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+            workbench.diagnostics.service.change_one("test", &resource, &[marker], false);
+            cx.notify();
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        let row = cx.debug_bounds("problems-resource-row").unwrap();
+        let name = cx.debug_bounds("problems-resource-name").unwrap();
+        assert_eq!(f32::from(name.origin.x - row.origin.x), 30.);
+        assert_eq!(f32::from(name.origin.y - row.origin.y), 0.5);
+        let badge = cx.debug_bounds("problems-resource-badge").unwrap();
+        assert_eq!(f32::from(badge.origin.x - name.right()), 10.);
+        assert_eq!(f32::from(badge.origin.y - row.origin.y), 3.);
+        assert_eq!((f32::from(badge.size.width), f32::from(badge.size.height)), (19., 19.));
     }
 }

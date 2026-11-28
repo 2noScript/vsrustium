@@ -1,7 +1,7 @@
 use gpui::TestAppContext;
 use serde_json::json;
 
-use crate::workbench::goto_symbol::tests::open;
+use crate::workbench::goto_symbol::tests::{open, run};
 
 /// mainThreadComments.ts: a controller's threads come and change through the host requests; the view registers
 /// with the first thread, and revealing one opens its file at its range.
@@ -29,4 +29,28 @@ fn threads_follow_the_host_and_reveal_their_range(cx: &mut TestAppContext) {
     request("$deleteCommentThread", vec![json!(1), json!(7)], cx);
     request("$unregisterCommentController", vec![json!(1)], cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.comments.controllers.is_empty()));
+}
+
+/// commentsTreeViewer.ts rows in a pane (modernUI padding.css): 4px in from the pane's edges, the thread's contents
+/// after the tree's 16px indent and 22px twistie, and an indent guide 16px into the row (tree.css).
+#[gpui::test]
+fn rows_sit_in_the_pane_s_inset_with_the_tree_s_indent_and_guides(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comments-rows", "one\ntwo\n");
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment] })], cx);
+    run(&workbench, cx, "workbench.action.focusCommentsPanel");
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    let left = |selector: &'static str, cx: &mut gpui::VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
+    let tree = left("comments-tree", cx);
+    assert_eq!(left("comments-resource-row", cx) - tree, 4.);
+    assert_eq!(left("comments-thread-line", cx) - tree, 42.);
+    assert_eq!(left("tree-guide", cx) - tree, 20., "the selected thread's guide");
 }
