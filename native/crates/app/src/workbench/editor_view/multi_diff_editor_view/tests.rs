@@ -199,6 +199,16 @@ fn revert_block_in_a_file_reverts_its_change(cx: &mut TestAppContext) {
         (width, super::super::diff_gutter::hunk_context(workbench, file.original.as_ref(), file.modified.as_ref().unwrap(), change))
     });
     assert_eq!(width, 35.);
+    // Extensions pass the arguments: ranges past the model and resources no diff editor shows change nothing.
+    let mut past_end = context.clone();
+    past_end["mapping"]["modified"]["endLineNumberExclusive"] = json!(40);
+    let mut not_shown = context.clone();
+    not_shown["originalUri"] = file_uri(&dir.join("c.txt"));
+    for args in [past_end, not_shown] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.revert", vec![args], window, cx)));
+    }
+    let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().document().lines.clone());
+    assert_eq!(lines, ["one", "TWO", "three", "inserted", "four"]);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.revert", vec![context], window, cx)));
     cx.run_until_parked();
     let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().document().lines.clone());

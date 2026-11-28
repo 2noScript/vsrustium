@@ -199,10 +199,21 @@ impl Workbench {
             Some(input) => Some(input.original.clone()),
             None => uri_parts(original_uri).ok().map(|(scheme, path)| Side { scheme: scheme.to_string(), path }),
         };
+        // commands.ts `findDiffEditor`: only a shown diff editor of these resources reverts, and only a writable one.
+        let in_multi_diff = self.editors.active_multi_diff().is_some_and(|input| input.files.iter().any(|file| file.original == original_side && file.modified.as_ref() == Some(&modified_side)));
+        if !(in_active_diff || in_multi_diff) || self.readonly(scheme, path).is_some() {
+            return crate::commands::Outcome::done();
+        }
+        // The ranges come from the command's arguments, which any extension can pass.
+        let fits = |range: diff::LineRange, count: usize| range.start >= 1 && range.start <= range.end && range.end <= count + 1;
+        let Some(modified_count) = self.editors.model(scheme, path).map(|model| model.document().lines.len()) else { return crate::commands::Outcome::done() };
+        if !fits(modified, modified_count) {
+            return crate::commands::Outcome::done();
+        }
         let original_lines = match original_side {
             Some(side) => match self.editors.model(&side.scheme, &side.path) {
-                Some(model) => model.document().lines[original.start - 1..original.end - 1].to_vec(),
-                None => return crate::commands::Outcome::done(),
+                Some(model) if fits(original, model.document().lines.len()) => model.document().lines[original.start - 1..original.end - 1].to_vec(),
+                _ => return crate::commands::Outcome::done(),
             },
             None => Vec::new(),
         };
