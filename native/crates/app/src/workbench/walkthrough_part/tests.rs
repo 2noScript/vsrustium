@@ -272,6 +272,37 @@ fn an_editor_option_change_shows_the_blinking_cursor(cx: &mut TestAppContext) {
     assert!(!hidden(cx), "editor.fontSize restarts the blinking shown");
 }
 
+/// viewCursors.ts `onConfigurationChanged` for the computed options: `fontInfo` on the editor zoom, `layoutInfo` on a
+/// resize show the cursors again.
+#[gpui::test]
+fn a_zoom_or_resize_shows_the_blinking_cursor(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench(cx);
+    let first = workbench.read_with(cx, |workbench, _| workbench.snippet_models()[0].document().path.clone());
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_snippet(first, window, cx));
+    cx.run_until_parked();
+    let hidden = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.cursor_blink.borrow().hidden);
+    let hide = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+    };
+    hide(cx);
+    assert!(hidden(cx));
+    // The frame after a layout change draws it: the test window draws only on a refresh.
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    run(&workbench, "editor.action.fontZoomIn", cx);
+    redraw(cx);
+    assert!(!hidden(cx), "the editor zoom restarts the blinking shown");
+    hide(cx);
+    assert!(hidden(cx));
+    let size = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(size.width - gpui::px(100.), size.height));
+    redraw(cx);
+    assert!(!hidden(cx), "a resize restarts the blinking shown");
+}
+
 #[test]
 fn kb_macros_become_shortcuts_or_unbound() {
     let label = |command: &str| (command == "editor.action.rename").then(|| "F2".to_owned());
