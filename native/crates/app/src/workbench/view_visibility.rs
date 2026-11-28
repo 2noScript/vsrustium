@@ -121,12 +121,21 @@ impl Workbench {
             .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window: &mut Window, cx| {
                 cx.stop_propagation();
-                let views = workbench.views_submenu(container);
-                let actions = vec![MenuAction::Submenu { title: "Views".into(), actions: views, checked: false }];
-                let anchor = gpui::Bounds::new(event.position, gpui::size(px(0.), px(0.)));
-                workbench.show_context_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx);
+                workbench.show_views_submenu(container, event.position, window, cx);
+            }))
+            // Enter and Space on the focused item: gpui's keyboard click.
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if event.is_keyboard() {
+                    workbench.show_views_submenu(container, event.position(), window, cx);
+                }
             }))
             .child(self.hover_target(gpui::SharedString::from(format!("{container}-more-hover")), super::hover::HoverContent::Text("Views and More Actions...".into()), super::hover::HoverOptions::action_item()))
+    }
+
+    fn show_views_submenu(&mut self, container: &'static str, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = vec![MenuAction::Submenu { title: "Views".into(), actions: self.views_submenu(container), checked: false }];
+        self.show_context_menu_actions(actions, &Default::default(), gpui::Bounds::new(position, gpui::size(px(0.), px(0.))), Vec::new(), window, cx);
     }
 }
 

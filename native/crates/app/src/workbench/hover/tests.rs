@@ -534,6 +534,48 @@ fn the_panel_title_bars_take_the_keyboard_focus_with_their_hover(cx: &mut TestAp
     assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_movable_view(window)), Some("workbench.panel.markers.view"));
 }
 
+/// compositeBarActions.ts `computeTitle`: a panel tab's hover appends its badge's description.
+#[gpui::test]
+fn a_panel_tab_hover_appends_the_badge_description(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-panel-badge", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let marker = |line: usize| serde_json::json!({ "severity": 8, "message": "bad", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
+        workbench.diagnostics.service.change_one("test", "file:///w/a.ts", &[marker(1), marker(2)], false);
+        drop(workbench.execute_command("workbench.panel.markers.view.focus", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("panel-composite-bar", window, cx)));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    let text = shown(&workbench, cx).expect("the Problems tab's hover");
+    assert!(text.starts_with("Problems (") && text.ends_with(") - Total 2 Problems"), "{text}");
+}
+
+/// The side bar title's "Views and More Actions..." is the tab stop before the first pane header.
+#[gpui::test]
+fn the_side_bar_title_more_actions_is_the_tab_stop_before_the_first_pane_header(cx: &mut TestAppContext) {
+    use crate::workbench::view_panes::PaneContainer;
+    let (workbench, cx) = open_workbench("hover-container-title", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let first = workbench.update_in(cx, |workbench, window, cx| {
+        let first = workbench.panes(PaneContainer::Explorer).view.as_ref().expect("the explorer is laid out").ids()[0];
+        workbench.focus_pane_header(first, window, cx);
+        first
+    });
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    let item = workbench.update_in(cx, |workbench, window, _| {
+        let handles = workbench.action_bars.handles.borrow();
+        handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
+    });
+    assert_eq!(item.as_deref(), Some("explorer:more"), "Shift+Tab from the first header");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Views and More Actions..."));
+    cx.simulate_keystrokes("escape tab");
+    cx.run_until_parked();
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.pane_header_focused(first, window)), "Tab from the title");
+}
+
 /// A side bar view alone in its container merges its actions into the composite title, the tab stop before its body.
 #[gpui::test]
 fn a_merged_view_title_is_the_tab_stop_before_its_body(cx: &mut TestAppContext) {
