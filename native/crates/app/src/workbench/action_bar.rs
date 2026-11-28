@@ -1,0 +1,115 @@
+//! actionbar.ts keyboard navigation: each bar's items take the focus one at a time, the arrows of the bar's
+//! orientation, Home and End move it, Enter and Space press the focused item, and showHover shows its hover.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{App, BorderStyle, Bounds, Context, Div, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Stateful, Styled, Window, canvas, outline};
+
+use super::Workbench;
+
+#[derive(Default)]
+pub(super) struct ActionBars {
+    pub(super) handles: RefCell<HashMap<(&'static str, String), FocusHandle>>,
+    /// Each bar's items in the last frame's order, with their bounds.
+    drawn: Rc<RefCell<HashMap<&'static str, Vec<DrawnItem>>>>,
+    /// actionbar.ts `focusedItem`: the item the bar gives the focus back to.
+    last: HashMap<&'static str, FocusHandle>,
+}
+
+/// The bars Tab and Shift+Tab reach from a bar.
+#[derive(Clone, Copy, Default)]
+pub(super) struct TabOrder {
+    pub previous: Option<&'static str>,
+    pub next: Option<&'static str>,
+}
+
+struct DrawnItem {
+    focus: FocusHandle,
+    bounds: Bounds<Pixels>,
+}
+
+impl Workbench {
+    /// The bar's container with its key handler; rendering it forgets the items the last frame drew. Tab and
+    /// Shift+Tab go to the bars around it in the DOM order, each bar one tab stop.
+    pub(super) fn action_bar(&self, bar: &'static str, vertical: bool, tab_order: TabOrder, container: Div, cx: &mut Context<Self>) -> Div {
+        self.action_bars.drawn.borrow_mut().insert(bar, Vec::new());
+        container.on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
+            let keystroke = &event.keystroke;
+            let tab_to = match (keystroke.key.as_str(), keystroke.modifiers.shift) {
+                ("tab", false) => tab_order.next,
+                ("tab", true) => tab_order.previous,
+                _ => return workbench.action_bar_key(bar, vertical, event, window, cx),
+            };
+            if let Some(tab_to) = tab_to
+                && workbench.focus_action_bar(tab_to, window, cx)
+            {
+                cx.stop_propagation();
+            }
+        }))
+    }
+
+    /// One item of the bar: it takes the focus, keeps a mouse press from taking it (actionViewItems.ts stops the
+    /// mouse down), and draws the focused label's 1px `focusBorder` outline (workbench.css) inside it.
+    pub(super) fn action_bar_item(&self, bar: &'static str, key: &str, item: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        let focus = self.action_bar_focus(bar, key, cx);
+        let drawn = self.action_bars.drawn.clone();
+        let border = self.theme.color("focusBorder");
+        let painted = focus.clone();
+        item.track_focus(&focus)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(
+                canvas(move |bounds, _, _| drawn.borrow_mut().entry(bar).or_default().push(DrawnItem { focus, bounds }), move |bounds, _, window, _| {
+                    if let Some(border) = border.filter(|_| painted.is_focused(window)) {
+                        window.paint_quad(outline(bounds, border, BorderStyle::Solid));
+                    }
+                })
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    fn action_bar_focus(&self, bar: &'static str, key: &str, cx: &App) -> FocusHandle {
+        self.action_bars.handles.borrow_mut().entry((bar, key.to_owned())).or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    /// actionbar.ts `focus()`: the item that last had the focus, else the first.
+    pub(super) fn focus_action_bar(&mut self, bar: &'static str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let drawn = self.action_bars.drawn.borrow();
+        let Some(items) = drawn.get(bar).filter(|items| !items.is_empty()) else { return false };
+        let last = self.action_bars.last.get(bar).and_then(|last| items.iter().find(|item| &item.focus == last));
+        let focus = last.unwrap_or(&items[0]).focus.clone();
+        drop(drawn);
+        window.focus(&focus, cx);
+        self.action_bars.last.insert(bar, focus);
+        true
+    }
+
+    /// actionbar.ts `onKeyDown`: the previous and next keys of the orientation loop around, Home and End jump.
+    fn action_bar_key(&mut self, bar: &'static str, vertical: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let drawn = self.action_bars.drawn.borrow();
+        let Some(items) = drawn.get(bar) else { return };
+        let Some(current) = items.iter().position(|item| item.focus.is_focused(window)) else { return };
+        let (previous, next) = if vertical { ("up", "down") } else { ("left", "right") };
+        let last = items.len() - 1;
+        let target = match event.keystroke.key.as_str() {
+            key if key == previous => if current == 0 { last } else { current - 1 },
+            key if key == next => if current == last { 0 } else { current + 1 },
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        let focus = items[target].focus.clone();
+        drop(drawn);
+        cx.stop_propagation();
+        window.focus(&focus, cx);
+        self.action_bars.last.insert(bar, focus);
+    }
+
+    /// The focused bar item's bounds as last drawn.
+    pub(super) fn focused_action_bar_item(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        let drawn = self.action_bars.drawn.borrow();
+        drawn.values().flatten().find(|item| item.focus.is_focused(window)).map(|item| item.bounds)
+    }
+}

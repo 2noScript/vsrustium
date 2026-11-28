@@ -115,6 +115,19 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        // sidebarPart.ts `focusActivityBar`: a hidden bar comes back at its remembered location first.
+        self.commands.register("workbench.action.focusActivityBar", |workbench, _, window, cx| {
+            if workbench.setting("workbench.activityBar.location") == "hidden" {
+                drop(workbench.execute_command("workbench.action.toggleActivityBarVisibility", Vec::new(), window, cx));
+            }
+            if !workbench.focus_action_bar("activity", window, cx) {
+                cx.on_next_frame(window, |workbench, window, cx| {
+                    workbench.focus_action_bar("activity", window, cx);
+                });
+            }
+            cx.notify();
+            Outcome::done()
+        });
     }
 
     /// `run`: a second run while the picker shows hides it.
