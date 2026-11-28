@@ -419,7 +419,7 @@ impl Workbench {
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground).mr(px(2.)))
             .children(icon.map(|icon| icon.mr(px(6.))))
             .child(div().flex_none().child(name))
-            .children(description.map(|description| div().ml(px(6.5)).text_size(px(11.7)).opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(description)))
+            .children(description.map(|description| super::icon_label::label_description().opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(description)))
             .children(resource.owner.map(|owner| div().flex().child(div().px(px(5.)).opacity(0.8).child("\u{b7}")).child(div().text_size(px(11.7)).opacity(0.8).child(owner.to_owned()))))
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 workbench.comments.view.selected = Some(Row::Resource(key.clone()));

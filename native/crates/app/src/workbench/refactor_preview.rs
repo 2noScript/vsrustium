@@ -321,7 +321,7 @@ impl Workbench {
             .items_center()
             .child(self.icon(&icon, 16., 16., foreground).mr(px(4.)))
             .child(category.label.clone())
-            .children(category.description.clone().map(|description| div().ml(px(6.)).opacity(0.7).text_size(px(11.7)).child(description)))
+            .children(category.description.clone().map(|description| super::icon_label::label_description().opacity(0.7).child(description)))
     }
 
     /// `FileElementRenderer`: file icon and name with its folder; "old → new" with "(renaming)", "(creating)", or
@@ -332,14 +332,15 @@ impl Workbench {
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, self.languages.language_of(&path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground));
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let folder = path.parent().map(|folder| crate::quick_input::path_label(folder, workspace)).filter(|label| !label.is_empty());
-        let details = |text: &'static str| div().ml(px(6.)).opacity(0.7).text_size(px(11.7)).child(text);
+        // bulkEdit.css `.details`: the same size and margin as an icon label's description.
+        let details = |text: &'static str| super::icon_label::label_description().opacity(0.7).child(text);
         let row = div().flex().items_center().children(icon.map(|icon| icon.mr(px(6.))));
         if file.kind & RENAME != 0 {
             let new_path = file.new_uri.as_ref().and_then(|uri| uri["path"].as_str()).map(PathBuf::from).unwrap_or_default();
             let label = format!("{} \u{2192} {}", crate::quick_input::path_label(&path, workspace), crate::quick_input::path_label(&new_path, workspace));
             return row.child(label).child(details("(renaming)"));
         }
-        let row = row.child(div().when(file.kind & DELETE != 0, |name| name.line_through()).child(name)).children(folder.map(|folder| div().ml(px(6.)).opacity(0.7).text_size(px(11.7)).child(folder)));
+        let row = row.child(div().when(file.kind & DELETE != 0, |name| name.line_through()).child(name)).children(folder.map(|folder| super::icon_label::label_description().opacity(0.7).child(folder)));
         match file.kind {
             kind if kind & CREATE != 0 => row.child(details("(creating)")),
             kind if kind & DELETE != 0 => row.child(details("(deleting)")),

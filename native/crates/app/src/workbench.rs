@@ -53,6 +53,7 @@ mod extension_management;
 pub(crate) mod extension_host_restart;
 mod user_data_profile;
 mod profiles_editor_view;
+mod icon_label;
 mod icon_select_box;
 mod settings_import;
 pub use profiles_editor_view::NEW_WINDOW_PROFILE_SETTING;
@@ -103,6 +104,7 @@ mod goto_definition_link;
 mod goto_symbol;
 mod marker_navigation;
 mod hierarchy_peek;
+mod outline_find;
 mod outline_pane;
 mod peek_view;
 mod references_peek;
@@ -131,6 +133,7 @@ mod preferences;
 pub(crate) mod terminal_view;
 pub(crate) mod opener;
 mod terminal_host;
+pub(crate) mod terminal_editor;
 mod external_terminal;
 mod terminal_contrib;
 mod terminal_find;
@@ -344,6 +347,8 @@ pub struct Workbench {
     text_area_left: Rc<Cell<f32>>,
     /// The diff editor's width as last laid out, for the inline breakpoint.
     diff_part_width: Rc<Cell<f32>>,
+    /// The window x of the diff editor's original pane, where its presses count columns from.
+    diff_original_left: Rc<Cell<f32>>,
     /// The text area's window bounds at paint, where content widgets that may overflow it lay out.
     text_area_bounds: Rc<Cell<gpui::Bounds<f32>>>,
     editor_message: editor_message::EditorMessages,
@@ -669,6 +674,7 @@ impl Workbench {
             fold_mouse_down: None,
             text_area_left: Rc::default(),
             diff_part_width: Rc::default(),
+            diff_original_left: Rc::default(),
             text_area_bounds: Rc::default(),
             editor_message: Default::default(),
             inspect_tokens: Default::default(),
@@ -894,6 +900,7 @@ impl Workbench {
         workbench.register_output_actions();
         workbench.register_logs_actions();
         workbench.register_terminal_actions();
+        workbench.register_terminal_editor_actions();
         workbench.register_problems_panel_view();
         workbench.register_output_panel_view();
         workbench.register_debug_console_panel_view();
@@ -1052,6 +1059,7 @@ impl Workbench {
         self.capture_notebook_status_editor();
         self.drop_closed_search_editors();
         self.drop_closed_playground();
+        self.sync_terminal_editors(cx);
         self.load_search_editor_widget();
         self.find_editor_changed();
         self.schedule_keybinding_marks(cx);

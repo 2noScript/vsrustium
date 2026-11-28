@@ -27,7 +27,7 @@ const FIND_DELAY: Duration = Duration::from_millis(250);
 /// `searchInWorkspace`: the file search's `maxResults`.
 const MAX_FILE_RESULTS: usize = 512;
 /// The input's width in the reference: `.monaco-tree-type-filter-input` is the widget's flex 1.
-const INPUT_WIDTH: f32 = 155.;
+const INPUT_WIDTH: f32 = 155.5;
 
 pub struct ExplorerFind {
     pub focus: FocusHandle,
@@ -49,6 +49,14 @@ pub struct ExplorerFind {
     message: Option<String>,
     cancellation: Option<Arc<Cancellation>>,
     _find: Option<Task<()>>,
+}
+
+/// What a tree's find widget shows: its input, the warning under it, and the Filter and Fuzzy Match toggles.
+pub(super) struct TreeFindLook {
+    pub input: InputId,
+    pub message: Option<String>,
+    pub filter_mode: bool,
+    pub fuzzy: bool,
 }
 
 struct FindResult {
@@ -85,7 +93,7 @@ impl ExplorerFind {
 
 impl Workbench {
     /// listCommands.ts `list.find`, `list.closeFind`, `list.toggleFindMode` and `list.toggleFindMatchType`, for the
-    /// Explorer, the only tree with a find widget.
+    /// Explorer and the Outline, the trees with a find widget.
     pub(super) fn register_explorer_find_commands(&mut self) {
         type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
         let commands: [(&str, Run); 4] = [
@@ -102,8 +110,18 @@ impl Workbench {
                 workbench.apply_explorer_find_pattern(window, cx);
             }),
         ];
-        for (id, run) in commands {
+        let outline_commands: [(&str, Run); 4] = [
+            ("list.find", |workbench, window, cx| workbench.open_outline_find(window, cx)),
+            ("list.closeFind", |workbench, window, cx| workbench.close_outline_find(window, cx)),
+            ("list.toggleFindMode", |workbench, _, cx| workbench.toggle_outline_find_mode(cx)),
+            ("list.toggleFindMatchType", |workbench, _, cx| workbench.toggle_outline_find_match_type(cx)),
+        ];
+        for ((id, run), (_, outline_run)) in commands.into_iter().zip(outline_commands) {
             self.commands.register(id, move |workbench, _, window, cx| {
+                if workbench.outline_pane.focus.is_focused(window) || workbench.outline_pane.find.focus.is_focused(window) {
+                    outline_run(workbench, window, cx);
+                    return Outcome::done();
+                }
                 let focused = workbench.explorer.focus.is_focused(window) || workbench.explorer.find.focus.is_focused(window);
                 if focused && workbench.folder.is_some() {
                     run(workbench, window, cx);
@@ -316,11 +334,8 @@ impl Workbench {
             true => result.matches.iter().filter(|matched| matched.starts_with(path) && matched.as_path() != path).count(),
             false => 0,
         };
-        // shortcut: no outline, GPUI text runs cannot draw one; `list.filterMatchBorder` is set in high contrast only.
         let background = self.color("list.filterMatchBackground");
-        let byte = |chars: usize| name.char_indices().nth(chars).map_or(name.len(), |(byte, _)| byte);
-        let styles: Vec<(Range<usize>, HighlightStyle)> = highlights.iter().map(|range| (byte(range.start)..byte(range.end), HighlightStyle { background_color: Some(background.into()), ..Default::default() })).collect();
-        let text = StyledText::new(name.clone()).with_highlights(styles);
+        let text = self.find_highlighted_text(name, &highlights);
         if badge_count == 0 {
             return text.into_any_element();
         }
@@ -342,25 +357,37 @@ impl Workbench {
         div().flex().items_center().child(text).child(badge).into_any_element()
     }
 
-    /// tree.css `.monaco-tree-type-filter`: the input with its toggles and the close action, at the tree's top right.
+    /// views.css `.pane-body .monaco-tl-contents .monaco-highlighted-label .highlight`: the matched chars of a label.
+    pub(super) fn find_highlighted_text(&self, label: String, highlights: &[Range<usize>]) -> StyledText {
+        // shortcut: no outline, GPUI text runs cannot draw one; `list.filterMatchBorder` is set in high contrast only.
+        let background = self.color("list.filterMatchBackground");
+        let byte = |chars: usize| label.char_indices().nth(chars).map_or(label.len(), |(byte, _)| byte);
+        let styles: Vec<(Range<usize>, HighlightStyle)> = highlights.iter().map(|range| (byte(range.start)..byte(range.end), HighlightStyle { background_color: Some(background.into()), ..Default::default() })).collect();
+        StyledText::new(label).with_highlights(styles)
+    }
+
     pub(super) fn explorer_find_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let find = &self.explorer.find;
-        if !find.open {
-            return None;
-        }
-        let focused = find.focus.is_focused(window);
-        let filter_mode = self.explorer_find_filter_mode();
-        let border = match (&find.message, focused) {
+        let look = TreeFindLook { input: InputId::ExplorerFind, message: find.message.clone(), filter_mode: self.explorer_find_filter_mode(), fuzzy: self.explorer_find_fuzzy() };
+        find.open.then(|| self.tree_find_widget(look, |workbench, window, cx| workbench.close_explorer_find(window, cx), window, cx))
+    }
+
+    /// tree.css `.monaco-tree-type-filter`: the input with its toggles and the close action, at the tree's top right.
+    pub(super) fn tree_find_widget(&self, look: TreeFindLook, close: fn(&mut Workbench, &mut Window, &mut Context<Workbench>), window: &Window, cx: &mut Context<Self>) -> Div {
+        let TreeFindLook { input: input_id, message, filter_mode, fuzzy } = look;
+        let focused = self.input_focus(input_id).is_focused(window);
+        let border = match (&message, focused) {
             (Some(_), _) => self.color("inputValidation.warningBorder"),
             (None, true) => self.color("focusBorder"),
             (None, false) => self.color("input.border"),
         };
         let placeholder = if filter_mode { "Type to filter" } else { "Type to search" };
         // inputBox.ts: the message shows only while the input has the focus.
-        let message = find.message.clone().filter(|_| focused).map(|message| {
+        let message = message.filter(|_| focused).map(|message| {
             // inputBox.css `.monaco-inputbox-message`, in a context view over the rows.
             deferred(
                 div()
+                    .debug_selector(|| "tree-find-message".into())
                     .absolute()
                     // Over the input's bottom border, half a point left of its outer edge as in the reference capture.
                     .top(px(21.))
@@ -377,6 +404,7 @@ impl Workbench {
             )
         });
         let input = div()
+            .debug_selector(|| "tree-find-input".into())
             .relative()
             .flex_none()
             .w(px(INPUT_WIDTH))
@@ -386,7 +414,7 @@ impl Workbench {
             .border_1()
             .border_color(border)
             .rounded(px(4.))
-            .child(div().flex_1().h_full().ml(px(4.)).mr(px(44.)).flex().child(self.input_text(InputId::ExplorerFind, InputLook { password: false, placeholder: Some(placeholder.into()), focused }, cx)))
+            .child(div().flex_1().h_full().ml(px(4.)).mr(px(44.)).flex().child(self.input_text(input_id, InputLook { password: false, placeholder: Some(placeholder.into()), focused }, cx)))
             .child(
                 div()
                     .absolute()
@@ -394,41 +422,39 @@ impl Workbench {
                     .top(px(1.))
                     .right(px(1.))
                     .flex()
-                    .child(self.explorer_find_toggle("list-filter", "list.toggleFindMode", filter_mode, cx))
-                    .child(self.explorer_find_toggle("search-fuzzy", "list.toggleFindMatchType", self.explorer_find_fuzzy(), cx)),
+                    .child(self.tree_find_toggle(input_id, "list-filter", "list.toggleFindMode", filter_mode, cx))
+                    .child(self.tree_find_toggle(input_id, "search-fuzzy", "list.toggleFindMatchType", fuzzy, cx)),
             )
             .children(message);
         let close = self
             .icon("close", 20., 16., self.foreground_or("icon.foreground"))
-            .id("explorer-find-close")
+            .id("tree-find-close")
             .ml(px(4.))
             .rounded(px(5.))
             .cursor_pointer()
             .hover(|close| close.bg(self.color("toolbar.hoverBackground")))
-            .on_click(cx.listener(|workbench, _, window, cx| workbench.close_explorer_find(window, cx)));
+            .on_click(cx.listener(move |workbench, _, window, cx| close(workbench, window, cx)));
         // `0 0 8px 2px`: GPUI's blur_radius is the sigma, half the CSS blur.
         let shadow = self.theme.color("listFilterWidget.shadow").map(|color| BoxShadow { color: color.into(), offset: point(px(0.), px(0.)), blur_radius: px(4.), spread_radius: px(2.), inset: false });
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .right(px(10.))
-                .flex()
-                .items_center()
-                .p(px(3.))
-                .border_1()
-                .border_color(self.color("widget.border"))
-                .rounded_b(px(4.))
-                .bg(self.color("listFilterWidget.background"))
-                .shadow(shadow.into_iter().collect())
-                .cursor_default()
-                .child(input)
-                .child(close),
-        )
+        div()
+            .absolute()
+            .top_0()
+            .right(px(10.))
+            .flex()
+            .items_center()
+            .p(px(3.))
+            .border_1()
+            .border_color(self.color("widget.border"))
+            .rounded_b(px(4.))
+            .bg(self.color("listFilterWidget.background"))
+            .shadow(shadow.into_iter().collect())
+            .cursor_default()
+            .child(input)
+            .child(close)
     }
 
     /// A `TreeFindToggle` (toggle.css `.monaco-custom-toggle`); a click keeps the focus in the input.
-    fn explorer_find_toggle(&self, icon: &'static str, command: &'static str, checked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tree_find_toggle(&self, input: InputId, icon: &'static str, command: &'static str, checked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let color = if checked { self.foreground_or("inputOption.activeForeground") } else { self.foreground_or("editorWidget.foreground") };
         self.icon(icon, 20., 16., color)
             .id(icon)
@@ -441,7 +467,7 @@ impl Workbench {
             .when(!checked, |toggle| toggle.hover(|toggle| toggle.bg(self.color("inputOption.hoverBackground"))))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |workbench, _, window, cx| {
-                window.focus(&workbench.explorer.find.focus.clone(), cx);
+                window.focus(&workbench.input_focus(input).clone(), cx);
                 drop(workbench.execute_command(command, Vec::new(), window, cx));
             }))
     }
@@ -457,7 +483,7 @@ fn segment_match_pattern(pattern_lowercase: &str, fuzzy: bool) -> String {
 
 /// `FindFilter.filter`'s label score: `fuzzyScore` with a weak first match, or `contiguousFuzzyScore`; the char
 /// ranges to highlight.
-fn label_matches(pattern: &str, label: &str, fuzzy: bool) -> Option<Vec<Range<usize>>> {
+pub(super) fn label_matches(pattern: &str, label: &str, fuzzy: bool) -> Option<Vec<Range<usize>>> {
     let (pattern_lowercase, label_lowercase) = (pattern.to_lowercase(), label.to_lowercase());
     if !fuzzy {
         let byte = label_lowercase.find(&pattern_lowercase)?;

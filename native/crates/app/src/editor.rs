@@ -825,10 +825,10 @@ impl EditorGroup {
         self.code_editor_of(tab)
     }
 
-    /// The code editor a tab shows: a diff's modified editor, a merge editor's result model, else the tab itself.
+    /// The code editor a tab shows: a diff's focused side editor, a merge editor's result model, else the tab itself.
     fn code_editor_of<'a>(&'a self, tab: &'a OpenEditor) -> Option<&'a OpenEditor> {
-        if let Some(editor) = self.diffs.get(&tab.model_id).and_then(|diff| diff.modified_editor.as_ref()) {
-            return Some(editor);
+        if let Some(diff) = self.diffs.get(&tab.model_id).filter(|diff| diff.modified_editor.is_some()) {
+            return if diff.original_focused { diff.original_editor.as_ref() } else { diff.modified_editor.as_ref() };
         }
         match self.edited_side(tab.model_id) {
             Some(side) => self.model(&side.scheme, &side.path),
@@ -854,7 +854,8 @@ impl EditorGroup {
     pub fn active_mut(&mut self) -> Option<&mut OpenEditor> {
         let id = *self.recent.first()?;
         if self.diffs.get(&id).is_some_and(|diff| diff.modified_editor.is_some()) {
-            return self.diffs.get_mut(&id).and_then(|diff| diff.modified_editor.as_mut());
+            let diff = self.diffs.get_mut(&id).expect("checked above");
+            return if diff.original_focused { diff.original_editor.as_mut() } else { diff.modified_editor.as_mut() };
         }
         match self.edited_side(id) {
             Some(modified) => self.model_mut(&modified.scheme, &modified.path),
@@ -871,6 +872,22 @@ impl EditorGroup {
     /// The diff editor of the active tab, if it is one.
     pub fn active_diff(&self) -> Option<&DiffInput> {
         self.diffs.get(self.recent.first()?)
+    }
+
+    /// The active diff editor's modified side editor, whichever side has the focus.
+    pub fn active_diff_modified_mut(&mut self) -> Option<&mut OpenEditor> {
+        let id = *self.recent.first()?;
+        let modified = self.diffs.get(&id)?.modified.clone();
+        if self.diffs[&id].modified_editor.is_some() {
+            return self.diffs.get_mut(&id).and_then(|diff| diff.modified_editor.as_mut());
+        }
+        self.model_mut(&modified.scheme, &modified.path)
+    }
+
+    /// Moves the focus of the active diff editor to its original (`true`) or modified side editor.
+    pub fn focus_diff_side(&mut self, original: bool) {
+        let Some(diff) = self.recent.first().and_then(|id| self.diffs.get_mut(id)) else { return };
+        diff.original_focused = original && diff.original_editor.is_some();
     }
 
     /// The merge editor of the active tab, if it is one.

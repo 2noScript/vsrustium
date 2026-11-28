@@ -24,6 +24,7 @@ use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::editor::{ContentChanged, EditReason, EditorGroup, OpenEditor, Position, Selection, uri_string, uri_value};
 use crate::notebook::{CELL_SCHEME, NOTEBOOK_EDITOR_SCHEME};
 use crate::theme::ThemeKind;
+use crate::workbench::terminal_editor::TERMINAL_EDITOR_SCHEME;
 
 #[derive(Debug)]
 pub struct HostMessage {
@@ -95,6 +96,8 @@ pub struct HostSync {
     active_group: u32,
     /// The search editors' tabs by their model's path; the workbench keeps them current.
     pub search_tabs: HashMap<PathBuf, SearchTab>,
+    /// A terminal editor's path and its instance's title (`TerminalEditorInput.getName`).
+    pub terminal_tabs: HashMap<PathBuf, String>,
     /// The webview panels' tabs by their editor's path; no text model backs them.
     pub webview_tabs: HashMap<PathBuf, WebviewTab>,
     activations: HashMap<String, Activation>,
@@ -122,7 +125,7 @@ const CODE_EDITOR_ID: &str = "vs.editor.ICodeEditor:1";
 
 impl HostSync {
     pub fn new(sender: Sender<HostMessage>) -> Self {
-        HostSync { sender, documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default() }
+        HostSync { sender, documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default() }
     }
 
     /// Sends what changed in `group` since the last call: activation for new languages, the document
@@ -130,7 +133,7 @@ impl HostSync {
     pub fn send_changes(&mut self, group: &EditorGroup) {
         // An editor placeholder resolved no text model (textFileEditor.ts `handleSetInputError`).
         let is_entry = |editor: &&OpenEditor| {
-            matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME) || editor.document().open_error.is_some()
+            matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME) || editor.document().open_error.is_some()
         };
         let is_text = |editor: &&OpenEditor| !self.webview_tabs.contains_key(&editor.document().path) && !is_entry(editor);
         // A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts).
@@ -630,6 +633,13 @@ fn tab_dto(group: u32, editor: &OpenEditor, active: bool, sync: &HostSync) -> Va
         tab["label"] = json!(search.label);
         tab["input"] = json!({ "kind": 0 });
         tab["editorId"] = json!(type_id);
+    }
+    // mainThreadEditorTabs.ts: TabInputKind.TerminalEditorInput.
+    if let Some(title) = sync.terminal_tabs.get(&editor.document().path).filter(|_| editor.document().scheme == TERMINAL_EDITOR_SCHEME) {
+        tab["id"] = json!(format!("{group}~terminalEditor-workbench.editors.terminal-{} ", editor.document().uri_string()));
+        tab["label"] = json!(title);
+        tab["input"] = json!({ "kind": 8 });
+        tab["editorId"] = json!("terminalEditor");
     }
     // mainThreadEditorTabs.ts: TabInputKind.NotebookInput, its editor id is the notebook type.
     if editor.document().scheme == NOTEBOOK_EDITOR_SCHEME

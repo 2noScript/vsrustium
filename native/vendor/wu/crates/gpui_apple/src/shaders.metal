@@ -26,6 +26,9 @@ float dash_alpha(float t, float period, float length, float dash_velocity,
 float quarter_ellipse_sdf(float2 point, float2 radii);
 bool border_is_path(Edges_ScaledPixels border, float border_alpha);
 float msaa_outside_inner_corner(float2 point, float2 half_size, float2 border, float2 inner_radii);
+uint conic_segments(float2 radii);
+bool inside_conic_chords(float2 q, float2 radii, uint segments);
+float rounded_corner_coverage(float2 pixel, float2 origin, float2 half_size, float radius);
 float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_radii);
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
                Corners_ScaledPixels corner_radii);
@@ -405,7 +408,12 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                 saturate(antialias_threshold - inner_sdf));
   }
 
-  color.a *= saturate(antialias_threshold - outer_sdf);
+  if (corner_radius > 0.0 && corner_center_to_point.x > -1.0 && corner_center_to_point.y > -1.0) {
+    color.a *= rounded_corner_coverage(input.position.xy, float2(quad.bounds.origin.x, quad.bounds.origin.y),
+                                       half_size, corner_radius);
+  } else {
+    color.a *= saturate(antialias_threshold - outer_sdf);
+  }
   // Chromium rasterizes a translucent fill into an 8-bit premultiplied layer; quantizing a translucent
   // border too costs the hover and suggest widgets in port/fixtures/ui-pair/corners.
   return background_color.a > 0.0 && background_color.a < 1.0 ? premultiplied_8bit(color) : color;
@@ -464,17 +472,91 @@ bool border_is_path(Edges_ScaledPixels border, float border_alpha) {
 // corner: Chromium rasterizes border paths with 4x MSAA. `point` is the pixel center from the quad's origin.
 float msaa_outside_inner_corner(float2 point, float2 half_size, float2 border, float2 inner_radii) {
   const float2 samples[4] = {float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
+  uint segments = conic_segments(inner_radii);
   uint outside = 0;
   for (int i = 0; i < 4; i++) {
     float2 sample_point = floor(point) + samples[i];
     // Inward distance from the inner border rect's corner, mirrored into the corner like the caller's point.
     float2 q = half_size - fabs(sample_point - half_size) - border;
     bool inside = q.x >= 0.0 && q.y >= 0.0 &&
-      (q.x >= inner_radii.x || q.y >= inner_radii.y ||
-       length_squared((q - inner_radii) / inner_radii) <= 1.0);
+      (q.x >= inner_radii.x || q.y >= inner_radii.y || inside_conic_chords(q, inner_radii, segments));
     outside += inside ? 0 : 1;
   }
   return float(outside) / 4.0;
+}
+
+// Skia's tessellator splits the quarter ellipse conic (weight sqrt(1/2)) into the power of two segments at or
+// above Wang's formula at precision 4 (wangs_formula::conic, rounded up to a resolve level).
+uint conic_segments(float2 radii) {
+  const float w = M_SQRT1_2_F;
+  const float precision = 4.0;
+  // Control points (0, r.y), (0, 0), (r.x, 0), centered on their bounding box.
+  float2 c = radii * 0.5;
+  float2 p0 = float2(0.0, radii.y) - c, p1 = -c, p2 = float2(radii.x, 0.0) - c;
+  float max_len = sqrt(max(max(length_squared(p0), length_squared(p1)), length_squared(p2)));
+  float2 dp = p0 - 2.0 * w * p1 + p2;
+  float numer = length(dp) * precision + max(0.0, max_len * precision - 1.0) * fabs(2.0 - 2.0 * w);
+  float n = sqrt(numer / (4.0 * w * w));
+  return 1u << uint(ceil(log2(max(n, 1.0))));
+}
+
+// Whether `q` lies inside the chords of the conic (0, r.y), (0, 0), (r.x, 0), split uniformly in t.
+bool inside_conic_chords(float2 q, float2 radii, uint segments) {
+  const float w = M_SQRT1_2_F;
+  float2 previous = float2(0.0, radii.y);
+  for (uint i = 1; i <= segments; i++) {
+    float t = float(i) / float(segments);
+    float a = (1.0 - t) * (1.0 - t), b = 2.0 * w * t * (1.0 - t), c = t * t;
+    float2 next = (a * float2(0.0, radii.y) + c * float2(radii.x, 0.0)) / (a + b + c);
+    float2 edge = next - previous;
+    float2 to_q = q - previous;
+    // The chords run clockwise around the ellipse center at `radii`, so the inside is on the right.
+    if (edge.x * to_q.y - edge.y * to_q.x < 0.0) {
+      return false;
+    }
+    previous = next;
+  }
+  return true;
+}
+
+// Skia Graphite's AnalyticRRect corner distance (first order, not radial) at `p` from the corner circle's center,
+// positive inside. A point outside the corner's quadrant is not affected by the curve.
+float analytic_corner_distance(float2 p, float radius) {
+  if (p.x <= 0.0 || p.y <= 0.0) {
+    return INFINITY;
+  }
+  float rho = length(p);
+  return (radius * radius - rho * rho) / (2.0 * rho);
+}
+
+float analytic_rrect_coverage(float2 local, float radius, float outset) {
+  float distance = min(min(radius - local.x, radius - local.y), analytic_corner_distance(local, radius));
+  return saturate(distance + min(outset, 0.0) + 0.5);
+}
+
+// Coverage of a rounded rect's corner as Chromium draws it outside an MSAA pass: Skia Graphite's AnalyticRRect mesh.
+// Its outer anchors sit on the corner's 45 degree tangent; past it, 1 px outset triangles carry the anchors' edge
+// distances and an outset distance. In an MSAA pass (a raster tile with a path draw) Chromium instead resolves 4
+// samples per pixel, which port/fixtures/corners/lab.json shows but the workbench fixture mostly does not.
+float rounded_corner_coverage(float2 pixel, float2 origin, float2 half_size, float radius) {
+  // Mirrored into the bottom right corner, from the corner circle's center.
+  float2 c = fabs(pixel - origin - half_size) - half_size + radius;
+  float tangent = M_SQRT2_F * radius;
+  float2 a = float2(radius, tangent - radius), b = float2(tangent - radius, radius);
+  float2 normal_a = float2(1.0, M_SQRT2_F - 1.0), normal_b = normal_a.yx;
+  if (c.x <= radius && c.y <= radius && c.x + c.y <= tangent) {
+    return analytic_rrect_coverage(c, radius, 0.0);
+  } else if (c.x > radius && c.y <= a.y) {
+    return analytic_rrect_coverage(float2(radius, c.y), radius, radius - c.x);
+  } else if (c.y > radius && c.x <= b.x) {
+    return analytic_rrect_coverage(float2(c.x, radius), radius, radius - c.y);
+  } else if (c.y - c.x < a.y - a.x) {
+    return analytic_rrect_coverage(a, radius, -dot(c - a, normal_a));
+  } else if (c.y - c.x > b.y - b.x) {
+    return analytic_rrect_coverage(b, radius, -dot(c - b, normal_b));
+  }
+  float beyond = (c.x + c.y - tangent) * 0.5;
+  return analytic_rrect_coverage(c - beyond, radius, -beyond * M_SQRT2_F);
 }
 
 struct ShadowVertexOutput {

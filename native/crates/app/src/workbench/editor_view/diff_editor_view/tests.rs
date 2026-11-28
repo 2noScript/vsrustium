@@ -277,3 +277,38 @@ fn a_thread_on_the_original_side_opens_room_in_the_modified_side(cx: &mut TestAp
     assert!(fills.contains(&comment[0]), "{fills:?} has the thread's {comment:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// diffEditorEditors.ts: the original side is a read-only code editor of its own; a press focuses it, and the
+/// cursor, selection commands and find act in it (`getFocusedCodeEditor`) until the modified side takes the focus.
+#[gpui::test]
+fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-original-focus", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let row = cx.debug_bounds("diff-original-line-1").expect("the original pane draws line 2");
+    cx.simulate_click(point(row.right() - px(4.), row.center().y), Modifiers::none());
+    let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
+    run("editor.action.addSelectionToNextFindMatch", cx);
+    let (active, selection) = workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().unwrap();
+        (active.document().name(), (active.selections[0].start(), active.selections[0].end()))
+    });
+    assert_eq!(active, "a.txt", "the press focused the original editor");
+    assert_eq!(selection, (crate::editor::Position::new(1, 0), crate::editor::Position::new(1, 3)), "the word at the original cursor is selected there");
+    run("actions.find", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.find.find_input.value.clone()), "two", "find seeds from the original editor's selection, not the modified's TWO");
+
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    let lines = workbench.read_with(cx, |workbench, _| [dir.join("a.txt"), dir.join("b.txt")].map(|path| workbench.editors.model("file", &path).unwrap().document().lines[1].clone()));
+    assert_eq!(lines, ["two", "TWO"], "the original editor is read-only (`originalEditable` false)");
+
+    workbench.update(cx, |workbench, _| workbench.editors.focus_diff_side(false));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name()), "b.txt");
+    std::fs::remove_dir_all(dir).unwrap();
+}
