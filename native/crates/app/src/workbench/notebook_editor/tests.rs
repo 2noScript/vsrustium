@@ -782,3 +782,27 @@ fn the_cell_toolbar_commands(cx: &mut TestAppContext) {
     run_on_cell(&workbench, "notebook.cell.toggleLineNumbers", 1, cx);
     assert_eq!(line_numbers(cx), [false, true, false, false]);
 }
+
+#[gpui::test]
+fn a_wheel_over_an_unfocused_cell_scrolls_that_cell(cx: &mut TestAppContext) {
+    let long = "x".repeat(400);
+    let cells = json!([
+        { "cellKind": 2, "language": "python", "source": long, "outputs": [], "metadata": {} },
+        { "cellKind": 2, "language": "python", "source": long, "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    // The unfocused cell's text area draws the frame after the one that asked for it.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[1].handle);
+    let bounds = cx.debug_bounds(Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str())).unwrap();
+    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-100.), gpui::px(0.))), ..Default::default() });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let cells = &workbench.host.notebooks.models[0].cells;
+        let scroll_left = |index: usize| workbench.cell_model(&cells[index].uri).unwrap().scroll.left;
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
+        assert_eq!(scroll_left(0), 0.);
+        assert!(scroll_left(1) > 0., "the wheel scrolled the second cell");
+    });
+}

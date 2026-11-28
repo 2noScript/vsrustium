@@ -1310,6 +1310,7 @@ impl Workbench {
         div().absolute().left(px(-1.)).right_0().top(px(layout::EDITOR_TOP_PADDING - 1.)).h(px(text_height)).flex().overflow_hidden()
             .debug_selector(move || format!("notebook-cell-editor-{handle}"))
             .child(self.embedded_code_editor(editor, window, cx))
+            .child(self.cell_editor_wheel(editor.model_id, cx))
             // The lines of an inactive cell editor act on the active editor's model (a hover over a line the focused
             // cell lacks panicked), so a cover takes the mouse: a press focuses the cell and places the cursor there.
             .when(inactive, |area| {
@@ -1330,6 +1331,24 @@ impl Workbench {
                     );
                 area.child(cover)
             })
+    }
+
+    /// cellEditorOptions.ts `alwaysConsumeMouseWheel: false`: the cell's editor takes a wheel it can scroll before the
+    /// list does. The list's wheel runs in the capture phase, so this one does too, painted earlier.
+    fn cell_editor_wheel(&self, model_id: u32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let workbench = cx.entity();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                        workbench.update(cx, |workbench, cx| workbench.with_code_editor(model_id, |workbench| workbench.editor_wheel(event, window, cx)));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
     }
 
     /// cellExecution.ts and the run toolbar: the run button over the gutter of a focused cell, the execution order
