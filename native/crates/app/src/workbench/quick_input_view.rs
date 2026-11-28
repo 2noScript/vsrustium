@@ -413,11 +413,11 @@ impl Workbench {
         Some(element)
     }
 
-    /// The `::before` layer of frostedGlass.css: the surface color at 92% over a 12px blur of what is behind it,
-    /// inside a 1px border with `radius` corners.
+    /// The `::before` layer of frostedGlass.css: the surface color at `frosted_glass_opacity` over a 12px blur of what
+    /// is behind it, inside a 1px border with `radius` corners.
     pub(super) fn frosted_glass(&self, surface: &str, radius: f32) -> impl IntoElement {
         let mut color = self.color(surface);
-        color.a *= 0.92;
+        color.a *= self.frosted_glass_opacity();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -429,6 +429,12 @@ impl Workbench {
         )
         .absolute()
         .inset_0()
+    }
+
+    /// frostedGlass.contribution.ts `getOpacity`: `workbench.modernUIFrostedGlassOpacity` percent, 80 by default,
+    /// clamped to 50..100.
+    pub(super) fn frosted_glass_opacity(&self) -> f32 {
+        self.setting("workbench.modernUIFrostedGlassOpacity").as_f64().map_or(80., |value| value.clamp(50., 100.)) as f32 / 100.
     }
 
     /// Records the widget's bounds and, while it is dragged, follows the pointer anywhere in the window.
@@ -836,7 +842,7 @@ impl Workbench {
                     .child(div().flex_none().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).child(self.highlighted_label(&row.item.label, &row.label_highlights, highlight, 16., icon_color)))
                     .children(row.item.description.as_ref().filter(|description| !description.is_empty()).map(|description| {
                         // monaco-icon-label: .label-description at 0.9em, 0.7 opacity, 0.5em of its own 11.7px after the name.
-                        div().ml(px(5.85)).min_w_0().overflow_hidden().text_size(px(11.7)).when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
+                        super::icon_label::label_description().min_w_0().overflow_hidden().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
                     })),
             )
             .children(row.item.detail.as_ref().filter(|detail| !detail.is_empty()).map(|detail| {
@@ -1011,7 +1017,7 @@ impl Workbench {
     }
 
     /// A `.monaco-text-button` label with `supportIcons`. button.css: the button is a flex box, so the whitespace
-    /// around an icon collapses, and `.codicon` takes `margin: 0 0.2em` of the 13px font.
+    /// around an icon collapses, and `.codicon` takes `margin: 0 0.2em` of the button's 12px font.
     pub(super) fn button_label(&self, text: &str, color: Rgba) -> Div {
         let chars: Vec<char> = text.chars().collect();
         let mut line = div().flex().items_center().min_w_0();
@@ -1025,7 +1031,7 @@ impl Workbench {
             };
             line = line.when(!segment.trim().is_empty(), |line| line.child(segment.trim().to_owned()));
             segment.clear();
-            line = line.child(self.icon(&name, 16., 16., color).mx(px(2.6)));
+            line = line.child(self.icon(&name, 16., 16., color).mx(px(2.4)));
             index += length;
         }
         line.when(!segment.trim().is_empty(), |line| line.child(segment.trim().to_owned()))

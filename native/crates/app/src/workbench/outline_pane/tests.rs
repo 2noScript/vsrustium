@@ -155,6 +155,10 @@ fn find_filters_or_highlights_the_symbols(cx: &mut TestAppContext) {
     cx.simulate_input("x");
     assert_eq!(rows(cx), Vec::<String>::new());
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.outline_find_message()).as_deref(), Some("No results found."));
+    cx.run_until_parked();
+    // The reference's find input is 155.5px wide (its widget 187.5px) and the message box half a point left of it.
+    let (input, message) = (cx.debug_bounds("tree-find-input").unwrap(), cx.debug_bounds("tree-find-message").unwrap());
+    assert_eq!((f32::from(input.size.width), f32::from(message.origin.x - input.origin.x)), (155.5, -0.5));
     assert!(workbench.read_with(cx, |workbench, _| !workbench.outline_all_collapsed()), "the filtered-out rows stay expanded, so Collapse All stays");
 
     cx.simulate_keystrokes("backspace");
@@ -187,7 +191,9 @@ fn the_keys_move_the_focus_and_the_list_commands_act_on_it(cx: &mut TestAppConte
     symbols.extend((0..40).map(|index| json!({ "name": format!("s{index}"), "detail": "", "kind": 13, "range": range(index + 4, index + 4), "selectionRange": range(index + 4, index + 4), "children": [] })));
     answer(&receiver, "$provideDocumentSymbols", json!(symbols), cx);
     let run = |command: &str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
-    let key = |key: &'static str, cx: &mut gpui::VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.outline_key_down(key, window, cx)));
+    let key = |key: &'static str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| {
+        workbench.outline_key_down(key, window, cx);
+    });
     let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.outline_pane.focused.clone(), workbench.outline_pane.selected.clone()));
     let id = |name: &str| format!("root/provider_0/{name}");
     let focus_and_selection = |focused: &str, selected: &[&str]| (Some(id(focused)), selected.iter().map(|name| id(name)).collect::<Vec<_>>());

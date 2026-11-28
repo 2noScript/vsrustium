@@ -258,4 +258,22 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("codicon-github").is_some());
     }
+
+    struct Paragraph;
+
+    impl gpui::Render for Paragraph {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            div().flex().flex_col().child(div().debug_selector(|| "paragraph".into()).text_size(px(13.)).line_height(px(18.2)).child(["a"; 10].join("\n")))
+        }
+    }
+
+    /// views.css `.welcome-view-content` text at the workbench's 1.4em: Chromium stacks fractional line boxes, so ten
+    /// lines are 182px tall, not ten lines snapped to 18px.
+    #[gpui::test]
+    fn wrapped_lines_keep_their_fractional_line_height(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Paragraph);
+        cx.run_until_parked();
+        let height = cx.debug_bounds("paragraph").unwrap().size.height;
+        assert!((height - px(182.)).abs() < px(0.01), "{height:?}");
+    }
 }

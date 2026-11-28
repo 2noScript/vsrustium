@@ -54,6 +54,7 @@ mod extension_management;
 pub(crate) mod extension_host_restart;
 mod user_data_profile;
 mod profiles_editor_view;
+mod icon_label;
 mod icon_select_box;
 mod settings_import;
 pub use profiles_editor_view::NEW_WINDOW_PROFILE_SETTING;

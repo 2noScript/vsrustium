@@ -376,7 +376,7 @@ impl Workbench {
             .children(self.untitled_description(editor).map(|description| {
                 // iconlabel.css `.label-description`: 0.9em at 0.7 opacity (0.95 in light themes), 0.5em after the name.
                 let opacity = if self.theme.kind == ThemeKind::Light { 0.95 } else { 0.7 };
-                div().ml(px(6.5)).text_size(px(11.7)).opacity(opacity).child(description)
+                super::icon_label::label_description().opacity(opacity).child(description)
             }));
         let tab_scheme = self.editors.editors[index].document().scheme.clone();
         let file_icon = match matches!(tab_scheme.as_str(), crate::notebook::NOTEBOOK_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) {

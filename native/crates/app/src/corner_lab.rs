@@ -86,9 +86,9 @@ fn color(value: &Value) -> gpui::Rgba {
     rgba(u32::from_str_radix(&hex, 16).unwrap())
 }
 
-// An eighth of full coverage: the white-on-black probes' 45-degree edges and the MSAA sample order of path-drawn
-// borders still differ from Chromium by up to this much, as port/results/corners.md lists.
-const MAX_DIFFERENCE: u8 = 32;
+// The lab page rasterizes in an MSAA pass (it has path-drawn borders), the workbench mostly does not; GPUI follows the
+// workbench, so the 45-degree edge pixels of `probe fill r4`, `probe fill r16` and `input r4 b1 focus` differ by this much.
+const MAX_DIFFERENCE: u8 = 14;
 
 #[test]
 fn rounded_quads_match_chromium() {
