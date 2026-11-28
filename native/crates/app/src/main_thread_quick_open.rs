@@ -101,14 +101,8 @@ impl Workbench {
                 if let Some(input) = self.quick_inputs.find_mut(|owner| matches!(owner, Owner::Pick { instance: pick, .. } if *pick == instance)) {
                     // pick(): the items arrive, the progress stops, and checked items start selected.
                     input.busy = false;
-                    let picked: Vec<i64> = items.iter().filter_map(|entry| match entry {
-                        quick_input::Entry::Item(item) if item.picked => Some(item.handle),
-                        _ => None,
-                    }).collect();
                     input.set_items(items);
-                    if input.can_select_many {
-                        input.set_selected_items(&picked);
-                    }
+                    input.select_picked_items();
                 }
             }
             "$setError" => {
@@ -292,7 +286,8 @@ impl Workbench {
 
     /// `quickInputService.pick` for the workbench: the picked item's handle (the checked handles with
     /// `can_select_many`), or null once the pick hides.
-    pub fn choose(&mut self, input: QuickInput, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Value, Value>> {
+    pub fn choose(&mut self, mut input: QuickInput, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Value, Value>> {
+        input.select_picked_items();
         let (sender, receiver) = oneshot::channel();
         let id = self.quick_inputs.add(input, Owner::Choose(Some(sender)));
         self.show_quick_input(id, window, cx);

@@ -302,6 +302,18 @@ impl QuickInput {
         self.update();
     }
 
+    /// quickInputController.ts `pick`: with `canSelectMany`, the items marked `picked` start selected.
+    pub fn select_picked_items(&mut self) {
+        if !self.can_select_many {
+            return;
+        }
+        let picked: Vec<i64> = self.items.iter().filter_map(|entry| match entry {
+            Entry::Item(item) if item.picked => Some(item.handle),
+            _ => None,
+        }).collect();
+        self.set_selected_items(&picked);
+    }
+
     pub fn set_selected_items(&mut self, handles: &[i64]) {
         self.selected_items = self.ids_of_handles(handles);
         self.selected_items_updated = true;
