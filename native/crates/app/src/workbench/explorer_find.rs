@@ -27,7 +27,7 @@ const FIND_DELAY: Duration = Duration::from_millis(250);
 /// `searchInWorkspace`: the file search's `maxResults`.
 const MAX_FILE_RESULTS: usize = 512;
 /// The input's width in the reference: `.monaco-tree-type-filter-input` is the widget's flex 1.
-const INPUT_WIDTH: f32 = 155.;
+const INPUT_WIDTH: f32 = 155.5;
 
 pub struct ExplorerFind {
     pub focus: FocusHandle,
@@ -387,6 +387,7 @@ impl Workbench {
             // inputBox.css `.monaco-inputbox-message`, in a context view over the rows.
             deferred(
                 div()
+                    .debug_selector(|| "tree-find-message".into())
                     .absolute()
                     // Over the input's bottom border, half a point left of its outer edge as in the reference capture.
                     .top(px(21.))
@@ -403,6 +404,7 @@ impl Workbench {
             )
         });
         let input = div()
+            .debug_selector(|| "tree-find-input".into())
             .relative()
             .flex_none()
             .w(px(INPUT_WIDTH))
