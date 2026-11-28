@@ -480,7 +480,7 @@ async fn apply_workspace_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncW
     for group in edits.chunk_by(|a, b| kind(a) == kind(b)) {
         match kind(&group[0]) {
             EditKind::Text => workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&json!(group), &Value::Null, undo_group, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
-            EditKind::Cell => workbench.update(cx, |workbench, cx| workbench.apply_workspace_cell_edits(group, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
+            EditKind::Cell => workbench.update(cx, |workbench, cx| workbench.apply_workspace_cell_edits(group, undo_group, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
             EditKind::File => {
                 let file_edits = group.iter().map(file_edit).collect::<files::Result<Vec<_>>>().map_err(|error| error.message)?;
                 let receiver = workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Apply(file_edits, Some(undo_group)))).map_err(|error| error.to_string())?;

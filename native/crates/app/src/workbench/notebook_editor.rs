@@ -1483,7 +1483,7 @@ impl Workbench {
         let data = self.cell_data(&model.cells[index]);
         let delete = json!({ "editType": 1, "index": index, "count": 1, "cells": [] });
         if self.apply_notebook_edits(&notebook, std::slice::from_ref(&delete), cx).is_ok() {
-            self.push_cells_undo(&notebook, vec![json!({ "editType": 1, "index": index, "count": 0, "cells": [data] })], vec![delete]);
+            self.push_cells_undo(&notebook, vec![json!({ "editType": 1, "index": index, "count": 0, "cells": [data] })], vec![delete], 0);
         }
         self.editors_changed(cx);
     }
@@ -1501,13 +1501,13 @@ impl Workbench {
         })
     }
 
-    /// notebookTextModel.ts `pushStackElement`: a cell edit of notebook `key` goes on its undo stack.
-    // shortcut: every element is labeled "edit" and in a group of its own, upstream names a single operation and
-    // joins the workspace edit's group; upgrade when a cell edit's label or group shows.
-    pub(super) fn push_cells_undo(&mut self, key: &str, undo: Vec<Value>, redo: Vec<Value>) {
+    /// notebookTextModel.ts `pushStackElement`: a cell edit of notebook `key` goes on its undo stack, in `group`
+    /// (0: none).
+    pub(super) fn push_cells_undo(&mut self, key: &str, undo: Vec<Value>, redo: Vec<Value>, group: u64) {
         let Some(model) = self.host.notebooks.model(key) else { return };
+        let label = cells_undo_label(&redo).to_owned();
         let element = UndoElement::Cells { notebook: model.uri.clone(), undo, redo };
-        self.editors.undo_redo.borrow_mut().push("edit".into(), element.resources(), files::operations::new_undo_group(), 0, false, element);
+        self.editors.undo_redo.borrow_mut().push(label, element.resources(), group, 0, false, element);
     }
 
     /// `StackOperation.undo` / `redo`: inverse edits were computed one after another, so they apply one after
@@ -1590,6 +1590,25 @@ fn cell_undo_redo_comparison_key(path: &std::path::Path) -> String {
     match notebook::parse_cell_uri(&cell) {
         Some((notebook, _)) => notebook::uri_string(&notebook),
         None => crate::editor::uri_string(notebook::CELL_SCHEME, path),
+    }
+}
+
+/// `StackOperation.label`: its one operation's label (cellEdit.ts, notebookTextModel.ts), "edit" for more. Output
+/// edits push no operation.
+fn cells_undo_label(redo: &[Value]) -> &'static str {
+    let operations: Vec<&Value> = redo.iter().filter(|edit| ![2, 7, 9].contains(&edit["editType"].as_u64().unwrap_or(0))).collect();
+    let [edit] = operations[..] else { return "edit" };
+    let inserted = edit["cells"].as_array().map_or(0, Vec::len);
+    match edit["editType"].as_u64() {
+        Some(1) if edit["count"] == 0 && inserted > 1 => "Insert Cells",
+        Some(1) if edit["count"] == 0 => "Insert Cell",
+        Some(1) if inserted == 0 && edit["count"].as_u64() > Some(1) => "Delete Cells",
+        Some(1) if inserted == 0 => "Delete Cell",
+        Some(1) => "Insert Cell",
+        Some(4) => "Update Cell Language",
+        Some(6) if edit["length"] == 1 => "Move Cell",
+        Some(6) => "Move Cells",
+        _ => "Update Cell Metadata",
     }
 }
 

@@ -434,7 +434,7 @@ impl Workbench {
     }
 
     /// bulkCellEdits.ts: the cell edits of a workspace edit, notebook by notebook.
-    pub(crate) fn apply_workspace_cell_edits(&mut self, edits: &[Value], cx: &mut Context<Self>) -> NotebookResult {
+    pub(crate) fn apply_workspace_cell_edits(&mut self, edits: &[Value], undo_group: u64, cx: &mut Context<Self>) -> NotebookResult {
         for group in edits.chunk_by(|a, b| a["resource"] == b["resource"]) {
             let key = notebook::uri_string(&group[0]["resource"]);
             let model = self.host.notebooks.model(&key).ok_or_else(|| serialized_error(&format!("Notebook '{key}' is not open")))?;
@@ -445,7 +445,7 @@ impl Workbench {
             // `computeUndo`: a workspace edit's cell edits are one step of the notebook's undo stack.
             let applied = self.apply_notebook_edits(&key, &cell_edits, cx)?;
             if !applied.undo.is_empty() {
-                self.push_cells_undo(&key, applied.undo, cell_edits);
+                self.push_cells_undo(&key, applied.undo, cell_edits, undo_group);
             }
         }
         Ok(Value::Null)
@@ -922,7 +922,7 @@ impl Workbench {
         if let Err(error) = self.apply_notebook_edits(&key, std::slice::from_ref(&insert), cx) {
             return Outcome::Ready(Err(error));
         }
-        self.push_cells_undo(&key, vec![json!({ "editType": 1, "index": index, "count": 1, "cells": [] })], vec![insert]);
+        self.push_cells_undo(&key, vec![json!({ "editType": 1, "index": index, "count": 1, "cells": [] })], vec![insert], 0);
         let handle = self.host.notebooks.model(&key).expect("still open").cells[index].handle;
         if let Some(editor) = self.active_notebook_editor_mut() {
             editor.focus = index;

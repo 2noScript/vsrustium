@@ -69,7 +69,7 @@ pub(crate) fn apply(fs: &mut Providers, dto: &Value, undo_redo_group_id: Option<
                 _ = fs.session.ask_workbench("workbench", "pushFileUndo", vec![undo]);
             }
             EditKind::Text => text_edits(fs, group, undo_group)?,
-            EditKind::Cell => cell_edits(fs, group)?,
+            EditKind::Cell => cell_edits(fs, group, undo_group)?,
         }
     }
     Ok(())
@@ -113,8 +113,8 @@ fn text_edits(fs: &mut Providers, group: &[Value], undo_group: u64) -> files::Re
 }
 
 /// bulkCellEdits.ts `BulkCellEdits.apply` runs in the workbench, which has the notebook models.
-fn cell_edits(fs: &mut Providers, group: &[Value]) -> files::Result<()> {
-    match fs.session.ask_workbench("workbench", "applyCellEdits", vec![json!(group)]) {
+fn cell_edits(fs: &mut Providers, group: &[Value], undo_group: u64) -> files::Result<()> {
+    match fs.session.ask_workbench("workbench", "applyCellEdits", vec![json!(group), json!(undo_group)]) {
         Some(Ok(_)) => Ok(()),
         Some(Err(error)) => Err(files::plain_error(error["message"].as_str().unwrap_or_default())),
         None => Err(files::plain_error("Canceled")),

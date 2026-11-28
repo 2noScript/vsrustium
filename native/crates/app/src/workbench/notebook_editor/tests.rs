@@ -114,7 +114,7 @@ fn apply_cell_edits(workbench: &gpui::Entity<Workbench>, cell_edits: serde_json:
     workbench.update(cx, |workbench, cx| {
         let resource = workbench.host.notebooks.models[0].uri.clone();
         let edits: Vec<_> = cell_edits.as_array().unwrap().iter().map(|edit| json!({ "resource": resource, "cellEdit": edit })).collect();
-        workbench.apply_workspace_cell_edits(&edits, cx).unwrap();
+        workbench.apply_workspace_cell_edits(&edits, files::operations::new_undo_group(), cx).unwrap();
     });
 }
 
@@ -222,6 +222,39 @@ fn cell_edits_of_a_workspace_edit_are_one_undo_step(cx: &mut TestAppContext) {
     run(&workbench, "redo", cx);
     assert_eq!(sources(&workbench, cx), ["b"]);
     assert_eq!(languages(cx), ["rust"]);
+}
+
+/// bulkCellEdits.ts passes the workspace edit's `undoRedoGroup`: its cell edits and its text edit of a cell, on two
+/// stacks, are one undo step.
+#[gpui::test]
+fn the_cell_and_text_edits_of_a_workspace_edit_undo_together(cx: &mut TestAppContext) {
+    let (workbench, cx) = notebook_workbench(cx);
+    focus_cell_list(&workbench, cx);
+    workbench.update(cx, |workbench, cx| {
+        let group = files::operations::new_undo_group();
+        let model = &workbench.host.notebooks.models[0];
+        let text_edit = json!([{ "resource": model.cells[0].uri, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "1" } }]);
+        let cell_edit = [json!({ "resource": model.uri, "cellEdit": { "editType": 4, "index": 0, "language": "rust" } })];
+        workbench.apply_workspace_text_edits(&text_edit, &json!([]), group, cx).unwrap();
+        workbench.apply_workspace_cell_edits(&cell_edit, group, cx).unwrap();
+    });
+    let language = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].language.clone());
+    assert_eq!((sources(&workbench, cx), language(cx)), (vec!["1x".to_owned()], "rust".to_owned()));
+    run(&workbench, "undo", cx);
+    assert_eq!((sources(&workbench, cx), language(cx)), (vec!["x".to_owned()], "python".to_owned()));
+    run(&workbench, "redo", cx);
+    assert_eq!((sources(&workbench, cx), language(cx)), (vec!["1x".to_owned()], "rust".to_owned()));
+}
+
+#[test]
+fn a_cell_edit_is_labeled_by_its_one_operation() {
+    let label = |edits: serde_json::Value| super::cells_undo_label(edits.as_array().unwrap());
+    let cell = json!({ "cellKind": 2, "language": "python", "source": "", "outputs": [], "metadata": {} });
+    assert_eq!(label(json!([{ "editType": 1, "index": 0, "count": 0, "cells": [cell] }])), "Insert Cell");
+    assert_eq!(label(json!([{ "editType": 1, "index": 0, "count": 2, "cells": [] }])), "Delete Cells");
+    assert_eq!(label(json!([{ "editType": 6, "index": 0, "length": 1, "newIdx": 1 }])), "Move Cell");
+    assert_eq!(label(json!([{ "editType": 4, "index": 0, "language": "rust" }, { "editType": 2, "index": 0, "outputs": [] }])), "Update Cell Language");
+    assert_eq!(label(json!([{ "editType": 4, "index": 0, "language": "rust" }, { "editType": 3, "index": 0, "metadata": {} }])), "edit");
 }
 
 #[gpui::test]
