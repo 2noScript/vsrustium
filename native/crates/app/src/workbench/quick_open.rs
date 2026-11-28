@@ -203,7 +203,7 @@ impl Workbench {
     fn file_pick_entry(&self, pick: &FilePick, handle: i64, in_history: bool) -> Entry {
         let mut buttons = vec![self.open_to_side_button()];
         if in_history {
-            let dirty = self.editors.find(&pick.path).is_some_and(|index| self.editors.editors[index].is_dirty());
+            let dirty = self.editors.find("file", &pick.path).is_some_and(|index| self.editors.editors[index].is_dirty());
             let codicon = if dirty { "circle-filled" } else { "close" };
             buttons.push(Button { handle: 1, codicon: Some(codicon.into()), tooltip: Some("Remove from Recently Opened".into()), always_visible: dirty, ..Button::default() });
         }

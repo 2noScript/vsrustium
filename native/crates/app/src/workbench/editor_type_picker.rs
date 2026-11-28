@@ -307,8 +307,8 @@ impl Workbench {
 
     /// The active settings file's text editor becomes the split settings editor.
     fn show_split_settings(&mut self, resource: &Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Ok((_, path)) = uri_parts(resource) else { return Outcome::done() };
-        if let Some(secondary) = self.split_settings_secondary(&path) {
+        let Ok((scheme, path)) = uri_parts(resource) else { return Outcome::done() };
+        if let Some(secondary) = self.split_settings_secondary(scheme, &path) {
             self.show_side_by_side(Path::new(secondary), window, cx);
         }
         Outcome::done()

@@ -267,7 +267,7 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let document = editor.document();
         let settings = self.settings.lock().unwrap();
-        let resource = (document.scheme == "file").then_some(document.path.as_path());
+        let resource = crate::editor::on_disk(&document.scheme).then_some(document.path.as_path());
         let configured = encoding::configured(&settings, resource);
         // `readStream` with `autoGuessEncoding`.
         let guessed = resource.and_then(|path| std::fs::read(path).ok()).map(|bytes| encoding::read_encoding(&settings, resource, None, crate::encoding_guess::detect(&bytes, &settings, resource, true).as_deref()));

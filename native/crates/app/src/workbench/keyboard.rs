@@ -89,7 +89,7 @@ impl Workbench {
 
     /// The default rules with the reference profile's `resource ==` clauses naming the port's keybindings.json.
     pub(super) fn with_user_keybindings_resource(&self, defaults: Vec<Item>) -> Vec<Item> {
-        let resource = self.keybindings.user_file.as_ref().map(|file| crate::editor::uri_string("file", file)).unwrap_or_default();
+        let resource = self.keybindings.user_file.as_ref().map(|file| crate::editor::uri_string(files::user_data::SCHEME, file)).unwrap_or_default();
         defaults
             .into_iter()
             .map(|item| {
@@ -107,7 +107,7 @@ impl Workbench {
             self.quick_access.menu = menu;
             return;
         };
-        let resource = crate::editor::uri_string("file", file);
+        let resource = crate::editor::uri_string(files::user_data::SCHEME, file);
         let map = |when| keybindings::with_keybindings_resource(when, &resource);
         self.quick_access.menu = menu.into_iter().map(|item| MenuItem { when: map(item.when), precondition: map(item.precondition), ..item }).collect();
     }
@@ -474,7 +474,7 @@ impl Workbench {
                 context.insert("historyNavigationForwardsEnabled".into(), json!(true));
                 context.insert("historyNavigationBackwardsEnabled".into(), json!(true));
             }
-            context.insert("isFileSystemResource".into(), json!(editor.document().scheme == "file"));
+            context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(&editor.document().scheme)));
             let path = &editor.document().path;
             context.insert("resource".into(), json!(crate::editor::uri_string(&editor.document().scheme, path)));
             context.insert("resourceScheme".into(), json!(editor.document().scheme));
@@ -482,7 +482,7 @@ impl Workbench {
             context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
             // A notebook editor's resource keys are its notebook's (ResourceContextKey of the editor input), not a cell's.
             if let Some((scheme, path)) = self.active_notebook_resource() {
-                context.insert("isFileSystemResource".into(), json!(scheme == "file"));
+                context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(&scheme)));
                 context.insert("resource".into(), json!(crate::editor::uri_string(&scheme, &path)));
                 context.insert("resourceScheme".into(), json!(scheme));
                 context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
@@ -540,10 +540,10 @@ impl Workbench {
             let side = self.add_group_beside(crate::editor_grid::Direction::Right);
             self.open_default_keybindings(window, cx);
             self.activate_group(side);
-            self.open_file_in_active_group(file, true, window, cx);
+            self.open_file_in_active_group(files::user_data::SCHEME, file, true, window, cx);
             return Outcome::done();
         }
-        self.open_preferences_file(file, window, cx);
+        self.open_preferences_file(files::user_data::SCHEME, file, window, cx);
         Outcome::done()
     }
 
