@@ -66,6 +66,8 @@
 	{ "wait": 2500 },
 	{ "shot": "settings" },
 	{ "hover": [500, 420] },
+	{ "wait": 500 },
+	{ "hover": [520, 430] },
 	{ "wait": 1000 },
 	{ "shot": "settings-slider" },
 	{ "key": "escape" },

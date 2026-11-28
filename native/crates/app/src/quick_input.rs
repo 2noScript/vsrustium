@@ -104,6 +104,8 @@ pub struct Item {
     pub description_highlights: Matches,
     /// iconlabel.css `.strikethrough`: the label and description struck through.
     pub strikethrough: bool,
+    /// iconlabel.css `.italic`: the label and description in italics.
+    pub italic: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]

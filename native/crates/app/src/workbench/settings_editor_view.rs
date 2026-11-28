@@ -106,7 +106,7 @@ pub struct SettingsEditor {
     tree_focus: FocusHandle,
     toc_focus: FocusHandle,
     modal_focus: FocusHandle,
-    tree: ListState,
+    pub(super) tree: ListState,
     toc_list: ListState,
     /// The TOC and the tree side by side; the TOC width persists under `settingsEditor2.splitViewWidth`.
     split: Option<SplitView>,
@@ -1203,9 +1203,11 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .h_full()
+            .relative()
             .track_focus(&self.settings_editor.tree_focus)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| workbench.setting_control_key(event, window, cx)))
             .child(rows)
+            .child(self.list_scroll_layer(super::list_scroll::ListId::SettingsTree, cx))
     }
 
     fn settings_tree_row(&mut self, index: usize, list_focused: bool, narrow: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

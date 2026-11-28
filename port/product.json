@@ -4,5 +4,7 @@
 	"applicationName": "vsrustium",
 	"dataFolderName": ".vsrustium",
 	"darwinBundleIdentifier": "com.rokartur.vsrustium",
-	"urlProtocol": "vsrustium"
+	"urlProtocol": "vsrustium",
+	"updateUrl": "https://github.com/rokartur/vsrustium/releases",
+	"releaseNotesUrl": "https://github.com/rokartur/vsrustium/releases"
 }

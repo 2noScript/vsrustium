@@ -158,7 +158,7 @@ impl Workbench {
     /// `openEditor` of a `DiffEditorInput`: an open diff editor of the same sides is activated, else a new one
     /// opens (a preview unless `pinned` or `preview: false`).
     pub(in crate::workbench) fn show_diff_editor(&mut self, original: Side, modified: Side, label: Option<String>, options: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate_column(&options["position"]);
+        self.activate_column(&options["position"], None);
         let existing = self.editors.editors.iter().position(|editor| self.editors.diffs.get(&editor.model_id).is_some_and(|diff| diff.original == original && diff.modified == modified));
         let pinned = options["pinned"] == json!(true) || options["preview"] == json!(false);
         match existing {
@@ -411,6 +411,7 @@ impl Workbench {
         context.insert("isInDiffEditor".into(), json!(true));
         context.insert("saveConflictResolutionContext".into(), json!(self.active_conflict_resolution_path().is_some()));
         context.insert("diffEditorRenderSideBySideInlineBreakpointReached".into(), json!(input.inline_now && self.setting("diffEditor.renderSideBySide") != json!(false)));
+        context.insert("diffEditorAutomaticRenderSideBySide".into(), json!(!input.inline_now));
         context.insert("diffEditorOriginalUri".into(), json!(crate::editor::uri_string(&input.original.scheme, &input.original.path)));
         context.insert("diffEditorModifiedUri".into(), json!(crate::editor::uri_string(&input.modified.scheme, &input.modified.path)));
         context.insert("activeCompareEditorCanSwap".into(), json!(self.diff_can_swap(input)));

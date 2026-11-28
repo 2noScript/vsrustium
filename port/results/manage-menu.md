@@ -23,7 +23,9 @@ Not in the pair: the update items (`7_update`) and the Manage badge show only wi
 
 `USER_TASKS=port/fixtures/user-tasks/tasks.json FILE=notes.txt port/tools/ui-pair … port/fixtures/ui-pair/m11/user-tasks-rerun.json dark`: the same run, then "Tasks: Rerun Last Task". The task runs again in the same terminal, below the first run, with "Terminal will be reused by tasks, press any key to close it." after each. The same as the reference.
 
-Differences left, in the `workbench/contrib/terminal` row: the terminal grid sits 4pt higher (the port bottom-aligns it in grid.rs `grid_origin`), and the panel toolbar sits about 22pt to the right with the `+` dropdown caret raised.
+`USER_TASKS=port/fixtures/user-tasks/presentation.json FILE=notes.txt port/tools/ui-pair … port/fixtures/ui-pair/m11/task-presentation.json dark`: "quiet pass" and "quiet fail" (`reveal: silent`) and "close when done" (`close: true`) run one after another from the Run Task picker. The shots `quiet-pass-ran`, `close-when-done-ran` and `quiet-fail-ran` match the reference (AE 0.13%, 0.13%, 0.12%).
+
+The terminal grid now sits at the top, below `padding-block` 8px (modernUI padding.css `.xterm { top: 0 }`, grid.rs `grid_origin`), with the columns counted from the rendered cell (`dimensions.css.cell`). The panel toolbar's `+`, chevron, split, trash and "..." sit at x 841, 860, 880, 906 and 932, as the reference DOM (cargo test -p app the_title_toolbar_sits_where_the_reference_lays_it_out). The "..." opens the hidden ViewTitle items, right-aligned. ui-pairs m11/user-tasks-rerun.json (AE 0.17% at most) and m12/folder-terminal.json (0.15%) match.
 
 After picking Center, the Customize Layout list now scrolls as the reference (row revealed above the list's 7px bottom padding, measured with `port/tools/ref-dom`: scrollTop 16 for the thirteenth row).
 

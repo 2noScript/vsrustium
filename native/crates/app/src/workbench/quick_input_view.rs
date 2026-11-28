@@ -833,10 +833,10 @@ impl Workbench {
                         Some(icon.mr(px(6.)))
                     }))
                     // A long description is cut, not the name (monaco-icon-label-container's overflow).
-                    .child(div().flex_none().when(row.item.strikethrough, |label| label.line_through()).child(self.highlighted_label(&row.item.label, &row.label_highlights, highlight, 16., icon_color)))
+                    .child(div().flex_none().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).child(self.highlighted_label(&row.item.label, &row.label_highlights, highlight, 16., icon_color)))
                     .children(row.item.description.as_ref().filter(|description| !description.is_empty()).map(|description| {
                         // monaco-icon-label: .label-description at 0.9em, 0.7 opacity, 0.5em of its own 11.7px after the name.
-                        div().ml(px(5.85)).min_w_0().overflow_hidden().text_size(px(11.7)).when(row.item.strikethrough, |label| label.line_through()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
+                        div().ml(px(5.85)).min_w_0().overflow_hidden().text_size(px(11.7)).when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
                     })),
             )
             .children(row.item.detail.as_ref().filter(|detail| !detail.is_empty()).map(|detail| {
@@ -1027,11 +1027,14 @@ impl Workbench {
     }
 
     /// keybindingLabel.css `.monaco-keybinding-key`.
+    /// GPUI draws one border color per box, so the bottom border (keybindingLabel.ts `borderBottomColor`) and the
+    /// `inset 0 -1px 0` widget shadow above it are 1px strips over the box's open bottom edge.
     pub(super) fn key_cap(&self, label: &str, row_active: bool) -> Div {
-        let shadow = self.color("keybindingLabel.shadow");
         div()
+            .relative()
             .mx(px(2.))
             .px(px(5.))
+            .pb(px(1.))
             .h(px(18.))
             .min_w(px(24.))
             .flex()
@@ -1039,14 +1042,14 @@ impl Workbench {
             .justify_center()
             .rounded(px(3.))
             .text_size(px(11.))
-            .border_1()
+            .border_t_1()
+            .border_x_1()
             .border_color(self.color("keybindingLabel.border"))
-            .border_b_1()
             .when(!row_active, |key| key.bg(self.color("keybindingLabel.background")))
             .text_color(self.foreground_or("keybindingLabel.foreground"))
-            .shadow(vec![BoxShadow { color: shadow.into(), offset: point(px(0.), px(-1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }])
-            .child(div().border_b_1().border_color(self.color("keybindingLabel.bottomBorder")))
             .child(label.to_string())
+            .child(div().absolute().left_0().right_0().bottom(px(1.)).h(px(1.)).bg(self.color("widget.shadow")))
+            .child(div().absolute().left(px(-1.)).right(px(-1.)).bottom_0().h(px(4.)).rounded_b(px(3.)).border_b_1().border_color(self.color("keybindingLabel.bottomBorder")))
     }
 
     /// The 18px `.monaco-checkbox` of the list and the header: tri-state when `mixed`.

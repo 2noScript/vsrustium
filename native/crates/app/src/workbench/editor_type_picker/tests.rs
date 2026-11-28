@@ -48,7 +48,7 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
     });
     let menu = |cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| {
-            let available = workbench.available_editor_types().map(|types| {
+            let available = workbench.breadcrumbs_editor_types().map(|types| {
                 let (id, label, _) = types.editors.iter().find(|(id, _, _)| *id == types.current).unwrap();
                 types.label(id, label)
             });
@@ -66,6 +66,19 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
     let (label, actions) = menu(cx);
     assert_eq!(label.as_deref(), Some("Text Editor"));
     assert_eq!(actions, ["Text Editor *", "Markdown Editor", "-", "Set Default for '*.txt' [Text Editor *, Markdown Editor]"]);
+    let title_menu = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.show_editor_title_menu(gpui::Bounds::default(), window, cx);
+            let actions = workbench.context_menu.as_ref().map(|menu| titles(&menu.levels[0].actions)).unwrap_or_default();
+            workbench.hide_context_menu(window, cx);
+            actions.into_iter().rev().take(2).collect::<Vec<_>>()
+        })
+    };
+    let reopen_with = "Reopen Editor With [Text Editor *, Markdown Editor, -, Set Default for '*.txt' [Text Editor *, Markdown Editor]]";
+    assert_eq!(title_menu(cx), [reopen_with, "-"], "the title's `...` ends with the same editor types");
+    workbench.update_in(cx, |workbench, _, _| workbench.update_setting("breadcrumbs.showEditorType", json!(false)));
+    assert_eq!(title_menu(cx), [reopen_with, "-"], "breadcrumbs.showEditorType hides the breadcrumbs' control only");
+    workbench.update_in(cx, |workbench, _, _| workbench.update_setting("breadcrumbs.showEditorType", json!(true)));
 
     let uri = |path: &Path| json!({ "scheme": "file", "path": path.to_string_lossy() });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("selectForCompare", vec![uri(&a)], window, cx)));
