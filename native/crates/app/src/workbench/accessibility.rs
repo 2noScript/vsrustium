@@ -36,6 +36,8 @@ pub struct AccessibilityState {
     prompted: bool,
     /// The live region's message and a counter that gives each message its own node, so a repeat is read again.
     alert: Option<(String, u64)>,
+    /// The same for aria.ts `status`, read politely.
+    status: Option<(String, u64)>,
     /// editorTextPropertySignalsContribution.ts per model: the cursor last seen, `lastLine`,
     /// `ignoredLineSignalsForCurrentLine` (by line signal), the version seen with the time it changed (`didType`),
     /// the signal timeouts, and what each watched property had at the cursor (at the position, on the line).
@@ -51,7 +53,7 @@ pub struct AccessibilityState {
 impl AccessibilityState {
     pub fn new(app_root: &Path, cx: &mut Context<Workbench>) -> Self {
         let view = super::accessible_view::AccessibleViewState::new(cx);
-        AccessibilityState { sounds: SoundPlayer::new(app_root), screen_reader_attached: false, prompted: false, alert: None, cursor: None, line: None, ignored_line_signals: HashSet::new(), version: (0, 0, Instant::now()), pending: Vec::new(), watched: Vec::new(), view }
+        AccessibilityState { sounds: SoundPlayer::new(app_root), screen_reader_attached: false, prompted: false, alert: None, status: None, cursor: None, line: None, ignored_line_signals: HashSet::new(), version: (0, 0, Instant::now()), pending: Vec::new(), watched: Vec::new(), view }
     }
 }
 
@@ -206,15 +208,24 @@ impl Workbench {
         self.accessibility.alert = Some((message.to_owned(), count));
     }
 
-    /// The live region of aria.ts, an empty element whose synthetic child carries the latest message.
+    /// aria.ts `status`: the polite live region announces the message.
+    pub(crate) fn aria_status(&mut self, message: &str) {
+        let count = self.accessibility.status.as_ref().map_or(0, |(_, count)| count + 1);
+        self.accessibility.status = Some((message.to_owned(), count));
+    }
+
+    /// The live regions of aria.ts, an empty element whose synthetic children carry the latest alert and status.
     pub(super) fn aria_live_region(&self) -> impl IntoElement {
         let alert = self.accessibility.alert.clone();
+        let status = self.accessibility.status.clone();
         div().id("aria-container").absolute().size_0().role(Role::Group).a11y_synthetic_children(move |builder| {
-            let Some((message, count)) = alert else { return };
-            let mut node = accesskit::Node::new(Role::Status);
-            node.set_live(accesskit::Live::Assertive);
-            node.set_value(message);
-            builder.push_child(builder.synthetic_node_id(count), node);
+            // Even ids for alerts, odd ones for statuses.
+            for (message, id, live) in [alert.map(|(message, count)| (message, count * 2, accesskit::Live::Assertive)), status.map(|(message, count)| (message, count * 2 + 1, accesskit::Live::Polite))].into_iter().flatten() {
+                let mut node = accesskit::Node::new(Role::Status);
+                node.set_live(live);
+                node.set_value(message);
+                builder.push_child(builder.synthetic_node_id(id), node);
+            }
         })
     }
 
@@ -734,6 +745,33 @@ mod tests {
             (focused, workbench.unfocused_editor_opacity(window))
         });
         assert_eq!(opacities, (1., 0.75));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// multicursor.ts `announceCursorChange`: a multi-cursor command reads out the cursors it added through `status`.
+    #[gpui::test]
+    fn multi_cursor_commands_announce_the_added_cursors(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-cursor-announcement-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "the cat\nthe dog\nthe end").unwrap();
+        let (workbench, cx) = cx.add_window_view(|window, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.open_file(file.clone(), true, window, cx);
+            workbench
+        });
+        cx.run_until_parked();
+        let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx));
+            workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message))
+        };
+
+        assert_eq!(run("editor.action.insertCursorBelow", cx).as_deref(), Some("Cursor added: line 2 column 1"));
+        assert_eq!(run("removeSecondaryCursors", cx).as_deref(), Some("Cursor added: line 2 column 1"), "other commands announce nothing");
+        assert_eq!(run("editor.action.selectHighlights", cx).as_deref(), Some("Cursors added: line 1 column 4, line 2 column 4, line 3 column 4"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

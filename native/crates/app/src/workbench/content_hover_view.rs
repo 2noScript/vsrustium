@@ -47,6 +47,7 @@ impl Workbench {
     /// above the line when `editor.hover.above` and it fits, else below (`_findPositionPreference`).
     pub(super) fn content_hover_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown = self.content_hover.shown.as_ref().filter(|shown| shown.anchor.model_id == editor.model_id)?;
+        self.content_hover.drawn.set(true);
         let anchor = shown.anchor;
         if anchor.line >= editor.document().lines.len() || editor.folding.is_hidden(anchor.line) {
             return None;

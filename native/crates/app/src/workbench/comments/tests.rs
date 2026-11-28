@@ -22,6 +22,10 @@ fn threads_follow_the_host_and_reveal_their_range(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| {
         let thread = &workbench.comments.controllers[0].threads[0];
         assert_eq!((thread.comments.len(), thread.state, thread.label.as_deref(), thread.can_reply.clone()), (2, Some(0), Some("Review"), json!(true)));
+        // commentGlyphWidget.ts: the unresolved thread marks its last line in the overview ruler.
+        let [resolved, unresolved, draft] = workbench.comment_ruler_lines(workbench.editors.active().unwrap());
+        assert_eq!((resolved.0, unresolved.0, draft.0), (vec![], vec![(2, 2)], vec![]));
+        assert_eq!(unresolved.1, workbench.color("editorGutter.commentRangeForeground"), "editorOverviewRuler.commentUnresolvedForeground defaults to the range color");
     });
     request("$revealCommentThread", vec![json!(1), json!(7), json!(1), json!({})], cx);
     let head = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);

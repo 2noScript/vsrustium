@@ -29,7 +29,7 @@ fn kind(label: &str, overwrite_before: usize, kind: u64) -> CompletionItem {
 /// The model at upstream's 0-based `column`, shifted as the items' default position is (0, 9) for upstream's (1, 1).
 fn model(items: Vec<CompletionItem>, column: usize, leading: &str, snippet_sort: SnippetSort) -> CompletionModel {
     let context = LineContext { leading_line_content: leading.into(), character_count_delta: 0 };
-    CompletionModel::new(items, column + 9, context, true, snippet_sort, FuzzyScoreOptions::default())
+    CompletionModel::new(items, column + 9, context, true, snippet_sort, FuzzyScoreOptions::default(), None)
 }
 
 fn labels(model: &mut CompletionModel) -> Vec<String> {
