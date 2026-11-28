@@ -19,7 +19,8 @@ if [[ $(git rev-parse --absolute-git-dir) != $(cd "$(git rev-parse --git-common-
   name=$name-$(basename "$root")
   # Seed from the integration mirror when it exists: its native/target is the freshest, so a new worktree's first build reuses its dependencies.
   # The Studio's login shell is fish: the seed choice runs in bash.
-  ssh studio "cd ~/$work && bash -c $(printf '%q' "test -d $name || { seed=port-src-integrate; test -d \$seed || seed=port-src; cp -cR \$seed $name; }")"
+  # The copied build scripts of app, diff and files watch the seed's native/vscode_src.rs and keep its VSCODE_SRC: drop them.
+  ssh studio "cd ~/$work && bash -c $(printf '%q' "test -d $name || { seed=port-src-integrate; test -d \$seed || seed=port-src; cp -cR \$seed $name; rm -rf $name/native/target/*/build/{app,diff,files}-*; }")"
 fi
 head=$(git rev-parse HEAD)
 # The Studio repo has no LFS server; the two LFS files are copied below like any other file.
