@@ -8,7 +8,7 @@ use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, StrikethroughStyle
 use serde_json::{Map, Value, json};
 use textmate::{Grammar, State, Token};
 
-use crate::brackets::{BracketRange, DocumentBrackets, Span};
+use crate::brackets::{BracketGuide, BracketGuideOptions, BracketRange, DocumentBrackets, Span};
 use crate::languages::Languages;
 use crate::theme::{Theme, ThemeKind};
 
@@ -272,6 +272,15 @@ impl Tokenization {
         let style = textmate::Style { font_style: 0, foreground: 0, background: 0 };
         let spans: Vec<_> = lines.iter().map(|text| (text.as_str(), vec![Span { end: text.len(), language, token_type: textmate::StandardTokenType::Other, balanced_brackets: true, style }])).collect();
         DocumentBrackets::new(&spans, &languages.brackets)
+    }
+
+    /// `bracket_guides` of lines `range` over the pairs the brackets were colored with, or `pairs` without a grammar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bracket_guides(&self, theme: &Theme, languages: &Languages, lines: &[String], language: &str, tab_size: usize, range: Range<usize>, cursor: Option<(usize, usize)>, options: &BracketGuideOptions) -> Vec<Vec<BracketGuide>> {
+        if self.grammar.is_some() {
+            return crate::brackets::bracket_guides(&self.brackets(theme, languages, lines).pairs, lines, tab_size, range, cursor, options);
+        }
+        crate::brackets::bracket_guides(&self.pairs(languages, lines, language).pairs, lines, tab_size, range, cursor, options)
     }
 
     /// `BracketMatchingController` with `editor.matchBrackets` "always": the pair whose bracket touches

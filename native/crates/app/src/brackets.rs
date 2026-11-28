@@ -154,10 +154,12 @@ pub struct Bracket {
 /// A bracket's line and byte range in it.
 pub type BracketRange = (usize, Range<usize>);
 
-/// A pair of brackets; `close` is `None` for an opening bracket nothing closes.
+/// A pair of brackets; `close` is `None` for an opening bracket nothing closes. `level` counts the pairs around
+/// it, colorized or not (`collectBracketPairs`).
 pub struct Pair {
     pub open: BracketRange,
     pub close: Option<BracketRange>,
+    pub level: usize,
 }
 
 /// A bracket of a pair (`IFoundBracket`): `key` is the `languageId:::text` of the bracket, or of the first
@@ -188,7 +190,7 @@ impl DocumentBrackets {
         }
         let mut result = DocumentBrackets { lines: vec![Vec::new(); lines.len()], pairs: Vec::new(), brackets: Vec::new() };
         collect(&nodes, &found, 0, &mut result.lines);
-        collect_pairs(&nodes, &found, &mut result.pairs);
+        collect_pairs(&nodes, &found, 0, &mut result.pairs);
         collect_pair_brackets(&nodes, &found, &mut result.brackets);
         result
     }
@@ -370,14 +372,106 @@ fn collect(nodes: &[Node], found: &[Found], level: isize, result: &mut [Vec<Brac
 }
 
 /// `collectBracketPairs`: every pair, colorized or not, before the pairs inside it.
-fn collect_pairs(nodes: &[Node], found: &[Found], pairs: &mut Vec<Pair>) {
+fn collect_pairs(nodes: &[Node], found: &[Found], level: usize, pairs: &mut Vec<Pair>) {
     for node in nodes {
         if let Node::Pair { open, children, close } = node {
             let range = |index: usize| (found[index].line, found[index].range.clone());
-            pairs.push(Pair { open: range(*open), close: close.map(range) });
-            collect_pairs(children, found, pairs);
+            pairs.push(Pair { open: range(*open), close: close.map(range), level });
+            collect_pairs(children, found, level + 1, pairs);
         }
     }
+}
+
+/// `editor.guides.bracketPairsHorizontal` as `HorizontalGuidesState`.
+#[derive(Clone, Copy, PartialEq)]
+pub enum HorizontalGuides {
+    Disabled,
+    EnabledForActive,
+    Enabled,
+}
+
+/// `BracketGuideOptions`: `include_inactive` is `editor.guides.bracketPairs` true, where "active" draws only the
+/// pair around the cursor.
+pub struct BracketGuideOptions {
+    pub include_inactive: bool,
+    pub highlight_active: bool,
+    pub horizontal: HorizontalGuides,
+}
+
+/// `IndentGuide` of a bracket pair: at `visible_column` (1-based), or with none right after char column `column`;
+/// `horizontal` is a line along the top (`true`) or bottom of the line up to char column `end`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BracketGuide {
+    pub visible_column: Option<usize>,
+    pub column: usize,
+    pub level: usize,
+    pub active: bool,
+    pub horizontal: Option<(bool, usize)>,
+}
+
+/// `getLinesBracketGuides` (guidesTextModelPart.ts): the guides of each line of `range` with the cursor at
+/// (line, char column).
+pub fn bracket_guides(pairs: &[Pair], lines: &[String], tab_size: usize, range: Range<usize>, cursor: Option<(usize, usize)>, options: &BracketGuideOptions) -> Vec<Vec<BracketGuide>> {
+    let mut result = vec![Vec::new(); range.len()];
+    let char_column = |(line, bytes): &BracketRange| lines[*line][..bytes.start].chars().count();
+    let visible = |line: usize, column: usize| crate::editor::visible_column(&lines[line], column, tab_size) + 1;
+    // `strictContainsPosition`, the innermost pair last.
+    // shortcut: an unclosed pair reaches the end of the document, where upstream it ends where its parse ended.
+    let active = cursor.and_then(|(line, column)| {
+        let offset = lines[line].char_indices().nth(column).map_or(lines[line].len(), |(offset, _)| offset);
+        pairs.iter().rev().find(|pair| (pair.open.0, pair.open.1.start) < (line, offset) && pair.close.as_ref().is_none_or(|(close_line, close)| (line, offset) < (*close_line, close.end)))
+    });
+    for pair in pairs {
+        let Some(close) = &pair.close else { continue };
+        let (start_line, end_line) = (pair.open.0, close.0);
+        if end_line < range.start || start_line >= range.end {
+            continue;
+        }
+        let is_active = active.is_some_and(|active| std::ptr::eq(active, pair));
+        if !is_active && !options.include_inactive {
+            continue;
+        }
+        let guide = |visible_column, column, horizontal| BracketGuide { visible_column, column, level: pair.level, active: options.highlight_active && is_active, horizontal };
+        let (start_column, end_column) = (char_column(&pair.open), char_column(close));
+        let horizontal = options.horizontal == HorizontalGuides::Enabled || (options.horizontal == HorizontalGuides::EnabledForActive && is_active);
+        if start_line == end_line {
+            if horizontal {
+                let open_end = lines[start_line][..pair.open.1.end].chars().count();
+                result[start_line - range.start].push(guide(None, open_end, Some((false, end_column))));
+            }
+            continue;
+        }
+        let (start_visible, end_visible) = (visible(start_line, start_column), visible(end_line, end_column));
+        let guide_column = start_visible.min(end_visible).min(min_indentation(lines, tab_size, start_line + 1..end_line + 1).saturating_add(1));
+        // Text before the closing bracket: the guide runs through its line and ends below it.
+        let bottom = lines[end_line].chars().position(|c| c != ' ' && c != '\t').is_some_and(|first| first < end_column);
+        for line in start_line.max(range.start)..end_line.min(range.end - 1) + bottom as usize {
+            result[line - range.start].push(guide(Some(guide_column), 0, None));
+        }
+        if horizontal {
+            if start_line >= range.start && start_visible > guide_column {
+                result[start_line - range.start].push(guide(Some(guide_column), 0, Some((false, start_column))));
+            }
+            if end_line < range.end && end_visible > guide_column {
+                result[end_line - range.start].push(guide(Some(guide_column), 0, Some((!bottom, end_column))));
+            }
+        }
+    }
+    for guides in &mut result {
+        guides.sort_by_key(|guide| guide.visible_column);
+    }
+    result
+}
+
+/// `computeMinIndentation` of a pair's inside: the least indent (0-based visible column) of its non-blank lines.
+fn min_indentation(lines: &[String], tab_size: usize, inside: Range<usize>) -> usize {
+    let mut min = usize::MAX;
+    for text in &lines[inside] {
+        if let Some(first) = text.chars().position(|c| c != ' ' && c != '\t') {
+            min = min.min(crate::editor::visible_column(text, first, tab_size));
+        }
+    }
+    min
 }
 
 fn push(result: &mut [Vec<Bracket>], found: &Found, level: isize, invalid: bool) {
@@ -469,6 +563,24 @@ mod tests {
         let span = Span { end: text.len(), ..span };
         let brackets = DocumentBrackets::new(&[(text, vec![span])], &languages);
         assert_eq!(ranges(brackets.match_bracket(0, 2)), Some((2..3, 3..4)));
+    }
+
+    #[test]
+    fn a_bracket_pair_guide_runs_at_the_least_indent_of_its_lines() {
+        let text = ["function f() {", "    if (a) {", "        b();", "    }", "}"].map(String::from);
+        let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &json!({ "brackets": [["{", "}"], ["(", ")"]] })))]);
+        let style = Style { font_style: 0, foreground: 1, background: 2 };
+        let spans: Vec<_> = text.iter().map(|line| (line.as_str(), vec![Span { end: line.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style }])).collect();
+        let pairs = DocumentBrackets::new(&spans, &languages).pairs;
+        let columns = |guides: Vec<Vec<BracketGuide>>| guides.into_iter().map(|line| line.into_iter().map(|guide| (guide.visible_column, guide.level, guide.active, guide.horizontal)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let all = BracketGuideOptions { include_inactive: true, highlight_active: true, horizontal: HorizontalGuides::Disabled };
+        let guides = columns(bracket_guides(&pairs, &text, 4, 0..5, None, &all));
+        let vertical = |column, level| (Some(column), level, false, None);
+        assert_eq!(guides, [vec![vertical(1, 0)], vec![vertical(1, 0), vertical(5, 1)], vec![vertical(1, 0), vertical(5, 1)], vec![vertical(1, 0)], vec![]]);
+        // "active": only the innermost pair around the cursor, with its top line out to the opening bracket.
+        let active = BracketGuideOptions { include_inactive: false, highlight_active: true, horizontal: HorizontalGuides::EnabledForActive };
+        let guides = columns(bracket_guides(&pairs, &text, 4, 1..4, Some((2, 8)), &active));
+        assert_eq!(guides, [vec![(Some(5), 1, true, None), (Some(5), 1, true, Some((false, 11)))], vec![(Some(5), 1, true, None)], vec![]]);
     }
 
     #[test]

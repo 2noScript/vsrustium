@@ -32,7 +32,7 @@ pub(super) mod text_decorations;
 pub(super) mod unchanged_regions_view;
 
 use files::encoding::SUPPORTED_ENCODINGS;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::minimap_view::minimap_info;
@@ -1331,8 +1331,11 @@ impl Workbench {
         let unicode = self.unicode_highlights(editor).filter(|(_, highlights)| !highlights.has_more);
         let bracket_box = (self.theme.color("editorBracketMatch.background"), self.theme.color("editorBracketMatch.border"));
         // indentGuides.ts: the guide around the primary cursor with `editor.guides.highlightActiveIndentation`.
-        let active_guide = (self.language_setting(editor, "editor.guides.highlightActiveIndentation") != json!(false))
-            .then(|| crate::editor::active_indent_guide(&editor.text_model().guides, editor.selections[0].head.line));
+        let highlight_active_indentation = self.language_setting(editor, "editor.guides.highlightActiveIndentation");
+        let active_guide = (highlight_active_indentation != json!(false)).then(|| crate::editor::active_indent_guide(&editor.text_model().guides, editor.selections[0].head.line));
+        let indentation = self.language_setting(editor, "editor.guides.indentation") != json!(false);
+        let (guides_start, bracket_guides) = self.bracket_guides(editor, range.clone());
+        let bracket_guide_colors = if bracket_guides.iter().all(Vec::is_empty) { Vec::new() } else { self.bracket_guide_colors() };
         let colors = LineColors {
             number: self.color("editorLineNumber.foreground"),
             active_number: self.color("editorLineNumber.activeForeground"),
@@ -1485,10 +1488,38 @@ impl Workbench {
                     pieces.push(rest);
                 }
                 content = content.children(inner_corners).children(pieces);
-                for level in 0..editor.text_model().guides[index] {
-                    let x = (level * editor.document().indentation.indent_size()) as f32 * char_width;
-                    let active = active_guide.as_ref().is_some_and(|(lines, indent)| lines.contains(&index) && level + 1 == *indent);
+                let line_bracket_guides = bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice);
+                for level in (0..editor.text_model().guides[index]).filter(|_| indentation) {
+                    let indent_column = level * editor.document().indentation.indent_size() + 1;
+                    // `getGuidesByLine`: a vertical bracket pair guide at the indent's column takes its place.
+                    let next_bracket_guide = line_bracket_guides.iter().find(|guide| guide.visible_column >= Some(indent_column));
+                    if next_bracket_guide.is_some_and(|guide| guide.visible_column == Some(indent_column) && guide.horizontal.is_none()) {
+                        continue;
+                    }
+                    let x = (indent_column - 1) as f32 * char_width;
+                    let active = (highlight_active_indentation == json!("always") || line_bracket_guides.is_empty())
+                        && active_guide.as_ref().is_some_and(|(lines, indent)| lines.contains(&index) && level + 1 == *indent);
                     content = content.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide }));
+                }
+                // shortcut: every segment of a wrapped line draws its bracket pair guides, where upstream skips the
+                // columns a segment wraps past; upgrade when guides on wrapped lines draw wrong in a ui-pair.
+                for guide in line_bracket_guides.iter().filter(|_| !bracket_guide_colors.is_empty()) {
+                    let left = match guide.visible_column {
+                        Some(column) => (column - 1) as f32 * char_width,
+                        None => layout.x(guide.column) * char_width,
+                    };
+                    let (inactive_color, active_color) = bracket_guide_colors[guide.level % 30 % bracket_guide_colors.len()];
+                    let color = if guide.active { active_color } else { inactive_color };
+                    // indentGuides.ts theming: `.vertical` is a 1px inset box shadow, `.horizontal-top`/`-bottom` a 1px border.
+                    let line = match guide.horizontal {
+                        None => div().top_0().h_full().w(px(1.)),
+                        Some((top, end)) => {
+                            let width = (layout.x(end) * char_width - left).max(0.);
+                            let line = div().h(px(1.)).w(px(width));
+                            if top { line.top_0() } else { line.bottom_0() }
+                        }
+                    };
+                    content = content.child(line.absolute().left(px(left)).bg(color).debug_selector(|| format!("bracket-pair-guide-{model_id}-{index}")));
                 }
                 // foldingDecorations.ts COLLAPSED_HIGHLIGHTED_VISUAL_DECORATION: .folded-background over the whole line.
                 if collapsed == Some(true) {
@@ -1838,6 +1869,45 @@ impl Workbench {
             editor.set_scroll(editor.scroll.top, editor.scroll.left, viewport);
             self.host.send_visible_ranges(&self.editors);
         }
+    }
+
+    /// indentGuides.ts `getGuidesByLine`: the bracket pair guides of the model lines of view lines `range`, from
+    /// the first; none with `editor.guides.bracketPairs` false.
+    fn bracket_guides(&self, editor: &OpenEditor, range: Range<usize>) -> (usize, Vec<Vec<crate::brackets::BracketGuide>>) {
+        use crate::brackets::{BracketGuideOptions, HorizontalGuides};
+        let bracket_pairs = self.language_setting(editor, "editor.guides.bracketPairs");
+        if bracket_pairs == json!(false) || range.is_empty() {
+            return (0, Vec::new());
+        }
+        let horizontal = match self.language_setting(editor, "editor.guides.bracketPairsHorizontal") {
+            Value::Bool(true) => HorizontalGuides::Enabled,
+            Value::String(value) if value == "active" => HorizontalGuides::EnabledForActive,
+            _ => HorizontalGuides::Disabled,
+        };
+        let options = BracketGuideOptions { include_inactive: bracket_pairs == json!(true), highlight_active: self.language_setting(editor, "editor.guides.highlightActiveBracketPair") != json!(false), horizontal };
+        let document = editor.document();
+        let start = editor.segment(range.start).line;
+        // indentGuides.ts asks for one line past the visible ones.
+        let end = (editor.segment(range.end - 1).line + 2).min(document.lines.len());
+        let cursor = editor.selections[0].head;
+        let guides = document.tokens.bracket_guides(&self.theme, &self.languages, &document.lines, &document.language_id, document.indentation.tab_size, start..end, Some((cursor.line, cursor.column)), &options);
+        (start, guides)
+    }
+
+    /// indentGuides.ts theming participant: per bracket color its guide color (`editorBracketPairGuide.background`,
+    /// else the bracket color at 30%) and active guide color, the levels without both left out.
+    fn bracket_guide_colors(&self) -> Vec<(Rgba, Rgba)> {
+        let opaque = |color: Option<Rgba>| color.filter(|color| color.a > 0.);
+        let mut colors = Vec::new();
+        for n in 1..=6 {
+            let bracket = self.theme.color(&format!("editorBracketHighlight.foreground{n}"));
+            let guide = opaque(opaque(self.theme.color(&format!("editorBracketPairGuide.background{n}"))).or(bracket.map(|color| Rgba { a: color.a * 0.3, ..color })));
+            let active = opaque(opaque(self.theme.color(&format!("editorBracketPairGuide.activeBackground{n}"))).or(bracket));
+            if let (Some(guide), Some(active)) = (guide, active) {
+                colors.push((guide, active));
+            }
+        }
+        colors
     }
 
     /// bracketMatching.ts `_recomputeBrackets`: the brackets matched at each empty cursor, none past 100 selections;

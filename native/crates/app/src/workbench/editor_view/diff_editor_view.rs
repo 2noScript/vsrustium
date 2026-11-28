@@ -73,11 +73,30 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
-        // shortcut: the original pane has no cursor (one code editor per group), so the modified side opens and
-        // `diffEditor.switchSide`, `compareEditor.focus*Side` are missing; add them when diff panes get editors.
+        // diffEditorCommandsService.ts `openActiveDiffSide`: the original side when it has the text focus.
         self.commands.register("workbench.action.compareEditor.openSide", |workbench, _, window, cx| {
-            let Some(modified) = workbench.editors.active_diff().map(|diff| crate::editor::uri_value(&diff.modified.scheme, &diff.modified.path)) else { return Outcome::done() };
-            workbench.execute_command("vscode.open", vec![modified], window, cx)
+            let original_focused = workbench.editor_focus.is_focused(window);
+            let Some(diff) = workbench.editors.active_diff() else { return Outcome::done() };
+            let side = if original_focused && diff.original_focused { &diff.original } else { &diff.modified };
+            let uri = crate::editor::uri_value(&side.scheme, &side.path);
+            workbench.execute_command("vscode.open", vec![uri], window, cx)
+        });
+        // diffEditorCommandsService.ts `focusInDiffEditor`: `None` toggles, to the original side when the modified has the focus.
+        for (id, original) in [("workbench.action.compareEditor.focusPrimarySide", Some(false)), ("workbench.action.compareEditor.focusSecondarySide", Some(true)), ("workbench.action.compareEditor.focusOtherSide", None)] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                let editor_focused = workbench.editor_focus.is_focused(window);
+                let Some(diff) = workbench.editors.active_diff() else { return Outcome::done() };
+                let original = original.unwrap_or(editor_focused && !diff.original_focused);
+                let side = if original { diff.original_editor.as_ref() } else { diff.modified_editor.as_ref() };
+                if let Some(model_id) = side.map(|editor| editor.model_id) {
+                    workbench.focus_code_editor(model_id, window, cx);
+                }
+                Outcome::done()
+            });
+        }
+        self.commands.register("diffEditor.switchSide", |workbench, _, window, cx| {
+            workbench.switch_diff_side(window, cx);
+            Outcome::done()
         });
         self.commands.register("diffEditor.toggleCollapseUnchangedRegions", |workbench, _, _, cx| {
             let enabled = workbench.setting("diffEditor.hideUnchangedRegions.enabled") == json!(true);
@@ -371,6 +390,25 @@ impl Workbench {
     fn diff_can_swap(&self, input: &DiffInput) -> bool {
         let provided = |side: &Side| matches!(side.scheme.as_str(), "file" | "untitled");
         provided(&input.original) && provided(&input.modified) && self.readonly(&input.original.scheme, &input.original.path).is_none()
+    }
+
+    /// commands.ts `SwitchSide` (diffEditorWidget.ts `switchSide`): the other side of the focused diff editor, or of
+    /// the multi diff's active file, takes the focus and the focused side's selection mapped through the diff.
+    fn switch_diff_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if let Some(diff) = self.editors.active_diff() {
+            other_diff_side(diff.original_editor.as_ref(), diff.modified_editor.as_ref(), diff.original_focused, diff.diff.as_ref())
+        } else if let Some(input) = self.editors.active_multi_diff() {
+            let Some((file, _)) = input.cursor else { return };
+            let file = &input.files[file];
+            other_diff_side(file.original_editor.as_ref(), file.modified_editor.as_ref(), input.original_focused, file.diff.as_ref())
+        } else {
+            return;
+        };
+        let Some((model_id, selection)) = target else { return };
+        self.focus_code_editor(model_id, window, cx);
+        if let Some(selection) = selection {
+            self.editors.active_mut().expect("the side just focused").set_selections(vec![selection]);
+        }
     }
 
     /// diffEditorCommandsService.ts `swapDiffSides`: the diff editor shows the modified side as the original.
@@ -892,6 +930,17 @@ fn place_original_zones(input: &mut DiffInput) {
         let id = original.add_view_zone(anchor, PLACEHOLDER_HEIGHT);
         input.placed_original_unchanged.push((id, index));
     }
+}
+
+/// `mapToOtherSide`: the code editor of the side without the focus and, once the diff is computed, the focused
+/// side's selection on it.
+fn other_diff_side(original: Option<&OpenEditor>, modified: Option<&OpenEditor>, original_focused: bool, diff: Option<&ComputedDiff>) -> Option<(u32, Option<crate::editor::Selection>)> {
+    let (source, destination) = if original_focused { (original?, modified?) } else { (modified?, original?) };
+    let selection = diff.map(|diff| {
+        let mappings: Vec<_> = if original_focused { diff.diff.changes.clone() } else { diff.diff.changes.iter().map(diff::LineRangeMapping::flip).collect() };
+        crate::diff_editor::map_to_other_side(source.selection(), &mappings)
+    });
+    Some((destination.model_id, selection))
 }
 
 /// The change 0-based line `index` of `side` is in.

@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 
-use diff::{DiffOptions, LineRange, LinesDiff};
+use diff::{DiffOptions, LineRange, LineRangeMapping, LinesDiff};
 
-use crate::editor::{OpenEditor, split_query};
+use crate::editor::{OpenEditor, Position, Selection, split_query};
 
 pub mod unchanged_regions;
 
@@ -329,12 +329,62 @@ pub fn view_zones(diff: &LinesDiff, alignments: &[Alignment], side_by_side: bool
     zones
 }
 
+/// diffEditorWidget.ts `mapToOtherSide`: `selection` of the side `mappings` map from, on the other side: the hull
+/// (`Range.plusRange`) of where its start and its end land.
+pub fn map_to_other_side(selection: Selection, mappings: &[LineRangeMapping]) -> Selection {
+    let one_based = |position: Position| diff::Position { line: position.line + 1, column: position.column + 1 };
+    let zero_based = |position: diff::Position| Position::new(position.line - 1, position.column - 1);
+    let (start_from, start_to) = translate_position(one_based(selection.start()), mappings);
+    let (end_from, end_to) = translate_position(one_based(selection.end()), mappings);
+    Selection { anchor: zero_based(start_from.min(end_from)), head: zero_based(start_to.max(end_to)) }
+}
+
+/// utils.ts `translatePosition`: the range on the mappings' modified side that 1-based `position` of their original
+/// side lands on.
+fn translate_position(position: diff::Position, mappings: &[LineRangeMapping]) -> (diff::Position, diff::Position) {
+    let at = |line, column| (diff::Position { line, column }, diff::Position { line, column });
+    let Some(mapping) = mappings.iter().rfind(|mapping| mapping.original.start <= position.line) else {
+        return (position, position);
+    };
+    if mapping.original.end <= position.line {
+        return at(position.line + mapping.modified.end - mapping.original.end, position.column);
+    }
+    let Some(inner_changes) = &mapping.inner_changes else {
+        return at(mapping.modified.start, 1);
+    };
+    let Some(inner) = inner_changes.iter().rfind(|inner| inner.original.start <= position) else {
+        return at(position.line + mapping.modified.start - mapping.original.start, position.column);
+    };
+    if inner.original.start <= position && position <= inner.original.end {
+        return (inner.modified.start, inner.modified.end);
+    }
+    // `lengthBetweenPositions(original end, position).addToPosition(modified end)`.
+    let (from, to) = (inner.original.end, inner.modified.end);
+    match from.line == position.line {
+        true => at(to.line, to.column + position.column - from.column),
+        false => at(to.line + position.line - from.line, position.column),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn lines(text: &str) -> Vec<String> {
         text.split('\n').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_selection_maps_through_the_changes_to_the_other_side() {
+        // "a", "b", "abc", "d" against "a", "X", "b", "aXYZbc", "d": a line inserted, then "XYZ" inserted into a line.
+        let inner = diff::RangeMapping { original: diff::Range::new(3, 2, 3, 2), modified: diff::Range::new(4, 2, 4, 5) };
+        let mappings = [LineRangeMapping::new(LineRange::new(2, 2), LineRange::new(2, 3)), LineRangeMapping { inner_changes: Some(vec![inner]), ..LineRangeMapping::new(LineRange::new(3, 4), LineRange::new(4, 5)) }];
+        let caret = |line, column| Selection::caret(Position::new(line, column));
+        assert_eq!(map_to_other_side(caret(0, 1), &mappings), caret(0, 1), "before every change");
+        assert_eq!(map_to_other_side(caret(1, 0), &mappings), caret(2, 0), "after the inserted line");
+        assert_eq!(map_to_other_side(caret(2, 2), &mappings), caret(3, 5), "after the inserted text");
+        assert_eq!(map_to_other_side(caret(2, 1), &mappings), Selection { anchor: Position::new(3, 1), head: Position::new(3, 4) }, "at the inserted text");
+        assert_eq!(map_to_other_side(caret(3, 0), &mappings), caret(4, 0), "after the changed line");
     }
 
     fn aligned(diff: &LinesDiff, original: &[String]) -> Vec<Alignment> {
