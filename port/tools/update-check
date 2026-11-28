@@ -96,7 +96,8 @@ async function latest() {
 	const pid = Number((await Bun.$`pgrep -f ${`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`}`.text()).trim().split('\n')[0]);
 	current = { pid, log: join(shipit, 'ShipIt_stderr.log') };
 	await windowOf(pid);
-	// An info toast hides 10 s after it shows (PURGE_TIMEOUT), so read the tree until it is there.
+	// The toast hides 10 s after it shows (PURGE_TIMEOUT), before the checks above end: read the notification center.
+	await palette(pid, 'Show Notifications');
 	let prompted = false;
 	for (const start = Date.now(); !prompted && Date.now() - start < 20_000; await Bun.sleep(1000)) {
 		prompted = (await windowTree(pid)).includes('Welcome to VSRustium v1.148.0! Would you like to read the Release Notes?');
