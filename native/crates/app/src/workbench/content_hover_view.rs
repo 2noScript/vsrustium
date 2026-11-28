@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, Div, MouseMoveEvent, Size, Stateful, Window, canvas,
-    deferred, div, point, prelude::*, px, rgba,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Point, Size, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
@@ -22,6 +22,10 @@ const EDITOR_FONT: &str = "Menlo";
 const EDITOR_FONT_SIZE: f32 = 12.;
 /// cornerRadius-large.
 pub(super) const RADIUS: f32 = 8.;
+/// sash.ts `size`, centered on the widget's edges.
+const SASH_SIZE: f32 = 4.;
+/// contentHoverWidget.ts `minimumSize`'s width.
+const MIN_WIDTH: f32 = 150.;
 /// resizableContentWidget.ts TOP_HEIGHT and BOTTOM_HEIGHT.
 const TOP_HEIGHT: f32 = 30.;
 const BOTTOM_HEIGHT: f32 = 24.;
@@ -66,6 +70,10 @@ impl Workbench {
         if measured.is_some() {
             size.height = self.content_hover.content_height.get() + 2.;
         }
+        let user_size = self.content_hover.size;
+        if let Some((width, height)) = user_size {
+            size = Size { width, height };
+        }
         // contentWidgets.ts `_reduceAnchorCoordinates`: a full-width glyph is 1em of the editor font.
         let left = secondary_left.max(primary_left - size.width + EDITOR_FONT_SIZE);
         let editor_bounds = self.text_area_bounds.get();
@@ -81,8 +89,17 @@ impl Workbench {
         };
         let top = if above { anchor_top - size.height } else { anchor_top + LINE_HEIGHT };
         // contentHoverWidget.ts `_updateMaxDimensions` and `_findMaximumRenderingHeight`.
-        let max_width = (editor_bounds.size.width * 0.66).max(750.);
-        let max_height = (editor_bounds.size.height / 4.).max(250.).min(if above { space_above } else { space_below });
+        let last_size = self.content_hover.last_size;
+        let max_width = (editor_bounds.size.width * 0.66).max(750.).max(last_size.0);
+        let space = if above { space_above } else { space_below };
+        let max_height = (editor_bounds.size.height / 4.).max(250.).max(last_size.1).min(space);
+        let limits = ResizeLimits {
+            min: (self.content_hover.natural_width.get().map_or(MIN_WIDTH, |width| (width + 2.).min(MIN_WIDTH)), LINE_HEIGHT + 8.),
+            max: (max_width, max_height + 2.),
+            page_width: window_size.width,
+            space,
+            capped: self.content_hover.natural_width.get().is_some_and(|width| width + 2. >= max_width - 0.5),
+        };
         let high_contrast = self.theme.kind.is_high_contrast();
         let widget_bounds = self.content_hover.widget_bounds.clone();
         let natural_width = self.content_hover.natural_width.clone();
@@ -108,9 +125,12 @@ impl Workbench {
             .absolute()
             .left(px(left))
             .top(px(top))
-            .max_w(px(max_width))
-            // `handleContentsChanged` sets the contents to their rounded `offsetWidth` + 2, inside the 1px border.
-            .when_some(set_width, |widget, width| widget.w(px(width.round() + 4.)))
+            .map(|widget| match user_size {
+                // `_setAdjustedHoverWidgetDimensions`: the dragged size without max dimensions.
+                Some((width, _)) => widget.w(px(width)),
+                // `handleContentsChanged` sets the contents to their rounded `offsetWidth` + 2, inside the 1px border.
+                None => widget.max_w(px(max_width)).when_some(set_width, |widget, width| widget.w(px(width.round() + 4.))),
+            })
             .border_1()
             .border_color(self.color("editorHoverWidget.border"))
             .rounded(px(RADIUS))
@@ -144,13 +164,14 @@ impl Workbench {
                 }
             }))
             .child(measure)
-            .child(self.content_hover_rows(shown, editor, max_width, max_height, window, cx));
+            .child(self.content_hover_rows(shown, editor, user_size.map_or(max_width, |(width, _)| width), max_height, user_size.map(|(_, height)| height - 2.), window, cx))
+            .when_some(user_size.map(|(width, height)| Size { width, height }).or(measured), |widget, drawn| widget.children(self.content_hover_sashes(drawn, above, limits, cx)));
         let widget = widget.with_animation(("content-hover-fade-in", self.content_hover.shows), Animation::new(Duration::from_millis(100)), |widget, delta| widget.opacity(delta));
         Some(deferred(widget).with_priority(1).into_any_element())
     }
 
     /// The participants' rows in `hoverOrdinal` order, each participant's parts in its own order, then the status bar.
-    fn content_hover_rows(&self, shown: &Shown, editor: &OpenEditor, max_width: f32, max_height: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn content_hover_rows(&self, shown: &Shown, editor: &OpenEditor, max_width: f32, max_height: f32, height: Option<f32>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut parts: Vec<&Part> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));
         let mut rows = Vec::new();
@@ -192,7 +213,124 @@ impl Workbench {
             // hoverContribution.ts: `.hover-row:not(:first-child):not(:empty)` has a top border at half alpha.
             column = column.child(row.when(index > 0, |row| row.border_t_1().border_color(separator)));
         }
-        div().id("content-hover-contents").max_h(px(max_height)).overflow_y_scroll().child(column)
+        let contents = div().id("content-hover-contents").overflow_y_scroll().child(column);
+        match height {
+            Some(height) => contents.h(px(height)),
+            None => contents.max_h(px(max_height)),
+        }
+    }
+
+    /// resizableContentWidget.ts `_findPositionPreference`: the north and east sashes above the line, east and south
+    /// below it, with the corner where they meet; `size` is the widget's border box.
+    fn content_hover_sashes(&self, size: Size<f32>, above: bool, limits: ResizeLimits, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let half = SASH_SIZE / 2.;
+        // The widget's absolute children sit in its padding box, inside the 1px border.
+        let (right, bottom) = (size.width - 1., size.height - 1.);
+        let vertical = if above { (true, -1. - half) } else { (false, bottom - half) };
+        // [north, east, south] and [left, top, width, height].
+        let corner = if above { CursorStyle::ResizeUpRightDownLeft } else { CursorStyle::ResizeUpLeftDownRight };
+        let sashes = [
+            ([false, true, false], [right - half, -1., SASH_SIZE, size.height], CursorStyle::ResizeLeftRight),
+            ([vertical.0, false, !vertical.0], [-1., vertical.1, size.width, SASH_SIZE], CursorStyle::ResizeUpDown),
+            ([vertical.0, true, !vertical.0], [right - half, vertical.1, SASH_SIZE, SASH_SIZE], corner),
+        ];
+        let dragging = self.content_hover.resize.as_ref().map(|resize| [resize.north, resize.east, resize.south]);
+        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
+        let workbench = cx.entity();
+        let mut elements = Vec::new();
+        for (index, (edges, [left, top, width, height], cursor)) in sashes.into_iter().enumerate() {
+            let [north, east, south] = edges;
+            let sash = div()
+                .id(("content-hover-sash", index))
+                .debug_selector(move || format!("content-hover-sash-{}{}{}", if north { "n" } else { "" }, if east { "e" } else { "" }, if south { "s" } else { "" }))
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .cursor(cursor)
+                .occlude()
+                .when((dragging == Some(edges) || self.content_hover.hovered_sash == Some(index)) && index < 2, |sash| sash.bg(highlight))
+                .on_hover(self.content_hover_sash_hover_listener(index, cx))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let pointer = event.position.map(f32::from);
+                    workbench.content_hover.resize = Some(HoverResize { north, east, south, pointer, start: (size.width, size.height), limits });
+                    cx.notify();
+                }))
+                .when(dragging.is_some() && index == 0, |sash| {
+                    let workbench = workbench.clone();
+                    sash.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| {
+                                let moved = workbench.clone();
+                                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                                    moved.update(cx, |workbench, cx| workbench.drag_content_hover_sash(event.position.map(f32::from), false, cx));
+                                });
+                                let released = workbench.clone();
+                                window.on_mouse_event(move |event: &MouseUpEvent, _, _, cx| {
+                                    released.update(cx, |workbench, cx| workbench.drag_content_hover_sash(event.position.map(f32::from), true, cx));
+                                });
+                            },
+                        )
+                        .size_0(),
+                    )
+                });
+            elements.push(sash.into_any_element());
+        }
+        elements
+    }
+
+    /// sash.ts `onMouseEnter`: the `hover` class, and its `sash.hoverBorder`, after `workbench.sash.hoverDelay`.
+    fn content_hover_sash_hover_listener(&self, index: usize, cx: &mut Context<Self>) -> impl Fn(&bool, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |workbench, hovered: &bool, window, cx| {
+            if !*hovered {
+                if workbench.content_hover.hovered_sash == Some(index) {
+                    workbench.content_hover.hovered_sash = None;
+                }
+                workbench.content_hover.sash_hover = None;
+                cx.notify();
+                return;
+            }
+            let delay = workbench.sash_hover_delay();
+            workbench.content_hover.sash_hover = Some(cx.spawn_in(window, async move |workbench, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.content_hover.hovered_sash = Some(index);
+                    cx.notify();
+                });
+            }));
+        })
+    }
+
+    /// ResizableHTMLElement's `onDidChange`: the size from the drag's start, clamped by `layout` to the limits the
+    /// last `_resize` left (`_updateResizableNodeMaxDimensions`); every step is `_lastDimensions`.
+    fn drag_content_hover_sash(&mut self, pointer: Point<f32>, done: bool, cx: &mut Context<Self>) {
+        let content_height = self.content_hover.content_height.get();
+        let natural_width = self.content_hover.natural_width.get().unwrap_or(0.);
+        let Some(resize) = self.content_hover.resize.as_mut() else { return };
+        let (mut width, mut height) = resize.start;
+        if resize.east {
+            width += pointer.x - resize.pointer.x;
+        }
+        if resize.north {
+            height -= pointer.y - resize.pointer.y;
+        }
+        if resize.south {
+            height += pointer.y - resize.pointer.y;
+        }
+        let ResizeLimits { min, max, page_width, space, capped } = resize.limits;
+        let size = (width.min(max.0).max(min.0), height.min(max.1).max(min.1));
+        // `_findMaximumRenderingWidth`: text that wraps may widen to the page, else the widget keeps its width.
+        let overflowing = capped || size.0 < natural_width + 2.;
+        resize.limits.max = (if overflowing { page_width - 14. } else { size.0 }, space.min(content_height + 2.));
+        if done {
+            self.content_hover.resize = None;
+        }
+        self.content_hover.size = Some(size);
+        self.content_hover.last_size = size;
+        cx.notify();
     }
 
     /// markerHoverParticipant.ts `_renderMarkerHover`: the severity icon, the message in the editor font, the source
@@ -284,6 +422,7 @@ impl Workbench {
         let toolbar_hover = self.color("toolbar.hoverBackground");
         let button = div()
             .id(("content-hover-copy", index))
+            .debug_selector(move || format!("content-hover-copy-{index}"))
             .absolute()
             .top(px(4.))
             .right(px(4.))
@@ -294,11 +433,12 @@ impl Workbench {
             .group_hover(group.clone(), |style| style.opacity(1.))
             .hover(move |style| style.bg(toolbar_hover).cursor_pointer())
             .child(self.icon("copy", 16., 16., self.foreground_or("foreground")))
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                // shortcut: GPUI has no screen reader announcements, so "Copied to clipboard" is not read out; add it with them.
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    workbench.aria_status("Copied to clipboard");
+                    cx.notify();
                 }
             }));
         div().group(group).relative().flex().pr(px(20.)).child(row).child(button)
@@ -363,6 +503,27 @@ impl Workbench {
             None => label.to_owned(),
         }
     }
+}
+
+/// A sash drag: the edges it moves, ResizableHTMLElement's `currentSize` at the start pointer, and the limits.
+pub(super) struct HoverResize {
+    north: bool,
+    east: bool,
+    south: bool,
+    pointer: Point<f32>,
+    start: (f32, f32),
+    limits: ResizeLimits,
+}
+
+/// `minSize` and `maxSize` of the border box, the page width and the space on the widget's side of the line that
+/// `_updateResizableNodeMaxDimensions` reads, and whether the contents wrap at the max width.
+#[derive(Clone, Copy)]
+struct ResizeLimits {
+    min: (f32, f32),
+    max: (f32, f32),
+    page_width: f32,
+    space: f32,
+    capped: bool,
 }
 
 /// `Range.plusRange` over the parts.

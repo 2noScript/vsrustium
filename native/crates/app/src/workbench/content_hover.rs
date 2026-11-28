@@ -39,6 +39,14 @@ pub(super) struct ContentHover {
     serial: usize,
     /// Counts the shows from hidden, which replay the `fade-in` animation.
     pub(super) shows: usize,
+    /// ResizableContentWidget: the border box size a sash drag gave the widget, until the next result lays it out.
+    pub(super) size: Option<(f32, f32)>,
+    /// contentHoverWidget.ts `_lastDimensions`: the last dragged size, a floor of the max size of later hovers.
+    pub(super) last_size: (f32, f32),
+    pub(super) resize: Option<super::content_hover_view::HoverResize>,
+    /// The sash the pointer rests on past `workbench.sash.hoverDelay`.
+    pub(super) hovered_sash: Option<usize>,
+    pub(super) sash_hover: Option<Task<()>>,
 }
 
 /// `HoverRangeAnchor` on one model line: the chars `start..end`, or the empty range at a position.
@@ -176,8 +184,9 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let settings = self.hover_settings(editor);
         let on_widget = matches!(target, MouseTarget::Widget);
+        let resizing = self.content_hover.resize.is_some();
         // A drag that selects text hides the hover and computes none.
-        if pressed && !on_widget {
+        if pressed && !on_widget && !resizing {
             self.content_hover.reschedule = None;
             self.hide_content_hover(cx);
             return;
@@ -185,7 +194,7 @@ impl Workbench {
         let mouse = MouseMove { target, position: position.map(f32::from), modifiers };
         self.content_hover.last_move = Some(mouse);
         let visible_from_keyboard = self.content_hover.shown.as_ref().is_some_and(|shown| shown.keyboard);
-        if settings.sticky && (on_widget || visible_from_keyboard) {
+        if resizing || settings.sticky && (on_widget || visible_from_keyboard) {
             self.content_hover.reschedule = None;
             return;
         }
@@ -269,7 +278,8 @@ impl Workbench {
         self.content_hover.reschedule = None;
         self.content_hover.last_move = None;
         let mouse = mouse.map(f32::from);
-        if self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && bounds.contains(&mouse)) {
+        let on_widget = self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && bounds.contains(&mouse));
+        if on_widget || self.content_hover.resize.is_some() {
             return;
         }
         self.hide_content_hover(cx);
@@ -303,6 +313,7 @@ impl Workbench {
             self.content_hover.reschedule = None;
             self.content_hover.shown = None;
             self.content_hover.widget_bounds.set(None);
+            self.content_hover.resize = None;
         }
     }
 
@@ -597,7 +608,12 @@ impl Workbench {
         }
         if result.is_none() {
             self.content_hover.widget_bounds.set(None);
+            // `hide`: `clearSashHoverState`, and a drag in progress has no widget left.
+            self.content_hover.resize = None;
+            self.content_hover.hovered_sash = None;
         }
+        // `handleContentsChanged` lays the new contents out at their own size.
+        self.content_hover.size = None;
         // `handleHide`: the picker goes with a hover that no longer shows it.
         if !result.as_ref().is_some_and(|result| result.parts.iter().any(|part| part.participant == Participant::ColorPicker)) {
             self.color_detector.picker = None;
