@@ -611,10 +611,15 @@ impl Workbench {
     }
 
     /// The modal's key handler: a key bound to a `workbench.*` command the modal does not allow does nothing while
-    /// focus is in the modal, unless `workbench.editor.useModal` is `all`.
+    /// focus is in the modal, unless `workbench.editor.useModal` is `all`, or `off`, where no modal part exists.
     pub(super) fn modal_blocks_command(&self, resolution: &Resolution, window: &Window) -> bool {
         let Resolution::KbFound { command, .. } = resolution else { return false };
-        (self.keybindings_editor_focused(window) || self.settings_editor_focused(window) || self.modal_group_focused(window)) && command.starts_with("workbench.") && !MODAL_ALLOWED_COMMANDS.contains(&command.as_str()) && self.setting("workbench.editor.useModal") != json!("all")
+        let use_modal = self.setting("workbench.editor.useModal");
+        (self.keybindings_editor_focused(window) || self.settings_editor_focused(window) || self.modal_group_focused(window))
+            && command.starts_with("workbench.")
+            && !MODAL_ALLOWED_COMMANDS.contains(&command.as_str())
+            && use_modal != json!("all")
+            && use_modal != json!("off")
     }
 
     fn keybindings_editor_focused(&self, window: &Window) -> bool {

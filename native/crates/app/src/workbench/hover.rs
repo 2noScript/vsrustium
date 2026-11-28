@@ -152,6 +152,8 @@ struct ShownHover {
     trap_focus: bool,
     /// hoverService.ts `lastFocusedElementBeforeOpen`, recorded for a trapFocus hover.
     return_focus: Option<FocusHandle>,
+    /// The markdown link with the focus, by its order in the hover; none while the container has it.
+    focused_link: Option<usize>,
 }
 
 #[derive(Default)]
@@ -317,7 +319,7 @@ impl Workbench {
             return;
         }
         self.hovers.last = Some(target.clone());
-        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None });
+        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None });
         cx.notify();
     }
 
@@ -358,6 +360,11 @@ impl Workbench {
         if !managed && self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id == id) {
             return;
         }
+        self.show_focused_hover(target, managed, window, cx);
+    }
+
+    /// `showInstantHover` with `focus`, and `trapFocus` for a managed hover.
+    fn show_focused_hover(&mut self, target: HoverTarget, managed: bool, window: &mut Window, cx: &mut Context<Self>) {
         // `trapFocus || isScreenReaderOptimized()` records the element; only `trapFocus` adds the tab loop.
         let return_focus = window.focused(cx).filter(|_| managed || self.is_screen_reader_optimized());
         self.hovers.target = Some(target);
@@ -379,14 +386,29 @@ impl Workbench {
         Some((self.list_widget_focused_hover(window)?, false))
     }
 
-    /// A key in the focused hover: hoverWidget.ts's Escape hides it, and a trapFocus hover keeps Tab and
-    /// Shift+Tab (its container is its only tab stop in the port, as the content hover's). True when handled.
+    /// A key in the focused hover: hoverWidget.ts's Escape hides it; a trapFocus hover keeps Tab and Shift+Tab, which
+    /// move through the container and its links (`addFocusTrap`), and Enter or Space opens the focused link.
+    /// True when handled.
     pub(super) fn workbench_hover_key_down(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(shown) = self.hovers.shown.as_ref().filter(|_| self.workbench_hover_focus.is_focused(window)) else { return false };
+        if !self.workbench_hover_focus.is_focused(window) {
+            return false;
+        }
+        let Some(shown) = self.hovers.shown.as_mut() else { return false };
         let modifiers = keystroke.modifiers;
         match keystroke.key.as_str() {
             "escape" => self.hide_hover_on_key_down(window, cx),
-            "tab" => return shown.trap_focus && !(modifiers.control || modifiers.platform || modifiers.alt),
+            "tab" if shown.trap_focus && !(modifiers.control || modifiers.platform || modifiers.alt) => {
+                let links = hover_link_hrefs(shown).len();
+                shown.focused_link = next_tab_stop(shown.focused_link, links, modifiers.shift);
+                cx.notify();
+                return true;
+            }
+            "enter" | "space" if !modifiers.modified() => {
+                let Some(href) = shown.focused_link.and_then(|link| hover_link_hrefs(shown).into_iter().nth(link)) else { return false };
+                self.dismiss_hover(cx);
+                self.open_notification_link(&href, window, cx);
+                return true;
+            }
             _ => {}
         }
         false
@@ -515,7 +537,7 @@ impl Workbench {
                 }])
             })
             .when_some(language_status.map(|(_, rows)| rows), |panel, rows| panel.child(rows))
-            .when(markdown, |panel| panel.child(self.markdown_paragraphs(paragraphs, cx)))
+            .when(markdown, |panel| panel.child(self.markdown_paragraphs(paragraphs, hover.focused_link, cx)))
             .when(wraps, |panel| panel.child(div().whitespace_normal().child(hover.text.clone())))
             .when(preview, |panel| panel.child(
                 div()
@@ -558,8 +580,10 @@ impl Workbench {
         Some(element)
     }
 
-    fn markdown_paragraphs(&self, paragraphs: Vec<Vec<Node>>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn markdown_paragraphs(&self, paragraphs: Vec<Vec<Node>>, focused_link: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
         let link_color = self.color("textLink.foreground");
+        let focus_border = self.color("focusBorder");
+        let mut link_index = 0;
         let rule_color = self.theme.color("editorHoverWidget.border").map(|color| Hsla::from(color).opacity(0.5));
         let mut column = div().flex().flex_col();
         let mut after_rule = false;
@@ -574,12 +598,18 @@ impl Workbench {
             for (index, node) in nodes.into_iter().enumerate() {
                 row = match node {
                     Node::Text(text) => row.child(text),
-                    Node::Link { label, href, .. } => row.child(
-                        div().id(("hover-link", paragraph * 100 + index)).cursor_pointer().text_color(link_color).child(label).on_click(cx.listener(move |workbench, _, window, cx| {
-                            workbench.dismiss_hover(cx);
-                            workbench.open_notification_link(&href, window, cx);
-                        })),
-                    ),
+                    Node::Link { label, href, .. } => {
+                        let focused = focused_link == Some(link_index);
+                        link_index += 1;
+                        // `.monaco-hover a:focus`: a 1px focusBorder outline drawn inside the link.
+                        let outline = div().absolute().inset_0().border_1().border_color(focus_border);
+                        row.child(
+                            div().id(("hover-link", paragraph * 100 + index)).relative().cursor_pointer().text_color(link_color).child(label).when(focused, |link| link.child(outline)).on_click(cx.listener(move |workbench, _, window, cx| {
+                                workbench.dismiss_hover(cx);
+                                workbench.open_notification_link(&href, window, cx);
+                            })),
+                        )
+                    }
                 };
             }
             column = column.child(row);
@@ -675,6 +705,36 @@ fn linked_text_label(nodes: &[Node]) -> String {
         Node::Text(text) => text.as_str(),
         Node::Link { label, .. } => label.as_str(),
     }).collect()
+}
+
+/// The hrefs of the hover's markdown links, in tab order.
+fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
+    if !matches!(shown.target.content, HoverContent::Markdown(_)) {
+        return Vec::new();
+    }
+    let mut hrefs = Vec::new();
+    for paragraph in shown.text.split("\n\n") {
+        for node in parse_linked_text(paragraph) {
+            if let Node::Link { href, .. } = node {
+                hrefs.push(href);
+            }
+        }
+    }
+    hrefs
+}
+
+/// hoverWidget.ts `addFocusTrap`: Tab goes from the container through the links and from the last link (the after
+/// sentinel) back to the container; Shift+Tab from the container (the before sentinel) to the last link.
+fn next_tab_stop(focused_link: Option<usize>, links: usize, backward: bool) -> Option<usize> {
+    if links == 0 {
+        return None;
+    }
+    match (focused_link, backward) {
+        (None, false) => Some(0),
+        (Some(link), false) => (link + 1 < links).then_some(link + 1),
+        (None, true) => Some(links - 1),
+        (Some(link), true) => link.checked_sub(1),
+    }
 }
 
 pub(super) fn text_width(text: &str, italic: bool, window: &Window) -> f32 {

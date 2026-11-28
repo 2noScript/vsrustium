@@ -327,3 +327,29 @@ fn a_rule_paragraph_collapses_its_margins() {
     assert_eq!(super::paragraphs_height(&[text(), text()]), 19. + 8. + 19.);
     assert_eq!(super::paragraphs_height(&[text(), Vec::new(), text()]), 19. + 8. + 1. + 4. + 19.);
 }
+
+/// hoverWidget.ts `addFocusTrap`: in a trapFocus hover Tab moves from the container through its links and back to the
+/// container, Shift+Tab the other way, and Enter opens the focused link.
+#[gpui::test]
+fn tab_loops_over_a_trap_focus_hovers_links(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-links", cx);
+    let side_bar = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.side_bar_visible());
+    let before = side_bar(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.status_bar_focus, cx);
+        let content = super::HoverContent::Markdown("See [one](command:workbench.action.toggleSidebarVisibility) and [two](https://example.com)".into());
+        let bounds = Bounds { origin: point(px(100.), px(100.)), size: size(px(50.), px(20.)) };
+        workbench.show_focused_hover(super::HoverTarget { id: "target".into(), content, options: HoverOptions::managed(), bounds, mouse_x: None }, true, window, cx);
+    });
+    let focused_link = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown.as_ref().map(|shown| shown.focused_link));
+    assert_eq!(focused_link(cx), Some(None), "the container has the focus");
+    let mut stops = Vec::new();
+    for keys in ["tab", "tab", "tab", "shift-tab", "shift-tab", "shift-tab"] {
+        cx.simulate_keystrokes(keys);
+        stops.push(focused_link(cx).expect("the hover stays"));
+    }
+    assert_eq!(stops, [Some(0), Some(1), None, Some(1), Some(0), None]);
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(focused_link(cx), None, "the link's hover hides");
+    assert_ne!(side_bar(cx), before, "Enter opened the command link");
+}
