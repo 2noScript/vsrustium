@@ -63,8 +63,11 @@ pub struct ProblemsView {
     table: Option<bool>,
     pub(super) table_view: ProblemsTable,
     menu_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The focused and selected row.
+    /// The focused row.
     selected: Option<Row>,
+    /// The selected rows (`multipleSelectionSupport: true`) and the anchor of a Shift range.
+    selection: Vec<Row>,
+    anchor: Option<Row>,
     /// The light bulb of the selected marker's row, which Cmd+. opens.
     selected_light_bulb: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -100,6 +103,8 @@ impl ProblemsView {
             table_view: ProblemsTable::default(),
             menu_bounds: Rc::default(),
             selected: None,
+            selection: Vec::new(),
+            anchor: None,
             selected_light_bulb: Rc::default(),
         }
     }
@@ -325,8 +330,7 @@ impl Workbench {
         });
         self.commands.register("workbench.actions.treeView.workbench.panel.markers.view.collapseAll", |workbench, _, _, cx| {
             workbench.problems.collapsed = workbench.diagnostics.service.read(ReadOptions::default()).iter().map(|marker| marker.resource.clone()).collect();
-            workbench.problems.selected = None;
-            cx.notify();
+            workbench.select_problems_row(None, cx);
             Outcome::done()
         });
         let toggles: [(&str, fn(&mut ProblemsView) -> &mut bool); 5] = [
@@ -360,7 +364,11 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("problems.action.open", |workbench, _, window, cx| {
-            workbench.open_problems_row(window, cx);
+            workbench.open_problems_row(false, window, cx);
+            Outcome::done()
+        });
+        self.commands.register("problems.action.openToSide", |workbench, _, window, cx| {
+            workbench.open_problems_row(true, window, cx);
             Outcome::done()
         });
         // `MARKER_COPY_ACTION_ID` and `MARKER_COPY_MESSAGE_ACTION_ID`: the selected markers, or every marker shown.
@@ -482,12 +490,25 @@ impl Workbench {
             "up" => index.map_or(0, |index| index.saturating_sub(1)),
             "enter" | "space" => {
                 cx.stop_propagation();
-                return self.open_problems_row(window, cx);
+                return self.open_problems_row(false, window, cx);
             }
             _ => return,
         };
         cx.stop_propagation();
-        self.select_problems_row(rows.get(next).cloned(), cx);
+        let Some(row) = rows.get(next).cloned() else { return };
+        if !event.keystroke.modifiers.shift {
+            return self.select_problems_row(Some(row), cx);
+        }
+        // `expandMultiSelection`: moving back into the selection drops the row left, else the new row joins.
+        if index == Some(next) {
+            return;
+        }
+        match self.problems.selection.contains(&row) {
+            true => self.problems.selection.retain(|selected| Some(selected) != self.problems.selected.as_ref()),
+            false => self.problems.selection.push(row.clone()),
+        }
+        self.problems.selected = Some(row);
+        cx.notify();
     }
 
     /// The selection moves to `row`; a marker's row asks for its quick fixes (`showLightBulb`).
@@ -498,21 +519,79 @@ impl Workbench {
                 self.problems_marker_hovered(&marker, cx);
             }
         }
+        self.problems.selection = row.clone().into_iter().collect();
+        self.problems.anchor = row.clone();
         self.problems.selected = row;
         cx.notify();
     }
 
-    /// `getSelectedMarkers`: a selected resource's markers or the selected marker, else every resource's markers.
-    fn selected_problem_markers(&self) -> Vec<Arc<Marker>> {
-        let resources = self.problems_resources();
-        match &self.problems.selected {
-            Some(Row::Resource(uri)) => resources.iter().filter(|resource| resource.resource == *uri).flat_map(|resource| resource.markers.clone()).collect(),
-            Some(Row::Marker(uri, index)) => resources.iter().filter(|resource| resource.resource == *uri).filter_map(|resource| resource.markers.get(*index).cloned()).collect(),
-            _ => resources.iter().flat_map(|resource| resource.markers.clone()).collect(),
+    /// listWidget.ts `isSelectionChangeEvent`: the multi-select modifier toggles the row in the selection, Shift
+    /// selects the range from the anchor; returns false for a plain click, which selects and opens.
+    fn problems_selection_click(&mut self, row: &Row, modifiers: gpui::Modifiers, cx: &mut Context<Self>) -> bool {
+        let multi = if self.list_click_mode().alt_multi_select { modifiers.alt } else { modifiers.platform };
+        if !multi && !modifiers.shift {
+            return false;
         }
+        let rows = self.problems_rows();
+        let clicked = rows.iter().position(|candidate| candidate == row);
+        let anchor = self.problems.anchor.as_ref().and_then(|anchor| rows.iter().position(|candidate| candidate == anchor));
+        match (modifiers.shift, anchor, clicked) {
+            (true, Some(anchor), Some(clicked)) => {
+                let range = rows[anchor.min(clicked)..=anchor.max(clicked)].to_vec();
+                if multi {
+                    self.problems.selection.retain(|selected| !range.contains(selected));
+                    self.problems.selection.extend(range);
+                } else {
+                    self.problems.selection = range;
+                }
+            }
+            _ => {
+                match self.problems.selection.iter().position(|selected| selected == row) {
+                    Some(position) => drop(self.problems.selection.remove(position)),
+                    None => self.problems.selection.push(row.clone()),
+                }
+                self.problems.anchor = Some(row.clone());
+            }
+        }
+        self.problems.selected = Some(row.clone());
+        cx.notify();
+        true
     }
 
-    fn open_problems_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A click on a marker or related information row: selects it and opens its range, beside the active group with
+    /// Ctrl, Cmd or Alt held (listService.ts `onPointer` `sideBySide`).
+    fn problems_row_clicked(&mut self, row: Row, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        if self.problems_selection_click(&row, modifiers, cx) {
+            return;
+        }
+        self.select_problems_row(Some(row), cx);
+        self.open_problems_row(modifiers.control || modifiers.platform || modifiers.alt, window, cx);
+    }
+
+    /// `getSelectedMarkers` over `getFocusedSelectedElements`: the selection when it holds the focused row, else the
+    /// focused row; a resource gives its markers. Nothing focused gives every resource's markers.
+    fn selected_problem_markers(&self) -> Vec<Arc<Marker>> {
+        let resources = self.problems_resources();
+        let Some(focus) = &self.problems.selected else { return resources.iter().flat_map(|resource| resource.markers.clone()).collect() };
+        let rows = if self.problems.selection.contains(focus) { self.problems.selection.clone() } else { vec![focus.clone()] };
+        let mut markers: Vec<Arc<Marker>> = Vec::new();
+        for row in rows {
+            let picked: Vec<Arc<Marker>> = match &row {
+                Row::Resource(uri) => resources.iter().filter(|resource| resource.resource == *uri).flat_map(|resource| resource.markers.clone()).collect(),
+                Row::Marker(uri, index) => resources.iter().filter(|resource| resource.resource == *uri).filter_map(|resource| resource.markers.get(*index).cloned()).collect(),
+                Row::Related(..) => Vec::new(),
+            };
+            for marker in picked {
+                if !markers.iter().any(|known| Arc::ptr_eq(known, &marker)) {
+                    markers.push(marker);
+                }
+            }
+        }
+        markers
+    }
+
+    /// markersView.ts `openFileAtElement`, in `SIDE_GROUP` when `side`; Enter on a resource row toggles it.
+    fn open_problems_row(&mut self, side: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.problems.selected.clone() else { return };
         let resources = self.problems_resources();
         let marker_at = |uri: &str, index: usize| resources.iter().find(|resource| resource.resource == uri).and_then(|resource| resource.markers.get(index)).cloned();
@@ -526,14 +605,21 @@ impl Workbench {
             Row::Marker(uri, index) => {
                 let Some(marker) = marker_at(&uri, index) else { return };
                 let target = json!({ "resource": crate::debug::uri_from_string(&marker.resource), "startLineNumber": marker.start_line, "startColumn": marker.start_column });
-                self.open_marker_related(&target, window, cx);
+                self.open_problems_target(&target, side, window, cx);
             }
             Row::Related(uri, index, related) => {
                 let Some(marker) = marker_at(&uri, index) else { return };
                 let Some(target) = related_information(&marker).get(related).cloned() else { return };
-                self.open_marker_related(&target, window, cx);
+                self.open_problems_target(&target, side, window, cx);
             }
         }
+    }
+
+    fn open_problems_target(&mut self, target: &Value, side: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if side && let Ok(("file", path)) = super::host_requests::uri_parts(&target["resource"]) {
+            self.activate_column(&Value::from(super::webview_panels::SIDE_GROUP), Some(("file", &path)));
+        }
+        self.open_marker_related(target, window, cx);
     }
 
     /// `getDefaultViewMode`: the stored mode, else `problems.defaultViewMode`.
@@ -680,7 +766,7 @@ impl Workbench {
         if let Some(items) = table {
             return div().flex_1().min_h_0().flex().flex_col().child(self.problems_table(&items, list, cx));
         }
-        let selected = |row: Row| self.problems.selected.as_ref() == Some(&row);
+        let selected = |row: Row| self.problems.selection.contains(&row);
         let mut rows = Vec::new();
         for resource in &shown {
             let collapsed = self.problems.collapsed.contains(&resource.resource.resource);
@@ -796,7 +882,10 @@ impl Workbench {
                     // `updateCount`: the visible markers.
                     .child(shown.markers.len().to_string()),
             )
-            .on_click(cx.listener(move |workbench, _, _, cx| {
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
+                if workbench.problems_selection_click(&Row::Resource(key.clone()), event.modifiers(), cx) {
+                    return;
+                }
                 workbench.select_problems_row(Some(Row::Resource(key.clone())), cx);
                 if !workbench.problems.collapsed.remove(&key) {
                     workbench.problems.collapsed.insert(key.clone());
@@ -873,7 +962,6 @@ impl Workbench {
                     cx.notify();
                 }))
         });
-        let target = json!({ "resource": crate::debug::uri_from_string(&marker.resource), "startLineNumber": marker.start_line, "startColumn": marker.start_column });
         let group = gpui::SharedString::from(format!("problems-marker-{}-{}", key.0, key.1));
         // markers.css: on a hovered row the light bulb takes the severity icon's place.
         let quick_fix = self.problems_quick_fix_icon(marker);
@@ -925,9 +1013,8 @@ impl Workbench {
                 }
             }))
             .child(div().flex_1().min_w_0().flex().flex_col().child(first).children(rest))
-            .on_click(cx.listener(move |workbench, _, window, cx| {
-                workbench.select_problems_row(Some(Row::Marker(selected_key.0.clone(), selected_key.1)), cx);
-                workbench.open_marker_related(&target, window, cx);
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                workbench.problems_row_clicked(Row::Marker(selected_key.0.clone(), selected_key.1), event.modifiers(), window, cx);
             }))
     }
 
@@ -935,7 +1022,6 @@ impl Workbench {
     fn problems_related_row(&self, marker: &(String, usize), index: usize, related: &Value, highlights: &Highlights, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let basename = related_basename(related);
         let message = related["message"].as_str().unwrap_or_default().to_owned();
-        let target = related.clone();
         let row = Row::Related(marker.0.clone(), marker.1, index);
         div()
             .id(gpui::SharedString::from(format!("problems-related-{}-{}-{index}", marker.0, marker.1)))
@@ -953,9 +1039,8 @@ impl Workbench {
             .child(div().ml(px(4.)).opacity(0.7).flex_none().child(format!("[Ln {}, Col {}]", related["startLineNumber"], related["startColumn"])))
             .child(div().opacity(0.7).pr(px(4.)).flex_none().child(":"))
             .child(self.filter_match(&message, &highlights.message))
-            .on_click(cx.listener(move |workbench, _, window, cx| {
-                workbench.select_problems_row(Some(row.clone()), cx);
-                workbench.open_marker_related(&target, window, cx);
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                workbench.problems_row_clicked(row.clone(), event.modifiers(), window, cx);
             }))
     }
 }
@@ -1041,6 +1126,40 @@ mod tests {
         cx.run_until_parked();
         let cursor = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
         assert_eq!(cursor, crate::editor::Position::new(1, 0), "Enter opens the selected marker");
+    }
+
+    /// markersView.ts `multipleSelectionSupport`: Shift+Down and Cmd+click select several markers, Copy takes them
+    /// all; `MARKER_OPEN_SIDE_ACTION_ID` opens the focused marker in the group beside.
+    #[gpui::test]
+    fn markers_select_together_and_open_to_the_side(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        let (workbench, cx, _, _) = open(cx, "problems-multi", "one\ntwo\nthree\n");
+        let resource = workbench.update(cx, |workbench, cx| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let marker = |line: usize| json!({ "severity": ERROR, "message": format!("bad {line}"), "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
+            workbench.diagnostics.service.change_one("test", &resource, &[marker(1), marker(2), marker(3)], false);
+            cx.notify();
+            resource
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        cx.simulate_keystrokes("shift-down");
+        let selection = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.problems.selection.clone());
+        assert_eq!(selection(cx), [Row::Marker(resource.clone(), 0), Row::Marker(resource.clone(), 1)]);
+        run(&workbench, cx, "problems.action.copyMessage");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap(), "bad 1\nbad 2");
+        workbench.update(cx, |workbench, cx| {
+            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), gpui::Modifiers::command(), cx));
+            assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 2), gpui::Modifiers::command(), cx));
+        });
+        assert_eq!(selection(cx), [Row::Marker(resource.clone(), 1), Row::Marker(resource.clone(), 2)]);
+        run(&workbench, cx, "problems.action.copyMessage");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap(), "bad 2\nbad 3");
+        run(&workbench, cx, "problems.action.openToSide");
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.groups_in_grid_order().len(), 2, "Open to the Side splits the editor area");
+            assert_eq!(workbench.editors.active().unwrap().selection().head, crate::editor::Position::new(2, 0));
+        });
     }
 
     /// The resource row's name after the twistie (tree.css: 8px indent, 16px wide, 6px after, moved 3px right),

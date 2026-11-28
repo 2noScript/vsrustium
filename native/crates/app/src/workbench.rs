@@ -463,6 +463,8 @@ pub struct Workbench {
     pub(crate) notifications: notifications_view::NotificationsUi,
     /// Extension status bar entries, in statusbarModel.ts order.
     pub(crate) status_entries: Vec<crate::main_thread_status_bar::StatusEntry>,
+    /// The status bar's entries as last drawn, hidden ones included, for its context menu (statusbarModel.ts `entries`).
+    drawn_status_entries: std::cell::RefCell<Vec<status_entries::DrawnStatusEntry>>,
     pub hovers: hover::Hovers,
     /// What the application menu shows now.
     installed_menubar: Option<menubar::Menubar>,
@@ -776,6 +778,7 @@ impl Workbench {
             context_menus_shown: 0,
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
+            drawn_status_entries: Default::default(),
             hovers: hover::Hovers::default(),
             installed_menubar: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1757,17 +1760,21 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
+        self.drawn_status_entries.borrow_mut().clear();
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let restricted_mode = self.restricted_mode_status_item(foreground, cx);
-        let left_bell = self.notifications_status_item(true, foreground, cx);
-        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY);
+        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, item, cx));
+        let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, item, cx));
+        let hidden_entries = self.hidden_status_entries();
+        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
+        let problems = self.status_bar_entry("status.problems", "Problems", None, problems, cx);
         let height = self.status_bar_height();
         div()
             .relative()
             .h(px(height))
             .flex_none()
             .track_focus(&self.status_bar_focus)
+            .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_status_bar_context_menu(None, event.position, window, cx)))
             .flex()
             .justify_between()
             .items_center()
@@ -1782,8 +1789,8 @@ impl Workbench {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(div().h(px(height - 4.)).flex().children(restricted_mode).children(left_bell).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).child(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message()).children(self.window_progress_entry(cx.background_executor().now()).map(|entry| self.extension_status_item(&entry, foreground, cx))).children(self.terminal_recording_status_entry().map(|entry| self.extension_status_item(&entry, foreground, cx))))
-            .child(div().h(px(height - 4.)).flex().child(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx)).child(self.editor_status_items(foreground, window, cx)).child(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx)).children(self.notifications_status_item(false, foreground, cx)))
+            .child(div().h(px(height - 4.)).flex().children(restricted_mode).children(left_bell).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).children(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, message, cx))).children(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx))).children(self.terminal_recording_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx))))
+            .child(div().h(px(height - 4.)).flex().child(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx)).child(self.editor_status_items(foreground, window, cx)).child(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx)).children(self.notifications_status_item(false, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, item, cx))))
     }
 
     /// The `status.message` entry: multi-chord mode, else the latest status message (notificationsStatus.ts).

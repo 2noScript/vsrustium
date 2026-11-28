@@ -161,6 +161,7 @@ impl Workbench {
         if optimized {
             self.status_entries.push(StatusEntry {
                 entry_id: SCREEN_READER_STATUS_ID.into(),
+                extension_id: None,
                 id: SCREEN_READER_STATUS_ID.into(),
                 name: "Screen Reader Mode".into(),
                 text: "Screen Reader Optimized".into(),

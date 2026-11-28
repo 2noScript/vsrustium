@@ -512,6 +512,17 @@ impl Workbench {
                 }
             }
         });
+        // extensions.contribution.ts `MANAGE_EXTENSION_COMMAND_ID`: an installed extension only.
+        self.commands.register("_extensions.manage", |workbench, args, window, cx| {
+            let id = args.first().and_then(Value::as_str).unwrap_or_default();
+            match workbench.find_extension(id) {
+                Some(extension) => {
+                    workbench.open_extension_editor(extension, false, window, cx);
+                    Outcome::done()
+                }
+                None => Outcome::error(format!("Extension '{id}' not found.")),
+            }
+        });
         self.commands.register("workbench.extensions.action.copyExtension", |workbench, args, _, cx| {
             let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) else { return Outcome::done() };
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text(&extension)));
