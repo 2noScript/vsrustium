@@ -1,12 +1,11 @@
 //! copyPasteController.ts, postEditWidget.ts, edit.ts and the paste half of defaultProviders.ts: extension
 //! `DocumentPasteEditProvider`s prepare data on copy and turn a paste into edits; the first edit applies and, with
 //! more than one, the post-paste widget switches to another (Cmd+. or its button). Paste As picks one.
-//! shortcut: the data transfer carries the clipboard text and the providers' copy data only; files and the
-//! clipboard's `text/uri-list` resources are not read, so the path providers never offer an edit; upgrade with a
-//! clipboard reader for file URLs.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
+use exthost::main_thread::serialized_error;
 use futures::FutureExt;
 use futures::future::{Shared, join_all};
 use gpui::{AnyElement, Context, MouseButton, Task, Window, div, prelude::*, px};
@@ -19,6 +18,7 @@ use super::inline_progress::InlineProgress;
 use crate::action_list::{Item, ItemKind};
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, Position, Selection, utf16_column};
+use crate::editor_history::file_uri_string;
 use crate::language_features::Candidate;
 
 mod drop;
@@ -55,6 +55,9 @@ pub(super) struct PasteEdits {
     fallback: Option<(String, Value)>,
     /// The dotted `dnd-target` marker while files are dragged over the text with Shift.
     drop_target: Option<Position>,
+    /// `DataTransferFileCache` while the providers are asked: the request ids handed out and the transfer's files
+    /// by item id.
+    transfer_files: Option<(usize, Vec<(String, PathBuf)>)>,
 }
 
 /// `PasteEditWithProvider`: an edit and the provider that made it (`None` for the default text provider).
@@ -174,16 +177,18 @@ impl Workbench {
     }
 
     /// `handlePaste` before the default paste: `true` when the providers took the paste over.
-    pub(super) fn try_paste_with_providers(&mut self, text: &str, metadata: &Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.paste_with_providers(text, metadata, None, window, cx)
+    pub(super) fn try_paste_with_providers(&mut self, text: &str, metadata: &Value, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.paste_with_providers(text, metadata, files, None, window, cx)
     }
 
-    fn paste_with_providers(&mut self, text: &str, metadata: &Value, preference: Option<Preference>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn paste_with_providers(&mut self, text: &str, metadata: &Value, files: &[PathBuf], preference: Option<Preference>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(editor) = self.editors.active() else { return false };
         if !self.paste_as_enabled(editor) && preference.is_none() {
             return false;
         }
+        let (file_items, transfer_files) = if files.is_empty() { (Vec::new(), Vec::new()) } else { file_transfer_items(files) };
         let mut potential: Vec<String> = vec![TEXT.into(), URI_LIST.into()];
+        potential.extend(file_items.iter().filter_map(|item| item[0].as_str().map(str::to_owned)));
         potential.extend(strings(&metadata["providerCopyMimeTypes"]));
         let providers: Vec<(u64, Value)> = self
             .paste_providers(editor)
@@ -210,18 +215,25 @@ impl Workbench {
         };
         let end = selections[0].end();
         self.paste_edits.fallback = Some((text.clone(), metadata.clone()));
+        let resources = if files.is_empty() { crate::clipboard::read_resources() } else { Vec::new() };
         let operation = cx.spawn_in(window, async move |workbench, cx| {
             let mut items = vec![json!([TEXT, { "id": "0", "asString": text }])];
+            items.extend(file_items);
             for data in join_all(copy_data).await.into_iter().rev().flatten() {
                 for item in data["items"].as_array().into_iter().flatten() {
                     items.retain(|known| known[0] != item[0]);
                     items.push(item.clone());
                 }
             }
+            // `mergeInDataFromCopy`: without a uri list, the resources Explorer copied (`readResources`).
+            if !resources.is_empty() && !items.iter().any(|item| item[0] == URI_LIST) {
+                items.push(uri_list_item(&resources));
+            }
             let transfer_mimes: Vec<String> = items.iter().filter_map(|item| item[0].as_str().map(str::to_owned)).collect();
             let supported: Vec<(u64, Value)> = providers.into_iter().filter(|(_, provider)| strings(&provider["pasteMimeTypes"]).iter().any(|pattern| transfer_mimes.iter().any(|mime| matches_mime(pattern, mime)))).collect();
             let context = json!({ "only": only, "triggerKind": trigger_kind });
             let Ok(calls) = workbench.update(cx, |workbench, _| {
+                workbench.paste_edits.transfer_files = Some((supported.len(), transfer_files));
                 let mut calls = Vec::new();
                 for (request_id, (handle, _)) in supported.iter().enumerate() {
                     let args = vec![json!(handle), json!(request_id), uri.clone(), json!(range_dtos), json!({ "items": items }), context.clone()];
@@ -234,6 +246,7 @@ impl Workbench {
             let answers: Vec<Value> = join_all(calls).await.into_iter().map(|answer| answer.ok().and_then(Result::ok).unwrap_or(Value::Null)).collect();
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 workbench.clear_inline_progress(cx);
+                workbench.paste_edits.transfer_files = None;
                 let mut edits = Vec::new();
                 for ((handle, _), answer) in supported.iter().zip(&answers) {
                     edits.extend(answer.as_array().into_iter().flatten().map(|dto| paste_edit(Some(*handle), dto)));
@@ -428,16 +441,24 @@ impl Workbench {
         }
     }
 
+    /// `DataTransferFileCache.resolveFileData`: the path of item `data_id` of the transfer of request `request_id`.
+    pub(super) fn transfer_file_path(&self, request_id: u64, data_id: &str) -> Result<Value, Value> {
+        let Some((_, files)) = self.paste_edits.transfer_files.as_ref().filter(|(requests, _)| (request_id as usize) < *requests) else {
+            return Err(serialized_error("No data transfer found"));
+        };
+        let Some((_, path)) = files.iter().find(|(id, _)| id == data_id) else { return Err(serialized_error("No matching file found in data transfer")) };
+        Ok(json!(path.to_string_lossy()))
+    }
+
     /// `pasteAs`: the clipboard through the providers that match `preference`, picking an edit.
     fn paste_as(&mut self, preference: Option<Preference>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if self.edit_blocked(true, cx) {
             return Outcome::done();
         }
         window.focus(&self.editor_focus, cx);
-        let Some(gpui::ClipboardEntry::String(clipboard)) = cx.read_from_clipboard().and_then(|item| item.entries().first().cloned()) else { return Outcome::done() };
-        let metadata = clipboard.metadata_json::<Value>().unwrap_or_default();
+        let Some((text, metadata, files)) = clipboard_contents(cx) else { return Outcome::done() };
         let preference = preference.unwrap_or(Preference::Any);
-        self.paste_with_providers(&clipboard.text(), &metadata, Some(preference), window, cx);
+        self.paste_with_providers(&text, &metadata, &files, Some(preference), window, cx);
         Outcome::done()
     }
 
@@ -502,6 +523,53 @@ impl Workbench {
             }));
         Some(div().child(button).into_any_element())
     }
+}
+
+/// The clipboard's text with its metadata and its files (`clipboardData.files`); `None` when it has neither.
+pub(super) fn clipboard_contents(cx: &mut gpui::App) -> Option<(String, Value, Vec<PathBuf>)> {
+    let item = cx.read_from_clipboard()?;
+    let mut contents = None;
+    let mut files = Vec::new();
+    for entry in item.entries() {
+        match entry {
+            gpui::ClipboardEntry::String(text) if contents.is_none() => contents = Some((text.text().to_owned(), text.metadata_json::<Value>().unwrap_or_default())),
+            gpui::ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().iter().cloned()),
+            _ => {}
+        }
+    }
+    if contents.is_none() && files.is_empty() {
+        return None;
+    }
+    let (text, metadata) = contents.unwrap_or_default();
+    Some((text, metadata, files))
+}
+
+/// `toExternalVSDataTransfer` over the clipboard's or the drop's files: `createFileDataTransferItemFromFile` for each
+/// (typed by its extension, as the browser types a `File`), then the `text/uri-list` of their paths.
+fn file_transfer_items(paths: &[PathBuf]) -> (Vec<Value>, Vec<(String, PathBuf)>) {
+    let mut items = Vec::new();
+    let mut files = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let id = format!("file-{index}");
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // A `File` of an unknown type has the empty type.
+        let mime = match crate::webview::mime_type(path) {
+            "application/unknown" => "",
+            mime => mime,
+        };
+        let file_data = json!({ "name": name, "uri": crate::editor::uri_value("file", path), "id": id });
+        items.push(json!([mime, { "id": id, "asString": "", "fileData": file_data }]));
+        files.push((id, path.clone()));
+    }
+    items.push(uri_list_item(paths));
+    (items, files)
+}
+
+/// `createStringDataTransferItem(UriList.create(paths))` as `DataTransferItem.from` sends a `text/uri-list`.
+fn uri_list_item(paths: &[PathBuf]) -> Value {
+    let uri_list = paths.iter().map(|path| file_uri_string(path)).collect::<Vec<_>>().join("\r\n");
+    let uri_list_data: Vec<Value> = paths.iter().map(|path| crate::editor::uri_value("file", path)).collect();
+    json!([URI_LIST, { "id": "uri-list", "asString": uri_list, "uriListData": uri_list_data }])
 }
 
 fn strings(value: &Value) -> Vec<String> {

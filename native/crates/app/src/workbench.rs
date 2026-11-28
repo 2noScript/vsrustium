@@ -350,6 +350,7 @@ pub struct Workbench {
     scrollbars: editor_view::Scrollbars,
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
+    empty_editor_hint: empty_editor_hint::EmptyEditorHint,
     minimap: minimap_view::Minimap,
     code_editors: code_editors::CodeEditors,
     cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
@@ -690,6 +691,7 @@ impl Workbench {
             scrollbars: Default::default(),
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
+            empty_editor_hint: empty_editor_hint::EmptyEditorHint::default(),
             minimap: Default::default(),
             code_editors: Default::default(),
             cursor_blink: Default::default(),
@@ -844,6 +846,7 @@ impl Workbench {
         workbench.register_scroll_locking_commands();
         workbench.register_scm_view_mode_commands();
         workbench.register_merge_editor_commands();
+        workbench.register_empty_editor_hint_commands();
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
         workbench.register_scm_commands();

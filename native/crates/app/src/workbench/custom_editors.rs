@@ -74,6 +74,8 @@ pub struct OpenWithPicker {
     ids: Vec<String>,
     configure_default: bool,
     reopen: bool,
+    /// Opened from the empty editor hint, which offers the picked editor first next time.
+    pub(super) remember_untitled_editor: bool,
 }
 
 /// The custom editor a webview panel shows.
@@ -229,6 +231,7 @@ impl Workbench {
     /// editor, and the glob a new default would be written for. Without `associations` it is the natural default;
     /// with `diff`, the diff editor's (`EditorAssociationType.DiffEditor`).
     pub(super) fn default_editor(&self, scheme: &str, path: &Path, associations: bool, diff: bool) -> (String, String) {
+        let path = &self.pattern_resource(scheme, path);
         let extension_pattern = format!("*{}", path.extension().map(|extension| format!(".{}", extension.to_string_lossy())).unwrap_or_default());
         let text_editor = (TEXT_EDITOR_ID.to_owned(), extension_pattern.clone());
         let Some(matches) = resource_matcher(scheme, path) else { return text_editor };
@@ -322,6 +325,7 @@ impl Workbench {
     /// as id, label, provider, rank and whether it is an unconfigured `*` option editor
     /// (`isUnconfiguredUniversalOptionalEditorMatch`).
     pub(super) fn resource_editors(&self, scheme: &str, path: &Path, diff: bool) -> Vec<(String, String, String, u8, bool)> {
+        let path = &self.pattern_resource(scheme, path);
         let mut editors = vec![(RANK_BUILTIN, 1, (TEXT_EDITOR_ID.to_owned(), "Text Editor".to_owned(), "Built-in".to_owned(), RANK_BUILTIN, false))];
         if let Some(matches) = resource_matcher(scheme, path) {
             let associated: Vec<String> = self.matching_associations(&matches, diff).into_iter().map(|(_, view_type)| view_type).collect();
@@ -339,6 +343,18 @@ impl Workbench {
         }
         editors.sort_by_key(|(rank, glob_length, _)| std::cmp::Reverse((*rank, *glob_length)));
         editors.into_iter().map(|(_, _, editor)| editor).collect()
+    }
+
+    /// editorResolverService.ts `getResourceForPatternMatching`: an untitled resource without an extension or an
+    /// associated file matches editor globs by the first extension of its model's language, e.g. `Untitled-1.txt`.
+    fn pattern_resource(&self, scheme: &str, path: &Path) -> std::path::PathBuf {
+        let Some(model) = self.editors.model(scheme, path).filter(|model| scheme == "untitled" && path.extension().is_none() && !model.text_model().associated_file) else {
+            return path.to_path_buf();
+        };
+        match self.languages.extensions(&model.document().language_id).first() {
+            Some(extension) => format!("{}{extension}", path.display()).into(),
+            None => path.to_path_buf(),
+        }
     }
 
     /// `getAssociationsForResourceByType`: a diff takes `workbench.diffEditorAssociations`, else the editor
@@ -400,7 +416,7 @@ impl Workbench {
         });
         input.can_accept_in_background = true;
         input.set_items(entries);
-        let id = self.quick_inputs.add(input, Owner::OpenWith(OpenWithPicker { resource, current, ids, configure_default, reopen }));
+        let id = self.quick_inputs.add(input, Owner::OpenWith(OpenWithPicker { resource, current, ids, configure_default, reopen, remember_untitled_editor: false }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -421,7 +437,12 @@ impl Workbench {
                     self.set_default_editor(&picker.resource, editor_id, false);
                 }
                 match picker.reopen {
-                    true => drop(self.reopen_with(&picker.resource, &picker.current, editor_id, in_background, window, cx)),
+                    true => {
+                        drop(self.reopen_with(&picker.resource, &picker.current, editor_id, in_background, window, cx));
+                        if picker.remember_untitled_editor {
+                            self.remember_untitled_editor(&picker.resource);
+                        }
+                    }
                     false => drop(self.open_with_resolver(&picker.resource, Some(editor_id), json!({ "preserveFocus": in_background }), window, cx)),
                 }
             }

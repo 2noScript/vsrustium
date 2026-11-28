@@ -1,8 +1,6 @@
 //! dropIntoEditorController.ts and the drop half of defaultProviders.ts: files dropped on the text with Shift held
 //! go through the extension `DocumentDropEditProvider`s and the built-in path providers; the first edit applies
 //! at the drop position and, with more than one, the post-drop widget switches to another (Cmd+. or its button).
-//! shortcut: the data transfer carries the dropped files' `text/uri-list` only, without `asFile()` contents;
-//! upgrade with file data items that `$resolveDocumentOnDropFileData` reads.
 
 use std::path::{Path, PathBuf};
 
@@ -10,9 +8,8 @@ use futures::future::join_all;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
-use super::{PasteEdit, Workbench, kind_contains, matches_mime, paste_edit, sort_by_yield_to, strings};
+use super::{PasteEdit, Workbench, file_transfer_items, kind_contains, matches_mime, paste_edit, sort_by_yield_to, strings};
 use crate::editor::{Position, Selection, utf16_column};
-use crate::editor_history::file_uri_string;
 use crate::language_features::Candidate;
 
 const REGISTER: &str = "$registerDocumentOnDropEditProvider";
@@ -34,19 +31,18 @@ impl Workbench {
         editor.set_selections(vec![Selection::caret(position)]);
         let editor = self.editors.active().expect("checked above");
         let uri = editor.document().uri();
+        let (items, transfer_files) = file_transfer_items(&paths);
         let providers: Vec<u64> = self
             .language_features
             .ordered(REGISTER, &Candidate { uri: &uri, language: &editor.document().language_id })
             .into_iter()
             .filter(|registration| {
                 let mimes = &registration.args[2]["dropMimeTypes"];
-                mimes.is_null() || strings(mimes).iter().any(|pattern| matches_mime(pattern, URI_LIST))
+                mimes.is_null() || strings(mimes).iter().any(|pattern| items.iter().any(|item| matches_mime(pattern, item[0].as_str().unwrap_or_default())))
             })
             .map(|registration| registration.handle)
             .collect();
-        let uri_list = paths.iter().map(|path| file_uri_string(path)).collect::<Vec<_>>().join("\r\n");
-        let uri_list_data: Vec<Value> = paths.iter().map(|path| crate::editor::uri_value("file", path)).collect();
-        let transfer = json!({ "items": [[URI_LIST, { "id": "0", "asString": uri_list, "uriListData": uri_list_data }]] });
+        let transfer = json!({ "items": items });
         let column = utf16_column(&editor.document().lines[position.line], position.column);
         let position_dto = json!({ "lineNumber": position.line + 1, "column": column + 1 });
         let (model_id, version_id) = (editor.model_id, editor.text_model().version_id);
@@ -55,12 +51,14 @@ impl Workbench {
             .enumerate()
             .map(|(request_id, handle)| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentOnDropEdits", vec![json!(handle), json!(request_id), uri.clone(), position_dto.clone(), transfer.clone()]))
             .collect();
+        self.paste_edits.transfer_files = Some((providers.len(), transfer_files));
         let defaults = default_drop_edits(&paths, &self.workspace_folders());
         let operation = cx.spawn_in(window, async move |workbench, cx| {
             let answers: Vec<Value> = join_all(calls).await.into_iter().map(|answer| answer.ok().and_then(Result::ok).unwrap_or(Value::Null)).collect();
             let _ = workbench.update_in(cx, |workbench, _, cx| {
                 workbench.clear_inline_progress(cx);
                 workbench.paste_edits.operation = None;
+                workbench.paste_edits.transfer_files = None;
                 let mut edits = Vec::new();
                 for (handle, answer) in providers.iter().zip(&answers) {
                     edits.extend(answer.as_array().into_iter().flatten().map(|dto| drop_edit(*handle, dto)));

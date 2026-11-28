@@ -8,6 +8,10 @@ use super::Workbench;
 use crate::editor::OpenEditor;
 use crate::keybindings;
 
+mod actions;
+
+pub(super) use actions::EmptyEditorHint;
+
 const SETTING: &str = "workbench.editor.empty.hint";
 const CHANGE_LANGUAGE: &str = "workbench.action.editor.changeLanguageMode";
 
@@ -23,13 +27,18 @@ impl Workbench {
             && document.lines.len() == 1
             && !editor.injected_text.iter().any(|text| text.position.line == 0)
             && self.active_editor_readonly().is_none()
+            && !self.empty_editor_hint.closed_for_models.contains(&editor.model_id)
     }
 
-    /// `EmptyTextEditorHintContentWidget` at line 1, column 1: italic, 4px from the text, in
-    /// `input.placeholderForeground` with `textLink.foreground` links.
-    pub(super) fn empty_editor_hint(&self, editor: &OpenEditor, content_left: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The list of actions when it fits an editor `editor_width` wide, else `EmptyTextEditorHintContentWidget` at
+    /// line 1, column 1: italic, 4px from the text, in `input.placeholderForeground` with `textLink.foreground` links.
+    pub(super) fn empty_editor_hint(&self, editor: &OpenEditor, content_left: f32, editor_width: f32, window: &gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.empty_editor_hint.hide_actions_of(editor.model_id);
         if !self.shows_empty_editor_hint(editor) {
             return None;
+        }
+        if let Some((width, top)) = self.empty_editor_hint_actions_layout(editor, editor_width) {
+            return Some(self.empty_editor_hint_actions(editor, editor_width, width, top, window, cx));
         }
         let context = std::collections::HashMap::new();
         let label = self.keybindings.resolver.lookup_primary_keybinding(CHANGE_LANGUAGE, &context).map(|item| keybindings::label(&item.keybinding));
