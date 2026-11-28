@@ -105,6 +105,7 @@ impl Workbench {
             detail: None,
             details: details(extension, &others, &publishers),
             checkbox: None,
+            checkbox_checked: false,
             buttons: [install, "Learn More", "Cancel"].map(|label| DialogButton { label: label.into(), detail: None }).into(),
             cancel: Some(2),
         };
