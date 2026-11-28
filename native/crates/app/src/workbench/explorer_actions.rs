@@ -420,16 +420,10 @@ impl Workbench {
         let Some(tree) = self.folder.as_ref() else { return };
         let rows = tree.rows();
         let Some(index) = rows.iter().position(|row| tree.focused.as_ref() == Some(&row.path)) else { return };
-        let (row_height, viewport) = (px(22.), self.explorer.scroll.bounds().size.height);
-        let (top, scroll_top) = (row_height * index as f32, -self.explorer.scroll.offset().y);
-        let scroll_top = match (top < scroll_top, top + row_height > scroll_top + viewport) {
-            (false, false) => return,
-            _ if center => top - (viewport - row_height) * 0.5,
-            (true, _) => top,
-            (false, true) => top + row_height - viewport,
-        };
-        let max_scroll_top = (row_height * rows.len() as f32 - viewport).max(px(0.));
-        self.explorer.scroll.set_offset(gpui::point(px(0.), -scroll_top.clamp(px(0.), max_scroll_top)));
+        let list = crate::list_tree::ListScroll { count: rows.len(), row_height: 22., viewport: f32::from(self.explorer.scroll.bounds().size.height), scroll_top: -f32::from(self.explorer.scroll.offset().y) };
+        if let Some(scroll_top) = crate::list_tree::reveal_scroll_top(list, index, center) {
+            self.explorer.scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
+        }
     }
 
     /// explorerService.ts `shouldAutoRevealItem`: the pattern matches the file, with its siblings for `when`, or a

@@ -178,6 +178,12 @@ impl Workbench {
                 tree.set_selection(&row.path);
                 window.focus(&self.explorer.focus.clone(), cx);
             }
+            ListId::Outline => {
+                let Some(id) = self.outline_shown_rows().into_iter().nth(index).map(|(id, _)| id) else { return };
+                self.outline_pane.focused = Some(id.clone());
+                self.outline_pane.selected = vec![id];
+                window.focus(&self.outline_pane.focus.clone(), cx);
+            }
             ListId::Search => {
                 let rows = self.search.rows(&self.search_folders(), Some(&self.collapse_results()));
                 let Some(row) = rows.into_iter().nth(index) else { return };
@@ -192,6 +198,7 @@ impl Workbench {
     pub(super) fn tree_depths(&self, list: ListId) -> Vec<usize> {
         match list {
             ListId::Explorer => self.folder.as_ref().map(|tree| tree.rows().iter().map(|row| row.depth).collect()).unwrap_or_default(),
+            ListId::Outline => self.outline_shown_rows().into_iter().map(|(_, depth)| depth).collect(),
             ListId::Search => self.search.rows(&self.search_folders(), Some(&self.collapse_results())).iter().map(|row| row.depth).collect(),
             ListId::KeybindingsTable | ListId::SettingsTree | ListId::EditorTabs { .. } | ListId::Notebook(_) | ListId::CommentThread { .. } => Vec::new(),
         }

@@ -498,6 +498,7 @@ impl Workbench {
             SideBarView::Debug | SideBarView::Testing | SideBarView::Contributed(_) | SideBarView::Generated(_) => {}
         }
         self.open_editors_context(window, &mut context);
+        self.outline_context(window, &mut context);
         // After the side bar's keys, whose list is not focused: the notebook's cell list is a list (notebookCellList.ts).
         if self.notebook_views.list_focus.is_focused(window) {
             context.insert("listFocus".into(), json!(true));
