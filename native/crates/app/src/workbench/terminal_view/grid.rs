@@ -19,6 +19,8 @@ pub const SCROLLBAR_WIDTH_MODERN: f32 = 10.;
 pub const SCROLLBAR_WIDTH: f32 = 14.;
 /// terminal.css `.xterm` padding-left: the gutter left of the grid.
 pub const GUTTER: f32 = 20.;
+/// modernUI padding.css `.part.panel .integrated-terminal .xterm { top: 0; padding-block }`: above and below the grid.
+pub const PADDING_BLOCK: f32 = 8.;
 
 /// The font as `TerminalConfigurationService.getFont` resolves it and the cell `WebglRenderer._updateDimensions`
 /// derives from xterm's `TextMetricsMeasureStrategy` ('W' advance, font bounding box height).
@@ -28,9 +30,6 @@ pub struct CellMetrics {
     pub font_size: f32,
     pub bold_weight: FontWeight,
     pub normal_weight: FontWeight,
-    /// The measured advance and height, unrounded: `getXtermScaledDimensions` divides by these.
-    pub char_width: f32,
-    pub char_height: f32,
     pub line_height: f32,
     pub letter_spacing: f32,
     /// The rendered cell in px: whole device pixels.
@@ -58,8 +57,6 @@ impl CellMetrics {
             font_size,
             bold_weight,
             normal_weight,
-            char_width,
-            char_height,
             line_height,
             letter_spacing,
             cell_width: device_cell_width / scale,
@@ -69,11 +66,14 @@ impl CellMetrics {
         }
     }
 
-    /// `getXtermScaledDimensions`: the columns and rows that fit `width` by `height` px.
+    /// `getXtermScaledDimensions`: the columns and rows that fit `width` by `height` px, on the font `getFont` takes
+    /// from the rendered cell (`dimensions.css.cell`), not the unrounded advance: Menlo 12 at 2x is 7px, not 7.2.
     pub fn grid_size(&self, width: f32, height: f32) -> (u16, u16) {
-        let scaled_char_width = self.char_width * self.scale + self.letter_spacing;
+        let char_width = self.cell_width - self.letter_spacing.round() / self.scale;
+        let char_height = self.cell_height / self.line_height;
+        let scaled_char_width = char_width * self.scale + self.letter_spacing;
         let cols = ((width * self.scale) / scaled_char_width).floor().max(1.);
-        let scaled_line_height = ((self.char_height * self.scale).ceil() * self.line_height).floor();
+        let scaled_line_height = ((char_height * self.scale).ceil() * self.line_height).floor();
         let rows = ((height * self.scale) / scaled_line_height).floor().max(1.);
         (cols.min(u16::MAX as f32) as u16, rows.min(u16::MAX as f32) as u16)
     }
@@ -124,17 +124,16 @@ pub struct OverviewRuler {
     pub navigation: Option<(i64, Rgba)>,
 }
 
-/// The grid's top left: bottom aligned in the pane (terminal.css `.xterm { bottom: 0 }`), right of the gutter.
-pub fn grid_origin(bounds: Bounds<Pixels>, rows: usize, metrics: &CellMetrics) -> gpui::Point<Pixels> {
-    let height = rows as f32 * metrics.cell_height;
-    point(bounds.origin.x + px(GUTTER), (bounds.bottom() - px(height)).max(bounds.origin.y))
+/// The grid's top left: top aligned below `PADDING_BLOCK`, right of the gutter.
+pub fn grid_origin(bounds: Bounds<Pixels>) -> gpui::Point<Pixels> {
+    point(bounds.origin.x + px(GUTTER), bounds.origin.y + px(PADDING_BLOCK))
 }
 
 pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, window: &mut Window) {
     let metrics = look.metrics;
     let term = &instance.term;
     let (cols, rows) = (term.columns(), term.screen_lines());
-    let origin = grid_origin(bounds, rows, metrics);
+    let origin = grid_origin(bounds);
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
     let colors = look.colors;
@@ -253,8 +252,8 @@ pub struct StickyLook {
 }
 
 /// The overlay: left of the gutter to the scrollbar, its top `shift` rows above the grid's.
-pub fn sticky_scroll_bounds(bounds: Bounds<Pixels>, rows: usize, sticky: &StickyScroll, metrics: &CellMetrics, scrollbar_width: f32) -> Bounds<Pixels> {
-    let top = grid_origin(bounds, rows, metrics).y - px(sticky.shift as f32 * metrics.cell_height);
+pub fn sticky_scroll_bounds(bounds: Bounds<Pixels>, sticky: &StickyScroll, metrics: &CellMetrics, scrollbar_width: f32) -> Bounds<Pixels> {
+    let top = grid_origin(bounds).y - px(sticky.shift as f32 * metrics.cell_height);
     Bounds::new(point(bounds.origin.x, top), size(bounds.size.width - px(scrollbar_width), px(sticky.count as f32 * metrics.cell_height)))
 }
 
@@ -263,7 +262,7 @@ pub fn sticky_scroll_bounds(bounds: Bounds<Pixels>, rows: usize, sticky: &Sticky
 pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, sticky: &StickyScroll, sticky_look: &StickyLook, look: &Look, window: &mut Window) {
     let metrics = look.metrics;
     let term = &instance.term;
-    let overlay = sticky_scroll_bounds(bounds, term.screen_lines(), sticky, metrics, look.scrollbar_width);
+    let overlay = sticky_scroll_bounds(bounds, sticky, metrics, look.scrollbar_width);
     if let Some(shadow) = sticky_look.shadow {
         let shadow = BoxShadow { color: Hsla::from(shadow), offset: point(px(0.), px(3.)), blur_radius: px(2.), spread_radius: px(-2.), inset: false };
         window.paint_drop_shadows(overlay, Corners::default(), &[shadow]);
@@ -497,7 +496,7 @@ fn key(color: Rgba) -> [u32; 4] {
 /// The viewport cell under a position, with the side of the cell it is on (xterm's `getCoords`).
 pub fn cell_at(bounds: Bounds<Pixels>, position: gpui::Point<Pixels>, instance: &TerminalInstance, metrics: &CellMetrics) -> (i32, usize, Side) {
     let term = &instance.term;
-    let origin = grid_origin(bounds, term.screen_lines(), metrics);
+    let origin = grid_origin(bounds);
     let x = f32::from(position.x - origin.x).max(0.);
     let y = f32::from(position.y - origin.y);
     let column = ((x / metrics.cell_width) as usize).min(term.columns() - 1);

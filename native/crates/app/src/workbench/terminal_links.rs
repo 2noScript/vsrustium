@@ -80,7 +80,7 @@ impl Workbench {
         let (Some(pane), Some(metrics)) = (self.terminal_view.pane_bounds.get(&id).copied(), self.terminal_view.metrics.clone()) else { return };
         let (first, last) = (hovered.cells[0], *hovered.cells.last().expect("a link covers a cell"));
         let Some(instance) = self.terminal_view.instance(id) else { return };
-        let origin = grid::grid_origin(pane, instance.term.screen_lines(), &metrics);
+        let origin = grid::grid_origin(pane);
         let offset = instance.term.grid().display_offset() as i32;
         let cell = |(line, column): (i32, usize)| point(origin.x + px(column as f32 * metrics.cell_width), origin.y + px((line + offset) as f32 * metrics.cell_height));
         let top_left = cell(if first.0 == last.0 { first } else { (first.0, 0) });

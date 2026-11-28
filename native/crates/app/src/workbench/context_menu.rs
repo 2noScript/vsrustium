@@ -129,6 +129,16 @@ impl Workbench {
         cx.notify();
     }
 
+    /// A title toolbar's dropdown (compositePart.ts `getTitleAreaDropDownAnchorAlignment`, `AnchorAlignment.RIGHT`):
+    /// below `anchor`, its right edge on the anchor's.
+    pub(super) fn show_context_menu_right_aligned(&mut self, actions: Vec<MenuAction>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx);
+        if let Some(menu) = self.context_menu.as_mut() {
+            let level = &mut menu.levels[0];
+            level.origin.x = (anchor.right() - px(level.width)).max(px(0.));
+        }
+    }
+
     fn collect_menu_keybindings(&self, actions: &[MenuAction], context: &HashMap<String, Value>, keybindings: &mut HashMap<String, String>) {
         for action in actions {
             match action {
