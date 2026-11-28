@@ -638,6 +638,16 @@ fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAp
     cx.simulate_keystrokes("shift-tab enter");
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     assert_eq!(state(cx), state_of("b.txt", false, true), "Enter opens the editor with the focus");
+
+    // Shift+F10 shows the tab's context menu below the tab; closing it gives the group the focus.
+    cx.simulate_keystrokes("shift-tab shift-f10");
+    let (menu, tab) = workbench.read_with(cx, |workbench, _| {
+        let tab = workbench.painted_hover_bounds(&workbench.tab_hover_id(1)).unwrap();
+        (workbench.context_menu.as_ref().map(|menu| menu.levels[0].origin), tab)
+    });
+    assert_eq!(menu, Some(gpui::point(tab.left(), tab.bottom())));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), state_of("b.txt", false, true));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
