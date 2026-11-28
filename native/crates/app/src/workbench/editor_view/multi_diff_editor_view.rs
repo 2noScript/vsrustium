@@ -19,7 +19,9 @@ use super::{EDITOR_FONT, EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::diff_editor::{Side, ZoneSide, additional_heights, diff_options};
-use crate::editor::{LINE_HEIGHT, OpenEditor, TextDocument, expand_tabs, split_query, uri_value};
+use crate::editor::{LINE_HEIGHT, OpenEditor, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
+use crate::workbench::comment_thread_floating::FloatingHost;
+use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
 use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, HEADER_HEIGHT, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, sticky_header_top};
 use crate::workbench::hover::{HoverContent, HoverOptions};
@@ -397,6 +399,73 @@ impl Workbench {
         HEADER_HEIGHT + rows_height(&self.multi_diff_rows(file, side_by_side), line_height)
     }
 
+    /// The code area of each expanded file side with comments (side by side both, inline the modified one,
+    /// `isEditorInlineOriginal`), as diffEditorItemTemplate.ts lays its editor out: as tall as its content, in view as
+    /// far as the list shows it (`FloatingWidgetRoom.getViewport`).
+    pub(in crate::workbench) fn multi_diff_floating_hosts(&self, window: &Window) -> Vec<MultiDiffFloatingHost> {
+        let Some(input) = self.editors.active_multi_diff() else { return Vec::new() };
+        let side_by_side = self.diff_side_by_side();
+        let line_height = self.multi_diff_line_height();
+        let part_width = self.diff_part_width.get();
+        let original_width = (part_width / 2.).floor();
+        // (side, left, width, line number lanes); the modified cell starts after its 1px left border.
+        let sides = match side_by_side {
+            true => vec![(ZoneSide::Original, 0., original_width, 1.), (ZoneSide::Modified, original_width + 1., part_width - original_width - 1., 1.)],
+            false => vec![(ZoneSide::Modified, 0., part_width, 2.)],
+        };
+        let window_height = f32::from(window.viewport_size().height);
+        let mut hosts = Vec::new();
+        let mut file_top = 0.;
+        for (index, file) in input.files.iter().enumerate() {
+            let file_height = self.multi_diff_file_height(file, side_by_side, line_height);
+            let top = file_top + HEADER_HEIGHT;
+            file_top += file_height;
+            if file.collapsed || file.unloadable {
+                continue;
+            }
+            let rows = self.multi_diff_rows(file, side_by_side);
+            let metrics = self.multi_diff_metrics(file, window);
+            for &(side, left, width, number_lanes) in &sides {
+                let model = match side {
+                    ZoneSide::Original => &file.original,
+                    ZoneSide::Modified => &file.modified,
+                };
+                let Some(editor) = self.multi_diff_model(model) else { continue };
+                let content_left = metrics.glyph_margin_width() + number_lanes * metrics.line_numbers_width + self.diff_side_decorations_width(editor, metrics.char_width);
+                let tops = side_line_tops(&rows, side, editor.document().lines.len(), line_height);
+                // `getBottomForLineNumber(lineCount)`: the room is measured from the end of the last line.
+                let content_bottom = tops.iter().rev().find_map(|top| *top).map_or(0., |top| top + line_height);
+                let viewport = Viewport { width: width - content_left, height: file_height - HEADER_HEIGHT, char_width: metrics.char_width, line_height, top_whitespace: 0., ..self.editors.viewport };
+                let room = Span { top: input.scroll_top - top, bottom: input.scroll_top - top + input.view_height.get() };
+                // `getScrollableHeight`: the widgets reach as far below the content as the window is tall.
+                let host = FloatingHost { model_id: editor.model_id, viewport, scroll: Scroll::default(), scrollable_height: content_bottom + window_height, tops: Some(tops), room: Some(room) };
+                hosts.push(MultiDiffFloatingHost { host, file: index, side, top, left, content_left, content_bottom });
+            }
+        }
+        hosts
+    }
+
+    /// `FloatingWidgetRoom._update` of each file side: its floating widgets laid out, the room after its last line
+    /// reaches their bottom.
+    pub(in crate::workbench) fn lay_out_multi_diff_floating_widgets(&mut self, window: &Window) {
+        let hosts = self.multi_diff_floating_hosts(window);
+        let mut rooms = Vec::new();
+        for host in &hosts {
+            let bottom = self.lay_out_floating_widgets_in(&host.host, window);
+            rooms.push((host.file, host.side, (bottom - host.content_bottom).ceil().max(0.)));
+        }
+        let Some(input) = self.active_multi_diff_mut() else { return };
+        for file in &mut input.files {
+            file.room = (0., 0.);
+        }
+        for (file, side, room) in rooms {
+            match side {
+                ZoneSide::Original => input.files[file].room.0 = room,
+                ZoneSide::Modified => input.files[file].room.1 = room,
+            }
+        }
+    }
+
     /// The editor title's `navigation` actions whose `when` holds in `context`.
     pub(super) fn multi_diff_title_actions(&self, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Vec<(f64, AnyElement)> {
         let mut actions = Vec::new();
@@ -526,6 +595,10 @@ impl Workbench {
             file_top += file_height;
         }
         let total_height = file_top;
+        let floating: Vec<Div> = self.multi_diff_floating_hosts(window).into_iter().filter(|side| visible(side.top, side.top + side.host.viewport.height)).map(|side| {
+            let widgets = self.floating_comment_widgets(&side.host, side.content_left, window, cx);
+            div().absolute().top(px(side.top - scroll_top)).left(px(side.left)).w(px(side.content_left + side.host.viewport.width)).h(px(side.host.viewport.height)).children(widgets)
+        }).collect();
         div()
             .id("multi-diff-editor")
             .flex_1()
@@ -547,11 +620,12 @@ impl Workbench {
             }))
             .children(rows)
             .children(placeholders)
+            .children(floating)
             .children(headers)
     }
 
     /// A file's editor metrics: line numbers as wide as the longer side's last number.
-    fn multi_diff_metrics(&self, file: &FileDiff, window: &mut Window) -> EditorMetrics {
+    fn multi_diff_metrics(&self, file: &FileDiff, window: &Window) -> EditorMetrics {
         let line_count = [&file.original, &file.modified].into_iter().filter_map(|side| self.multi_diff_lines(side)).map(|lines| lines.len()).max().unwrap_or(1);
         let mut metrics = EditorMetrics::measure(window, line_count, super::LineNumbers::On, self.editor_zoom.multiplier());
         metrics.decorations_width = diff_decorations_width(metrics.char_width);
@@ -686,10 +760,10 @@ impl Workbench {
         match row {
             Row::Hidden { region, .. } => self.multi_diff_hidden(id, index, file, region, modified_metrics, cx),
             Row::Zones { original: original_line, modified: modified_line, height } if side_by_side => pair(
-                self.multi_diff_zones(original, original_line, height, width, original_metrics, window, cx),
-                self.multi_diff_zones(modified, modified_line, height, self.diff_part_width.get() - width, modified_metrics, window, cx),
+                self.multi_diff_zones(original, original_line, room_after(original, original_line, file.room.0), height, width, original_metrics, window, cx),
+                self.multi_diff_zones(modified, modified_line, room_after(modified, modified_line, file.room.1), height, self.diff_part_width.get() - width, modified_metrics, window, cx),
             ),
-            Row::Zones { modified: modified_line, height, .. } => self.multi_diff_zones(modified, modified_line, height, self.diff_part_width.get(), modified_metrics, window, cx),
+            Row::Zones { modified: modified_line, height, .. } => self.multi_diff_zones(modified, modified_line, room_after(modified, modified_line, file.room.1), height, self.diff_part_width.get(), modified_metrics, window, cx),
             Row::Line { original: original_line, modified: modified_line } if side_by_side => {
                 let mut cell = |side: ZoneSide, model: Option<&OpenEditor>, line: Option<usize>, highlighted: bool, metrics: EditorMetrics| match line {
                     Some(line) => self.multi_diff_line(file, side, model, line, &[Some(line)], highlighted, true, metrics, window, cx),
@@ -708,9 +782,10 @@ impl Workbench {
     }
 
     /// The view zones of `editor` below 0-based `line` (none: the other side's), stacked as viewZones.ts orders them,
-    /// with the thread widgets over the comment zones; the rest of the row is the alignment's diagonal fill.
+    /// with the thread widgets over the comment zones, then its empty `room`; the rest of the row is the alignment's
+    /// diagonal fill.
     #[allow(clippy::too_many_arguments, reason = "the zones' place and the side's metrics")]
-    fn multi_diff_zones(&self, editor: Option<&OpenEditor>, line: Option<usize>, height: f32, width: f32, metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn multi_diff_zones(&self, editor: Option<&OpenEditor>, line: Option<usize>, room: f32, height: f32, width: f32, metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
         let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + metrics.decorations_width;
         let mut cell = div().relative().h(px(height)).bg(self.color("editor.background"));
         let mut top = 0.;
@@ -722,6 +797,7 @@ impl Workbench {
                 }
             }
         }
+        top += room;
         let fill = self.theme.color("diffEditor.diagonalFill").filter(|_| top < height);
         cell.children(fill.map(|color| diagonal_fill(color).absolute().top(px(top)).bottom_0().right_0().left(px(content_left))))
     }
@@ -885,6 +961,46 @@ fn side_of(uri: &Value) -> Result<Option<Side>, Value> {
     }
     let (scheme, path) = uri_parts(uri)?;
     Ok(Some(Side { scheme: scheme.to_string(), path }))
+}
+
+/// A side's room when `line` is its editor's last line.
+fn room_after(editor: Option<&OpenEditor>, line: Option<usize>, room: f32) -> f32 {
+    match (editor, line) {
+        (Some(editor), Some(line)) if line + 1 == editor.document().lines.len() => room,
+        _ => 0.,
+    }
+}
+
+/// Where a side's editor draws each of its `count` lines below the file's header, None for a hidden one; inline the
+/// deleted lines are the modified editor's view zones.
+fn side_line_tops(rows: &[Row], side: ZoneSide, count: usize, line_height: f32) -> Vec<Option<f32>> {
+    let mut tops = vec![None; count];
+    let mut top = 0.;
+    for row in rows {
+        if let Row::Line { original, modified } = *row {
+            let line = match side {
+                ZoneSide::Original => original,
+                ZoneSide::Modified => modified,
+            };
+            if let Some(line) = line {
+                tops[line] = Some(top);
+            }
+        }
+        top += row.height(line_height, PLACEHOLDER_HEIGHT);
+    }
+    tops
+}
+
+/// A file side's code area: its floating comment widgets' host, the editor's top in the list and its left, the
+/// gutter's width and the bottom of the last line in the editor.
+pub(in crate::workbench) struct MultiDiffFloatingHost {
+    pub(in crate::workbench) host: FloatingHost,
+    file: usize,
+    side: ZoneSide,
+    top: f32,
+    left: f32,
+    content_left: f32,
+    content_bottom: f32,
 }
 
 fn rows_height(rows: &[Row], line_height: f32) -> f32 {

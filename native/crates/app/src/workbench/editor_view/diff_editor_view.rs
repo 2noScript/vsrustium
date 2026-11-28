@@ -505,7 +505,7 @@ impl Workbench {
         let viewport = Viewport { width: self.diff_original_pane_width(input) - metrics.content_left(), ..self.editors.viewport };
         let scrollable_height = modified.scroll_height(self.editors.viewport).max(viewport.height);
         let scroll = Scroll { top: modified.scroll.top, left: 0. };
-        Some(FloatingHost { model_id: original.model_id, viewport, scroll, scrollable_height, tops: Some(self.original_line_tops(input, original)) })
+        Some(FloatingHost { model_id: original.model_id, viewport, scroll, scrollable_height, tops: Some(self.original_line_tops(input, original)), room: None })
     }
 
     /// `original_pane`'s line tops in its document coordinates, None for a line an unchanged region hides.

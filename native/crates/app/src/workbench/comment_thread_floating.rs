@@ -145,15 +145,19 @@ pub(super) struct FloatingHost {
     pub(super) scrollable_height: f32,
     /// Where the view draws each model line, None for a hidden one; None when the editor lays itself out.
     pub(super) tops: Option<Vec<Option<f32>>>,
+    /// `FloatingWidgetRoom.getViewport` of an editor as tall as its content (multi diff): the part of its document
+    /// the list shows; None for an editor that scrolls itself.
+    pub(super) room: Option<Span>,
 }
 
 impl FloatingHost {
     pub(super) fn of(editor: &OpenEditor, viewport: Viewport) -> FloatingHost {
-        FloatingHost { model_id: editor.model_id, viewport, scroll: editor.scroll, scrollable_height: editor.scroll_height(viewport).max(viewport.height), tops: None }
+        FloatingHost { model_id: editor.model_id, viewport, scroll: editor.scroll, scrollable_height: editor.scroll_height(viewport).max(viewport.height), tops: None, room: None }
     }
 
     fn frame(&self) -> EditorFrame {
-        EditorFrame { right: self.viewport.width - VERTICAL_SCROLLBAR_WIDTH, viewport: self.viewport, scroll_top: self.scroll.top, scrollable_height: self.scrollable_height }
+        let view = self.room.unwrap_or(Span { top: self.scroll.top, bottom: self.scroll.top + self.viewport.height });
+        EditorFrame { right: self.viewport.width - VERTICAL_SCROLLBAR_WIDTH, viewport: self.viewport, scroll_top: self.scroll.top, scrollable_height: self.scrollable_height, view }
     }
 }
 
@@ -341,11 +345,14 @@ struct EditorFrame {
     viewport: Viewport,
     scroll_top: f32,
     scrollable_height: f32,
+    /// `_getViewport`: the part of the document in view.
+    view: Span,
 }
 
 impl EditorFrame {
+    /// `_measureEditorSize`.
     fn editor_size(&self) -> Size {
-        Size { width: self.right.max(0.), height: self.viewport.height }
+        Size { width: self.right.max(0.), height: self.view.bottom - self.view.top }
     }
 }
 
@@ -406,7 +413,7 @@ impl Item<'_> {
         let height = self.set_height(self.floating.size.height(heights, layout.height), heights);
         if growth_changed {
             let code = self.code_span();
-            self.floating.size.update_upward_shift(layout.offset_top, code, height, frame.scroll_top, frame.viewport.height);
+            self.floating.size.update_upward_shift(layout.offset_top, code, height, frame.view.top, frame.view.bottom - frame.view.top);
         }
     }
 
@@ -418,8 +425,8 @@ impl Item<'_> {
         self.floating.top = self.document_top(&layout, self.floating.height, frame);
     }
 
-    /// `_computeDefaultLayout`.
-    fn default_layout(&mut self, obstacles: Vec<Obstacle>, frame: EditorFrame) -> Layout {
+    /// `_computeDefaultLayout`, no lower than `max_bottom` when given.
+    fn default_layout(&mut self, obstacles: Vec<Obstacle>, frame: EditorFrame, max_bottom: Option<f32>) -> Layout {
         self.floating.size.reset_growth();
         self.floating.size.capture_editor_size(frame.editor_size());
         let widths = self.content.widths;
@@ -428,7 +435,7 @@ impl Item<'_> {
         let default_width = self.floating.size.default_width(widths, preferred_width, self.content.is_editing);
 
         let code = self.geometry.bounding_rect().map(|code| Rect { top: code.top + frame.scroll_top, ..code });
-        let area = PlacementRequest { min_left: EDGE_MARGIN, max_right: frame.right, width: 0., height: 0., code, obstacles, scrollable_height: frame.scrollable_height, beside_code: false, lines_right: None };
+        let area = PlacementRequest { min_left: EDGE_MARGIN, max_right: frame.right, width: 0., height: 0., code, obstacles, scrollable_height: max_bottom.unwrap_or(frame.scrollable_height), beside_code: false, lines_right: None };
         let mut default_size = None;
         let mut placement = match code {
             Some(code) if !self.content.is_new => self.place_beside_lines(&area, code, default_width, &mut default_size, width_range),
@@ -504,7 +511,7 @@ impl Item<'_> {
 }
 
 /// `_placeAutomatically` for `items[index]`, around the widgets the user put somewhere or for code not after its own.
-fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str) {
+fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str, max_bottom: Option<f32>) {
     let code_top = items[index].code_span().top;
     let mut obstacles = Vec::new();
     for (other, item) in items.iter().enumerate() {
@@ -516,7 +523,7 @@ fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, lay
         }
     }
     let item = &mut items[index];
-    let layout = item.default_layout(obstacles, frame);
+    let layout = item.default_layout(obstacles, frame, max_bottom);
     item.floating.layout = Some(layout);
     store_layout(layouts, layout_key(resource, item.key), layout);
     item.apply_size(frame);
@@ -524,15 +531,15 @@ fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, lay
 }
 
 /// `_placeAmongOtherWidgets`: places the widget, then again the automatically placed widgets it is now in the way of,
-/// in the order of their code, so the widgets stay in that order.
-fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<Layout>, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str) {
+/// in the order of their code, so the widgets stay in that order. Only the widget itself stays above `max_bottom`.
+fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<Layout>, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str, max_bottom: Option<f32>) {
     match chosen {
         Some(layout) => {
             items[index].floating.layout = Some(layout);
             items[index].apply_size(frame);
             items[index].update_position(frame);
         }
-        None => place_automatically(items, index, frame, layouts, resource),
+        None => place_automatically(items, index, frame, layouts, resource, max_bottom),
     }
     let Some(placed) = items[index].rect(frame) else { return };
     let mut to_move: Vec<(usize, Obstacle)> = Vec::new();
@@ -548,7 +555,7 @@ fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<La
     let mut moved = vec![placed];
     for (other, rect) in to_move {
         if moved.iter().any(|&moved_rect| is_in_the_way_of(rect, moved_rect)) {
-            place_automatically(items, other, frame, layouts, resource);
+            place_automatically(items, other, frame, layouts, resource, None);
             moved.extend(items[other].rect(frame));
         }
     }
@@ -572,20 +579,20 @@ impl Workbench {
         self.setting("comments.thread.experimental.style").as_str() == Some("floating")
     }
 
-    /// `_render` and the pending `_show` placements of the floating widgets of the active editor and, side by side, of
-    /// a diff's original side.
+    /// `_render` and the pending `_show` placements of the floating widgets of the active editor, side by side of a
+    /// diff's original side, and of a multi diff editor's file sides.
     pub(super) fn lay_out_floating_comment_widgets(&mut self, window: &Window) {
-        let Some(active) = self.editors.active() else { return };
-        let active = FloatingHost::of(active, self.editors.viewport);
+        let active = self.editors.active().map(|active| FloatingHost::of(active, self.editors.viewport));
         let original = self.diff_original_floating_host(window);
-        for host in [Some(active), original].into_iter().flatten() {
+        for host in [active, original].into_iter().flatten() {
             self.lay_out_floating_widgets_in(&host, window);
         }
+        self.lay_out_multi_diff_floating_widgets(window);
     }
 
     /// The host's widgets in the order of their code (`_sortThreadsForDisplay`). Runs before every render: the content
-    /// is measured with the window's text system.
-    fn lay_out_floating_widgets_in(&mut self, host: &FloatingHost, window: &Window) {
+    /// is measured with the window's text system. Returns how far down the widgets reach with their margin, 0 for none.
+    pub(super) fn lay_out_floating_widgets_in(&mut self, host: &FloatingHost, window: &Window) -> f32 {
         let model_id = host.model_id;
         let mut contents = Vec::new();
         for widget in &self.comments.widgets {
@@ -594,9 +601,9 @@ impl Workbench {
             }
         }
         if contents.is_empty() {
-            return;
+            return 0.;
         }
-        let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == model_id) else { return };
+        let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == model_id) else { return 0. };
         let viewport = host.viewport;
         let frame = host.frame();
         let resource = editor.document().uri()["path"].as_str().unwrap_or_default().to_owned();
@@ -634,13 +641,25 @@ impl Workbench {
             let chosen = if use_cache { items[index].floating.layout.or(cached).filter(|layout| layout.is_chosen_by_user) } else { None };
             items[index].floating.size.reset_growth();
             items[index].floating.size.capture_editor_size(frame.editor_size());
-            place_among_other_widgets(&mut items, index, chosen, frame, layouts, &resource);
-            if std::mem::take(&mut items[index].floating.pending_reveal) {
-                let item = &items[index];
-                let widget = Span { top: item.floating.top, bottom: item.floating.top + item.floating.height };
-                reveal = reveal_scroll_top(item.code_span(), widget, frame.scroll_top, viewport.height);
+            place_among_other_widgets(&mut items, index, chosen, frame, layouts, &resource, None);
+            if !std::mem::take(&mut items[index].floating.pending_reveal) {
+                continue;
+            }
+            let item = &items[index];
+            let (code, widget) = (item.code_span(), Span { top: item.floating.top, bottom: item.floating.top + item.floating.height });
+            match host.room {
+                // `_revealInEditor` of an editor as tall as its content: with its code in view, a widget reaching below
+                // the view is placed again within it; the editor itself doesn't scroll.
+                Some(view) => {
+                    let code_in_view = code.top >= view.top && code.bottom <= view.bottom;
+                    if code_in_view && !item.is_chosen_by_user() && widget.bottom > view.bottom - EDGE_MARGIN {
+                        place_among_other_widgets(&mut items, index, None, frame, layouts, &resource, Some(view.bottom));
+                    }
+                }
+                None => reveal = reveal_scroll_top(code, widget, frame.scroll_top, viewport.height),
             }
         }
+        let bottom = items.iter().filter(|item| item.floating.layout.is_some()).map(|item| item.floating.top + item.floating.height + EDGE_MARGIN).fold(0., f32::max);
         drop(items);
         if let Some(top) = reveal {
             // `_revealInEditor`; a diff's original side scrolls with the active editor.
@@ -649,6 +668,7 @@ impl Workbench {
             let left = editor.scroll.left;
             editor.set_scroll(top, left, viewport);
         }
+        bottom
     }
 
     /// `measureWidths` and `measureHeights` of the thread's content, from the text widths of its parts.
@@ -737,13 +757,15 @@ impl Workbench {
         }
     }
 
-    /// Where the widgets of editor `model_id` show: the active editor or a diff's original side.
+    /// Where the widgets of editor `model_id` show: the active editor, a diff's original side or a multi diff file side.
     fn floating_host(&self, model_id: u32, window: &Window) -> Option<FloatingHost> {
-        let active = self.editors.active()?;
-        if active.model_id == model_id {
+        if let Some(active) = self.editors.active().filter(|active| active.model_id == model_id) {
             return Some(FloatingHost::of(active, self.editors.viewport));
         }
-        self.diff_original_floating_host(window).filter(|host| host.model_id == model_id)
+        if let Some(original) = self.diff_original_floating_host(window).filter(|host| host.model_id == model_id) {
+            return Some(original);
+        }
+        self.multi_diff_floating_hosts(window).into_iter().map(|side| side.host).find(|host| host.model_id == model_id)
     }
 
     fn floating_code_span(&self, key: WidgetKey, host: &FloatingHost) -> Option<Span> {
@@ -790,7 +812,7 @@ impl Workbench {
         let key = gesture.key;
         let Some(host) = self.floating_host(key.2, window) else { return };
         let Some(code) = self.floating_code_span(key, &host) else { return };
-        let EditorFrame { right, viewport, scroll_top, scrollable_height } = host.frame();
+        let EditorFrame { right, viewport, scroll_top, scrollable_height, .. } = host.frame();
         let content = self.floating_content(key.0, key.1, window);
         let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == key.2) else { return };
         let resource = editor.document().uri()["path"].as_str().unwrap_or_default().to_owned();

@@ -48,6 +48,9 @@ pub struct FileDiff {
     unchanged_key: Option<((u32, u32), usize, usize)>,
     /// A side's model did not load (`isBinary`): the file shows the binary file placeholder.
     pub unloadable: bool,
+    /// commentThreadFloatingWidgetRoom.ts: the space (original, modified) after each side's last line that makes the
+    /// side's editor tall enough for its floating comment widgets.
+    pub room: (f32, f32),
 }
 
 /// One row of a file's diff: lines of the original and modified models (0-based) drawn side by side, `None` where
@@ -189,7 +192,7 @@ pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32) -> f3
 
 impl FileDiff {
     pub fn new(original: Option<Side>, modified: Option<Side>, go_to_file: Option<Value>) -> Self {
-        FileDiff { original, modified, go_to_file, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false }
+        FileDiff { original, modified, go_to_file, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.) }
     }
 
     /// The modified ranges of the changes, 1-based.
@@ -256,19 +259,31 @@ impl FileDiff {
     /// The rows of the diff: side by side each changed stretch of `range_alignment` with the shorter side filled,
     /// inline each change's deleted lines above its inserted ones; the unchanged lines between, hidden regions as
     /// one placeholder row each. Each side's view zones (`additional_heights`) follow their line's row; a hidden line's
-    /// are not shown (`showInHiddenAreas` false).
+    /// are not shown (`showInHiddenAreas` false). Each side's `room` follows its last line, hidden or not.
     pub fn rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool, original_zones: &[(usize, f32)], modified_zones: &[(usize, f32)]) -> Vec<Row> {
         let mut rows = Vec::new();
-        let zones_after = |zones: &[(usize, f32)], line: Option<usize>| line.and_then(|line| zones.iter().find(|zone| zone.0 == line + 1)).map_or(0., |zone| zone.1);
+        let last = (original_lines.len().checked_sub(1), modified_count.checked_sub(1));
+        let mut room_left = self.room;
+        let zones_after = |zones: &[(usize, f32)], line: Option<usize>, last: Option<usize>, room: &mut f32| {
+            let zones = line.and_then(|line| zones.iter().find(|zone| zone.0 == line + 1)).map_or(0., |zone| zone.1);
+            match line.is_some() && line == last {
+                true => zones + std::mem::take(room),
+                false => zones,
+            }
+        };
         for row in self.line_rows(original_lines, modified_count, side_by_side) {
             rows.push(row);
             let Row::Line { original, modified } = row else { continue };
-            let (original_height, modified_height) = (zones_after(original_zones, original), zones_after(modified_zones, modified));
+            let original_height = zones_after(original_zones, original, last.0, &mut room_left.0);
+            let modified_height = zones_after(modified_zones, modified, last.1, &mut room_left.1);
             if original_height > 0. || modified_height > 0. {
                 let original = original.filter(|_| original_height > 0.);
                 let modified = modified.filter(|_| modified_height > 0.);
                 rows.push(Row::Zones { original, modified, height: original_height.max(modified_height) });
             }
+        }
+        if room_left.0 > 0. || room_left.1 > 0. {
+            rows.push(Row::Zones { original: last.0.filter(|_| room_left.0 > 0.), modified: last.1.filter(|_| room_left.1 > 0.), height: room_left.0.max(room_left.1) });
         }
         rows
     }
@@ -371,6 +386,22 @@ mod tests {
         // Inline, the original has no comments controller (`isEditorInlineOriginal`).
         let rows = file.rows(&original, modified.len(), false, &[], &[(2, 50.)]);
         assert_eq!(rows[3], Row::Zones { original: None, modified: Some(1), height: 50. });
+    }
+
+    #[test]
+    fn the_room_follows_the_last_line_even_when_it_hides() {
+        let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
+        let mut file = computed(&original, &modified);
+        file.room = (20., 40.);
+        let rows = file.rows(&original, modified.len(), true, &[], &[(4, 30.)]);
+        assert_eq!(rows.last(), Some(&Row::Zones { original: Some(2), modified: Some(3), height: 70. }));
+        let original: Vec<String> = (1..=20).map(|line| format!("line {line}")).collect();
+        let mut modified = original.clone();
+        modified[9] = "changed".into();
+        let mut file = computed(&original, &modified);
+        file.room = (0., 40.);
+        let rows = file.rows(&original, modified.len(), true, &[], &[]);
+        assert_eq!(rows[rows.len() - 2..], [Row::Hidden { region: 1, lines: 7 }, Row::Zones { original: None, modified: Some(19), height: 40. }]);
     }
 
     #[test]
