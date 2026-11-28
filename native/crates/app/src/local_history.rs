@@ -202,15 +202,27 @@ fn move_model_entries(history_home: &Path, source_folder: &Path, old_file: &Path
     Ok(())
 }
 
-/// `WorkingCopyHistoryService.getAll`: the files whose listing in the history home has entries.
-pub fn all_files(history_home: &Path) -> Vec<PathBuf> {
+/// A working copy's resource as the history keys it: its scheme (`file` or `vscode-userdata`) and path.
+pub type Resource = (String, PathBuf);
+
+/// `URI.parse` of a listing's `resource`, for the schemes workingCopyHistoryTracker.ts tracks.
+pub fn parse_resource(uri: &str) -> Option<Resource> {
+    if let Some(path) = editor_history::file_path(uri) {
+        return Some(("file".into(), path));
+    }
+    let encoded = uri.strip_prefix(files::user_data::SCHEME)?.strip_prefix(':')?;
+    Some((files::user_data::SCHEME.into(), PathBuf::from(editor_history::percent_decode(encoded)?)))
+}
+
+/// `WorkingCopyHistoryService.getAll`: the resources whose listing in the history home has entries.
+pub fn all_files(history_home: &Path) -> Vec<Resource> {
     let Ok(folders) = std::fs::read_dir(history_home) else { return Vec::new() };
     let mut files = Vec::new();
     for folder in folders.flatten() {
         // A missing or corrupt listing is skipped, as upstream ignores it.
         let Some(listing) = std::fs::read(folder.path().join(ENTRIES_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok()) else { continue };
-        if let Some(file) = editor_history::file_path(&listing.resource).filter(|_| !listing.entries.is_empty()) {
-            files.push(file);
+        if let Some(resource) = parse_resource(&listing.resource).filter(|_| !listing.entries.is_empty()) {
+            files.push(resource);
         }
     }
     files

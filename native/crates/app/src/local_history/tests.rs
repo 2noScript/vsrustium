@@ -130,10 +130,16 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
 fn all_files_lists_the_files_with_entries_until_all_are_removed() {
     let (home, file, dir) = setup("all");
     add_entry(&home, &uri_string("file", &file), &file, None, None, 1_000, &limits()).unwrap();
+    // workingCopyHistoryService.ts `shouldTrackHistory` tracks user data resources under their own URI.
+    let settings = dir.join("settings.json");
+    std::fs::write(&settings, "{}").unwrap();
+    add_entry(&home, &uri_string("vscode-userdata", &settings), &settings, None, None, 1_000, &limits()).unwrap();
     let empty = entries_folder(&home, "file:///empty.txt");
     std::fs::create_dir_all(&empty).unwrap();
     write_listing(&empty, "file:///empty.txt", Vec::new()).unwrap();
-    assert_eq!(all_files(&home), [file.clone()]);
+    let mut files = all_files(&home);
+    files.sort();
+    assert_eq!(files, [("file".to_string(), file.clone()), ("vscode-userdata".to_string(), settings)]);
     remove_all(&home).unwrap();
     assert!(all_files(&home).is_empty());
     remove_all(&home).unwrap();
