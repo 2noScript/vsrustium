@@ -263,6 +263,8 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     assert_eq!(tab(cx), (false, true), "the multi diff editor opens as a preview");
 
     let area = cx.debug_bounds(selector(modified)).expect("the modified side draws as a code editor");
+    let ruler = cx.debug_bounds(format!("overview-ruler-{modified}").leak()).expect("a file side keeps its decorations overview ruler");
+    assert_eq!((ruler.right(), ruler.size.height), (area.right(), area.size.height), "the ruler runs along the side's right edge");
     cx.simulate_click(point(area.right() - px(40.), area.top() + px(line_height * 1.5)), Modifiers::none());
     cx.run_until_parked();
     let hidden = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.cursor_blink.borrow().hidden);

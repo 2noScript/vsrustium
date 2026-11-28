@@ -1,12 +1,15 @@
 //! The sticky scroll widget (stickyScrollWidget.ts, stickyScroll.css) with its controller's mouse and keyboard
 //! handling (stickyScrollController.ts) and actions (stickyScrollActions.ts).
 
-use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Rgba, Stateful, StyledText, Window, div, point, prelude::*, px};
+use std::ops::Range;
+
+use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Modifiers, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Rgba, Stateful, StyledText, Task, UnderlineStyle, Window, div, point, prelude::*, px};
 use serde_json::json;
 
 use super::{DECORATIONS_WIDTH, EditorMetrics, FoldControls, Workbench};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, Position, Reveal, Selection, VERTICAL_SCROLLBAR_WIDTH, expand_tabs, visible_column};
+use super::super::goto_symbol::DEFINITION;
+use crate::editor::{OpenEditor, Position, Reveal, Selection, VERTICAL_SCROLLBAR_WIDTH, expand_tabs, utf16_column, visible_column};
 
 const ENABLED: &str = "editor.stickyScroll.enabled";
 
@@ -21,11 +24,19 @@ pub(in crate::workbench) struct StickyScroll {
     show_end_for_line: Option<(usize, f32)>,
     /// `_isOnGlyphMargin`: the expanded folding icons show while the pointer is over the line numbers.
     fold_icons: FoldControls,
+    /// The span under the pointer (1-based line, char columns), for the trigger key pressed without a move.
+    hovered_span: Option<(usize, Range<usize>)>,
+    /// `_stickyRangeProjectedOnEditor`.
+    projected_span: Option<(usize, Range<usize>)>,
+    /// The `ClickLinkGesture` session: the projected span is underlined once it has definitions; dropping the
+    /// request cancels the lookup.
+    span_underlined: bool,
+    _span_request: Option<Task<()>>,
 }
 
 impl StickyScroll {
     pub(in crate::workbench) fn new(cx: &mut Context<Workbench>) -> Self {
-        StickyScroll { focus: cx.focus_handle(), focused_index: 0, hovered_index: None, show_end_for_line: None, fold_icons: FoldControls::default() }
+        StickyScroll { focus: cx.focus_handle(), focused_index: 0, hovered_index: None, show_end_for_line: None, fold_icons: FoldControls::default(), hovered_span: None, projected_span: None, span_underlined: false, _span_request: None }
     }
 
     pub(in crate::workbench) fn is_focused(&self, window: &Window) -> bool {
@@ -155,15 +166,17 @@ impl Workbench {
             // stickyScrollWidget.ts renders the line's first view line only.
             let wrapped_width = editor.wraps().then(|| editor.wrapped_line_width(editor.view_line(line - 1)).unwrap_or_default() * metrics.char_width);
             let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line - 1, tab_size);
-            let span_starts = editor.document().tokens.span_starts(&self.theme, &self.languages, &editor.document().lines, line - 1);
-            let column_at = move |workbench: &Workbench, event: &ClickEvent| {
-                let x = f32::from(event.position().x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left;
+            let highlights = gpui::combine_highlights(highlights, self.sticky_link_styles(editor, line, tab_size));
+            let span_starts = std::rc::Rc::new(editor.document().tokens.span_starts(&self.theme, &self.languages, &editor.document().lines, line - 1));
+            let span_at_x = move |workbench: &Workbench, x: gpui::Pixels| {
+                let x = f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left;
                 let editor = workbench.editors.active().expect("sticky lines show only with an editor open");
                 // An edit from the host can shrink the document between this frame and the click.
                 let document = editor.document();
-                let Some(text) = document.lines.get(line - 1) else { return 0 };
-                span_column(text, &span_starts, x / metrics.char_width, tab_size)
+                let text = document.lines.get(line - 1)?;
+                span_at(text, &span_starts, x / metrics.char_width, tab_size).map(|span| (text.clone(), span))
             };
+            let span_at_move = span_at_x.clone();
             let mut content = div()
                 .id(("sticky-line", index))
                 .absolute()
@@ -176,10 +189,19 @@ impl Workbench {
                 .hover(|content| content.bg(hover))
                 .cursor_pointer()
                 .text_color(text_color)
-                .on_hover(cx.listener(move |workbench, is_hovered: &bool, _, cx| hovered(workbench, is_hovered, cx)))
-                .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| workbench.show_sticky_end(index, event.modifiers.shift, cx)))
+                .on_hover(cx.listener(move |workbench, is_hovered: &bool, _, cx| {
+                    hovered(workbench, is_hovered, cx);
+                    if !is_hovered {
+                        workbench.sticky_link_moved(None, Modifiers::default(), cx);
+                    }
+                }))
+                .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
+                    workbench.show_sticky_end(index, event.modifiers.shift, cx);
+                    let span = span_at_move(workbench, event.position.x).filter(|(text, span)| renders_as_plain_text(text, span)).map(|(_, span)| (line, span));
+                    workbench.sticky_link_moved(span, event.modifiers, cx);
+                }))
                 .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
-                    let column = column_at(workbench, event);
+                    let column = span_at_x(workbench, event.position().x).map_or(0, |(_, span)| span.start);
                     workbench.click_sticky_line(end_line, Some(Position::new(line - 1, column)), event, window, cx);
                 }))
                 .child(div().absolute().top_0().left(px(-scroll_left)).when_some(wrapped_width, |text, width| text.w(px(width)).overflow_hidden()).whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
@@ -246,6 +268,7 @@ impl Workbench {
 
     /// Shift pressed over a sticky line shows its end; any release goes back to the starts (the KEY_UP listener).
     pub(super) fn sticky_modifiers_changed(&mut self, event: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.sticky_link_moved(self.sticky_scroll.hovered_span.clone(), event.modifiers, cx);
         match (event.modifiers.shift, self.sticky_scroll.hovered_index) {
             (true, Some(index)) => self.show_sticky_end(index, true, cx),
             (false, _) if self.sticky_scroll.show_end_for_line.is_some() => {
@@ -261,7 +284,7 @@ impl Workbench {
     fn click_sticky_line(&mut self, end_line: usize, position: Option<Position>, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.modifiers();
         // `_createClickLinkGesture` `onExecute`: Cmd+click on text goes to the definition of the span (Alt opens it
-        // to the side). Not ported: the Cmd+hover underline of a span with definitions (port/notes.md milestone 20).
+        // to the side).
         if modifiers.platform && !modifiers.control && event.standard_click() {
             if let Some(position) = position {
                 window.focus(&self.editor_focus, cx);
@@ -280,6 +303,51 @@ impl Workbench {
         if let Some(position) = position {
             self.reveal_from_sticky(position, Reveal::Position(position), window, cx);
         }
+    }
+
+    /// `onMouseMoveOrRelevantKeyDown` of the controller's `ClickLinkGesture`: with the trigger modifier over a span of
+    /// plain text, a new span ends the session and the span is underlined once its definitions come (at its second
+    /// character, as upstream asks); anything else ends the session.
+    pub(in crate::workbench) fn sticky_link_moved(&mut self, span: Option<(usize, Range<usize>)>, modifiers: Modifiers, cx: &mut Context<Self>) {
+        self.sticky_scroll.hovered_span = span.clone();
+        let trigger = self.link_modifiers(modifiers).0;
+        let Some((line, columns)) = span.filter(|_| trigger) else { return self.clear_sticky_link(cx) };
+        if self.editors.active().is_none() {
+            return self.clear_sticky_link(cx);
+        }
+        if self.sticky_scroll.projected_span.as_ref() != Some(&(line, columns.clone())) {
+            self.sticky_scroll.projected_span = Some((line, columns.clone()));
+            self.clear_sticky_link(cx);
+        } else if self.sticky_scroll.span_underlined {
+            return;
+        }
+        let editor = self.editors.active().expect("checked above");
+        let text = &editor.document().lines[line - 1];
+        let position = json!({ "lineNumber": line, "column": utf16_column(text, columns.start) + 2 });
+        let request = self.provide_locations(DEFINITION, editor, position, false, cx);
+        self.sticky_scroll._span_request = Some(cx.spawn(async move |workbench, cx| {
+            let definitions = request.await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.sticky_scroll.span_underlined = !definitions.is_empty();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// `sessionStore.clear()`: the lookup is cancelled and the underline removed.
+    fn clear_sticky_link(&mut self, cx: &mut Context<Self>) {
+        self.sticky_scroll._span_request = None;
+        if std::mem::take(&mut self.sticky_scroll.span_underlined) {
+            cx.notify();
+        }
+    }
+
+    /// The underlined span of sticky line `line` (1-based), in the text's color.
+    pub(in crate::workbench) fn sticky_link_styles(&self, editor: &OpenEditor, line: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+        let Some((_, columns)) = self.sticky_scroll.projected_span.as_ref().filter(|(span_line, _)| self.sticky_scroll.span_underlined && *span_line == line) else { return Vec::new() };
+        let text = &editor.document().lines[line - 1];
+        let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
+        vec![(byte(columns.start)..byte(columns.end), HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.), color: None, wavy: false }), ..Default::default() })]
     }
 
     /// `_toggleFoldingRegionForLine`, or the Shift click of the line the icon is on.
@@ -376,9 +444,9 @@ impl Workbench {
     }
 }
 
-/// `getColumnOfNodeOffset` at the span's start: the 0-based column where the span under `visible` starts, or 0
-/// past the text, where the click hits the line's element instead of a span.
-fn span_column(text: &str, span_starts: &[usize], visible: f32, tab_size: usize) -> usize {
+/// The char columns of the span under `visible`; `getColumnOfNodeOffset` takes its start. `None` past the text,
+/// where the pointer is on the line's element instead of a span.
+fn span_at(text: &str, span_starts: &[usize], visible: f32, tab_size: usize) -> Option<Range<usize>> {
     let mut byte_under = None;
     for (char_index, (byte, _)) in text.char_indices().enumerate() {
         if visible < visible_column(text, char_index + 1, tab_size) as f32 {
@@ -386,22 +454,62 @@ fn span_column(text: &str, span_starts: &[usize], visible: f32, tab_size: usize)
             break;
         }
     }
-    let Some(byte) = byte_under.filter(|_| visible >= 0.) else { return 0 };
+    let byte = byte_under.filter(|_| visible >= 0.)?;
     let start = span_starts.iter().rev().find(|&&start| start <= byte).copied().unwrap_or(0);
-    text.get(..start).map_or(0, |before| before.chars().count())
+    let end = span_starts.iter().find(|&&start| start > byte).copied().unwrap_or(text.len());
+    let column = |byte: usize| text[..byte].chars().count();
+    Some(column(start)..column(end))
+}
+
+/// `getMouseEventTarget`'s `innerText === innerHTML`: viewLineRenderer.ts writes spaces and tabs as `&nbsp;` and
+/// escapes `<`, `>` and `&`, so a span with any of them is no link target.
+fn renders_as_plain_text(text: &str, columns: &Range<usize>) -> bool {
+    !text.chars().skip(columns.start).take(columns.len()).any(|c| matches!(c, ' ' | '\t' | '<' | '>' | '&' | '\0'))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::span_column;
+    use super::{renders_as_plain_text, span_at};
 
     #[test]
-    fn a_click_goes_to_the_start_of_the_span_under_it() {
+    fn the_span_under_the_pointer_is_found_by_its_columns() {
         let text = "\tfn merge(a) {";
         let starts = [0, 1, 3, 4, 9, 10, 11, 12, 13];
-        assert_eq!(span_column(text, &starts, 0.5, 4), 0);
-        assert_eq!(span_column(text, &starts, 9.5, 4), 4);
-        assert_eq!(span_column(text, &starts, 4.2, 4), 1);
-        assert_eq!(span_column(text, &starts, 40., 4), 0);
+        assert_eq!(span_at(text, &starts, 0.5, 4), Some(0..1));
+        assert_eq!(span_at(text, &starts, 9.5, 4), Some(4..9));
+        assert_eq!(span_at(text, &starts, 4.2, 4), Some(1..3));
+        assert_eq!(span_at(text, &starts, 40., 4), None);
+        assert!(renders_as_plain_text(text, &(4..9)));
+        assert!(!renders_as_plain_text(text, &(0..1)), "a tab renders as &nbsp;");
+    }
+
+    /// stickyScrollController.ts `onMouseMoveOrRelevantKeyDown`: with Cmd over a sticky span that has definitions the
+    /// span is underlined, asked at its second character; releasing Cmd or a span without definitions removes it.
+    #[gpui::test]
+    fn cmd_over_a_sticky_span_with_definitions_underlines_it(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{answer, link, open};
+        let (workbench, cx, receiver, dir) = open(cx, "sticky-link", "function foo() {\n  return 1;\n}\n");
+        let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+        let underlined = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.sticky_link_styles(workbench.editors.active().unwrap(), 1, 4).iter().map(|(range, _)| range.clone()).collect::<Vec<_>>());
+
+        workbench.update(cx, |workbench, cx| workbench.sticky_link_moved(Some((1, 9..12)), gpui::Modifiers::default(), cx));
+        cx.run_until_parked();
+        assert!(receiver.try_iter().all(|message| message.method != "$provideDefinition"), "no lookup without Cmd");
+        workbench.update(cx, |workbench, cx| workbench.sticky_link_moved(Some((1, 9..12)), cmd, cx));
+        cx.run_until_parked();
+        let asked: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideDefinition").collect();
+        assert_eq!(asked[0].args[2], serde_json::json!({ "lineNumber": 1, "column": 11 }));
+        for message in asked {
+            let _ = message.reply.expect("a call").send(Ok(serde_json::json!([link(&dir, 1, 10, 13)])));
+        }
+        cx.run_until_parked();
+        assert_eq!(underlined(cx), [9..12]);
+
+        workbench.update(cx, |workbench, cx| workbench.sticky_link_moved(Some((1, 9..12)), gpui::Modifiers::default(), cx));
+        assert!(underlined(cx).is_empty(), "releasing Cmd removes the underline");
+        workbench.update(cx, |workbench, cx| workbench.sticky_link_moved(Some((1, 0..8)), cmd, cx));
+        cx.run_until_parked();
+        answer(&receiver, "$provideDefinition", serde_json::json!([]), cx);
+        workbench.read_with(cx, |workbench, _| assert!(workbench.sticky_link_styles(workbench.editors.active().unwrap(), 1, 4).is_empty()));
     }
 }

@@ -2,7 +2,7 @@
 //! `editorGutter.commentRangeForeground` bar with an 18px box holding the comment icon (review.css
 //! `.comment-range-glyph`). A click toggles the thread widget (commentsController.ts `onEditorMouseUp`).
 
-use gpui::{Context, Div, MouseButton, div, prelude::*, px};
+use gpui::{Context, Div, MouseButton, Rgba, div, prelude::*, px};
 
 use super::EditorMetrics;
 use crate::editor::OpenEditor;
@@ -24,6 +24,35 @@ impl Workbench {
     fn comment_threads_of<'a>(&'a self, uri: &'a serde_json::Value) -> impl Iterator<Item = &'a crate::workbench::comments::Thread> {
         let threads = self.comments.controllers.iter().flat_map(|controller| &controller.threads);
         threads.filter(move |thread| thread.resource["path"] == uri["path"] && thread.resource["scheme"] == uri["scheme"])
+    }
+
+    /// The glyph decoration's `overviewRuler` marks on each thread's last line (center lane): resolved, unresolved and
+    /// draft threads, in their `editorOverviewRuler.comment*Foreground`.
+    pub(in crate::workbench) fn comment_ruler_lines(&self, editor: &OpenEditor) -> [(Vec<(usize, usize)>, Rgba); 3] {
+        let mut lines: [Vec<(usize, usize)>; 3] = Default::default();
+        if !self.comments.commenting_disabled {
+            let uri = editor.document().uri();
+            for thread in self.comment_threads_of(&uri) {
+                let Some(end) = thread.range.as_ref().and_then(|range| range["endLineNumber"].as_u64()) else { continue };
+                let draft = thread.comments.iter().any(|comment| comment["state"] == 1);
+                let kind = match (draft, thread.state) {
+                    (true, _) => 2,
+                    (false, Some(0)) => 1,
+                    _ => 0,
+                };
+                let line = (end as usize).saturating_sub(1);
+                lines[kind].push((line, line));
+            }
+        }
+        let [resolved, unresolved, draft] = lines.map(|mut lines| {
+            lines.sort();
+            lines
+        });
+        [
+            (resolved, self.color("editorOverviewRuler.commentForeground")),
+            (unresolved, self.color("editorOverviewRuler.commentUnresolvedForeground")),
+            (draft, self.color("editorOverviewRuler.commentDraftForeground")),
+        ]
     }
 
     pub(in crate::workbench) fn comment_glyph(&self, editor: &OpenEditor, index: usize, metrics: EditorMetrics, cx: &mut Context<Self>) -> Option<Div> {
