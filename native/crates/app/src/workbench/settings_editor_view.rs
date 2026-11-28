@@ -900,6 +900,8 @@ impl Workbench {
             .flex()
             .flex_col()
             .text_size(px(13.))
+            // style.css `.monaco-workbench` and settingsEditor2.css rows: `line-height: 1.4em`, 18.2px inherited as a length.
+            .line_height(px(13. * 1.4))
             .text_color(self.color("foreground"))
             .child(self.settings_header(window, cx))
             .child(body)
@@ -1222,12 +1224,13 @@ impl Workbench {
                 };
                 let focused = list_focused && self.settings_editor.focused == Some(index);
                 div()
+                    .debug_selector(|| format!("settings-group-{index}"))
                     .w_full()
                     .p(px(10.))
                     .pl(px(15.))
+                    // settingsTree.ts `estimateHeight`: a group row is 42px, the label `height: 100%`.
+                    .h(px(42.))
                     .text_size(px(size))
-                    // CSS `line-height: normal` of the system font, where GPUI defaults to phi.
-                    .line_height(gpui::relative(1.2))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.color("settings.headerForeground"))
                     .when(focused, |title| title.border_1().border_color(self.color("settings.focusedRowBorder")))
@@ -1277,6 +1280,9 @@ impl Workbench {
             .flex()
             .flex_wrap()
             .pb(px(2.))
+            // `.setting-item-title` is an `overflow: hidden` inline-block: its baseline is its bottom edge, and the
+            // 18.2px line it sits on keeps 4.2px of the strut below that baseline (Chromium: description 24.41px down).
+            .mb(px(4.2))
             .child(div().font_weight(FontWeight::SEMIBOLD).opacity(0.9).when(!category.is_empty(), |category_label| category_label.child(format!("{category}: "))))
             .child(div().mr(px(7.)).font_weight(FontWeight::SEMIBOLD).text_color(header).child(label))
             .children(indicators);
@@ -1287,10 +1293,12 @@ impl Workbench {
             false => (self.color("errorForeground"), "error", self.color("errorForeground"), 3.),
         };
         let mut contents = div()
+            .debug_selector(|| format!("setting-item-{row}"))
             .relative()
-            .pt(px(12.))
-            .px(px(14.))
-            .pb(px(if is_bool || is_list { 26. } else { 18. }))
+            // CSS padding 12px 14px 18px (26px under a checkbox or list) and a focus outline at offset -1px, inside it.
+            .pt(px(11.))
+            .px(px(13.))
+            .pb(px(if is_bool || is_list { 25. } else { 17. }))
             .rounded(px(6.))
             .border_1()
             .border_color(if focused { self.color("settings.focusedRowBorder") } else { transparent() })
@@ -1463,7 +1471,7 @@ impl Workbench {
             .border_color(border)
             .bg(self.color("settings.checkboxBackground"))
             .when(checked, |checkbox| checkbox.child(self.icon("check", 16., 16., self.color("settings.checkboxForeground"))));
-        let row = div().id(("setting-bool", index)).mt(px(9.)).flex();
+        let row = div().id(("setting-bool", index)).flex();
         // `.monaco-custom-toggle.disabled` under a policy: dimmed, the row does not toggle it.
         let row = match self.settings_editor.inspections[index].has_policy_value {
             true => row.child(checkbox.opacity(0.4)),
@@ -1625,7 +1633,8 @@ impl Workbench {
             .id(("setting-text", index))
             .when(number, |input| input.min_w(px(200.)))
             .when(!number, |input| input.w(px(420.)))
-            .h(px(26.))
+            // inputBox.css: 4px padding around a `line-height: normal` 15px line, in a 1px border.
+            .h(px(25.))
             .px(px(4.))
             .flex()
             .items_center()

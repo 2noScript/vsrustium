@@ -31,6 +31,15 @@ fn settings_editor_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, 
     (workbench, cx)
 }
 
+/// Chromium's rows in Commonly Used on 18.2px lines: the 42px group title, Editor: Font Size (number input) 105.61px,
+/// Editor: Format On Save (checkbox, two description lines at this width) 97.82px, Files: Auto Save (select) 106.61px.
+#[gpui::test]
+fn the_rows_take_chromiums_heights(cx: &mut TestAppContext) {
+    let (_workbench, cx) = settings_editor_window(cx);
+    let heights = ["settings-group-0", "setting-item-1", "setting-item-2", "setting-item-3"].map(|name| cx.debug_bounds(name).unwrap().size.height);
+    assert_eq!(heights, [gpui::px(42.), gpui::px(106.), gpui::px(98.), gpui::px(107.)]);
+}
+
 /// suggestEnabledInput.ts `getSuggestEnabledInputOptions`: the search box's editor draws its text at 13px.
 #[gpui::test]
 fn the_search_text_is_13px(cx: &mut TestAppContext) {
