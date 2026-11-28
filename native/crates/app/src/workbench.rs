@@ -524,6 +524,8 @@ impl Render for Workbench {
         self.follow_marker_navigation_cursor();
         self.follow_references_peek_editor();
         self.follow_hierarchy_peek_editor(window, cx);
+        // The floating widgets sit on the rows of each file's diff, recomputed after an edit.
+        self.update_multi_diff_editor();
         self.lay_out_floating_comment_widgets(window);
         self.follow_symbol_navigation();
         self.follow_definition_link(cx);
@@ -534,7 +536,6 @@ impl Render for Workbench {
         self.update_notebook_views(window, cx);
         self.update_diff_editor();
         self.update_merge_editor(cx);
-        self.update_multi_diff_editor();
         self.update_diff_symbols(cx);
         self.update_quick_diff(cx);
         self.follow_active_editor_repository();

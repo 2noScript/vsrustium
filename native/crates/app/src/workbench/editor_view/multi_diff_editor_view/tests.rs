@@ -279,6 +279,14 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     cx.simulate_input("two");
     cx.run_until_parked();
     assert_eq!((line("b.txt", cx), changes(cx)), ("two".to_string(), 1), "the edit recomputes the file's diff");
+    // The frame after an undo that drops a line lays out the floating widgets with the diff of the new line count.
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    run("undo", cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(line("b.txt", cx), "two");
 
     let area = cx.debug_bounds(selector(original)).expect("the original side draws as a code editor");
     cx.simulate_click(point(area.right() - px(40.), area.top() + px(line_height * 0.5)), Modifiers::none());
