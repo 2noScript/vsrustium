@@ -417,19 +417,23 @@ impl gpui::Render for TabLabels {
     }
 }
 
-/// Chromium lays text out in 1/64px units, so six tab labels in a row end within a device pixel of their shaped
-/// widths each; whole-point widths pushed the sixth tab about 4pt right (port/fixtures/ui-pair/icons/seti.json).
+/// Chromium lays text out in 1/64px units and snaps only at paint, so six tab labels in a row end within half a device
+/// pixel of their summed shaped widths; whole-point widths pushed the sixth tab about 4pt right and a whole device px
+/// per label about 1pt (port/fixtures/ui-pair/icons/seti.json).
 #[gpui::test]
 fn tab_labels_keep_their_fractional_widths(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| TabLabels);
     cx.run_until_parked();
+    let mut shaped_end = gpui::px(0.);
     for label in TAB_LABELS {
         let shaped = cx.update(|window, _| {
             let style = window.text_style();
             let run = gpui::TextRun { len: label.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
             window.text_system().shape_line(label.into(), gpui::px(13.), &[run], None).width
         });
-        let width = cx.debug_bounds(label).unwrap().size.width;
-        assert!(width - shaped < gpui::px(0.5), "{label}: {width:?} for {shaped:?}");
+        shaped_end += shaped;
+        let bounds = cx.debug_bounds(label).unwrap();
+        assert!(bounds.size.width - shaped < gpui::px(0.5), "{label}: {:?} for {shaped:?}", bounds.size.width);
+        assert!((bounds.right() - shaped_end).abs() <= gpui::px(0.25), "{label}: ends at {:?}, shaped {shaped_end:?}", bounds.right());
     }
 }
