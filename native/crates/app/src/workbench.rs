@@ -1151,7 +1151,7 @@ impl Workbench {
             .hover(|center| center.bg(self.color("commandCenter.activeBackground")).border_color(self.color("commandCenter.activeBorder")).text_color(self.color("commandCenter.activeForeground")))
             .text_size(px(12.))
             // windowTitle.ts `getCommandCenterLabel`: the workspace name after the title decorations.
-            .child(self.title_decorated(self.workspace().map_or("Search".into(), Workspace::label)))
+            .child(div().debug_selector(|| "command-center-label".into()).child(self.title_decorated(self.workspace().map_or("Search".into(), Workspace::label))))
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
             // A Cmd+click belongs to the title's menu, which upstream takes in the capture phase.
@@ -1199,7 +1199,8 @@ impl Workbench {
             true => (6.5 - lift, 24.),
             false => (6.5 - lift + 0.5, 22.),
         };
-        let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().opacity(opacity).child(title);
+        // titlebarpart.css `.mac .titlebar-container`: line-height 22px.
+        let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title);
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
         let layout_actions = [
             ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
