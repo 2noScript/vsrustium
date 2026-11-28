@@ -470,6 +470,10 @@ impl Workbench {
             .flex()
             .pr(px(4.))
             .bg(background)
+            .debug_selector(|| "pane-composite-title".into())
+            // connectedPaneTabs.css: the title inherits the part's 8px radius inside its 1px border, which leaves a
+            // dark sliver between the two arcs; the card clips at its border box (overflow-clip-margin), not tighter.
+            .when(!self.compact_density(), |title| title.rounded_t(px(8.)))
             .child(bottom_line)
             .child(size_tracker(bar.title_bounds.clone()))
             .children(tabs)
@@ -525,7 +529,8 @@ impl Workbench {
             .items_center()
             .cursor_pointer()
             .text_color(foreground)
-            .when(active, |tab| tab.bg(self.color(background)).rounded_tr(px(7.)).border_t_1().border_r_1().border_color(self.color("surface.border")))
+            // connectedPaneTabs.css: the checked tab's indicator starts at `top: -strokeWidth`, its top stroke on the card's.
+            .when(active, |tab| tab.debug_selector(|| "active-composite-tab".into()).mt(px(-1.)).h(px(TITLE_HEIGHT + 1.)).bg(self.color(background)).rounded_tr(px(7.)).border_t_1().border_r_1().border_color(self.color("surface.border")))
             // connectedPaneTabs.css: the first tab's top left corner is the part's, square in compact density.
             .when(active && !(first && self.compact_density()), |tab| tab.rounded_tl(px(7.)))
             .child(div().flex_none().w(px(text_width(view.title, 13., window))).whitespace_nowrap().line_height(px(24.)).child(view.title))
@@ -786,5 +791,31 @@ mod tests {
     #[test]
     fn the_active_tab_stays_and_the_one_before_it_goes() {
         assert_eq!(fitting_tabs(&TABS, Some("terminal"), 300., 44.), ["problems", "terminal"]);
+    }
+
+    /// connectedPaneTabs.css `.title:first-child { border-top-left-radius: inherit }`: the title rounds its top corners
+    /// at the part's 8px; square, it filled the card's corners outside the border (port/results/corners.md panel-tl).
+    #[gpui::test]
+    fn the_title_inherits_the_cards_radius(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-title-corners", "");
+        workbench.update(cx, |workbench, cx| {
+            for part in [Part::Panel, Part::AuxiliaryBar] {
+                let mut title = workbench.pane_composite_title(part, Vec::new(), None, Vec::new(), false, cx);
+                let radii = &title.style().corner_radii;
+                assert_eq!((radii.top_left, radii.top_right), (Some(px(8.).into()), Some(px(8.).into())));
+            }
+        });
+    }
+
+    /// connectedPaneTabs.css: the checked tab's indicator sits at `top: -strokeWidth`, so its top stroke covers the
+    /// card's instead of drawing a second line under it, and it still reaches the title's bottom edge.
+    #[gpui::test]
+    fn the_active_tab_starts_on_the_cards_top_stroke(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-active-tab", "");
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let title = cx.debug_bounds("pane-composite-title").unwrap();
+        let tab = cx.debug_bounds("active-composite-tab").unwrap();
+        assert_eq!((tab.top(), tab.bottom()), (title.top() - px(1.), title.bottom()));
     }
 }
