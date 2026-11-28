@@ -538,6 +538,7 @@ impl Workbench {
         }
         if self.editor_focus.is_focused(window) && self.tab_focus_mode() {
             if !backwards {
+                self.status_entry_focus = None;
                 window.focus(&self.status_bar_focus, cx);
             }
             return true;

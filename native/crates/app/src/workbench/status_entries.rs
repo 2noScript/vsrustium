@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
-use gpui::{Animation, AnimationExt, AnyElement, Bounds, Context, Div, Stateful, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Rgba, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px, svg};
+use gpui::{Animation, AnimationExt, AnyElement, BorderStyle, Bounds, Context, Div, Stateful, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Rgba, StatefulInteractiveElement, Styled, Transformation, Window, canvas, div, outline, percentage, point, px, svg};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -107,8 +107,15 @@ impl Workbench {
             return None;
         }
         let selector = format!("status-bar-entry-{id}");
+        let drawn = self.status_entry_bounds.clone();
+        let drawn_id = id.to_owned();
+        let focused = self.status_entry_focus.as_deref() == Some(id);
+        let status_bar_focus = self.status_bar_focus.clone();
+        let label_left = px(self.status_item_spacing().0);
+        let border = self.theme.color("focusBorder");
         let item = div()
             .debug_selector(move || selector)
+            .relative()
             .h_full()
             .flex_none()
             .flex()
@@ -116,7 +123,14 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.show_status_bar_context_menu(Some(&entry), event.position, window, cx);
             }))
-            .child(element);
+            .child(element)
+            // workbench.css: the focused label's 1px `focusBorder` outline, inside it.
+            .child(canvas(move |bounds, _, _| drawn.borrow_mut().push((drawn_id, bounds)), move |bounds, _, window, _| {
+                if let Some(border) = border.filter(|_| focused && status_bar_focus.is_focused(window)) {
+                    let label = Bounds::from_corners(point(bounds.left() + label_left, bounds.top()), bounds.bottom_right());
+                    window.paint_quad(outline(label, border, BorderStyle::Solid));
+                }
+            }).absolute().size_full());
         Some(item.into_any_element())
     }
 
@@ -156,6 +170,45 @@ impl Workbench {
         }
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
+    }
+
+    pub(super) fn register_status_bar_focus_commands(&mut self) {
+        self.commands.register("workbench.statusBar.focusPrevious", |workbench, _, _, cx| workbench.focus_status_entry(-1, cx));
+        self.commands.register("workbench.statusBar.focusNext", |workbench, _, _, cx| workbench.focus_status_entry(1, cx));
+        self.commands.register("workbench.statusBar.focusFirst", |workbench, _, _, cx| {
+            workbench.status_entry_focus = None;
+            workbench.focus_status_entry(1, cx)
+        });
+        self.commands.register("workbench.statusBar.focusLast", |workbench, _, _, cx| {
+            workbench.status_entry_focus = None;
+            workbench.focus_status_entry(-1, cx)
+        });
+        // statusbarActions.ts `workbench.statusBar.clearFocus`: Escape leaves the entry for the bar, then the bar for the editor.
+        self.commands.register("workbench.statusBar.clearFocus", |workbench, _, window, cx| {
+            if workbench.status_entry_focus.take().is_none() {
+                window.focus(&workbench.editor_focus, cx);
+            }
+            cx.notify();
+            Outcome::done()
+        });
+    }
+
+    /// statusbarModel.ts `focusNextEntry` and `focusPreviousEntry`: the drawn entry beside the focused one, past the
+    /// last or before the first the first or the last.
+    fn focus_status_entry(&mut self, delta: isize, cx: &mut Context<Self>) -> Outcome {
+        let entries: Vec<String> = self.status_entry_bounds.borrow().iter().map(|(id, _)| id.clone()).collect();
+        let current = self.status_entry_focus.as_ref().and_then(|focused| entries.iter().position(|id| id == focused));
+        let restart = if delta > 0 { 0 } else { entries.len().wrapping_sub(1) };
+        let next = current.and_then(|index| index.checked_add_signed(delta)).filter(|&index| index < entries.len()).unwrap_or(restart);
+        self.status_entry_focus = entries.get(next).cloned();
+        cx.notify();
+        Outcome::done()
+    }
+
+    /// The focused entry's bounds as last drawn, while the status bar has the focus.
+    pub(super) fn focused_status_entry_bounds(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        let focused = self.status_entry_focus.as_ref().filter(|_| self.status_bar_focus.is_focused(window))?;
+        self.status_entry_bounds.borrow().iter().find(|(id, _)| id == focused).map(|(_, bounds)| *bounds)
     }
 
     fn register_status_entry_command(&mut self, command: &str, run: impl Fn(&mut Self, &mut Context<Self>) + 'static) {

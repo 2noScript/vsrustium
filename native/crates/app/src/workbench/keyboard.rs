@@ -371,6 +371,7 @@ impl Workbench {
         }
         // views.ts `FocusedViewContext` is '' while no view has focus, so `focusedView != ''` is false then.
         context.insert("focusedView".into(), json!(self.focused_movable_view(window).unwrap_or_default()));
+        context.insert("statusBarFocused".into(), json!(self.status_bar_focus.is_focused(window)));
         self.editor_groups_context(&mut context);
         self.auxiliary_window_context(window, &mut context);
         self.history_context(&mut context);

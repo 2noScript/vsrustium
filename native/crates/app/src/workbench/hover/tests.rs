@@ -353,3 +353,40 @@ fn tab_loops_over_a_trap_focus_hovers_links(cx: &mut TestAppContext) {
     assert_eq!(focused_link(cx), None, "the link's hover hides");
     assert_ne!(side_bar(cx), before, "Enter opened the command link");
 }
+
+/// statusbarActions.ts: in the focused status bar Home, End and the arrows move an entry focus through the drawn
+/// entries, past the ends around; Escape drops the entry, then leaves for the editor; showHover shows the entry's hover.
+#[gpui::test]
+fn the_status_bar_keys_move_an_entry_focus_with_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-status-entries", cx);
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| (workbench.status_entry_focus.clone(), workbench.status_bar_focus.is_focused(window)))
+    };
+    let entries = workbench.read_with(cx, |workbench, _| workbench.status_entry_bounds.borrow().iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+    assert!(entries.len() > 1, "{entries:?}");
+    let (first, last) = (Some(entries[0].clone()), Some(entries[entries.len() - 1].clone()));
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.status_bar_focus, cx));
+
+    cx.simulate_keystrokes("home");
+    assert_eq!(state(cx), (first.clone(), true));
+    cx.simulate_keystrokes("right");
+    assert_eq!(state(cx), (Some(entries[1].clone()), true));
+    cx.simulate_keystrokes("end");
+    assert_eq!(state(cx), (last.clone(), true));
+    cx.simulate_keystrokes("right");
+    assert_eq!(state(cx), (first.clone(), true), "past the last entry the first");
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), (last, true), "before the first the last");
+
+    cx.simulate_keystrokes("home");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("No Problems"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (first, true), "the hover hides and gives the entry its focus back");
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (None, true));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (None, false), "the editor has the focus");
+}
