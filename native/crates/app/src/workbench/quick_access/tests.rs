@@ -140,6 +140,8 @@ fn go_to_line_previews_the_line_and_restores_the_view_on_escape(cx: &mut TestApp
     cx.simulate_keystrokes("enter");
     assert_eq!(editor(cx), (149, 2, true, None));
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+    let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message));
+    assert_eq!(status.as_deref(), Some("Line 150, column 3: line 150"), "editorNavigationQuickAccess.ts `gotoLocation` status");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

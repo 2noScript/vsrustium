@@ -211,3 +211,147 @@ fn recently_used_focuses_the_last_accepted_item(cx: &mut TestAppContext) {
     let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("suggest/memories/recentlyUsed").map(str::to_owned));
     assert_eq!(serde_json::from_str::<Value>(&stored.unwrap()).unwrap()[0][0], "plaintext/foo");
 }
+
+/// suggestWidgetStatus.ts: `editor.suggest.showStatusBar` adds a row under the list with the
+/// `suggestWidgetStatusbarMenu` actions that hold for the focused item.
+#[gpui::test]
+fn the_status_bar_shows_the_actions_of_the_focused_item(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "foo fob bar\n");
+    workbench.update(cx, |workbench, _| _ = workbench.settings.lock().unwrap().update_value("editor.suggest.showStatusBar", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
+    type_text(&workbench, cx, "f");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let widget = cx.debug_bounds("suggest-widget").expect("the widget draws");
+    let status_bar = cx.debug_bounds("suggest-status-bar").expect("the status bar draws");
+    assert_eq!(f32::from(widget.size.height), 3. * crate::editor::LINE_HEIGHT + 2.);
+    assert_eq!(f32::from(status_bar.bottom()), f32::from(widget.bottom()) - 1.);
+    let titles = workbench.update_in(cx, |workbench, window, _| {
+        let actions = crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::SuggestWidgetStatusBar, &workbench.key_context(window));
+        actions.into_iter().filter_map(|action| if let crate::menus::MenuAction::Command { title, .. } = action { Some(title) } else { None }).collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["Insert", "Show More"]);
+}
+
+/// A document whose last line is `words`, with the cursor on the line after it at the bottom of a `width` by 500
+/// window, so the suggest list draws above the line.
+fn open_at_the_bottom<'a>(cx: &'a mut TestAppContext, words: &str, width: f32) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (workbench, cx) = open(cx, &format!("{}{words}\n", "\n".repeat(60)));
+    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(500.)));
+    run(&workbench, cx, "cursorTop");
+    run(&workbench, cx, "cursorBottom");
+    (workbench, cx)
+}
+
+/// Shows the details of the first item with `detail` and `documentation`, and returns the list and the details.
+fn show_details(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, detail: &str, documentation: &str) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+    workbench.update(cx, |workbench, _| {
+        let model = workbench.suggest.session.as_mut().and_then(|session| session.model.as_mut()).unwrap();
+        let item = model.item_mut(0).unwrap();
+        item.detail = Some(detail.to_owned());
+        item.documentation = if documentation.is_empty() { Value::Null } else { json!(documentation) };
+        workbench.suggest.widget.details = true;
+        workbench.suggest.widget.focused = Some(0);
+    });
+    drawn_details(cx)
+}
+
+/// Two frames: the first measures the details, the second places them (the test platform runs no `on_next_frame`).
+fn drawn_details(cx: &mut VisualTestContext) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+    for _ in 0..2 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    (cx.debug_bounds("suggest-widget").expect("the widget draws"), cx.debug_bounds("suggest-details").expect("the details draw"))
+}
+
+/// suggestWidgetDetails.ts `_placeAtAnchor`: with no room east or west of a list drawn above the line, the details
+/// go north of it, their bottom a border below the list's top, as wide as the list inside its borders.
+#[gpui::test]
+fn details_go_north_of_a_list_above_the_line(cx: &mut TestAppContext) {
+    let words: Vec<String> = ('a'..='t').map(|c| format!("f{c}")).collect();
+    let (workbench, cx) = open_at_the_bottom(cx, &words.join(" "), 600.);
+    type_text(&workbench, cx, "f");
+    let (widget, details) = show_details(&workbench, cx, "a detail", &"documentation ".repeat(10));
+    assert!(cx.debug_bounds("suggest-sash-n").is_some(), "the list is above the line");
+    assert_eq!(f32::from(details.bottom()), f32::from(widget.top()) + 1.);
+    assert_eq!((details.left(), details.size.width), (widget.left(), widget.size.width - gpui::px(2.)));
+    assert!(cx.debug_bounds("suggest-details-sash-n").is_some() && cx.debug_bounds("suggest-details-sash-w").is_some());
+}
+
+/// `_placeAtAnchor`: east of a list above the line, details taller than the list rise from its bottom (less the
+/// two borders) and get the north sash.
+#[gpui::test]
+fn details_beside_a_list_above_the_line_align_at_its_bottom(cx: &mut TestAppContext) {
+    let words: Vec<String> = ('a'..='t').map(|c| format!("f{c}")).collect();
+    let (workbench, cx) = open_at_the_bottom(cx, &words.join(" "), 1600.);
+    type_text(&workbench, cx, "f");
+    let (widget, details) = show_details(&workbench, cx, "a detail", &"documentation ".repeat(60));
+    assert!(cx.debug_bounds("suggest-sash-n").is_some(), "the list is above the line");
+    assert!(details.size.height > widget.size.height, "{details:?} {widget:?}");
+    assert_eq!(f32::from(details.left()), f32::from(widget.right()) - 1.);
+    assert_eq!(f32::from(details.bottom()), f32::from(widget.bottom()) - 2.);
+    assert!(cx.debug_bounds("suggest-details-sash-n").is_some() && cx.debug_bounds("suggest-details-sash-s").is_none());
+}
+
+/// SuggestDetailsOverlay: the east sash widens the details east of a list below the line; the size holds while the
+/// session lasts (`_userSize`) and is forgotten when the widget hides (`hide(sessionEnded)`).
+#[gpui::test]
+fn the_details_east_sash_resizes_them_for_the_session(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let (workbench, cx) = open(cx, "foo fob\n");
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(700.)));
+    type_text(&workbench, cx, "f");
+    let (_, details) = show_details(&workbench, cx, "a detail", "");
+    assert_eq!(f32::from(details.size.width), 330.);
+    let sash = cx.debug_bounds("suggest-details-sash-e").expect("the east sash draws").center();
+    let target = gpui::point(sash.x + gpui::px(50.), sash.y);
+    cx.simulate_mouse_move(sash, None, Modifiers::none());
+    let hovered = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.suggest.widget.hovered_sash);
+    assert_eq!(hovered(cx), None);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(hovered(cx), Some(("details", 1)), "sash.hoverBorder after workbench.sash.hoverDelay");
+    cx.simulate_mouse_down(sash, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    assert_eq!(f32::from(drawn_details(cx).1.size.width), 380.);
+    run(&workbench, cx, "selectNextSuggestion");
+    run(&workbench, cx, "selectPrevSuggestion");
+    assert_eq!(f32::from(drawn_details(cx).1.size.width), 380.);
+    run(&workbench, cx, "hideSuggestWidget");
+    type_text(&workbench, cx, " f");
+    let (_, details) = show_details(&workbench, cx, "a detail", "");
+    assert_eq!(f32::from(details.size.width), 330.);
+}
+
+/// suggestWidget.ts: the south sash resizes the list below the line, the height is persisted for the profile and
+/// used on the next show, the untouched width keeps its default; Reset Suggest Widget Size forgets it.
+#[gpui::test]
+fn the_south_sash_resizes_and_persists_the_height(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let words: Vec<String> = ('a'..='t').map(|c| format!("f{c}")).collect();
+    let (workbench, cx) = open(cx, &format!("{}\n", words.join(" ")));
+    let line_height = crate::editor::LINE_HEIGHT;
+    let height = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        f32::from(cx.debug_bounds("suggest-widget").expect("the widget draws").size.height)
+    };
+    type_text(&workbench, cx, "f");
+    assert_eq!(height(cx), 12. * line_height + 2.);
+    let sash = cx.debug_bounds("suggest-sash-s").expect("the south sash draws").center();
+    let target = gpui::point(sash.x, sash.y - gpui::px(3. * line_height));
+    cx.simulate_mouse_down(sash, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    assert_eq!(height(cx), 9. * line_height + 2.);
+    let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("suggestWidget.size/vs.editor.ICodeEditor/false").map(str::to_owned));
+    assert_eq!(serde_json::from_str::<Value>(&stored.unwrap()).unwrap(), json!({ "width": 430., "height": 9. * line_height }));
+    run(&workbench, cx, "hideSuggestWidget");
+    type_text(&workbench, cx, " f");
+    assert_eq!(height(cx), 9. * line_height + 2.);
+    run(&workbench, cx, "hideSuggestWidget");
+    run(&workbench, cx, "editor.action.resetSuggestSize");
+    type_text(&workbench, cx, " f");
+    assert_eq!(height(cx), 12. * line_height + 2.);
+}

@@ -16,7 +16,7 @@ pub const CAPABILITIES: u32 = 2 | 4 | 16 | 8 | (1 << 13) | (1 << 14) | (1 << 15)
 pub struct Disk;
 
 /// `toFileSystemProviderError` of an errno exception, with Node's message (`ENOENT: no such file or directory, stat '/a'`).
-fn io_error(err: std::io::Error, syscall: &str, path: &Path) -> crate::FileError {
+pub(crate) fn io_error(err: std::io::Error, syscall: &str, path: &Path) -> crate::FileError {
     let (code, name, text) = match err.raw_os_error() {
         Some(2) => ("ENOENT", FILE_NOT_FOUND, "no such file or directory"),
         Some(21) => ("EISDIR", FILE_IS_A_DIRECTORY, "illegal operation on a directory"),
@@ -66,6 +66,15 @@ pub fn stat_path(path: &Path) -> Result<Stat> {
     }
     let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as u64);
     Ok(Stat { file_type, ctime: millis(metadata.created()), mtime: millis(metadata.modified()), size: metadata.len(), permissions })
+}
+
+/// `writeFile`'s checks of the `create` and `overwrite` options.
+pub(crate) fn validate_write(file: &Path, create: bool, overwrite: bool) -> Result<()> {
+    match (file.exists(), overwrite, create) {
+        (true, false, _) => Err(provider_error(FILE_EXISTS, "File already exists")),
+        (false, _, false) => Err(provider_error(FILE_NOT_FOUND, "File does not exist")),
+        _ => Ok(()),
+    }
 }
 
 /// `validateMoveCopy`: the source must exist; an existing target needs `overwrite` and is deleted first unless both are files.
@@ -144,13 +153,7 @@ impl FileSystem for Disk {
 
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> Result<()> {
         let file = path(resource);
-        if !create || !overwrite {
-            match (file.exists(), overwrite, create) {
-                (true, false, _) => return Err(provider_error(FILE_EXISTS, "File already exists")),
-                (false, _, false) => return Err(provider_error(FILE_NOT_FOUND, "File does not exist")),
-                _ => {}
-            }
-        }
+        validate_write(file, create, overwrite)?;
         std::fs::write(file, content).map_err(|err| io_error(err, "open", file))
     }
 

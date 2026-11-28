@@ -181,8 +181,8 @@ pub fn dump_debug_info_json() -> String {
 
 /// keybindingService.ts `_dumpDebugInfo`, the text of Developer: Inspect Key Mappings: the layout, the keybindings
 /// as the layout resolves them, the keyboard mapper's tables and the raw key map.
-pub fn dump_debug_info(resolved_keybindings: &str) -> String {
-    let mapper_info = crate::keyboard_mapper::current().map_or("FallbackKeyboardMapper dispatching on keyCode".into(), |mapper| mapper.dump_debug_info());
+pub fn dump_debug_info(mapper: Option<&crate::keyboard_mapper::KeyboardMapper>, resolved_keybindings: &str) -> String {
+    let mapper_info = mapper.map_or("FallbackKeyboardMapper dispatching on keyCode".into(), |mapper| mapper.dump_debug_info());
     let (layout, raw) = (stringify(&current_layout_info()), stringify(&current_raw_mapping()));
     format!("Layout info:\n{layout}\n\n{resolved_keybindings}\n\n{mapper_info}\n\nRaw mapping:\n{raw}")
 }
@@ -206,6 +206,14 @@ mod tests {
         assert_eq!(mapping.keys().map(String::as_str).collect::<Vec<_>>(), MAC_KEY_CODES.map(|(code, _)| code));
         assert_eq!(mapping["ShiftLeft"], json!({ "value": "", "valueIsDeadKey": false, "withShift": "", "withShiftIsDeadKey": false, "withAltGr": "", "withAltGrIsDeadKey": false, "withShiftAltGr": "", "withShiftAltGrIsDeadKey": false }));
         assert_eq!(mapping["Space"]["value"], " ");
+    }
+
+    #[test]
+    fn inspect_key_mappings_shows_the_scan_code_mapper_tables() {
+        let mapper = crate::keyboard_mapper::KeyboardMapper::new(false, &crate::keyboard_mapper::tests::raw_mapping("mac_de_ch"), false);
+        let text = dump_debug_info(Some(&mapper), "resolved");
+        assert!(text.contains(&format!("\n\nresolved\n\n{}\n\nRaw mapping:\n", mapper.dump_debug_info())), "{text}");
+        assert!(dump_debug_info(None, "resolved").contains("\n\nFallbackKeyboardMapper dispatching on keyCode\n\n"));
     }
 
     #[test]

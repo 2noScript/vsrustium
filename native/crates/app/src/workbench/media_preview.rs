@@ -171,17 +171,17 @@ impl Workbench {
     }
 
     /// mediaPreviewStatusBar.ts: the zoom (Select Zoom Level), dimensions and file size entries of the active preview.
-    pub(super) fn media_preview_status_entries(&self) -> Vec<(String, &'static str, &'static str)> {
+    pub(super) fn media_preview_status_entries(&self) -> Vec<(String, &'static str, &'static str, &'static str)> {
         let Some(media) = self.active_media_preview() else { return Vec::new() };
         let mut entries = Vec::new();
         if !media.scale.is_null() {
-            entries.push((zoom_label(media.scale.as_f64()), "Select Zoom Level", SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID));
+            entries.push((zoom_label(media.scale.as_f64()), "Select Zoom Level", SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID, "status.imagePreview.zoom"));
         }
         if let Some((width, height)) = media.dimensions {
-            entries.push((format!("{width}x{height}"), "", ""));
+            entries.push((format!("{width}x{height}"), "", "", "status.imagePreview.dimensions"));
         }
         if let Some(size) = media.file_size {
-            entries.push((format_size(size), "", ""));
+            entries.push((format_size(size), "", "", "status.mediaPreview.fileSize"));
         }
         entries
     }

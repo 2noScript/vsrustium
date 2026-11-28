@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, FocusHandle, FontWeight, MouseButton, PathPromptOptions, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, FocusHandle, FontWeight, MouseButton, PathPromptOptions, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 use storage::profiles::{Options, Profile};
 
@@ -21,6 +21,7 @@ use crate::main_thread_quick_open::Owner;
 use crate::menus::MenuAction;
 use crate::profile_template::{self, Flags, PROFILE_EXTENSION};
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
+use crate::user_data_profile::UserDataProfilesService;
 
 /// `CONFIG_NEW_WINDOW_PROFILE`.
 pub const NEW_WINDOW_PROFILE_SETTING: &str = "window.newWindowProfile";
@@ -56,7 +57,7 @@ pub struct NewProfile {
     pub icon: Option<String>,
     /// The source's icon, replaced as `default_name` is.
     default_icon: Option<String>,
-    /// `previewProfile`: the profile Preview created, which Create keeps and Cancel removes.
+    /// `previewProfile`: the transient profile Preview created, which Create keeps and Cancel removes.
     preview: Option<Profile>,
     /// `flags`: the resources that use the Default profile's.
     use_default: BTreeSet<&'static str>,
@@ -125,8 +126,8 @@ impl Workbench {
 
     /// `createNewProfile(copyFrom)`: the new profile form, named after its source or "Untitled N", with its icon.
     fn start_new_profile(&mut self, copy_from: Option<String>, template: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.new_profile_default_name(copy_from.as_deref(), template.as_ref());
-        let icon = self.new_profile_default_icon(copy_from.as_deref(), template.as_ref());
+        let name = self.new_profile_default_name(copy_from.as_deref(), template.as_ref(), cx);
+        let icon = self.new_profile_default_icon(copy_from.as_deref(), template.as_ref(), cx);
         let copy = copy_flags(copy_from.as_deref(), template.as_ref());
         let editor = &mut self.user_data_profiles.editor;
         self.icon_select.picker = None;
@@ -151,16 +152,11 @@ impl Workbench {
             return cx.notify();
         }
         let name = editor.name.value.trim().to_owned();
-        let (Some(id), Some(state)) = (editor.selected.clone(), self.user_data_profiles.state.as_mut()) else { return };
-        let taken = state.profiles.profiles().iter().any(|profile| profile.name == name && profile.id != id);
+        let (Some(id), Some(_)) = (editor.selected.clone(), &self.user_data_profiles.state) else { return };
+        let taken = cx.global::<UserDataProfilesService>().profiles.profiles().iter().any(|profile| profile.name == name && profile.id != id);
         if !name.is_empty() && !taken {
             let update = storage::profiles::UpdateOptions { name: Some(name), ..Default::default() };
-            if let Ok((renamed, _)) = state.edit(|profiles, storage| profiles.update_profile(&id, update, storage)) {
-                if state.current.id == renamed.id {
-                    state.current = renamed;
-                }
-                self.profiles_changed(cx);
-            }
+            let _ = self.edit_profiles(cx, |profiles, storage| profiles.update_profile(&id, update, storage));
         }
         cx.notify();
     }
@@ -181,16 +177,20 @@ impl Workbench {
     fn save_new_profile(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new_profile) = &self.user_data_profiles.editor.new_profile else { return };
         if let Some(previewed) = new_profile.preview.clone() {
-            if !preview {
-                self.finish_new_profile(&previewed, cx);
+            if preview {
+                return;
             }
-            return;
+            let update = storage::profiles::UpdateOptions { transient: Some(false), ..Default::default() };
+            return match self.edit_profiles(cx, |profiles, storage| profiles.update_profile(&previewed.id, update, storage)) {
+                Ok((saved, _)) => self.finish_new_profile(&saved, cx),
+                Err(error) => self.set_new_profile_error(&error, cx),
+            };
         }
-        if let Some(error) = self.new_profile_error() {
+        if let Some(error) = self.new_profile_error(cx) {
             return self.set_new_profile_error(&error, cx);
         }
         let name = self.user_data_profiles.editor.name.value.trim().to_owned();
-        let profiles = self.user_data_profiles.state.as_ref().map(|state| state.profiles.profiles()).unwrap_or_default();
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         let existing = profiles.into_iter().find(|profile| profile.name == name && !profile.is_transient);
         let Some(existing) = existing.filter(|_| !preview) else { return self.create_profile_from_form(None, preview, cx) };
         // `getProfileToImport`: replacing asks first.
@@ -205,7 +205,7 @@ impl Workbench {
     }
 
     /// `NewProfileElement.validate`.
-    fn new_profile_error(&self) -> Option<String> {
+    fn new_profile_error(&self, cx: &App) -> Option<String> {
         let editor = &self.user_data_profiles.editor;
         let new_profile = editor.new_profile.as_ref()?;
         let name = editor.name.value.trim();
@@ -213,7 +213,7 @@ impl Workbench {
             return Some("Profile name is required and must be a non-empty value.".into());
         }
         let has_source = new_profile.copy_from.is_some() || new_profile.template.is_some();
-        let profiles = self.user_data_profiles.state.as_ref().map(|state| state.profiles.profiles()).unwrap_or_default();
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         if !has_source && profiles.iter().any(|profile| profile.name == name) {
             return Some(format!("Profile with name {name} already exists."));
         }
@@ -227,8 +227,7 @@ impl Workbench {
     /// preview of a taken name gets the next free `<name> <n>`.
     fn create_profile_from_form(&mut self, existing: Option<Profile>, preview: bool, cx: &mut Context<Self>) {
         let Some(new_profile) = &self.user_data_profiles.editor.new_profile else { return };
-        let Some(state) = self.user_data_profiles.state.as_ref() else { return };
-        let profiles = state.profiles.profiles();
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         let mut name = self.user_data_profiles.editor.name.value.trim().to_owned();
         if preview && profiles.iter().any(|profile| profile.name == name) {
             name = format!("{name} {}", name_index(profiles.iter().map(|profile| profile.name.as_str()), &name));
@@ -242,14 +241,16 @@ impl Workbench {
         };
         let template = template.map(|template| copied_template(template, &new_profile.copy, &new_profile.use_default));
         let use_default_flags: Option<storage::profiles::UseDefaultFlags> = (!new_profile.use_default.is_empty()).then(|| new_profile.use_default.iter().map(|resource| (resource.to_string(), true)).collect());
-        let state = self.user_data_profiles.state.as_mut().expect("checked above");
         let saved = match existing {
             Some(existing) if existing.is_default => Ok(existing),
             Some(existing) => {
                 let update = storage::profiles::UpdateOptions { icon: Some(icon), use_default_flags: Some(use_default_flags.unwrap_or_default()), ..Default::default() };
-                state.edit(|profiles, storage| profiles.update_profile(&existing.id, update, storage)).map(|(profile, _)| profile)
+                self.edit_profiles(cx, |profiles, storage| profiles.update_profile(&existing.id, update, storage)).map(|(profile, _)| profile)
             }
-            None => state.edit(|profiles, storage| profiles.create_named_profile(&name, Options { icon, use_default_flags, ..Options::default() }, None, storage)).map(|(profile, _)| profile),
+            None => {
+                let options = Options { icon, use_default_flags, transient: preview, ..Options::default() };
+                self.edit_profiles(cx, |profiles, storage| profiles.create_named_profile(&name, options, None, storage)).map(|(profile, _)| profile)
+            }
         };
         let profile = match saved {
             Ok(profile) => profile,
@@ -263,13 +264,11 @@ impl Workbench {
         if !preview {
             return self.finish_new_profile(&profile, cx);
         }
-        // shortcut: the preview profile is stored, not transient: each window is its own process, so a transient
-        // profile would not reach the preview window; Cancel removes it.
         if let Some(new_profile) = &mut self.user_data_profiles.editor.new_profile {
             new_profile.preview = Some(profile.clone());
         }
         self.profiles_changed(cx);
-        drop(self.open_window_with_profile_flags(vec!["--profile".into(), profile.name.clone()]));
+        super::user_data_profile::open_profile_window(crate::CliProfile { name: Some(profile.name.clone()), temp: false }, cx);
         cx.notify();
     }
 
@@ -298,12 +297,21 @@ impl Workbench {
         cx.notify();
     }
 
+    /// userDataProfilesEditorModel.ts: a preview profile removed meanwhile (its window closed) leaves the form.
+    pub(super) fn forget_removed_preview_profile(&mut self, cx: &App) {
+        let Some(new_profile) = &mut self.user_data_profiles.editor.new_profile else { return };
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
+        if new_profile.preview.as_ref().is_some_and(|preview| !profiles.iter().any(|profile| profile.id == preview.id)) {
+            new_profile.preview = None;
+        }
+    }
+
     /// The new profile's name for its source: the template's, "<profile> (Copy)", or "Untitled".
-    fn new_profile_default_name(&self, copy_from: Option<&str>, template: Option<&Value>) -> String {
+    fn new_profile_default_name(&self, copy_from: Option<&str>, template: Option<&Value>, cx: &App) -> String {
         if let Some(name) = template.and_then(|template| template["name"].as_str()) {
             return name.to_owned();
         }
-        let profiles = self.user_data_profiles.state.as_ref().map(|state| state.profiles.profiles()).unwrap_or_default();
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         match copy_from.and_then(|id| profiles.iter().find(|profile| profile.id == id)) {
             Some(profile) => format!("{} (Copy)", profile.name),
             None => untitled_name(&profiles),
@@ -311,11 +319,11 @@ impl Workbench {
     }
 
     /// The new profile's icon for its source: the template's or the copied profile's.
-    fn new_profile_default_icon(&self, copy_from: Option<&str>, template: Option<&Value>) -> Option<String> {
+    fn new_profile_default_icon(&self, copy_from: Option<&str>, template: Option<&Value>, cx: &App) -> Option<String> {
         if let Some(template) = template {
             return template["icon"].as_str().map(str::to_owned);
         }
-        let profiles = self.user_data_profiles.state.as_ref().map(|state| state.profiles.profiles()).unwrap_or_default();
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         copy_from.and_then(|id| profiles.into_iter().find(|profile| profile.id == id)).and_then(|profile| profile.icon)
     }
 
@@ -331,16 +339,12 @@ impl Workbench {
             IconTarget::Profile(id) => id,
             IconTarget::Terminal(_) => unreachable!("select_icon sets a terminal's icon"),
         };
-        let Some(state) = self.user_data_profiles.state.as_mut() else { return };
+        if self.user_data_profiles.state.is_none() {
+            return;
+        }
         let update = storage::profiles::UpdateOptions { icon: Some(Some(icon.to_owned())), ..Default::default() };
-        match state.edit(|profiles, storage| profiles.update_profile(id, update, storage)) {
-            Ok((updated, _)) => {
-                if state.current.id == updated.id {
-                    state.current = updated;
-                }
-                self.profiles_changed(cx);
-            }
-            Err(error) => self.notify_error(error),
+        if let Err(error) = self.edit_profiles(cx, |profiles, storage| profiles.update_profile(id, update, storage)) {
+            self.notify_error(error);
         }
         cx.notify();
     }
@@ -361,21 +365,18 @@ impl Workbench {
     /// `ExistingProfileResourceTreeRenderer`'s radio: `setFlag`, saved to the profile's `useDefaultFlags`; the
     /// current profile's files move with it.
     fn set_profile_use_default(&mut self, profile_id: &str, resource: &'static str, use_default: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.user_data_profiles.state.as_mut() else { return };
-        let Some(profile) = state.profiles.profiles().into_iter().find(|profile| profile.id == profile_id) else { return };
+        if self.user_data_profiles.state.is_none() {
+            return;
+        }
+        let Some(profile) = cx.global::<UserDataProfilesService>().profiles.profiles().into_iter().find(|profile| profile.id == profile_id) else { return };
         let mut flags: storage::profiles::UseDefaultFlags = profile.use_default_flags.clone().unwrap_or_default();
         flags.insert(resource.to_owned(), use_default);
         flags.retain(|_, used| *used);
         let update = storage::profiles::UpdateOptions { use_default_flags: Some(flags), ..Default::default() };
-        let updated = match state.edit(|profiles, storage| profiles.update_profile(profile_id, update, storage)) {
-            Ok((updated, _)) => updated,
-            Err(error) => return self.notify_error(error),
-        };
-        let is_current = state.current.id == updated.id;
-        self.profiles_changed(cx);
-        if is_current {
-            self.change_current_profile(updated, window, cx);
+        if let Err(error) = self.edit_profiles(cx, |profiles, storage| profiles.update_profile(profile_id, update, storage)) {
+            return self.notify_error(error);
         }
+        self.on_did_change_profiles(window, cx);
     }
 
     /// The Contents row of the new profile form: the description, then each resource with its Source radio.
@@ -498,7 +499,7 @@ impl Workbench {
         let extensions = profile_template::apply_template(template, profile, &settings.registry, &settings.configuration, &mut global_state)?;
         drop(settings);
         let to_install: Vec<String> = extensions.iter().filter(|extension| extension["disabled"] != true).filter_map(|extension| extension["identifier"]["id"].as_str().map(str::to_owned)).collect();
-        self.user_data_profiles.pending_installs.insert(profile.id.clone(), to_install);
+        cx.global_mut::<UserDataProfilesService>().pending_installs.insert(profile.id.clone(), to_install);
         cx.notify();
         Ok(())
     }
@@ -512,8 +513,7 @@ impl Workbench {
     /// `exportNewProfile`: the copied profile's contents under the form's name, icon and flags.
     fn export_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new_profile) = &self.user_data_profiles.editor.new_profile else { return };
-        let Some(state) = &self.user_data_profiles.state else { return };
-        let Some(from) = new_profile.copy_from.as_ref().and_then(|id| state.profiles.profiles().into_iter().find(|profile| profile.id == *id)) else { return };
+        let Some(from) = new_profile.copy_from.as_ref().and_then(|id| cx.global::<UserDataProfilesService>().profiles.profiles().into_iter().find(|profile| profile.id == *id)) else { return };
         let name = self.user_data_profiles.editor.name.value.trim().to_owned();
         let profile = Profile { name: name.clone(), icon: new_profile.icon.clone(), ..from };
         let template = copied_template(self.profile_template(&profile, &name), &new_profile.copy, &new_profile.use_default);
@@ -677,7 +677,7 @@ impl Workbench {
     fn profiles_editor_pane(&mut self, width: f32, _height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = &self.user_data_profiles.state else { return div().into_any_element() };
         let previewed = self.user_data_profiles.editor.new_profile.as_ref().and_then(|new_profile| new_profile.preview.as_ref()).map(|profile| profile.id.clone());
-        let profiles: Vec<Profile> = state.profiles.profiles().into_iter().filter(|profile| Some(&profile.id) != previewed.as_ref()).collect();
+        let profiles: Vec<Profile> = cx.global::<UserDataProfilesService>().profiles.profiles().into_iter().filter(|profile| Some(&profile.id) != previewed.as_ref()).collect();
         let current = state.current.clone();
         let sash = self.theme.color("profiles.sashBorder").or(self.theme.color("panel.border")).unwrap_or_default();
         let sidebar = self.profiles_sidebar(&profiles, &current, cx);
@@ -811,7 +811,7 @@ impl Workbench {
             .flex()
             .justify_end()
             .mr(px(10.))
-            .child(self.icon("empty-window", 22., 16., foreground).id(("profile-open-window", profile.id.len())).cursor_pointer().on_click(cx.listener(move |workbench, _, _, _| drop(workbench.open_window_with_profile_flags(vec!["--profile".into(), open_name.clone()])))))
+            .child(self.icon("empty-window", 22., 16., foreground).id(("profile-open-window", profile.id.len())).cursor_pointer().on_click(move |_, _, cx| super::user_data_profile::open_profile_window(crate::CliProfile { name: Some(open_name.clone()), temp: false }, cx)))
             .when(!active, |actions| {
                 actions.child(self.icon("window", 22., 16., foreground).id(("profile-use", profile.id.len())).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| workbench.switch_profile(&switch_to, window, cx))))
             })
@@ -890,7 +890,7 @@ impl Workbench {
         let editor = &self.user_data_profiles.editor;
         let new_profile = editor.new_profile.as_ref().expect("the new profile form is shown");
         let name = self.profile_name_input(window, cx);
-        let error = new_profile.error.clone().or_else(|| self.new_profile_error()).map(|error| div().w(px(400.)).px(px(6.)).py(px(4.)).border_1().border_color(self.color("inputValidation.errorBorder")).bg(self.color("inputValidation.errorBackground")).child(error));
+        let error = new_profile.error.clone().or_else(|| self.new_profile_error(cx)).map(|error| div().w(px(400.)).px(px(6.)).py(px(4.)).border_1().border_color(self.color("inputValidation.errorBorder")).bg(self.color("inputValidation.errorBackground")).child(error));
         let copy_from_name = match (&new_profile.template, &new_profile.copy_from) {
             (Some(template), _) => template["name"].as_str().unwrap_or_default().to_owned(),
             (None, Some(id)) => profiles.iter().find(|profile| profile.id == *id).map(|profile| profile.name.clone()).unwrap_or_default(),
@@ -936,7 +936,7 @@ impl Workbench {
                 }
             })
             .collect();
-        let valid = self.new_profile_error().is_none();
+        let valid = self.new_profile_error(cx).is_none();
         let replaces = new_profile.copy_from.is_some() && profiles.iter().any(|profile| !profile.is_transient && profile.name == editor.name.value.trim());
         let cancel = self.title_button("profile-cancel", "Cancel", false, true, cx, |workbench, window, cx| workbench.discard_new_profile(window, cx));
         let preview = self.title_button("profile-preview", "Preview", false, valid && new_profile.preview.is_none(), cx, |workbench, window, cx| workbench.save_new_profile(true, window, cx));
@@ -969,16 +969,19 @@ impl Workbench {
 
     /// The Copy from dropdown: None, then the existing profiles.
     fn show_copy_from_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = &self.user_data_profiles.state else { return };
+        if self.user_data_profiles.state.is_none() {
+            return;
+        }
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         let mut actions = Vec::new();
         let mut choices: Vec<Option<String>> = vec![None];
-        choices.extend(state.profiles.profiles().into_iter().map(|profile| Some(profile.id)));
-        let names: Vec<String> = std::iter::once("None".to_owned()).chain(state.profiles.profiles().into_iter().map(|profile| profile.name)).collect();
+        choices.extend(profiles.iter().map(|profile| Some(profile.id.clone())));
+        let names: Vec<String> = std::iter::once("None".to_owned()).chain(profiles.into_iter().map(|profile| profile.name)).collect();
         for (index, (choice, name)) in choices.into_iter().zip(names).enumerate() {
             let id = format!("_profilesEditor.copyFrom.{index}");
             self.commands.register(id.clone(), move |workbench, _, _, cx| {
-                let name = workbench.new_profile_default_name(choice.as_deref(), None);
-                let icon = workbench.new_profile_default_icon(choice.as_deref(), None);
+                let name = workbench.new_profile_default_name(choice.as_deref(), None, cx);
+                let icon = workbench.new_profile_default_icon(choice.as_deref(), None, cx);
                 let editor = &mut workbench.user_data_profiles.editor;
                 if let Some(new_profile) = &mut editor.new_profile {
                     if new_profile.icon == new_profile.default_icon {
@@ -1009,14 +1012,15 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let _ = workbench.update(cx, |workbench, cx| {
-                let Some(state) = workbench.user_data_profiles.state.as_mut() else { return };
+                if workbench.user_data_profiles.state.is_none() {
+                    return;
+                }
                 for path in paths {
                     let workspace = storage::profiles::WorkspaceId::Uri(crate::editor_history::file_uri_string(&path));
-                    if let Err(error) = state.edit(|profiles, storage| profiles.set_profile_for_workspace(&workspace, &profile.id, storage)) {
+                    if let Err(error) = workbench.edit_profiles(cx, |profiles, storage| profiles.set_profile_for_workspace(&workspace, &profile.id, storage)) {
                         eprintln!("[profiles] {error}");
                     }
                 }
-                workbench.profiles_changed(cx);
             });
         })
         .detach();

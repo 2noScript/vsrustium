@@ -562,7 +562,7 @@ impl Workbench {
         self.commands.register("workbench.action.openGlobalKeybindingsFile", |workbench, _, window, cx| workbench.open_keybindings_file(window, cx));
         self.commands.register("workbench.action.inspectKeyMappings", |workbench, _, window, cx| {
             let resolved = keybindings::dump_resolve_keybinding_debug_info(&workbench.keybindings.defaults, &workbench.keybindings.overrides);
-            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(&resolved), window, cx);
+            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(crate::keyboard_mapper::current().as_deref(), &resolved), window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.inspectKeyMappingsJSON", |workbench, _, window, cx| {

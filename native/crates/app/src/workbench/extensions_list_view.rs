@@ -65,6 +65,7 @@ impl Workbench {
             MenuAction::Separator,
             command("workbench.extensions.action.enableAll", "Enable All Extensions"),
             command("workbench.extensions.action.disableAll", "Disable All Installed Extensions"),
+            MenuAction::Command { id: "extension.bisect.start".into(), title: "Start Extension Bisect".into(), enabled: self.extensions_viewlet.bisect.is_none(), checked: false, alt: None },
             MenuAction::Separator,
             MenuAction::Submenu { title: "Views".into(), actions: Vec::new(), checked: false },
             MenuAction::Separator,

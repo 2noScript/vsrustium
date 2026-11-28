@@ -32,6 +32,8 @@ pub struct CustomDialog {
     /// `custom.markdownDetails`: trusted markdown paragraphs, with `[label](href)` links and `` `code` `` spans.
     pub details: Vec<String>,
     pub checkbox: Option<String>,
+    /// The checkbox's state when the dialog opens (`ICheckbox.checked`).
+    pub checkbox_checked: bool,
     /// The first button is the primary one.
     pub buttons: Vec<DialogButton>,
     /// The button Escape picks; none with `disableCloseAction`.
@@ -54,7 +56,7 @@ impl Workbench {
     /// `IDialogService.prompt` with `custom`: the chosen button, once picked. Dialogs queue as the reference's do.
     pub(crate) fn show_custom_dialog(&mut self, dialog: CustomDialog, cx: &mut Context<Self>) -> oneshot::Receiver<DialogResult> {
         let (reply, receiver) = oneshot::channel();
-        self.dialogs.push(ShownDialog { dialog, checked: false, focused: 0, reply });
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, focused: 0, reply });
         cx.notify();
         receiver
     }

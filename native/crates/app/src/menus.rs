@@ -103,6 +103,8 @@ pub enum MenuId {
     ViewTitle,
     ViewItemContext,
     EditorContent,
+    /// suggest.ts `suggestWidgetStatusbarMenu`.
+    SuggestWidgetStatusBar,
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
     TerminalTabContext,
@@ -195,6 +197,15 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarFileMenu, None, "workbench.action.newWindow", "New &&Window", "1_new", 3., None, None),
     (MenuId::MenubarRecentMenu, None, "workbench.action.openRecent", "&&More...", "y_more", 1., None, None),
     (MenuId::MenubarRecentMenu, None, "workbench.action.clearRecentFiles", "&&Clear Recently Opened...", "z_clear", 1., None, None),
+    // suggestController.ts: the suggest widget's status bar
+    (MenuId::SuggestWidgetStatusBar, None, "selectNextSuggestion", "Select", "left", 0., Some("!suggestWidgetHasFocusedSuggestion"), None),
+    (MenuId::SuggestWidgetStatusBar, None, "acceptSelectedSuggestion", "Insert", "left", 1., Some("suggestWidgetHasFocusedSuggestion && !suggestionHasInsertAndReplaceRange"), None),
+    (MenuId::SuggestWidgetStatusBar, None, "acceptSelectedSuggestion", "Insert", "left", 1., Some("suggestWidgetHasFocusedSuggestion && suggestionHasInsertAndReplaceRange && suggestionInsertMode == 'insert'"), None),
+    (MenuId::SuggestWidgetStatusBar, None, "acceptSelectedSuggestion", "Replace", "left", 1., Some("suggestWidgetHasFocusedSuggestion && suggestionHasInsertAndReplaceRange && suggestionInsertMode == 'replace'"), None),
+    (MenuId::SuggestWidgetStatusBar, None, "acceptAlternativeSelectedSuggestion", "Replace", "left", 2., Some("suggestWidgetHasFocusedSuggestion && suggestionHasInsertAndReplaceRange && suggestionInsertMode == 'insert'"), None),
+    (MenuId::SuggestWidgetStatusBar, None, "acceptAlternativeSelectedSuggestion", "Insert", "left", 2., Some("suggestWidgetHasFocusedSuggestion && suggestionHasInsertAndReplaceRange && suggestionInsertMode == 'replace'"), None),
+    (MenuId::SuggestWidgetStatusBar, None, "toggleSuggestionDetails", "Show Less", "right", 1., Some("suggestWidgetDetailsVisible && suggestionCanResolve"), None),
+    (MenuId::SuggestWidgetStatusBar, None, "toggleSuggestionDetails", "Show More", "right", 1., Some("!suggestWidgetDetailsVisible && suggestionCanResolve"), None),
     // fileActions.contribution.ts
     (MenuId::MenubarFileMenu, None, "workbench.action.files.newUntitledFile", "&&New Text File", "1_new", 1., None, None),
     // newFile.contribution.ts
