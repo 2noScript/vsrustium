@@ -161,6 +161,10 @@ impl Workbench {
                 self.code_lens_provider_changed(arg(0).as_u64().unwrap_or_default(), cx);
                 Outcome::done()
             }
+            ("MainThreadLanguageFeatures", "$emitInlineCompletionsChange") => {
+                self.inline_completions_provider_changed(arg(0).as_u64().unwrap_or_default(), arg(1), cx);
+                Outcome::done()
+            }
             ("MainThreadLanguageFeatures", method) if method.starts_with("$register") => {
                 self.language_features.register(method, request.args.clone());
                 self.language_providers_changed(method, cx);
