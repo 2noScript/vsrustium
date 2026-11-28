@@ -7,12 +7,11 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Axis, Bounds, Context, DispatchPhase, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, FontFeatures, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Axis, Bounds, Context, DispatchPhase, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point,
     PathBuilder, Rgba, ScrollDelta, ScrollWheelEvent, Stateful, StyledText, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
@@ -2220,10 +2219,6 @@ impl Workbench {
         }
         items.extend(self.media_preview_status_entries());
         let prominent = (self.theme.color("statusBarItem.prominentBackground"), self.color("statusBarItem.prominentForeground"));
-        // Sized from the shaped label, within 1/64 device px of the text box's own LayoutUnit width (gpui/src/taffy.rs).
-        let mut style = window.text_style();
-        style.font_features = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
-        let text_width = |label: &str| window.text_system().shape_line(label.to_owned().into(), px(12.), &[style.to_run(label.len())], None).width;
         // A search editor's and a notebook editor's input support neither encodings nor language changes
         // (toEditorWithEncodingSupport, toEditorWithLanguageSupport).
         let fixed_input = self.editors.active().is_some_and(|editor| editor.document().scheme == SEARCH_EDITOR_SCHEME) || self.active_notebook_editor().is_some();
@@ -2247,7 +2242,6 @@ impl Workbench {
                 .id(("editor-status", index))
                 .relative()
                 .h_full()
-                .w(text_width(&label) + px(2. * if compact { compact_padding } else { padding }))
                 .flex_none()
                 .when(!compact, |item| item.mx(px(margin)).px(px(padding)))
                 .when(compact, |item| item.mr(px(compact_right_margin)).px(px(compact_padding)))
