@@ -829,14 +829,10 @@ impl Workbench {
                 workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
             }))
             .capture_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                // `_onEditorMouseDown` runs before the click moves the focus: a focused hover stays.
-                let hover_focused = workbench.content_hover_focused(window);
                 if let Some(id) = drawn {
                     workbench.focus_code_editor(id, window, cx);
                 }
-                if !hover_focused {
-                    workbench.hide_content_hover(cx);
-                }
+                workbench.hide_content_hover(cx);
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
                 }

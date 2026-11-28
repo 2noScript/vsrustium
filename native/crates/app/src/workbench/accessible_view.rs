@@ -57,7 +57,10 @@ pub struct KeybindingPick {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Provider {
     Editor,
-    Hover,
+    /// hoverAccessibleViews.ts: the content hover, with the part focused when the view opened.
+    Hover(Option<usize>),
+    /// `ExtHoverAccessibleView`: the workbench hover shown when the view opened.
+    ExtensionHover,
     Notification(u64),
     Comments,
     /// terminalAccessibleBufferProvider.ts: the terminal instance's buffer.
@@ -73,7 +76,7 @@ impl Provider {
     fn id(self) -> &'static str {
         match self {
             Provider::Editor => "editor",
-            Provider::Hover => "hover",
+            Provider::Hover(_) | Provider::ExtensionHover => "hover",
             Provider::Notification(_) => "notification",
             Provider::Comments => "comments",
             Provider::Terminal(_) => "terminal",
@@ -86,7 +89,7 @@ impl Provider {
     fn verbosity_key(self) -> Option<&'static str> {
         match self {
             Provider::Editor => Some("accessibility.verbosity.editor"),
-            Provider::Hover => Some("accessibility.verbosity.hover"),
+            Provider::Hover(_) | Provider::ExtensionHover => Some("accessibility.verbosity.hover"),
             Provider::Notification(_) => Some("accessibility.verbosity.notification"),
             Provider::Comments => Some("accessibility.verbosity.comments"),
             Provider::Terminal(_) | Provider::TerminalHelp(_) => Some("accessibility.verbosity.terminal"),
@@ -116,11 +119,14 @@ struct Shown {
 struct ToolbarAction {
     title: String,
     icon: &'static str,
+    enabled: bool,
     run: ToolbarRun,
 }
 
 enum ToolbarRun {
     Command(&'static str),
+    /// `HoverAccessibleViewProvider._getActionFor`: the verbosity command on the part, without focusing it.
+    HoverVerbosity(&'static str, Option<usize>),
     Notification(u64, Action),
 }
 
@@ -133,7 +139,8 @@ impl Workbench {
             } else if workbench.comments.reply_focus.is_focused(window) {
                 workbench.show_accessible_view(Provider::Comments, true, window, cx);
             } else if workbench.content_hover_visible() {
-                workbench.show_accessible_view(Provider::Hover, true, window, cx);
+                let index = workbench.focused_hover_part_index(window);
+                workbench.show_accessible_view(Provider::Hover(index), true, window, cx);
             } else if workbench.terminal_view.focus.is_focused(window) || workbench.accessibility.view.shown.as_ref().is_some_and(|shown| matches!(shown.provider, Provider::Terminal(_))) {
                 // terminal.accessibility.contribution.ts `TerminalAccessibilityHelpContribution` (priority 105).
                 if let Some(id) = workbench.terminal_view.active_instance_id() {
@@ -157,6 +164,13 @@ impl Workbench {
                 workbench.show_accessible_view(Provider::Notification(key), false, window, cx);
             } else if workbench.terminal_view.focus.is_focused(window) {
                 workbench.show_terminal_accessible_buffer(window, cx);
+            } else if workbench.content_hover_focused(window) {
+                let index = workbench.focused_hover_part_index(window);
+                workbench.show_accessible_view(Provider::Hover(index), false, window, cx);
+            } else if workbench.hovers.is_shown() {
+                // The view takes the context view the hover was in.
+                workbench.show_accessible_view(Provider::ExtensionHover, false, window, cx);
+                workbench.dismiss_hover(cx);
             }
             Outcome::done()
         });
@@ -283,11 +297,15 @@ impl Workbench {
         let content = match (provider, view_help) {
             // The terminal buffer's `customHelp` is the terminal's accessibility help.
             (Provider::Terminal(id), true) => self.terminal_accessibility_help(id),
+            // The hover view's `customHelp` is the hover's help.
+            (Provider::Hover(index), true) => self.hover_accessibility_help(index, window),
             (_, true) => self.accessible_view_help_dialog_content(provider),
             (Provider::Terminal(id), _) => self.terminal_view.instance(id)?.accessible_buffer().lines.join("\n"),
             (Provider::TerminalHelp(id), _) => self.terminal_accessibility_help(id),
             (Provider::Editor, _) => self.editor_accessibility_help(),
-            (Provider::Hover, _) => self.hover_accessible_content()?,
+            (Provider::Hover(index), _) if help => self.hover_accessibility_help(index, window),
+            (Provider::Hover(index), _) => self.hover_accessible_content(index, window),
+            (Provider::ExtensionHover, _) => self.last_hover_text(window)?,
             (Provider::Comments, _) => super::commenting_ranges::COMMENTS_ACCESSIBILITY_HELP.join("\n"),
             (Provider::Notification(key), _) => self.notification_accessible_content(key)?,
             (Provider::ExtensionHelp(view), _) => self.view_accessibility_help_content(view)?.to_owned(),
@@ -381,20 +399,43 @@ impl Workbench {
         content.join("\n")
     }
 
-    /// contentHoverRendered.ts `getAccessibleContent`: each part's text, in hover order, a blank line apart.
-    fn hover_accessible_content(&self) -> Option<String> {
-        let shown = self.content_hover.shown.as_ref()?;
+    /// contentHoverRendered.ts `getAccessibleContent`: each rendered part's text, in hover order, a blank line
+    /// apart; with a part `index` (`getAccessibleHoverContentAtIndex`) that part's text, empty when it is gone.
+    fn hover_accessible_content(&self, index: Option<usize>, window: &Window) -> String {
+        let Some(shown) = &self.content_hover.shown else { return String::new() };
         let mut parts: Vec<_> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));
         let mut texts = Vec::new();
-        for part in parts {
+        for part in &parts {
             texts.push(match &part.content {
                 PartContent::Marker(marker) => super::content_hover_view::marker_accessible_content(marker),
                 PartContent::Markdown(contents) => contents.iter().filter(|content| !crate::markdown::is_empty(content)).map(|content| plain_text(&parse(&MarkdownString::from_value(content)))).collect::<Vec<_>>().join("\n"),
                 PartContent::ColorPicker => "There is a color picker here.".to_owned(),
             });
         }
-        Some(texts.join("\n\n"))
+        if let Some(PartContent::Marker(marker)) = parts.iter().map(|part| &part.content).find(|content| matches!(content, PartContent::Marker(_))) {
+            texts.push(self.marker_status_bar_accessible_content(marker, window));
+        }
+        match index {
+            Some(index) => texts.get(index).cloned().unwrap_or_default(),
+            None => texts.join("\n\n"),
+        }
+    }
+
+    /// hoverAccessibleViews.ts `HoverAccessibilityHelpProvider`: the focused part's verbosity actions before its text,
+    /// or with no part focused the whole hover.
+    fn hover_accessibility_help(&self, index: Option<usize>, window: &Window) -> String {
+        let mut contents = Vec::new();
+        if let Some(index) = index {
+            if self.hover_part_supports_verbosity(index, 1) {
+                contents.push("- The focused hover part verbosity level can be increased with the Increase Hover Verbosity command.".to_owned());
+            }
+            if self.hover_part_supports_verbosity(index, -1) {
+                contents.push("- The focused hover part verbosity level can be decreased with the Decrease Hover Verbosity command.".to_owned());
+            }
+        }
+        contents.push(self.hover_accessible_content(index, window));
+        contents.join("\n")
     }
 
     /// notificationAccessibleView.ts `getContentForNotification`.
@@ -556,12 +597,50 @@ impl Workbench {
                 }
                 window.focus(&self.notifications.focus, cx);
             }
-            Provider::Editor | Provider::Hover => window.focus(&self.editor_focus, cx),
+            Provider::Editor => window.focus(&self.editor_focus, cx),
+            // `BaseHoverAccessibleViewProvider.onClose`: the focus back on the part, or on the hover.
+            Provider::Hover(Some(index)) if index < self.content_hover.part_focus.len() => window.focus(&self.content_hover.part_focus[index], cx),
+            Provider::Hover(_) => self.focus_content_hover(window, cx),
+            // `showAndFocusLastHover`; a workbench hover takes no focus, so the focus goes back where it was.
+            Provider::ExtensionHover => {
+                self.show_last_hover(window, cx);
+                if let Some(previous) = &self.accessibility.view.previous_focus {
+                    window.focus(previous, cx);
+                }
+            }
             Provider::Comments => window.focus(&self.comments.reply_focus, cx),
             Provider::Terminal(_) | Provider::TerminalHelp(_) => window.focus(&self.terminal_view.focus, cx),
             Provider::ExtensionHelp(view) => self.open_tree_view(view, true, window, cx),
         }
         self.accessibility.view.previous_focus = None;
+    }
+
+    /// `shouldKeepOpenOnEditorMouseMoveOrLeave`, which the hover's view and help set while they show.
+    pub(super) fn hover_accessible_view_shown(&self) -> bool {
+        self.accessibility.view.shown.as_ref().is_some_and(|shown| matches!(shown.provider, Provider::Hover(_)))
+    }
+
+    /// The shown view's provider id, whether it is help, its lines and its toolbar's (title, enabled).
+    #[cfg(test)]
+    pub(super) fn accessible_view_state(&self, window: &Window) -> Option<(&'static str, bool, Vec<String>, Vec<(String, bool)>)> {
+        let shown = self.accessibility.view.shown.as_ref()?;
+        let toolbar = self.accessible_view_toolbar_actions(window).into_iter().map(|action| (action.title, action.enabled)).collect();
+        Some((shown.provider.id(), shown.help, shown.lines.clone(), toolbar))
+    }
+
+    /// `BaseHoverAccessibleViewProvider.onDidChangeContent`: the hover's view and help render again when the hover's
+    /// contents change.
+    pub(super) fn follow_hover_accessible_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.accessibility.view.shown.as_ref().filter(|shown| matches!(shown.provider, Provider::Hover(_)) && !shown.view_help) else { return };
+        if self.content_hover.shown.is_none() {
+            return;
+        }
+        let (provider, help) = (shown.provider, shown.help);
+        let content = self.accessible_view_content(provider, help, false, window).expect("hover content always exists");
+        if content.0.split('\n').eq(shown.lines.iter().map(String::as_str)) {
+            return;
+        }
+        self.show_accessible_view_content(provider, help, false, content, window, cx);
     }
 
     /// The notification provider's `provideNextContent`/`providePreviousContent`: the list moves its focus.
@@ -757,7 +836,13 @@ impl Workbench {
             && let Some(item) = self.notifications.model.item(key)
         {
             for action in item.primary.iter().chain(&item.secondary) {
-                actions.push(ToolbarAction { title: action.label.clone(), icon: "primitive-square", run: ToolbarRun::Notification(key, action.clone()) });
+                actions.push(ToolbarAction { title: action.label.clone(), icon: "primitive-square", enabled: true, run: ToolbarRun::Notification(key, action.clone()) });
+            }
+        }
+        if let (Provider::Hover(index), false) = (shown.provider, shown.help) {
+            for (delta, title, icon, command) in [(1, "Increase Hover Verbosity", "add", "editor.action.increaseHoverVerbosityLevel"), (-1, "Decrease Hover Verbosity", "remove", "editor.action.decreaseHoverVerbosityLevel")] {
+                let enabled = index.is_some_and(|index| self.hover_part_supports_verbosity(index, delta));
+                actions.push(ToolbarAction { title: self.hover_action_label(title, command, window), icon, enabled, run: ToolbarRun::HoverVerbosity(command, index) });
             }
         }
         let context = self.key_context(window);
@@ -777,15 +862,20 @@ impl Workbench {
             menu.push((4, "Accessibility Help Configure Assigned Keybindings", "record-keys", "editor.action.accessibilityHelpConfigureAssignedKeybindings"));
         }
         menu.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| crate::command_palette::locale_compare(a.1, b.1)));
-        actions.extend(menu.into_iter().map(|(_, title, icon, command)| ToolbarAction { title: title.into(), icon, run: ToolbarRun::Command(command) }));
+        actions.extend(menu.into_iter().map(|(_, title, icon, command)| ToolbarAction { title: title.into(), icon, enabled: true, run: ToolbarRun::Command(command) }));
         actions
     }
 
     fn run_accessible_view_toolbar_action(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(action) = self.accessible_view_toolbar_actions(window).into_iter().nth(index) else { return };
+        let Some(action) = self.accessible_view_toolbar_actions(window).into_iter().nth(index).filter(|action| action.enabled) else { return };
         match action.run {
             ToolbarRun::Command(command) => {
                 let outcome = self.execute_command(command, Vec::new(), window, cx);
+                super::quick_access::show_failure(action.title, outcome, window, cx);
+            }
+            ToolbarRun::HoverVerbosity(command, index) => {
+                let index = index.map_or(-1, |index| index as i64);
+                let outcome = self.execute_command(command, vec![json!({ "index": index, "focus": false })], window, cx);
                 super::quick_access::show_failure(action.title, outcome, window, cx);
             }
             ToolbarRun::Notification(key, action) => {
@@ -827,10 +917,13 @@ impl Workbench {
             toolbar = toolbar.child(
                 self.icon(action.icon, 22., 16., icon_color)
                     .id(("accessible-view-action", index))
+                    .debug_selector(move || format!("accessible-view-action-{index}"))
                     .cursor_pointer()
                     .rounded(px(4.))
                     .border_1()
                     .border_color(if focused { focus_border } else { gpui::transparent_black().into() })
+                    // actionbar.css `.action-item.disabled .action-label`.
+                    .when(!action.enabled, |item| item.opacity(0.4))
                     .role(Role::Button)
                     .aria_label(action.title.clone())
                     .child(self.hover_target(("accessible-view-action-hover", index), super::hover::HoverContent::Text(action.title), super::hover::HoverOptions::instant()))

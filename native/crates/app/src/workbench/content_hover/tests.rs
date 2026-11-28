@@ -293,7 +293,7 @@ fn escape_in_the_hover_hides_it_and_focuses_the_editor(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// contentHoverController.ts `_shouldKeepHoverWidgetVisible`: with `editor.hover.sticky` off, a mouse move over the
+/// contentHoverController.ts `_shouldKeepCurrentHover`: with `editor.hover.sticky` off, a mouse move over the
 /// text away from a focused hover keeps it.
 #[gpui::test]
 fn a_focused_hover_stays_while_the_mouse_moves_over_the_text(cx: &mut TestAppContext) {
@@ -322,14 +322,14 @@ fn a_focused_hover_stays_when_the_mouse_leaves_the_editor(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// `_onEditorMouseDown` runs while the hover still has the focus: a click in the text keeps it.
+/// `_onEditorMouseDown` keeps the hover only for a click on it (`_shouldKeepHoverWidgetVisible`), focused or not.
 #[gpui::test]
-fn a_click_in_the_text_keeps_a_focused_hover(cx: &mut TestAppContext) {
+fn a_click_in_the_text_hides_a_focused_hover(cx: &mut TestAppContext) {
     let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-click");
     let below_text = focused_hover(&workbench, &messages, cx);
     cx.simulate_click(below_text, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the focused hover stays");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "the click hides the hover");
     assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the click focuses the text");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -431,5 +431,118 @@ fn the_keys_scroll_a_focused_hover(cx: &mut TestAppContext) {
     }
     let line = crate::editor::LINE_HEIGHT;
     assert_eq!(tops, [(0., line), (0., line + height), (0., line + height), (0., max), (0., max - line), (0., 0.), (0., 0.), (0., 0.)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Two providers' parts of one verbosity-capable hover, with the hover's container focused.
+fn focused_two_part_hover(workbench: &gpui::Entity<Workbench>, messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, cx: &mut gpui::VisualTestContext) -> Value {
+    workbench.update(cx, |workbench, _| workbench.language_features.register("$registerHoverProvider", vec![json!(4), json!("*")]));
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    let hover = json!({ "id": 0, "contents": [{ "value": "short" }], "range": range, "canIncreaseVerbosity": true });
+    for _ in 0..2 {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
+        cx.run_until_parked();
+        answer_hover_handles(messages, hover.clone(), cx);
+    }
+    assert_eq!(focused_part(workbench, cx), None);
+    hover
+}
+
+fn run_command(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut gpui::VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, vec![], window, cx));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn accessible_view(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<(&'static str, bool, Vec<String>, Vec<(String, bool)>)> {
+    workbench.update_in(cx, |workbench, window, _| workbench.accessible_view_state(window))
+}
+
+/// The toolbar's verbosity actions: (enabled of Increase, enabled of Decrease) and Increase's index.
+fn verbosity_actions(toolbar: &[(String, bool)]) -> ((bool, bool), usize) {
+    let find = |title: &str| toolbar.iter().position(|(label, _)| label.starts_with(title)).expect("the toolbar has the action");
+    let (increase, decrease) = (find("Increase Hover Verbosity"), find("Decrease Hover Verbosity"));
+    ((toolbar[increase].1, toolbar[decrease].1), increase)
+}
+
+/// hoverAccessibleViews.ts `HoverAccessibleView`: Alt+F2 in a focused part reads that part, its toolbar runs the
+/// part's verbosity actions the part supports, the view follows the hover's new contents, the mouse leaves the hover
+/// alone while the view shows, and Escape focuses the part again.
+#[gpui::test]
+fn the_accessible_view_reads_the_focused_hover_part(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "accessible-part");
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("editor.hover.sticky", json!(false)));
+    let hover = focused_two_part_hover(&workbench, &messages, cx);
+    cx.simulate_keystrokes("tab tab");
+    assert_eq!(focused_part(&workbench, cx), Some(1));
+    run_command(&workbench, "editor.action.accessibleView", cx);
+    let (provider, help, lines, toolbar) = accessible_view(&workbench, cx).expect("the view shows");
+    assert_eq!((provider, help, lines.as_slice()), ("hover", false, ["short".to_owned()].as_slice()));
+    let (enabled, increase) = verbosity_actions(&toolbar);
+    assert_eq!(enabled, (true, false), "the part can grow, not shrink");
+
+    let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    let bounds = cx.debug_bounds(format!("text-area-{id}").leak()).unwrap();
+    cx.simulate_mouse_move(bounds.origin + point(bounds.size.width / 2., bounds.size.height - gpui::px(20.)), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    cx.simulate_mouse_move(bounds.origin - point(gpui::px(0.), gpui::px(10.)), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "shouldKeepOpenOnEditorMouseMoveOrLeave");
+
+    let action = cx.debug_bounds(format!("accessible-view-action-{increase}").leak()).expect("the action draws").center();
+    cx.simulate_click(action, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let longer = json!({ "id": 1, "contents": [{ "value": "short and long" }], "range": hover["range"], "canDecreaseVerbosity": true });
+    assert_eq!(answer_hover_handles(&messages, longer, cx), [rendered_part_handle(&workbench, 1, cx)]);
+    let (_, _, lines, toolbar) = accessible_view(&workbench, cx).expect("the view stays");
+    assert_eq!((lines, verbosity_actions(&toolbar).0), (vec!["short and long".to_owned()], (false, true)));
+
+    cx.simulate_keystrokes("escape");
+    assert!(accessible_view(&workbench, cx).is_none());
+    assert_eq!(focused_part(&workbench, cx), Some(1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `HoverAccessibilityHelpProvider`: the focused part's verbosity actions before its text; with the container
+/// focused the whole hover, a blank line between parts, whose view has no part to run verbosity on.
+#[gpui::test]
+fn the_hover_help_lists_the_focused_parts_verbosity_actions(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "accessible-help");
+    focused_two_part_hover(&workbench, &messages, cx);
+    run_command(&workbench, "editor.action.accessibleView", cx);
+    let (_, _, lines, toolbar) = accessible_view(&workbench, cx).expect("the view shows");
+    assert_eq!(lines, ["short", "", "short"]);
+    assert_eq!(verbosity_actions(&toolbar).0, (false, false));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(focus_keys(&workbench, cx), [true, true, false], "Escape focuses the hover");
+    assert_eq!(focused_part(&workbench, cx), None);
+
+    cx.simulate_keystrokes("tab");
+    run_command(&workbench, "editor.action.accessibilityHelp", cx);
+    let (provider, help, lines, _) = accessible_view(&workbench, cx).expect("the help shows");
+    assert_eq!((provider, help), ("hover", true));
+    let increase = lines.iter().position(|line| line == "- The focused hover part verbosity level can be increased with the Increase Hover Verbosity command.").expect("the increase line");
+    assert_eq!(lines[increase + 1], "short", "after the screen reader hint, the actions, then the part");
+    assert!(!lines.iter().any(|line| line.contains("can be decreased")), "{lines:#?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `ExtHoverAccessibleView`: Alt+F2 with a workbench hover shown reads it in place of the hover, and Escape shows
+/// the hover again (`showAndFocusLastHover`).
+#[gpui::test]
+fn the_accessible_view_reads_a_workbench_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "accessible-workbench-hover");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let bounds = Bounds { origin: point(gpui::px(100.), gpui::px(100.)), size: size(gpui::px(50.), gpui::px(20.)) };
+        workbench.show_managed_hover("target", crate::workbench::hover::HoverContent::Markdown("Some [docs](https://example.com)".into()), crate::workbench::hover::HoverOptions::instant(), bounds, window, cx);
+    });
+    run_command(&workbench, "editor.action.accessibleView", cx);
+    let (provider, help, lines, _) = accessible_view(&workbench, cx).expect("the view shows");
+    assert_eq!((provider, help, lines.as_slice()), ("hover", false, ["Some docs".to_owned()].as_slice()));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)), None, "the view takes the hover's place");
+    cx.simulate_keystrokes("escape");
+    assert!(accessible_view(&workbench, cx).is_none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("Some [docs](https://example.com)"));
+    assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the focus goes back to the text");
     std::fs::remove_dir_all(dir).unwrap();
 }

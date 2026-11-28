@@ -562,6 +562,7 @@ impl Render for Workbench {
         self.track_dirty_text_files(cx);
         self.send_notebook_visible_ranges();
         self.follow_content_hover_editor(window, cx);
+        self.follow_hover_accessible_view(window, cx);
         self.follow_rename_editor_state(window, cx);
         self.folding_model_changed(cx);
         self.sticky_outline_frame(cx);

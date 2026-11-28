@@ -565,8 +565,28 @@ impl Workbench {
         div().flex().font_family(UI_FONT).text_size(px(12.)).line_height(px(22.)).child(actions)
     }
 
+    /// contentHoverRendered.ts `getAccessibleHoverContentAtIndex` for the status bar of `marker_hover_status_bar`.
+    pub(super) fn marker_status_bar_accessible_content(&self, marker: &Marker, window: &Window) -> String {
+        let mut actions = Vec::new();
+        if matches!(marker.severity, ERROR | WARNING | INFO) {
+            actions.push(("View Problem", "editor.action.marker.next"));
+        }
+        if self.active_editor_readonly().is_none() && matches!(self.marker_quick_fix_status(marker), super::code_actions::QuickFixStatus::QuickFix) {
+            actions.push(("Quick Fix...", "editor.action.quickFix"));
+        }
+        let context = self.key_context(window);
+        let mut description = vec!["This is a hover status bar.".to_owned()];
+        for (label, command) in actions {
+            description.push(match self.keybindings.resolver.lookup_primary_keybinding(command, &context) {
+                Some(item) => format!("It has an action with label {label} and keybinding {}.", crate::keybindings::label(&item.keybinding)),
+                None => format!("It has an action with label {label}."),
+            });
+        }
+        description.join("\n")
+    }
+
     /// statusBar `addAction`: the label with the command's keybinding.
-    fn hover_action_label(&self, label: &str, command: &str, window: &Window) -> String {
+    pub(super) fn hover_action_label(&self, label: &str, command: &str, window: &Window) -> String {
         let context = self.key_context(window);
         match self.keybindings.resolver.lookup_primary_keybinding(command, &context) {
             Some(item) => format!("{label} ({})", crate::keybindings::label(&item.keybinding)),

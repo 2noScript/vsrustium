@@ -163,12 +163,18 @@ pub struct Hovers {
     locked: bool,
     /// `HoverWidget.isMouseIn`.
     mouse_in_hover: bool,
+    /// hoverService.ts `_lastHoverOptions`.
+    last: Option<HoverTarget>,
 }
 
 impl Hovers {
     #[cfg(test)]
     pub fn shown_text(&self) -> Option<&str> {
         self.shown.as_ref().map(|hover| hover.text.as_str())
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.shown.is_some()
     }
 
     /// Whether the sticky hover of the target `id` shows.
@@ -294,8 +300,26 @@ impl Workbench {
         if text.is_empty() {
             return;
         }
+        self.hovers.last = Some(target.clone());
         self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count });
         cx.notify();
+    }
+
+    /// The last hover's `textContent`, which hoverAccessibleViews.ts `ExtHoverAccessibleView` reads.
+    pub(super) fn last_hover_text(&self, window: &Window) -> Option<String> {
+        let content = &self.hovers.last.as_ref()?.content;
+        Some(match content {
+            HoverContent::Markdown(text) => text.split("\n\n").filter(|paragraph| paragraph.trim() != "---").map(|paragraph| linked_text_label(&parse_linked_text(paragraph))).collect(),
+            _ => self.hover_text(content, window),
+        })
+    }
+
+    /// hoverService.ts `showAndFocusLastHover`: the last hover again, at once.
+    pub(super) fn show_last_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = self.hovers.last.clone() else { return };
+        self.hovers.target = Some(last);
+        self.hovers.dismissed = false;
+        self.show_hover(false, window, cx);
     }
 
     /// hoverService.ts `_keyDown` and `_keyUp` of Alt: Alt locks the shown hover; releasing it hides the hover

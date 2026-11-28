@@ -225,7 +225,7 @@ impl Workbench {
         let resizing = self.content_hover.resize.is_some();
         let focused = self.content_hover_focused(window);
         // A drag that selects text hides the hover and computes none.
-        if pressed && !on_widget && !resizing && !focused {
+        if pressed && !on_widget && !resizing {
             self.content_hover.reschedule = None;
             self.hide_content_hover(cx);
             return;
@@ -233,7 +233,7 @@ impl Workbench {
         let mouse = MouseMove { target, position: position.map(f32::from), modifiers };
         self.content_hover.last_move = Some(mouse);
         let visible_from_keyboard = self.content_hover.shown.as_ref().is_some_and(|shown| shown.keyboard);
-        if resizing || focused || settings.sticky && (on_widget || visible_from_keyboard) {
+        if resizing || focused || self.hover_accessible_view_shown() || settings.sticky && (on_widget || visible_from_keyboard) {
             self.content_hover.reschedule = None;
             return;
         }
@@ -314,6 +314,9 @@ impl Workbench {
 
     /// `_onEditorMouseLeave`: leaving the text area for anywhere but the widget hides it.
     pub(super) fn content_hover_mouse_left(&mut self, mouse: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        if self.hover_accessible_view_shown() {
+            return;
+        }
         self.content_hover.reschedule = None;
         self.content_hover.last_move = None;
         let mouse = mouse.map(f32::from);
@@ -446,6 +449,14 @@ impl Workbench {
         let target = scroll_to(Point::new(-offset.x, -offset.y), f32::from(scroll.bounds().size.height), max);
         scroll.set_offset(Point::new(px(-target.x), px(-target.y)));
         cx.notify();
+    }
+
+    /// contentHoverRendered.ts `doesHoverAtIndexSupportVerbosityAction`: the provider's hover rendered at `index`.
+    pub(super) fn hover_part_supports_verbosity(&self, index: usize, delta: i64) -> bool {
+        let Some(shown) = &self.content_hover.shown else { return false };
+        let mut parts: Vec<&Part> = shown.parts.iter().collect();
+        parts.sort_by_key(|part| (part.participant, part.ordinal));
+        parts.get(index).and_then(|part| part.source.as_ref()).is_some_and(|source| source.supports(delta))
     }
 
     /// contentHoverRendered.ts `focusedHoverPartIndex`.
