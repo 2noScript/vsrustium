@@ -505,7 +505,7 @@ impl Workbench {
                     self.preview_symbol(&target, cx);
                 }
             }
-            Event::ChangeSelection(_) | Event::TriggerButton(..) => {}
+            Event::ChangeSelection(_) | Event::TriggerButton(..) | Event::Custom => {}
         }
     }
 

@@ -62,7 +62,7 @@ impl Workbench {
             }
             workbench.install_vsixs(vsixs, true, cx)
         });
-        self.commands.register("workbench.extensions.installExtension", |workbench, args, window, cx| match args.first() {
+        self.commands.register_with_constraints("workbench.extensions.installExtension", &[|value| value.is_string() || crate::commands::is_uri(value)], |workbench, args, window, cx| match args.first() {
             Some(Value::String(arg)) => {
                 let (id, version) = id_and_version(arg);
                 let options = args.get(1).cloned().unwrap_or_default();

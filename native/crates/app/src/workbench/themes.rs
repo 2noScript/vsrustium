@@ -270,7 +270,7 @@ impl Workbench {
                     self.set_theme(theme_type, &theme, SettingTarget::Auto, cx);
                 }
             }
-            Event::ChangeValue(_) | Event::ChangeSelection(_) => {}
+            Event::ChangeValue(_) | Event::ChangeSelection(_) | Event::Custom => {}
         }
     }
 

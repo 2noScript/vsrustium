@@ -111,7 +111,7 @@ impl Workbench {
             workbench.show_eol_picker(window, cx);
             Outcome::done()
         });
-        self.commands.register("workbench.action.editor.changeLanguageMode", |workbench, args, window, cx| {
+        self.commands.register_with_constraints("workbench.action.editor.changeLanguageMode", &[Value::is_string], |workbench, args, window, cx| {
             // A string argument is picked as `{ label }` without an id, which `createById` turns into plain text.
             match args.first() {
                 Some(Value::String(_)) => workbench.accept_status_pick(StatusPick::Language(crate::languages::PLAINTEXT.into()), window, cx),

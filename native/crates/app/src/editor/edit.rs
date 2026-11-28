@@ -8,7 +8,9 @@ use std::cmp::Reverse;
 use super::auto_indent::{AutoIndent, Model};
 use super::cursor::{self, Position, Selection};
 use super::word_operations::{self, AutoClosing, DeleteWordContext, WordClassifier, WordDelete, WordDeleteKind, WordNavigation};
+use super::edit_stack::{AppliedEdit, SingleModelEditStackElement, UndoElement};
 use super::{OpenEditor, anchor_select, clipboard, folding, indent_guides};
+use crate::undo_redo::{Direction, Next};
 
 /// `EditOperationType`: what the last edit was, which decides where undo stops go.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -89,16 +91,12 @@ pub struct ContentChanged {
     pub was_dirty: bool,
 }
 
-/// The undo stack and the version ids dirty state is measured by (editStack.ts, textModel.ts).
+/// The version ids dirty state is measured by (textModel.ts); the undo elements are the undo/redo service's.
 #[derive(Debug)]
 pub struct History {
-    undo: Vec<UndoGroup>,
-    redo: Vec<UndoGroup>,
-    /// The last undo group takes the next edit until an undo stop is pushed.
-    open: bool,
     last_kind: EditKind,
     /// `getAlternativeVersionId`: undo returns to the id the text had, so undoing to the saved text is clean.
-    alternative_version_id: u32,
+    pub(super) alternative_version_id: u32,
     saved_alternative_version_id: u32,
     /// The version id the last undo left: a model at it changed last by an undo (`isUndoing`).
     undone_version_id: u32,
@@ -106,44 +104,15 @@ pub struct History {
 
 impl Default for History {
     fn default() -> Self {
-        History { undo: Vec::new(), redo: Vec::new(), open: false, last_kind: EditKind::Other, alternative_version_id: 1, saved_alternative_version_id: 1, undone_version_id: 0 }
+        History { last_kind: EditKind::Other, alternative_version_id: 1, saved_alternative_version_id: 1, undone_version_id: 0 }
     }
 }
 
-impl History {
-    /// `EditStackElement.heapSize` summed over the undo and redo groups; `None` without any.
-    pub(super) fn heap_size(&self) -> Option<usize> {
-        if self.undo.is_empty() && self.redo.is_empty() {
-            return None;
-        }
-        let edits = self.undo.iter().chain(&self.redo).flat_map(|group| &group.edits);
-        Some(edits.map(|edit| edit.removed.len() + edit.inserted.len()).sum())
-    }
-}
-
-/// A stamp later than every one before, for undo groups and the notebook edits they interleave with
-/// (undoRedoService.ts orders a resource group's elements by when they were pushed).
+/// A stamp later than every one before, for the undo/redo service's elements and the notebook edits they interleave
+/// with (undoRedoService.ts orders a resource group's elements by when they were pushed).
 pub fn next_undo_stamp() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-#[derive(Debug)]
-struct UndoGroup {
-    /// When the group opened, in the order of every model's groups (`next_undo_stamp`).
-    stamp: u64,
-    edits: Vec<AppliedEdit>,
-    selections_before: Vec<Selection>,
-    selections_after: Vec<Selection>,
-    alternative_before: u32,
-    alternative_after: u32,
-}
-
-#[derive(Debug)]
-struct AppliedEdit {
-    start: Position,
-    removed: String,
-    inserted: String,
 }
 
 #[derive(Clone, Debug)]
@@ -211,9 +180,12 @@ impl OpenEditor {
         self.selections[0]
     }
 
-    /// `pushStackElement`: the next edit starts a new undo group.
+    /// `pushStackElement`: the next edit starts a new undo element.
     pub fn push_undo_stop(&mut self) {
-        self.text_model_mut().history.open = false;
+        let key = self.document().uri_string();
+        if let Some(element) = self.text_model().undo_redo.borrow_mut().last_element_mut(&key) {
+            element.close();
+        }
     }
 
     /// `setSelections`: the first one is the primary cursor; overlapping ones merge. The vertical leftovers are dropped.
@@ -742,49 +714,72 @@ impl OpenEditor {
     }
 
     pub fn undo(&mut self) -> Option<ContentChanged> {
-        let group = self.text_model_mut().history.undo.pop()?;
-        let was_dirty = self.is_dirty();
-        let mut changes = Vec::new();
-        for edit in group.edits.iter().rev() {
-            let end = end_of(edit.start, &edit.inserted);
-            changes.push(self.replace(edit.start, end, &edit.removed));
-        }
-        self.text_model_mut().history.alternative_version_id = group.alternative_before;
-        let selections = group.selections_before.clone();
-        self.text_model_mut().history.redo.push(group);
-        let change = self.finish_undo_redo(changes, selections, true, was_dirty);
-        let mut model = self.text_model_mut();
-        model.history.undone_version_id = model.version_id;
-        Some(change)
+        self.undo_redo_own_element(Direction::Undo)
     }
 
-    /// The stamps of the groups undo and redo would take next: a notebook's cells share one undo order by them.
-    pub fn undo_stamps(&self) -> (Option<u64>, Option<u64>) {
-        let history = &self.text_model().history;
-        (history.undo.last().map(|group| group.stamp), history.redo.last().map(|group| group.stamp))
+    pub fn redo(&mut self) -> Option<ContentChanged> {
+        self.undo_redo_own_element(Direction::Redo)
+    }
+
+    /// The undo/redo service's `undo(resource)` / `redo(resource)` for a caller without the workbench, which runs the
+    /// elements that ask or span several resources.
+    fn undo_redo_own_element(&mut self, direction: Direction) -> Option<ContentChanged> {
+        let key = self.document().uri_string();
+        let service = self.text_model().undo_redo.clone();
+        let next = match direction {
+            Direction::Undo => service.borrow_mut().undo(&key),
+            Direction::Redo => service.borrow_mut().redo(&key),
+        };
+        let mut running = match next {
+            Next::Done => return None,
+            Next::Run(running) => running,
+            _ => unreachable!("an element that asks first runs through the workbench"),
+        };
+        let UndoElement::Model(element) = &mut running.work else { unreachable!("the closest element of one model's stack is the model's own") };
+        let change = self.apply_stack_element(element, direction);
+        let next = service.borrow_mut().finish(running);
+        assert!(matches!(next, Next::Done), "a model's own element has no group");
+        change
+    }
+
+    /// `SingleModelEditStackElement.undo` / `redo` on this model (`_applyUndo` / `_applyRedo`); `None` for an element
+    /// without changes.
+    pub fn apply_stack_element(&mut self, element: &mut SingleModelEditStackElement, direction: Direction) -> Option<ContentChanged> {
+        element.is_open = false;
+        let was_dirty = self.is_dirty();
+        let mut changes = Vec::new();
+        let (alternative_version_id, selections) = match direction {
+            Direction::Undo => {
+                for edit in element.changes.iter().rev() {
+                    changes.push(self.replace(edit.start, end_of(edit.start, &edit.inserted), &edit.removed));
+                }
+                (element.before_version_id, element.before_cursor_state.clone())
+            }
+            Direction::Redo => {
+                for edit in &element.changes {
+                    changes.push(self.replace(edit.start, end_of(edit.start, &edit.removed), &edit.inserted));
+                }
+                (element.after_version_id, element.after_cursor_state.clone())
+            }
+        };
+        self.text_model_mut().history.alternative_version_id = alternative_version_id;
+        if changes.is_empty() {
+            return None;
+        }
+        let change = self.finish_undo_redo(changes, selections, direction == Direction::Undo, was_dirty);
+        if direction == Direction::Undo {
+            let mut model = self.text_model_mut();
+            model.history.undone_version_id = model.version_id;
+        }
+        Some(change)
     }
 
     pub fn last_change_was_undo(&self) -> bool {
         self.text_model().history.undone_version_id == self.text_model().version_id
     }
 
-    pub fn redo(&mut self) -> Option<ContentChanged> {
-        let group = self.text_model_mut().history.redo.pop()?;
-        let was_dirty = self.is_dirty();
-        let mut changes = Vec::new();
-        for edit in &group.edits {
-            let end = end_of(edit.start, &edit.removed);
-            changes.push(self.replace(edit.start, end, &edit.inserted));
-        }
-        self.text_model_mut().history.alternative_version_id = group.alternative_after;
-        let selections = group.selections_after.clone();
-        self.text_model_mut().history.undo.push(group);
-        Some(self.finish_undo_redo(changes, selections, false, was_dirty))
-    }
-
     fn finish_undo_redo(&mut self, changes: Vec<ContentChange>, selections: Vec<Selection>, is_undoing: bool, was_dirty: bool) -> ContentChanged {
         self.text_model_mut().version_id += 1;
-        self.text_model_mut().history.open = false;
         // cursor.ts: a model change the cursor did not make resets the previous edit type.
         self.text_model_mut().history.last_kind = EditKind::Other;
         self.after_text_change(selections);
@@ -808,10 +803,10 @@ impl OpenEditor {
         self.document_mut().eol = eol;
         let mut model = self.text_model_mut();
         model.version_id += 1;
-        model.history.open = false;
         model.history.alternative_version_id = model.version_id;
         let version_id = model.version_id;
         drop(model);
+        self.push_undo_stop();
         self.seen_version = version_id;
         Some(ContentChanged { changes: Vec::new(), version_id, is_undoing: false, is_redoing: false, reason: EditReason::EolChange, was_dirty })
     }
@@ -844,11 +839,11 @@ impl OpenEditor {
     /// linkedEditing.ts `_syncRanges`: `popUndoStop`, the edits, and the previous edit type kept, so the edits join
     /// the typing's undo group and the typing after them still does.
     pub fn execute_edits_in_last_undo_group(&mut self, edits: Vec<(Position, Position, String, bool)>, reason: EditReason) -> Option<ContentChanged> {
-        let last_kind = {
-            let mut model = self.text_model_mut();
-            model.history.open = !model.history.undo.is_empty();
-            model.history.last_kind
-        };
+        let key = self.document().uri_string();
+        if let Some(element) = self.text_model().undo_redo.borrow_mut().last_element_mut(&key) {
+            element.open();
+        }
+        let last_kind = self.text_model().history.last_kind;
         let change = self.execute_edits(edits, None, reason);
         self.text_model_mut().history.last_kind = last_kind;
         change
@@ -943,7 +938,7 @@ impl OpenEditor {
         }
         drop(document);
         self.after_text_change(selections);
-        self.text_model_mut().history.undo.last_mut().expect("the edit just pushed its group").selections_after = self.selections.clone();
+        self.set_after_cursor_state();
         Some(change)
     }
 
@@ -989,8 +984,17 @@ impl OpenEditor {
                 .collect(),
         };
         self.after_text_change(selections);
-        self.text_model_mut().history.undo.last_mut().expect("the edit just pushed its group").selections_after = self.selections.clone();
+        self.set_after_cursor_state();
         Some(change)
+    }
+
+    /// The cursors the commands computed end the element the edit just joined (`afterCursorState`).
+    fn set_after_cursor_state(&mut self) {
+        let key = self.document().uri_string();
+        let service = self.text_model().undo_redo.clone();
+        let mut service = service.borrow_mut();
+        let element = service.last_element_mut(&key).and_then(|element| element.append_target(&key)).expect("the edit just joined an open element");
+        element.after_cursor_state = self.selections.clone();
     }
 
     /// One edit per cursor, in the order of `selections`.
@@ -1043,25 +1047,34 @@ impl OpenEditor {
         self.text_model_mut().version_id += 1;
         let version_id = self.text_model().version_id;
         self.after_text_change(selections);
-        let selections_after = self.selections.clone();
-        let mut model = self.text_model_mut();
-        let history = &mut model.history;
-        history.redo.clear();
-        let alternative_before = history.alternative_version_id;
-        history.alternative_version_id = version_id;
-        match history.undo.last_mut().filter(|_| history.open) {
-            Some(group) => {
-                group.edits.extend(edits);
-                group.selections_after = selections_after;
-                group.alternative_after = version_id;
-            }
-            None => history.undo.push(UndoGroup { stamp: next_undo_stamp(), edits, selections_before, selections_after, alternative_before, alternative_after: version_id }),
-        }
-        history.open = true;
-        drop(model);
+        self.push_edit_operation(edits, version_id, selections_before);
         // Editing a preview editor pins it (editorGroupView.ts pins a preview editor once it is dirty).
         self.preview = false;
         Some(ContentChanged { changes, version_id, is_undoing: false, is_redoing: false, reason, was_dirty })
+    }
+
+    /// `EditStack.pushEditOperation`: the edits join the model's open element on the undo/redo service, or a new
+    /// "Typing" element, which drops the stack's redo elements.
+    fn push_edit_operation(&mut self, edits: Vec<AppliedEdit>, version_id: u32, selections_before: Vec<Selection>) {
+        let (key, scheme, path) = {
+            let document = self.document();
+            (document.uri_string(), document.scheme.clone(), document.path.clone())
+        };
+        let mut model = self.text_model_mut();
+        let alternative_before = std::mem::replace(&mut model.history.alternative_version_id, version_id);
+        let service = model.undo_redo.clone();
+        let mut service = service.borrow_mut();
+        if model.initial_undo_redo_snapshot.is_none() {
+            model.initial_undo_redo_snapshot = Some(service.create_snapshot(&key));
+        }
+        drop(model);
+        if let Some(element) = service.last_element_mut(&key).and_then(|element| element.append_target(&key)) {
+            element.append(edits, version_id, self.selections.clone());
+            return;
+        }
+        let mut element = SingleModelEditStackElement::new(&scheme, path, alternative_before, selections_before);
+        element.append(edits, version_id, self.selections.clone());
+        service.push("Typing".into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
     }
 
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do

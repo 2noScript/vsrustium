@@ -12,8 +12,9 @@ use config::service::Settings;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::edit::History;
+use super::edit_stack::UndoService;
 use super::{OpenEditor, Position, Replace};
+use crate::undo_redo::ResourceEditStackSnapshot;
 
 /// `ModelService.MAX_MEMORY_FOR_CLOSED_FILES_UNDO_STACK`.
 const MAX_MEMORY_FOR_CLOSED_FILES_UNDO_STACK: usize = 20 * 1024 * 1024;
@@ -22,8 +23,10 @@ const MAX_MODEL_SIZE: usize = 10 * 1024 * 1024;
 
 /// `DisposedModelInfo`.
 struct DisposedModel {
-    history: History,
+    undo_redo: UndoService,
+    initial_undo_redo_snapshot: Option<ResourceEditStackSnapshot>,
     version_id: u32,
+    alternative_version_id: u32,
     digest: [u8; 32],
     time: Instant,
     heap_size: usize,
@@ -38,37 +41,64 @@ pub struct DisposedModels {
 }
 
 impl DisposedModels {
-    /// `_onWillDispose`: the model's undo and redo elements are kept when its scheme maintains them
-    /// (`_schemaShouldMaintainUndoRedoElements`), they fit in the cache and the text is small enough to hash.
-    pub fn insert(&mut self, mut model: OpenEditor) {
-        if !self.should_restore_undo_stack() || !matches!(model.document().scheme.as_str(), "file" | "fake-fs") {
-            return;
+    /// `_onWillDispose`: the model's edit stack elements stay, invalid until it opens again, when its scheme maintains
+    /// them (`_schemaShouldMaintainUndoRedoElements`), they fit in the cache and the text is small enough to hash;
+    /// otherwise its stack goes back to before its first edit.
+    pub fn insert(&mut self, model: OpenEditor) {
+        let key = model.document().uri_string();
+        let model = model.text_model();
+        let mut heap_size = None;
+        if self.should_restore_undo_stack() && matches!(model.document.scheme.as_str(), "file" | "fake-fs") {
+            let service = model.undo_redo.borrow();
+            let (past, future) = service.elements(&key);
+            for size in past.into_iter().chain(future).filter_map(|element| element.edit_stack_heap_size(&key)) {
+                *heap_size.get_or_insert(0) += size;
+            }
         }
-        let Some(heap_size) = model.text_model().history.heap_size() else { return };
-        let text = model.document().lines.join(model.document().eol);
-        if heap_size > MAX_MEMORY_FOR_CLOSED_FILES_UNDO_STACK || text.len() > MAX_MODEL_SIZE {
+        let text = model.document.lines.join(model.document.eol);
+        let Some(heap_size) = heap_size.filter(|&size| size <= MAX_MEMORY_FOR_CLOSED_FILES_UNDO_STACK && text.len() <= MAX_MODEL_SIZE) else {
+            if let Some(snapshot) = &model.initial_undo_redo_snapshot {
+                model.undo_redo.borrow_mut().restore_snapshot(snapshot);
+            }
             return;
-        }
+        };
         self.ensure_heap_size(MAX_MEMORY_FOR_CLOSED_FILES_UNDO_STACK - heap_size);
-        let version_id = model.text_model().version_id;
-        let disposed = DisposedModel { history: std::mem::take(&mut model.text_model_mut().history), version_id, digest: digest(&text), time: Instant::now(), heap_size };
+        model.undo_redo.borrow_mut().set_elements_valid_flag(&key, false, |element| element.is_edit_stack_element_of(&key));
+        let disposed = DisposedModel {
+            undo_redo: model.undo_redo.clone(),
+            initial_undo_redo_snapshot: model.initial_undo_redo_snapshot.clone(),
+            version_id: model.version_id,
+            alternative_version_id: model.history.alternative_version_id,
+            digest: digest(&text),
+            time: Instant::now(),
+            heap_size,
+        };
         self.heap_size += heap_size;
-        if let Some(replaced) = self.models.insert(model.document().uri_string(), disposed) {
+        if let Some(replaced) = self.models.insert(key, disposed) {
             self.heap_size -= replaced.heap_size;
         }
     }
 
-    /// `_createModelData`: a new model of a disposed one's resource takes back its elements and version ids when
-    /// the text is the same; either way the disposed entry goes.
+    /// `_createModelData`: a new model of a disposed one's resource makes its elements valid again and takes back its
+    /// version ids when the text is the same, else the stack goes back to before the old model's first edit; either
+    /// way the disposed entry goes.
     pub fn restore(&mut self, model: &mut OpenEditor) {
-        let Some(disposed) = self.models.remove(&model.document().uri_string()) else { return };
+        let key = model.document().uri_string();
+        let Some(disposed) = self.models.remove(&key) else { return };
         self.heap_size -= disposed.heap_size;
         let text = model.document().lines.join(model.document().eol);
         if text.len() > MAX_MODEL_SIZE || digest(&text) != disposed.digest {
+            if let Some(snapshot) = &disposed.initial_undo_redo_snapshot {
+                disposed.undo_redo.borrow_mut().restore_snapshot(snapshot);
+            }
             return;
         }
-        model.text_model_mut().history = disposed.history;
-        model.text_model_mut().version_id = disposed.version_id;
+        disposed.undo_redo.borrow_mut().set_elements_valid_flag(&key, true, |element| element.is_edit_stack_element_of(&key));
+        let mut text_model = model.text_model_mut();
+        text_model.version_id = disposed.version_id;
+        text_model.history.alternative_version_id = disposed.alternative_version_id;
+        text_model.initial_undo_redo_snapshot = disposed.initial_undo_redo_snapshot;
+        drop(text_model);
         // textFileEditorModel.ts `updateSavedVersionId` after the model is created: it matches the disk.
         model.mark_saved();
     }
@@ -91,6 +121,9 @@ impl DisposedModels {
             let oldest = self.models.iter().min_by_key(|(_, model)| model.time).map(|(uri, _)| uri.clone()).expect("a heap size above 0 has entries");
             let removed = self.models.remove(&oldest).expect("just found");
             self.heap_size -= removed.heap_size;
+            if let Some(snapshot) = &removed.initial_undo_redo_snapshot {
+                removed.undo_redo.borrow_mut().restore_snapshot(snapshot);
+            }
         }
     }
 }

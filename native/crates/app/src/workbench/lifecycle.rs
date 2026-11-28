@@ -104,6 +104,7 @@ impl Workbench {
                 cx.set_global(LastClosedWindow(Some(state)));
             }
             workbench.lifecycle.window_closed = true;
+            workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             window.remove_window();
         });
@@ -196,6 +197,9 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
     }
     cx.update(|_, cx| {
         save_windows_state(cx);
+        for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+            let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
+        }
         cx.quit();
     })
     .is_ok()

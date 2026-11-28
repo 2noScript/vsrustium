@@ -33,6 +33,8 @@ const SIZE_KEY: &str = "suggestWidget.size/vs.editor.ICodeEditor/false";
 const SASH_SIZE: f32 = 4.;
 /// `minSize`'s width.
 const MIN_WIDTH: f32 = 220.;
+/// SuggestDetailsWidget `_size`'s width.
+const DETAILS_WIDTH: f32 = 330.;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub(super) enum State {
@@ -63,6 +65,23 @@ pub(super) struct WidgetState {
     /// `element.size` without the borders: the persisted size on show, then what a sash drag makes it.
     size: Option<(f32, f32)>,
     resize: Option<Resize>,
+    /// SuggestDetailsOverlay `_userSize`: what a sash drag made the details, until the session ends.
+    details_size: Option<(f32, f32)>,
+    details_resize: Option<DetailsResize>,
+    /// SuggestDetailsWidget `size.height`: the content's height as last drawn, with the borders.
+    details_height: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+    /// The sash the pointer rests on past the hover delay: the list's or the details', and its index.
+    pub hovered_sash: Option<(&'static str, usize)>,
+    sash_hover: Option<Task<()>>,
+}
+
+/// A details sash drag: the edge (north, east, south, west), and `minSize` and `maxSize` as `_placeAtAnchor` set them.
+struct DetailsResize {
+    edge: usize,
+    pointer: gpui::Point<f32>,
+    start: (f32, f32),
+    min: (f32, f32),
+    max: (f32, f32),
 }
 
 /// `ResizeState` of a sash drag, with the limits `_layout` gave the element.
@@ -159,6 +178,8 @@ impl Workbench {
         widget.state = state;
         widget.resize = None;
         if state == State::Hidden {
+            widget.details_size = None;
+            widget.details_resize = None;
             // `hideWidget`: a persisted height under 4.3 items grows back to it.
             let min_persisted_height = (LINE_HEIGHT * 4.3).ceil();
             if let Some((width, _)) = restored.filter(|(_, height)| *height < min_persisted_height) {
@@ -415,14 +436,12 @@ impl Workbench {
         }
         let anchor = gpui::Bounds { origin: gpui::point(left, top), size: gpui::size(width, height) };
         if let Some(details) = self.suggest_details(anchor, above, editor_bounds, window_size, high_contrast, editor, char_width, cx) {
-            layer = layer.child(details);
+            layer = layer.children(details);
         }
         Some(deferred(layer).with_priority(1).into_any_element())
     }
 
     /// ResizableHTMLElement's sashes as `_layout` enables them: east and south below the line, north and east above.
-    /// shortcut: the sash shows `sash.hoverBorder` only while it drags, not after the hover delay; add the delay timer
-    /// find_widget.rs's sash has when the suggest widget is ui-paired hovered.
     fn suggest_sashes(&self, bounds: gpui::Bounds<f32>, above: bool, limits: SizeLimits, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let gpui::Bounds { origin, size } = bounds;
         let half = SASH_SIZE / 2.;
@@ -448,7 +467,8 @@ impl Workbench {
                 .h(px(height))
                 .cursor(cursor)
                 .occlude()
-                .when(resize.is_some() && index < 2, |sash| sash.bg(highlight))
+                .when((resize.is_some() || self.suggest.widget.hovered_sash == Some(("list", index))) && index < 2, |sash| sash.bg(highlight))
+                .on_hover(self.sash_hover_listener(("list", index), cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     workbench.start_suggest_resize([north, east, south], above, (size.width - 2., size.height - 2.), event.position.map(f32::from), limits, cx);
@@ -522,30 +542,22 @@ impl Workbench {
         self.suggest.widget.focused.and_then(|index| self.suggest_items().get(index))
     }
 
-    /// suggestWidgetDetails.ts: the detail in the editor font and the documentation, 330px wide, beside the list
-    /// (`_placeAtAnchor`: east if it fits, else west, else south, or north when the list is above the line) at its
-    /// top. `anchor` is the list in text area coordinates. shortcut: no bottom alignment beside a list above the line,
-    /// and no resize sash; port them with the details' measured height.
-    fn suggest_details(&self, anchor: gpui::Bounds<f32>, above: bool, editor_bounds: gpui::Bounds<f32>, window_size: gpui::Size<f32>, high_contrast: bool, editor: &OpenEditor, char_width: f32, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    /// suggestWidgetDetails.ts: the detail in the editor font and the documentation in a ResizableHTMLElement.
+    /// `anchor` is the list in text area coordinates; the details and their sashes come back in the same ones.
+    fn suggest_details(&self, anchor: gpui::Bounds<f32>, above: bool, editor_bounds: gpui::Bounds<f32>, window_size: gpui::Size<f32>, high_contrast: bool, editor: &OpenEditor, char_width: f32, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         if !self.suggest_details_visible() {
             return None;
         }
         let item = self.focused_suggestion()?;
         let border = if high_contrast { 2. } else { 1. };
-        const WIDTH: f32 = 330.;
-        let page_left = editor_bounds.origin.x + anchor.origin.x;
-        let east = window_size.width - (page_left + anchor.size.width + border + HORIZONTAL_PADDING);
-        let west = page_left - border - HORIZONTAL_PADDING;
-        let (left, top) = if east >= WIDTH {
-            (anchor.origin.x + anchor.size.width - border, anchor.origin.y)
-        } else if west >= WIDTH {
-            ((page_left - WIDTH - border).max(HORIZONTAL_PADDING) - editor_bounds.origin.x, anchor.origin.y)
-        } else {
-            (anchor.origin.x, anchor.origin.y + anchor.size.height - border)
-        };
-        // North: `top = anchorBox.top - height + borderWidth`, so the bottom edge sits a border below the list's top;
-        // the layer has no height, so a negative `bottom` puts it there whatever the details measure.
-        let north = above && east < WIDTH && west < WIDTH;
+        let measured = self.suggest.widget.details_height.get();
+        // `_userSize ?? widget.size`: the content's height, unknown on the frame that first draws it.
+        let size = self.suggest.widget.details_size.unwrap_or((DETAILS_WIDTH, measured.unwrap_or(0.)));
+        let page_anchor = gpui::Bounds { origin: anchor.origin + editor_bounds.origin, size: anchor.size };
+        let placed = place_details(page_anchor, size, !above, border, window_size);
+        let (width, height) = placed.size;
+        let left = placed.left - editor_bounds.origin.x;
+        let top = placed.top - editor_bounds.origin.y;
         let detail = item.detail.as_deref().filter(|detail| !detail.is_empty() && *detail != item.label).map(|detail| detail.chars().take(100_000).collect::<String>());
         let has_docs = !item.documentation.is_null();
         let docs = match &item.documentation {
@@ -558,14 +570,32 @@ impl Workbench {
             _ => None,
         };
         let close = self.icon("close", LINE_HEIGHT, 14., self.foreground_or("editorSuggestWidget.foreground"));
+        // `renderItem`'s `layout(width, type.clientHeight + docs.clientHeight)`: the content's own height, with the borders.
+        let details_height = self.suggest.widget.details_height.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let content = f32::from(bounds.size.height) + 2. * border;
+                if details_height.get() != Some(content) {
+                    details_height.set(Some(content));
+                    // `refresh` is a no-op while drawing.
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0();
         let details = div()
             .id("suggest-details")
             .debug_selector(|| "suggest-details".into())
             .absolute()
             .left(px(left))
-            .map(|details| if north { details.bottom(px(-(anchor.origin.y + border))) } else { details.top(px(top)) })
-            .w(px(WIDTH))
-            .max_h(px(LINE_HEIGHT * 12.))
+            .top(px(top))
+            .w(px(width))
+            .when(measured.is_some() || self.suggest.widget.details_size.is_some(), |details| details.h(px(height)))
+            .when(measured.is_none(), |details| details.opacity(0.))
+            .flex()
+            .flex_col()
             .overflow_hidden()
             .border(px(border))
             .border_color(self.color("editorSuggestWidget.border"))
@@ -580,19 +610,127 @@ impl Workbench {
             .child(
                 div()
                     .relative()
+                    .flex_none()
+                    .child(measure)
                     .child(div().absolute().top(px(6.)).right(px(2.)).cursor_pointer().child(close).on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
                         drop(workbench.execute_command("toggleSuggestionDetails", vec![], window, cx));
                     })))
                     .children(detail.map(|detail| {
                         // suggest.css `.type.auto-wrap`: `word-break: break-all` in the monospace editor font, so a line
-                        // holds as many characters as fit in the 299px left of the borders, padding and close button.
-                        let columns = ((WIDTH - 2. * border - 5. - 24.) / char_width).floor().max(1.) as usize;
+                        // holds as many characters as fit left of the borders, padding and close button (299px at 330).
+                        let columns = ((width - 2. * border - 5. - 24.) / char_width).floor().max(1.) as usize;
                         let lines = break_all(&detail, columns).into_iter().map(|line| div().whitespace_nowrap().child(line));
                         div().font_family(EDITOR_FONT).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
                     }))
                     .children(docs),
             );
-        Some(details)
+        let bounds = gpui::Bounds { origin: point(left, top), size: gpui::size(width, height) };
+        let mut elements = vec![details.into_any_element()];
+        elements.extend(self.details_sashes(bounds, placed.sashes, placed.min, placed.max, cx));
+        Some(elements)
+    }
+
+    /// The sashes `enableSashes` turned on, each moving one edge (`onDidResize`); north and west keep the other edge
+    /// in place as the placement draws from the size.
+    fn details_sashes(&self, bounds: gpui::Bounds<f32>, enabled: [bool; 4], min: (f32, f32), max: (f32, f32), cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let gpui::Bounds { origin, size } = bounds;
+        let half = SASH_SIZE / 2.;
+        let edges = [
+            ("n", [origin.x, origin.y - half, size.width, SASH_SIZE], gpui::CursorStyle::ResizeUpDown),
+            ("e", [origin.x + size.width - half, origin.y, SASH_SIZE, size.height], gpui::CursorStyle::ResizeLeftRight),
+            ("s", [origin.x, origin.y + size.height - half, size.width, SASH_SIZE], gpui::CursorStyle::ResizeUpDown),
+            ("w", [origin.x - half, origin.y, SASH_SIZE, size.height], gpui::CursorStyle::ResizeLeftRight),
+        ];
+        let dragging = self.suggest.widget.details_resize.as_ref().map(|resize| resize.edge);
+        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
+        let workbench = cx.entity();
+        let mut elements = Vec::new();
+        for (edge, (name, [left, top, width, height], cursor)) in edges.into_iter().enumerate() {
+            if !enabled[edge] {
+                continue;
+            }
+            let sash = div()
+                .id(("suggest-details-sash", edge))
+                .debug_selector(move || format!("suggest-details-sash-{name}"))
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .cursor(cursor)
+                .occlude()
+                .when(dragging == Some(edge) || self.suggest.widget.hovered_sash == Some(("details", edge)), |sash| sash.bg(highlight))
+                .on_hover(self.sash_hover_listener(("details", edge), cx))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let pointer = event.position.map(f32::from);
+                    workbench.suggest.widget.details_resize = Some(DetailsResize { edge, pointer, start: (size.width, size.height), min, max });
+                    cx.notify();
+                }))
+                .when(dragging == Some(edge), |sash| {
+                    let workbench = workbench.clone();
+                    sash.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| {
+                                let moved = workbench.clone();
+                                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                                    moved.update(cx, |workbench, cx| workbench.drag_details_sash(event.position.map(f32::from), false, cx));
+                                });
+                                let released = workbench.clone();
+                                window.on_mouse_event(move |event: &MouseUpEvent, _, _, cx| {
+                                    released.update(cx, |workbench, cx| workbench.drag_details_sash(event.position.map(f32::from), true, cx));
+                                });
+                            },
+                        )
+                        .size_0(),
+                    )
+                });
+            elements.push(sash.into_any_element());
+        }
+        elements
+    }
+
+    /// sash.ts `onMouseEnter`: the `hover` class, and its `sash.hoverBorder`, after `workbench.sash.hoverDelay`.
+    fn sash_hover_listener(&self, key: (&'static str, usize), cx: &mut Context<Self>) -> impl Fn(&bool, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |workbench, hovered: &bool, window, cx| {
+            let widget = &mut workbench.suggest.widget;
+            if !*hovered {
+                if widget.hovered_sash == Some(key) {
+                    widget.hovered_sash = None;
+                }
+                widget.sash_hover = None;
+                cx.notify();
+                return;
+            }
+            let delay = workbench.sash_hover_delay();
+            workbench.suggest.widget.sash_hover = Some(cx.spawn_in(window, async move |workbench, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.suggest.widget.hovered_sash = Some(key);
+                    cx.notify();
+                });
+            }));
+        })
+    }
+
+    /// `ResizableHTMLElement.layout` clamps to the limits of the drag's start; on release the size is `_userSize`.
+    fn drag_details_sash(&mut self, pointer: gpui::Point<f32>, done: bool, cx: &mut Context<Self>) {
+        let Some(resize) = self.suggest.widget.details_resize.as_ref() else { return };
+        let (dx, dy) = (pointer.x - resize.pointer.x, pointer.y - resize.pointer.y);
+        let (mut width, mut height) = resize.start;
+        match resize.edge {
+            0 => height -= dy,
+            1 => width += dx,
+            2 => height += dy,
+            _ => width -= dx,
+        }
+        let size = (width.min(resize.max.0).max(resize.min.0), height.min(resize.max.1).max(resize.min.1));
+        self.suggest.widget.details_size = Some(size);
+        if done {
+            self.suggest.widget.details_resize = None;
+        }
+        cx.notify();
     }
 
     /// suggestWidgetStatus.ts: the `suggestWidgetStatusbarMenu` actions, group `left` on the left and the rest on the
@@ -737,6 +875,92 @@ impl Workbench {
 /// suggestWidgetDetails.ts `auto-wrap`: a detail without indented lines is laid out as `white-space: normal` with
 /// `word-break: break-all` (runs of whitespace collapse, lines break after `columns` characters); one with them keeps
 /// its lines as `pre-wrap`.
+/// Where `_placeAtAnchor` puts the details, in page coordinates, with the sashes it enables (north, east, south, west).
+struct DetailsPlacement {
+    left: f32,
+    top: f32,
+    size: (f32, f32),
+    sashes: [bool; 4],
+    min: (f32, f32),
+    max: (f32, f32),
+}
+
+/// One of `_placeAtAnchor`'s `Placement`s.
+#[derive(Clone, Copy)]
+struct Candidate {
+    side: Side,
+    top: f32,
+    left: f32,
+    fit: f32,
+    max_top: (f32, f32),
+    max_bottom: (f32, f32),
+    min: (f32, f32),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    East,
+    West,
+    South,
+    North,
+}
+
+/// `_placeAtAnchor`: east, west, then south (north when the list is above the line, `prefer_align_at_top` false),
+/// the first that fits or else the least bad; beside the list the details hang from its top or, when that leaves too
+/// little room, rise from its bottom.
+fn place_details(anchor: gpui::Bounds<f32>, size: (f32, f32), prefer_align_at_top: bool, border: f32, body: gpui::Size<f32>) -> DetailsPlacement {
+    let border_height = 2. * border;
+    let (anchor_left, anchor_top, anchor_width, anchor_height) = (anchor.origin.x, anchor.origin.y, anchor.size.width, anchor.size.height);
+    let min_height = 2. * LINE_HEIGHT;
+    let beside = |side: Side, width: f32, left: f32| Candidate {
+        side,
+        top: anchor_top,
+        left,
+        fit: width - size.0,
+        max_top: (width, body.height - anchor_top - border_height - VERTICAL_PADDING),
+        max_bottom: (width, anchor_top + anchor_height - border_height - VERTICAL_PADDING),
+        min: (width.min(MIN_WIDTH), min_height),
+    };
+    let east_width = body.width - (anchor_left + anchor_width + border + HORIZONTAL_PADDING);
+    let east = beside(Side::East, east_width, -border + anchor_left + anchor_width);
+    let west_width = anchor_left - border - HORIZONTAL_PADDING;
+    let west = beside(Side::West, west_width, HORIZONTAL_PADDING.max(anchor_left - size.0 - border));
+    let vertical = if prefer_align_at_top {
+        let max = (anchor_width - border_height, body.height - anchor_top - anchor_height - VERTICAL_PADDING);
+        Candidate { side: Side::South, top: -border + anchor_top + anchor_height, left: anchor_left, fit: max.1 - size.1, max_top: max, max_bottom: max, min: (max.0, min_height) }
+    } else {
+        let max = (anchor_width - border_height, anchor_top - VERTICAL_PADDING);
+        Candidate { side: Side::North, top: VERTICAL_PADDING.max(anchor_top - size.1), left: anchor_left, fit: max.1 - size.1, max_top: max, max_bottom: max, min: (max.0, min_height) }
+    };
+    let placements = [east, west, vertical];
+    let mut placement = placements[0];
+    match placements.iter().find(|placement| placement.fit >= 0.) {
+        Some(fitting) => placement = *fitting,
+        None => {
+            for candidate in placements {
+                if candidate.fit > placement.fit {
+                    placement = candidate;
+                }
+            }
+        }
+    }
+    let Candidate { side, mut top, left, max_top, max_bottom, min, .. } = placement;
+    let bottom = anchor_top + anchor_height - border_height;
+    let height = size.1.min(max_top.1.max(max_bottom.1));
+    let align_at_top = if prefer_align_at_top { height <= max_top.1 } else { height > max_bottom.1 };
+    let max = if align_at_top { max_top } else { max_bottom };
+    if side == Side::North {
+        top = anchor_top - height + border;
+    } else if !align_at_top && height > anchor_height {
+        top = bottom - height;
+    }
+    let sashes = if side == Side::North { [true, false, false, true] } else { [!align_at_top, side == Side::East, align_at_top, side != Side::East] };
+    // `ResizableHTMLElement.layout`: `max(min, min(max, value))`.
+    let width = min.0.max(max.0.min(size.0));
+    let height = min.1.max(max.1.min(height));
+    DetailsPlacement { left, top, size: (width, height), sashes, min, max }
+}
+
 /// `PersistedWidgetSize.restore`: a stored `{ width, height }`.
 fn persisted_size(storage: &storage::Storage) -> Option<(f32, f32)> {
     let value: Value = serde_json::from_str(storage.get(SIZE_KEY)?).ok()?;

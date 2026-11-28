@@ -456,6 +456,7 @@ impl Workbench {
             context.insert("editorHasSelection".into(), json!(editor.selections.iter().any(|selection| !selection.is_empty())));
             context.insert("editorHasMultipleSelections".into(), json!(editor.selections.len() > 1));
             context.insert("selectionAnchorSet".into(), json!(editor.selection_anchor.is_some()));
+            context.insert("emptyEditorHintActionsVisible".into(), json!(self.empty_editor_hint_actions_visible()));
             context.insert("editorTabMovesFocus".into(), json!(self.tab_focus_mode()));
             context.insert("editorColumnSelection".into(), self.setting("editor.columnSelection"));
             context.insert("foldingEnabled".into(), self.setting("editor.folding"));

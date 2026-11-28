@@ -33,6 +33,7 @@ pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;
 pub use edit::next_undo_stamp;
+pub mod edit_stack;
 pub mod find;
 pub mod folding;
 pub mod injected_text;
@@ -597,6 +598,10 @@ pub struct TextModel {
     /// `getVersionId`: 1 when opened, one more per content change.
     pub version_id: u32,
     pub(crate) history: History,
+    /// The workbench's undo/redo service the model pushes its edit stack elements into (`EditStack`).
+    pub undo_redo: edit_stack::UndoService,
+    /// `_initialUndoRedoSnapshot`: the model's stack before its first edit, restored when its elements are not kept.
+    pub initial_undo_redo_snapshot: Option<crate::undo_redo::ResourceEditStackSnapshot>,
     /// The indent guide level of each line.
     pub guides: Vec<usize>,
     /// When the extension host last opened this model (`$tryOpenDocument`): it stays open without an editor
@@ -685,10 +690,10 @@ pub struct Scroll {
 pub const HOST_REFERENCE_AGE: Duration = Duration::from_secs(3 * 60);
 
 impl OpenEditor {
-    fn new(document: TextDocument, preview: bool, model_id: u32) -> Self {
+    fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), guides, host_reference: None, associated_file: false, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false };
+        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, associated_file: false, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -818,6 +823,8 @@ pub struct EditorGroup {
     /// `$registerTextEditorDecorationType` render options by decoration type key.
     pub decoration_types: HashMap<String, serde_json::Value>,
     pub disposed: model_service::DisposedModels,
+    /// The workbench's `IUndoRedoService`, shared by its text models and its file edits.
+    pub undo_redo: edit_stack::UndoService,
     pub view_states: view_state::ViewStates,
     /// The locked groups (editorGroupModel.ts `locked`).
     pub locked: HashSet<u32>,
@@ -924,7 +931,7 @@ impl EditorGroup {
     pub fn open_merge(&mut self, entry: TextDocument, input: crate::merge_editor::MergeInput, preview: bool) {
         self.next_model_id += 1;
         self.merges.insert(self.next_model_id, input);
-        let editor = OpenEditor::new(entry, preview, self.next_model_id);
+        let editor = OpenEditor::new(entry, preview, self.next_model_id, self.undo_redo.clone());
         self.insert(editor, preview);
     }
 
@@ -952,7 +959,7 @@ impl EditorGroup {
         self.attach_side_editors(&mut input);
         self.next_model_id += 1;
         self.diffs.insert(self.next_model_id, input);
-        let editor = OpenEditor::new(entry, preview, self.next_model_id);
+        let editor = OpenEditor::new(entry, preview, self.next_model_id, self.undo_redo.clone());
         self.insert(editor, preview);
     }
 
@@ -1017,7 +1024,7 @@ impl EditorGroup {
     pub fn open_multi_diff(&mut self, entry: TextDocument, input: MultiDiffInput, preview: bool) {
         self.next_model_id += 1;
         self.multi_diffs.insert(self.next_model_id, input);
-        let editor = OpenEditor::new(entry, preview, self.next_model_id);
+        let editor = OpenEditor::new(entry, preview, self.next_model_id, self.undo_redo.clone());
         self.insert(editor, preview);
     }
 
@@ -1053,7 +1060,7 @@ impl EditorGroup {
     /// editor placeholder resolving its file again), and activates it.
     pub fn reload(&mut self, index: usize, document: TextDocument) {
         self.next_model_id += 1;
-        let mut editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id);
+        let mut editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
         editor.sticky = self.editors[index].sticky;
         self.restore_view_state(&mut editor);
         let replaced = std::mem::replace(&mut self.editors[index], editor);
@@ -1077,7 +1084,7 @@ impl EditorGroup {
         if let Some(open) = self.all_editors().find(|editor| editor.document().is(&document.scheme, &document.path)) {
             return OpenEditor::of_model(open.model.clone(), preview, self.next_model_id);
         }
-        let mut model = OpenEditor::new(document, preview, self.next_model_id);
+        let mut model = OpenEditor::new(document, preview, self.next_model_id, self.undo_redo.clone());
         self.disposed.restore(&mut model);
         model
     }

@@ -70,6 +70,7 @@ pub(crate) mod extensions_view;
 mod bulk_undo;
 mod file_compare;
 mod file_dialogs;
+pub mod simple_file_dialog;
 mod file_participants;
 mod find_options_widget;
 mod find_widget;
@@ -77,6 +78,8 @@ mod folding_providers;
 mod auto_save;
 pub(crate) mod host;
 mod power;
+pub(crate) mod command_line;
+mod shell_command;
 mod relauncher;
 mod update;
 mod update_title_bar;
@@ -308,6 +311,10 @@ pub struct Workbench {
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
+    /// `--wait` of command lines that opened files here, until their editors close.
+    wait_files: Vec<command_line::WaitFiles>,
+    /// `--wait` markers of command lines without files: deleted when this window closes.
+    wait_markers: Vec<PathBuf>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
@@ -344,6 +351,7 @@ pub struct Workbench {
     scrollbars: editor_view::Scrollbars,
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
+    empty_editor_hint: empty_editor_hint::EmptyEditorHint,
     minimap: minimap_view::Minimap,
     code_editors: code_editors::CodeEditors,
     cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
@@ -499,8 +507,6 @@ pub struct Workbench {
     resource_to_compare: Option<crate::diff_editor::Side>,
     /// fileActions.ts `CompareWithClipboardAction.SCHEME_COUNTER`.
     clipboard_compare_count: u32,
-    /// The multi-file text edits of `workspace.applyEdit`, the newest last.
-    workspace_text_edits: Vec<bulk_undo::WorkspaceTextEdit>,
     /// The APPLICATION_SHARED storage: trust and the recently opened list.
     pub shared_storage: Arc<Mutex<Storage>>,
     /// The recently opened list as last read, which the menu bar shows.
@@ -653,6 +659,8 @@ impl Workbench {
             skip_dialogs: false,
             host_colors: themes::host_color_scheme(),
             app_icon: None,
+            wait_files: Vec::new(),
+            wait_markers: Vec::new(),
             extension_development: false,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
@@ -682,6 +690,7 @@ impl Workbench {
             scrollbars: Default::default(),
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
+            empty_editor_hint: empty_editor_hint::EmptyEditorHint::default(),
             minimap: Default::default(),
             code_editors: Default::default(),
             cursor_blink: Default::default(),
@@ -805,7 +814,6 @@ impl Workbench {
             workspace_trust: Default::default(),
             resource_to_compare: None,
             clipboard_compare_count: 0,
-            workspace_text_edits: Vec::new(),
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
             recently_opened: Default::default(),
             dialogs: Vec::new(),
@@ -836,6 +844,7 @@ impl Workbench {
         workbench.register_scroll_locking_commands();
         workbench.register_scm_view_mode_commands();
         workbench.register_merge_editor_commands();
+        workbench.register_empty_editor_hint_commands();
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
         workbench.register_scm_commands();
@@ -950,6 +959,7 @@ impl Workbench {
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();
+        workbench.register_shell_command_commands();
         workbench.register_lifecycle_commands();
         workbench.register_banner_commands();
         workbench.register_url_commands();
@@ -1082,6 +1092,7 @@ impl Workbench {
         for (group, scheme, path, index) in std::mem::take(&mut self.editors.closed) {
             self.remember_closed_editor(group, scheme, path, index);
         }
+        self.release_closed_wait_files(cx);
         self.record_navigation(None);
         self.editors.panel_editor_shown = self.output_view_visible() && self.output_editor().is_some();
         self.open_editors_focused_row = None;
