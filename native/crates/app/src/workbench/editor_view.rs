@@ -1488,7 +1488,7 @@ impl Workbench {
                     pieces.push(rest);
                 }
                 content = content.children(inner_corners).children(pieces);
-                let line_bracket_guides = bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice);
+                let line_bracket_guides = editor.view_bracket_guides(view_line, bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice));
                 for level in (0..editor.text_model().guides[index]).filter(|_| indentation) {
                     let indent_column = level * editor.document().indentation.indent_size() + 1;
                     // `getGuidesByLine`: a vertical bracket pair guide at the indent's column takes its place.
@@ -1501,11 +1501,10 @@ impl Workbench {
                         && active_guide.as_ref().is_some_and(|(lines, indent)| lines.contains(&index) && level + 1 == *indent);
                     content = content.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide }));
                 }
-                // shortcut: every segment of a wrapped line draws its bracket pair guides, where upstream skips the
-                // columns a segment wraps past; upgrade when guides on wrapped lines draw wrong in a ui-pair.
                 for guide in line_bracket_guides.iter().filter(|_| !bracket_guide_colors.is_empty()) {
+                    // indentGuides.ts: a visible column counts from the view line's left, past a wrap too.
                     let left = match guide.visible_column {
-                        Some(column) => (column - 1) as f32 * char_width,
+                        Some(column) => (column - 1) as f32 * char_width + shift,
                         None => layout.x(guide.column) * char_width,
                     };
                     let (inactive_color, active_color) = bracket_guide_colors[guide.level % 30 % bracket_guide_colors.len()];

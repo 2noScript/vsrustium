@@ -413,6 +413,38 @@ impl OpenEditor {
         view_line + segment - usize::from(row_end && at_break)
     }
 
+    /// viewModelLines.ts `getViewLinesBracketGuides`: of model line guides `guides`, the ones view line `view_line`
+    /// shows, a horizontal line cut to its chars. Visible columns stay as they are, as upstream.
+    pub fn view_bracket_guides(&self, view_line: usize, guides: &[crate::brackets::BracketGuide]) -> Vec<crate::brackets::BracketGuide> {
+        use std::cmp::Ordering;
+        let segment = self.segment(view_line);
+        let view_line_of = |column| self.position_view_line(Position::new(segment.line, column), false);
+        let mut result = Vec::new();
+        for guide in guides {
+            if guide.wrapped_after.is_some_and(|column| view_line_of(column) >= view_line) || guide.wrapped_before_or_at.is_some_and(|column| view_line_of(column) < view_line) {
+                continue;
+            }
+            let Some((top, end)) = guide.horizontal else {
+                result.push(guide.clone());
+                continue;
+            };
+            let column = match guide.visible_column.is_none().then(|| view_line_of(guide.column).cmp(&view_line)) {
+                Some(Ordering::Less) => segment.start,
+                Some(Ordering::Greater) => continue,
+                _ => guide.column,
+            };
+            let end = match view_line_of(end).cmp(&view_line) {
+                Ordering::Equal => end,
+                Ordering::Less => continue,
+                // Upstream does not repeat a horizontal line at a visible column on the line's other view lines.
+                Ordering::Greater if guide.visible_column.is_some() => continue,
+                Ordering::Greater => segment.end,
+            };
+            result.push(crate::brackets::BracketGuide { column, horizontal: Some((top, end)), wrapped_after: None, wrapped_before_or_at: None, ..guide.clone() });
+        }
+        result
+    }
+
     /// Whether cursor `index`'s head shows at the end of the view line before its wrap point.
     pub fn head_at_row_end(&self, index: usize) -> bool {
         let Some((selections, heads)) = &self.word_wrap.row_ends else { return false };
