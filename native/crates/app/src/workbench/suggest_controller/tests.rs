@@ -19,7 +19,11 @@ fn quick_suggestions_read_bools_and_kinds() {
     assert!(quick_suggestions_all_on(&json!(true)));
     let default = json!({ "other": "on", "comments": "off", "strings": "off" });
     assert!(!quick_suggestions_all_off(&default) && !quick_suggestions_all_on(&default));
-    assert_eq!(quick_suggestions_value(&default["strings"]), "off");
+    assert_eq!(quick_suggestions_value(&default, "strings"), "off");
+    // `validate`: a string applies to every kind, a missing kind takes its default.
+    assert_eq!(quick_suggestions_value(&json!("offWhenInlineCompletions"), "comments"), "offWhenInlineCompletions");
+    assert_eq!(quick_suggestions_value(&json!({ "comments": "on" }), "other"), "offWhenInlineCompletions");
+    assert_eq!(quick_suggestions_value(&json!({ "comments": "on" }), "strings"), "off");
 }
 
 #[test]

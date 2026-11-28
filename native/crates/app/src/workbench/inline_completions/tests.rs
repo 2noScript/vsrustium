@@ -49,7 +49,11 @@ const PROVIDER: u64 = 9;
 /// `a.txt` holding `text` with the cursor at its end, and one inline completions provider (MockInlineCompletionsProvider).
 fn open_with_provider<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
     let (workbench, cx, receiver, _) = open(cx, name, text);
-    workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(PROVIDER), json!("*"), json!(false), json!("pub.ext"), json!("1.0.0"), Value::Null]));
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.register(REGISTER, vec![json!(PROVIDER), json!("*"), json!(false), json!("pub.ext"), json!("1.0.0"), Value::Null]);
+        // inlineCompletions.test.ts has no suggest model: no quick suggest waits on the answers, nor stops them at 750 ms.
+        workbench.update_setting("editor.quickSuggestions", json!(false));
+    });
     run(&workbench, cx, "cursorBottom");
     run(&workbench, cx, "cursorEnd");
     (workbench, cx, receiver)
@@ -337,8 +341,8 @@ fn accepting_a_line_takes_its_line_break(cx: &mut TestAppContext) {
 const COMPLETIONS: u64 = 11;
 
 /// suggestWidgetModel.test.ts `provider`: suggests "hello" over the word at the cursor, `.` triggers and commits it.
-fn open_with_suggest<'a>(cx: &'a mut TestAppContext, name: &str, settings: &[(&str, Value)]) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
-    let (workbench, cx, receiver) = open_with_provider(cx, name, "");
+fn open_with_suggest<'a>(cx: &'a mut TestAppContext, name: &str, text: &str, settings: &[(&str, Value)]) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
+    let (workbench, cx, receiver) = open_with_provider(cx, name, text);
     workbench.update(cx, |workbench, _| {
         workbench.language_features.register("$registerCompletionsProvider", vec![json!(COMPLETIONS), json!("*"), json!(["."]), json!(false)]);
         for (key, value) in settings {
@@ -370,21 +374,7 @@ fn answer_suggest_with(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<
                     contexts.push(message.args[3].clone());
                     json!({ "items": inline_items, "pid": contexts.len() })
                 }
-                _ => {
-                    let (line, head) = workbench.read_with(cx, |workbench, _| {
-                        let editor = workbench.editors.active().unwrap();
-                        (editor.document().lines[0].clone(), editor.selection().head.column)
-                    });
-                    let word = crate::editor::word_at(&line, head).unwrap_or(head..head);
-                    let word_range = range(1, word.start as u64 + 1, 1, word.end as u64 + 1);
-                    let mut items = Vec::new();
-                    for suggestion in suggestions {
-                        let mut item = json!({ "b": crate::suggest::KIND_TEXT, "h": suggestion["a"], "k": ".", "j": word_range });
-                        item.as_object_mut().unwrap().extend(suggestion.as_object().unwrap().clone());
-                        items.push(item);
-                    }
-                    json!({ "a": range(1, head as u64 + 1, 1, head as u64 + 1), "b": items })
-                }
+                _ => completion_list(workbench, suggestions, cx),
             };
             let _ = message.reply.expect("a call").send(Ok(answer));
         }
@@ -392,12 +382,28 @@ fn answer_suggest_with(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<
     }
 }
 
+fn completion_list(workbench: &gpui::Entity<Workbench>, suggestions: &[Value], cx: &mut VisualTestContext) -> Value {
+    let (line, head) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (editor.document().lines[0].clone(), editor.selection().head.column)
+    });
+    let word = crate::editor::word_at(&line, head).unwrap_or(head..head);
+    let word_range = range(1, word.start as u64 + 1, 1, word.end as u64 + 1);
+    let mut items = Vec::new();
+    for suggestion in suggestions {
+        let mut item = json!({ "b": crate::suggest::KIND_TEXT, "h": suggestion["a"], "k": ".", "j": word_range });
+        item.as_object_mut().unwrap().extend(suggestion.as_object().unwrap().clone());
+        items.push(item);
+    }
+    json!({ "a": range(1, head as u64 + 1, 1, head as u64 + 1), "b": items })
+}
+
 /// suggestWidgetModel.test.ts "Active" stays unported: upstream skips it, its fix causes microsoft/vscode#166023.
 /// "Ghost Text": with `editor.suggest.preview` the focused suggest item shows as ghost text.
 #[gpui::test]
 fn the_focused_suggest_item_previews_as_ghost_text(cx: &mut TestAppContext) {
     let quick = json!({ "other": "on", "comments": "off", "strings": "off" });
-    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-preview", &[("editor.suggest.preview", json!(true)), ("editor.quickSuggestions", quick)]);
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-preview", "", &[("editor.suggest.preview", json!(true)), ("editor.quickSuggestions", quick)]);
     type_text(&workbench, cx, "h");
     run(&workbench, cx, "editor.action.triggerSuggest");
     answer_suggest(&workbench, &receiver, &json!([]), cx);
@@ -413,7 +419,7 @@ fn the_focused_suggest_item_previews_as_ghost_text(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_inline_completion_that_conflicts_with_the_suggest_item_does_not_show(cx: &mut TestAppContext) {
     let quick = json!({ "other": "offWhenInlineCompletions", "comments": "off", "strings": "off" });
-    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-conflict", &[("editor.quickSuggestions", quick)]);
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-conflict", "", &[("editor.quickSuggestions", quick)]);
     type_text(&workbench, cx, "h");
     run(&workbench, cx, "editor.action.triggerSuggest");
     run(&workbench, cx, "editor.action.inlineSuggest.trigger");
@@ -426,7 +432,7 @@ fn an_inline_completion_that_conflicts_with_the_suggest_item_does_not_show(cx: &
 /// with it, the rest as preview.
 #[gpui::test]
 fn an_inline_completion_that_continues_the_suggest_item_shows_with_it(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-augment", &[]);
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-augment", "", &[]);
     type_text(&workbench, cx, "h");
     run(&workbench, cx, "editor.action.triggerSuggest");
     let contexts = answer_suggest(&workbench, &receiver, &json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
@@ -443,7 +449,7 @@ fn an_inline_completion_that_continues_the_suggest_item_shows_with_it(cx: &mut T
 /// `_selectors`: the suggest widget focuses the item the shown inline completion continues, over the first one.
 #[gpui::test]
 fn the_suggest_widget_focuses_the_item_the_inline_completion_continues(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-preselect", &[]);
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-preselect", "", &[]);
     type_text(&workbench, cx, "h");
     provide(&receiver, json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
     assert_eq!(view(&workbench, cx), "h[ello world]");
@@ -452,10 +458,41 @@ fn the_suggest_widget_focuses_the_item_the_inline_completion_continues(cx: &mut 
     assert_eq!(view(&workbench, cx), "h[ello][ world]");
 }
 
+/// `InlineCompletionsSource`'s two lists: the shown inline completion does not augment the suggest item; only the
+/// answer to the request with the suggest item does, and closing the widget seeds the ghost text with it.
+#[gpui::test]
+fn only_the_answer_with_the_suggest_item_augments_it(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-two-lists", "", &[]);
+    type_text(&workbench, cx, "h");
+    provide(&receiver, json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert_eq!(view(&workbench, cx), "h[ello world]");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        wait(cx, 1000);
+        for message in receiver.try_iter() {
+            match message.method {
+                "$provideCompletionItems" => _ = message.reply.expect("a call").send(Ok(completion_list(&workbench, &[json!({ "a": "hello" })], cx))),
+                "$provideInlineCompletions" => held.push(message),
+                _ => {}
+            }
+        }
+    }
+    assert!(!held.is_empty() && held.iter().all(|message| !message.args[3]["selectedSuggestionInfo"].is_null()));
+    assert_eq!(view(&workbench, cx), "h");
+    for message in held {
+        _ = message.reply.expect("a call").send(Ok(json!({ "items": [{ "insertText": "hello there", "range": range(1, 1, 1, 2), "idx": 0 }], "pid": 90 })));
+    }
+    cx.run_until_parked();
+    assert_eq!(view(&workbench, cx), "h[ello][ there]");
+    run(&workbench, cx, "hideSuggestWidget");
+    assert_eq!(view(&workbench, cx), "h[ello there]");
+}
+
 /// `isShiftKeyPressed`: holding Shift previews the suggest item's replace edit instead of its insert edit.
 #[gpui::test]
 fn shift_previews_the_other_of_insert_and_replace(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-shift", &[("editor.suggest.preview", json!(true)), ("editor.quickSuggestions", json!(false))]);
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-shift", "", &[("editor.suggest.preview", json!(true)), ("editor.quickSuggestions", json!(false))]);
     type_text(&workbench, cx, "hlo");
     run(&workbench, cx, "cursorLeft");
     run(&workbench, cx, "cursorLeft");
@@ -464,6 +501,124 @@ fn shift_previews_the_other_of_insert_and_replace(cx: &mut TestAppContext) {
     assert_eq!(view(&workbench, cx), "h[ello]lo");
     workbench.update(cx, |workbench, cx| workbench.inline_completions_modifiers_changed(true, cx));
     assert_eq!(view(&workbench, cx), "h[el]lo");
+}
+
+/// suggestModel.test.ts "SuggestModel - offWhenInlineCompletions": `abc` with the cursor at its end, `other` kinds
+/// waiting for the inline completions, and `settings` over that.
+fn open_quick_suggest<'a>(cx: &'a mut TestAppContext, name: &str, settings: &[(&str, Value)]) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
+    let mut all = vec![("editor.quickSuggestions", json!({ "comments": "off", "strings": "off", "other": "offWhenInlineCompletions" }))];
+    all.extend_from_slice(settings);
+    open_with_suggest(cx, name, "abc", &all)
+}
+
+/// Runs the clock `ms` and answers the inline requests with `inline_list`, or holds them in `held` when `None`;
+/// returns whether quick suggest asked the completion providers (`onDidSuggest`).
+fn quick_suggest_step(receiver: &Receiver<HostMessage>, inline_list: Option<&Value>, held: &mut Vec<HostMessage>, ms: u64, cx: &mut VisualTestContext) -> bool {
+    wait(cx, ms);
+    let mut suggested = false;
+    loop {
+        let messages: Vec<HostMessage> = receiver.try_iter().collect();
+        if messages.is_empty() {
+            return suggested;
+        }
+        for message in messages {
+            match (message.method, inline_list) {
+                ("$provideCompletionItems", _) => suggested = true,
+                ("$provideInlineCompletions", Some(list)) => _ = message.reply.expect("a call").send(Ok(list.clone())),
+                ("$provideInlineCompletions", None) => held.push(message),
+                _ => {}
+            }
+        }
+        cx.run_until_parked();
+    }
+}
+
+/// "suppresses quick suggest when inline completions are showing ghost text".
+#[gpui::test]
+fn quick_suggest_waits_and_stays_off_when_inline_completions_show(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_quick_suggest(cx, "quick-inline-shows", &[]);
+    type_text(&workbench, cx, "d");
+    let list = json!({ "items": [{ "insertText": "abcdSuffix", "range": range(1, 1, 1, 5), "idx": 0 }], "pid": 1 });
+    assert!(!quick_suggest_step(&receiver, Some(&list), &mut Vec::new(), 200, cx));
+    assert_eq!(view(&workbench, cx), "abcd[Suffix]");
+    assert!(!quick_suggest_step(&receiver, None, &mut Vec::new(), 1000, cx));
+}
+
+/// "allows quick suggest when inline completions resolve with no results", and the string shorthand.
+#[gpui::test]
+fn quick_suggest_shows_when_inline_completions_answer_nothing(cx: &mut TestAppContext) {
+    for (name, quick) in [("quick-inline-empty", None), ("quick-inline-shorthand", Some(json!("offWhenInlineCompletions")))] {
+        let settings: Vec<(&str, Value)> = quick.into_iter().map(|quick| ("editor.quickSuggestions", quick)).collect();
+        let (workbench, cx, receiver) = open_quick_suggest(cx, name, &settings);
+        type_text(&workbench, cx, "d");
+        let mut held = Vec::new();
+        assert!(!quick_suggest_step(&receiver, None, &mut held, 100, cx));
+        assert!(!held.is_empty());
+        for message in held {
+            _ = message.reply.expect("a call").send(Ok(json!({ "items": [], "pid": 1 })));
+        }
+        assert!(quick_suggest_step(&receiver, None, &mut Vec::new(), 0, cx));
+    }
+}
+
+/// "allows quick suggest when inlineSuggest is disabled even with provider" and "allows quick suggest when no inline
+/// provider exists": nothing to wait for.
+#[gpui::test]
+fn quick_suggest_does_not_wait_without_inline_completions(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_quick_suggest(cx, "quick-inline-disabled", &[("editor.inlineSuggest.enabled", json!(false))]);
+    type_text(&workbench, cx, "d");
+    assert!(quick_suggest_step(&receiver, None, &mut Vec::new(), 20, cx));
+    let (workbench, cx, receiver) = open_quick_suggest(cx, "quick-inline-none", &[]);
+    workbench.update(cx, |workbench, _| _ = workbench.language_features.unregister(PROVIDER));
+    type_text(&workbench, cx, "d");
+    assert!(quick_suggest_step(&receiver, None, &mut Vec::new(), 20, cx));
+}
+
+/// `disposableTimeout(750)`: inline completions that do not answer let quick suggest show and stop.
+#[gpui::test]
+fn quick_suggest_shows_after_the_wait_times_out(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_quick_suggest(cx, "quick-inline-timeout", &[]);
+    type_text(&workbench, cx, "d");
+    let mut held = Vec::new();
+    assert!(!quick_suggest_step(&receiver, None, &mut held, 700, cx));
+    assert!(quick_suggest_step(&receiver, None, &mut held, 100, cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.inline_completions.request.is_none()));
+}
+
+/// "does not trigger after the inline model is disposed mid-wait (e.g., readonly toggled)".
+#[gpui::test]
+fn quick_suggest_does_not_show_after_the_editor_turns_read_only(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_quick_suggest(cx, "quick-inline-readonly", &[]);
+    type_text(&workbench, cx, "d");
+    let mut held = Vec::new();
+    assert!(!quick_suggest_step(&receiver, None, &mut held, 50, cx));
+    run(&workbench, cx, "workbench.action.files.setActiveEditorReadonlyInSession");
+    assert!(!quick_suggest_step(&receiver, None, &mut held, 1000, cx));
+}
+
+/// SuggestModel "string shorthand - \"off\" disables quick suggestions for all token types".
+#[gpui::test]
+fn the_off_shorthand_turns_quick_suggest_off(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_quick_suggest(cx, "quick-off", &[("editor.quickSuggestions", json!("off"))]);
+    type_text(&workbench, cx, "d");
+    assert!(!quick_suggest_step(&receiver, Some(&json!({ "items": [] })), &mut Vec::new(), 200, cx));
+}
+
+/// `canShowQuickSuggest` and `canShowSuggestOnTriggerCharacters`: a shown inline suggestion whose list sets
+/// `suppressSuggestions` keeps the suggest widget from opening by itself.
+#[gpui::test]
+fn a_suppressing_inline_suggestion_keeps_the_widget_closed(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_quick_suggest(cx, "quick-suppress", &[("editor.quickSuggestions", json!("on"))]);
+    type_text(&workbench, cx, "d");
+    let list = json!({ "items": [{ "insertText": "abcdS.x", "idx": 0 }], "suppressSuggestions": true, "pid": 1 });
+    quick_suggest_step(&receiver, Some(&list), &mut Vec::new(), 200, cx);
+    run(&workbench, cx, "hideSuggestWidget");
+    assert_eq!(view(&workbench, cx), "abcd[S.x]");
+    type_text(&workbench, cx, "S");
+    assert!(!quick_suggest_step(&receiver, Some(&list), &mut Vec::new(), 200, cx));
+    type_text(&workbench, cx, ".");
+    assert_eq!(view(&workbench, cx), "abcdS.[x]");
+    assert!(!quick_suggest_step(&receiver, None, &mut Vec::new(), 200, cx));
 }
 
 /// inlineCompletions.test.ts "Emits empty response telemetry after instantiation service disposal" stays unported:

@@ -37,6 +37,8 @@ pub(super) struct Suggest {
     pub(super) session: Option<Session>,
     /// `_triggerQuickSuggest`.
     quick_suggest: Option<Task<()>>,
+    /// `_waitForInlineCompletions`: the quick suggest held until the inline completions answer.
+    wait_for_inline: Option<WaitForInline>,
     /// `_requestToken`: dropping the task drops the host calls, which cancels them.
     request: Option<Task<()>>,
     /// `_currentSelection` with its model.
@@ -49,6 +51,14 @@ pub(super) struct Suggest {
     /// suggestMemory.ts `SuggestMemoryService._strategy` and `_persistSoon`.
     memory: Option<Memory>,
     persist_memory: Option<Task<()>>,
+}
+
+/// The model, its version and the cursor the quick suggest started at, and the wait's 750 ms timeout.
+struct WaitForInline {
+    model_id: u32,
+    version: u32,
+    head: Position,
+    _timeout: Task<()>,
 }
 
 #[derive(Clone)]
@@ -133,6 +143,7 @@ impl Workbench {
     /// `cancel`: the request and the timer stop, the session ends, the widget hides unless it retriggers.
     pub(super) fn cancel_suggest(&mut self, retrigger: bool, cx: &mut Context<Self>) {
         self.suggest.quick_suggest = None;
+        self.suggest.wait_for_inline = None;
         if self.suggest.session.take().is_some() {
             self.suggest.request = None;
             self.suggest.commit_characters.clear();
@@ -189,7 +200,8 @@ impl Workbench {
     }
 
     /// `_doTriggerQuickSuggest`: after `editor.quickSuggestionsDelay`, a word at the cursor in a token kind
-    /// `editor.quickSuggestions` turns on starts an automatic session.
+    /// `editor.quickSuggestions` turns on starts an automatic session; `offWhenInlineCompletions` waits for the inline
+    /// completions first, and a visible inline suggestion can suppress it (`canShowQuickSuggest`).
     fn trigger_quick_suggest(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let config = self.suggest_setting(editor, "editor.quickSuggestions");
@@ -207,6 +219,7 @@ impl Workbench {
                 }
                 let Some(editor) = workbench.editors.active() else { return };
                 let config = workbench.suggest_setting(editor, "editor.quickSuggestions");
+                let mut wait_for_inline = false;
                 if !quick_suggestions_all_on(&config) {
                     let head = editor.selection().head;
                     let text = &editor.document().lines[head.line];
@@ -217,13 +230,72 @@ impl Workbench {
                         textmate::StandardTokenType::String => "strings",
                         _ => "other",
                     };
-                    if matches!(quick_suggestions_value(&config[key]), "off" | "inline") {
+                    let value = quick_suggestions_value(&config, key);
+                    if matches!(value, "off" | "inline") {
                         return;
                     }
+                    if value == "offWhenInlineCompletions" {
+                        wait_for_inline = !workbench.inline_completion_handles(editor).is_empty() && workbench.suggest_setting(editor, "editor.inlineSuggest.enabled") != json!(false);
+                    }
                 }
-                workbench.trigger_suggest(TriggerOptions::new(true), cx);
+                if !workbench.can_show_quick_suggest() {
+                    return;
+                }
+                match wait_for_inline {
+                    true => workbench.wait_for_inline_completions_and_trigger(cx),
+                    false => workbench.trigger_suggest(TriggerOptions::new(true), cx),
+                }
             });
         }));
+    }
+
+    /// `_waitForInlineCompletionsAndTrigger`: a shown inline suggestion suppresses the quick suggest; otherwise it
+    /// waits until the inline completions show one or stop loading, at most 750 ms, after which they stop.
+    fn wait_for_inline_completions_and_trigger(&mut self, cx: &mut Context<Self>) {
+        if self.inline_completions.ghost_item.is_some() {
+            return;
+        }
+        let Some(editor) = self.editors.active() else { return };
+        let timeout = cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(Duration::from_millis(750)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                // The model went with a read-only editor: the wait ends without a trigger and nothing is left to stop.
+                if workbench.active_editor_readonly().is_some() {
+                    workbench.suggest.wait_for_inline = None;
+                    return;
+                }
+                workbench.end_wait_for_inline_completions(true, cx);
+                workbench.stop_inline_completions(false, cx);
+            });
+        });
+        self.suggest.wait_for_inline = Some(WaitForInline { model_id: editor.model_id, version: editor.text_model().version_id, head: editor.selection().head, _timeout: timeout });
+        self.quick_suggest_inline_completions_changed(cx);
+    }
+
+    /// The wait's autorun over the inline completions' `status` and `state`: a ghost text ends it without a trigger,
+    /// the end of loading without one triggers. Without a suggest session the ghost text is the inline suggestion's.
+    pub(super) fn quick_suggest_inline_completions_changed(&mut self, cx: &mut Context<Self>) {
+        if self.suggest.wait_for_inline.is_none() {
+            return;
+        }
+        let shown = self.inline_completions.ghost_item.is_some();
+        if !shown && self.inline_completions.request.is_some() {
+            return;
+        }
+        self.end_wait_for_inline_completions(!shown, cx);
+    }
+
+    /// `triggerAndCleanUp`: the quick suggest starts while no session runs and the model, its version and the cursor
+    /// are the ones it waited at.
+    fn end_wait_for_inline_completions(&mut self, trigger: bool, cx: &mut Context<Self>) {
+        let Some(wait) = self.suggest.wait_for_inline.take() else { return };
+        if self.suggest.session.is_some() || !trigger {
+            return;
+        }
+        let Some(editor) = self.editors.active() else { return };
+        if (editor.model_id, editor.text_model().version_id, editor.selection().head) == (wait.model_id, wait.version, wait.head) {
+            self.trigger_suggest(TriggerOptions::new(true), cx);
+        }
     }
 
     /// `LineContext.shouldAutoTrigger`: the cursor ends a word, or follows its first char, and the word is no number.
@@ -242,7 +314,8 @@ impl Workbench {
     /// The `onDidType` listener: a provider's trigger character just typed starts (or restarts) an automatic session.
     pub(super) fn suggest_typed(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
-        if self.suggest_setting(editor, "editor.suggestOnTriggerCharacters") == Value::Bool(false) || self.active_editor_readonly().is_some() || self.should_auto_trigger() {
+        // `canShowSuggestOnTriggerCharacters` reads as `canShowQuickSuggest`.
+        if self.suggest_setting(editor, "editor.suggestOnTriggerCharacters") == Value::Bool(false) || self.active_editor_readonly().is_some() || self.should_auto_trigger() || !self.can_show_quick_suggest() {
             return;
         }
         let head = editor.selection().head;
@@ -862,28 +935,32 @@ fn snippet_sort(value: &Value) -> SnippetSort {
     }
 }
 
-/// `QuickSuggestionsOptions`: a bool is every kind on or off; an object names `other`, `comments` and `strings`.
-fn quick_suggestions_value(value: &Value) -> &str {
+const QUICK_SUGGESTIONS_VALUES: [&str; 4] = ["on", "inline", "off", "offWhenInlineCompletions"];
+
+/// `EditorQuickSuggestions.validate` for the token kind `key`: a bool is every kind on or off, a string every kind's
+/// value, an object names `other`, `comments` and `strings`; anything else is the default (`other`:
+/// `offWhenInlineCompletions`, the rest `off`).
+fn quick_suggestions_value<'a>(config: &'a Value, key: &str) -> &'a str {
+    let default = if key == "other" { "offWhenInlineCompletions" } else { "off" };
+    let value = match config {
+        Value::Object(_) => &config[key],
+        Value::String(text) if !QUICK_SUGGESTIONS_VALUES.contains(&text.as_str()) => return "offWhenInlineCompletions",
+        value => value,
+    };
     match value {
         Value::Bool(true) => "on",
         Value::Bool(false) => "off",
-        Value::String(text) => text,
-        _ => "off",
+        Value::String(text) if QUICK_SUGGESTIONS_VALUES.contains(&text.as_str()) => text,
+        _ => default,
     }
 }
 
 fn quick_suggestions_all_off(config: &Value) -> bool {
-    match config {
-        Value::Object(_) => ["other", "comments", "strings"].iter().all(|key| quick_suggestions_value(&config[*key]) == "off"),
-        value => quick_suggestions_value(value) == "off",
-    }
+    ["other", "comments", "strings"].iter().all(|key| quick_suggestions_value(config, key) == "off")
 }
 
 fn quick_suggestions_all_on(config: &Value) -> bool {
-    match config {
-        Value::Object(_) => ["other", "comments", "strings"].iter().all(|key| quick_suggestions_value(&config[*key]) == "on"),
-        value => quick_suggestions_value(value) == "on",
-    }
+    ["other", "comments", "strings"].iter().all(|key| quick_suggestions_value(config, key) == "on")
 }
 
 /// A resolved DTO's fields over the provided one's.

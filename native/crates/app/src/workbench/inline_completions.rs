@@ -31,16 +31,19 @@ pub(super) struct InlineCompletions {
     model_id: Option<u32>,
     /// `_isActive`: a trigger started the session; a stop ends it.
     active: bool,
+    /// `inlineCompletions`: the items of the last answer without a suggest item.
     items: Vec<Item>,
+    /// `suggestWidgetInlineCompletions`: the items of the last answer with one, the candidates that augment it.
+    suggest_widget_items: Vec<Item>,
     /// The (handle, pid) of the lists the items came from, freed when replaced (`$freeInlineCompletionsList`).
     lists: Vec<(u64, u64)>,
     /// `_selectedInlineCompletionId`: the edit Alt+] and Alt+[ moved to; the first visible item otherwise.
     selected: Option<Replacement>,
-    /// The model version the items' edits are in; `createStateWithAppliedEdit` moves them through each edit since.
+    /// The model version both lists' edits are in; `createStateWithAppliedEdit` moves them through each edit since.
     version: u32,
     /// The item whose show the provider heard (`handleItemDidShow`).
     shown: Option<(u64, u64, u64)>,
-    request: Option<Task<()>>,
+    pub(super) request: Option<Task<()>>,
     /// The `UpdateRequest` of the request in flight or answered last; a request it `satisfies` is not sent.
     fetched: Option<Fetch>,
     /// The Alt+] and Alt+[ steps waiting for the explicit request `_deltaSelectedInlineCompletionIndex` awaits.
@@ -52,7 +55,7 @@ pub(super) struct InlineCompletions {
     /// `state.edits`: the edit behind each ghost text, applied together on accept.
     edits: Vec<Replacement>,
     /// `state.inlineSuggestion`: the item the ghost text shows; none for a suggest item's preview alone.
-    ghost_item: Option<Item>,
+    pub(super) ghost_item: Option<Item>,
     /// `SuggestWidgetAdaptor.selectedItem`: the focused item of the visible suggest widget.
     suggest_item: Option<SuggestItem>,
     /// `isShiftKeyPressed`: the suggest item previews the other of insert and replace.
@@ -88,7 +91,7 @@ pub(super) struct SuggestItem {
 }
 
 #[derive(Clone, Debug)]
-struct Item {
+pub(super) struct Item {
     handle: u64,
     pid: u64,
     idx: u64,
@@ -97,6 +100,8 @@ struct Item {
     original: (Position, Position),
     /// `forwardStable`: the list's `enableForwardStability`; its shown item stays first when it is asked again.
     forward_stable: bool,
+    /// The list's `suppressSuggestions`: while it shows, the suggest widget does not open by itself.
+    suppress_suggestions: bool,
     command: Value,
     /// `insertText.snippet`: the template the snippet controller inserts; `edit.text` is its plain text.
     snippet: Option<String>,
@@ -180,7 +185,7 @@ impl Workbench {
         context.insert("inlineSuggestionHasIndentationLessThanTabSize".into(), json!(less_than_tab_size));
     }
 
-    fn inline_completion_handles(&self, editor: &OpenEditor) -> Vec<(u64, Vec<Value>)> {
+    pub(super) fn inline_completion_handles(&self, editor: &OpenEditor) -> Vec<(u64, Vec<Value>)> {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
@@ -216,9 +221,10 @@ impl Workbench {
         }
         if !model.edits.first().is_some_and(|(version, ..)| *version <= seen) {
             self.inline_completions.items.clear();
+            self.inline_completions.suggest_widget_items.clear();
         }
         for &(_, start, end, new_end) in model.edits.iter().filter(|(version, ..)| *version >= seen) {
-            for item in &mut self.inline_completions.items {
+            for item in self.inline_completions.items.iter_mut().chain(&mut self.inline_completions.suggest_widget_items) {
                 item.edit = rebased(&item.edit, start, end, new_end);
             }
         }
@@ -264,6 +270,12 @@ impl Workbench {
     /// provider is asked at the cursor, or only the `provider` that changed, with its change hint. The selected item
     /// is preserved for the answer when `preserve_current`, explicit or forward stable (`itemToPreserve`).
     fn trigger_inline_completions(&mut self, explicit: bool, preserve_current: bool, provider: Option<(u64, Value)>, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active() else { return };
+        let suggest = self.inline_completions.suggest_item.clone().filter(|_| !self.show_on_suggest_conflict(editor));
+        // `seedInlineCompletionsWithSuggestWidget`: an answer to one list empties the other, so these are the newer.
+        if suggest.is_none() && !self.inline_completions.suggest_widget_items.is_empty() {
+            self.inline_completions.items = std::mem::take(&mut self.inline_completions.suggest_widget_items);
+        }
         let preserve = self.selected_item().filter(|item| explicit || preserve_current || item.forward_stable).map(|item| (item.handle, item.pid, item.idx));
         let Some(editor) = self.editors.active() else { return };
         let mut providers = self.inline_completion_handles(editor);
@@ -278,7 +290,7 @@ impl Workbench {
         }
         let model_id = editor.model_id;
         let version = editor.text_model().version_id;
-        let suggest = self.inline_completions.suggest_item.clone().filter(|_| !self.show_on_suggest_conflict(editor));
+        let for_suggest_widget = suggest.is_some();
         let fetch = Fetch { model_id, version, head: editor.selection().head, explicit, providers: providers.iter().map(|(handle, _)| *handle).collect(), suggest };
         if self.inline_completions.fetched.as_ref().is_some_and(|fetched| fetched.satisfies(&fetch)) {
             return;
@@ -308,9 +320,10 @@ impl Workbench {
                         workbench.free_inline_completion_list(*handle, list["pid"].as_u64().unwrap_or_default(), "lostRace");
                     }
                     workbench.inline_completions.cycle = 0;
+                    workbench.quick_suggest_inline_completions_changed(cx);
                     return;
                 }
-                workbench.set_inline_completion_lists(lists, preserve, cx);
+                workbench.set_inline_completion_lists(lists, for_suggest_widget, preserve, cx);
                 workbench.select_cycled_inline_completion(cx);
             });
         }));
@@ -344,8 +357,9 @@ impl Workbench {
     }
 
     /// `createStateWithAppliedResults`: the items of the new lists, the item to preserve first while it can be reused
-    /// at the cursor; the old lists are freed, but the preserved item's.
-    fn set_inline_completion_lists(&mut self, lists: Vec<(u64, Value)>, preserve: Option<(u64, u64, u64)>, cx: &mut Context<Self>) {
+    /// at the cursor, replace the list the request was for and empty the other; the old lists are freed, but the
+    /// preserved item's.
+    fn set_inline_completion_lists(&mut self, lists: Vec<(u64, Value)>, for_suggest_widget: bool, preserve: Option<(u64, u64, u64)>, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let lines = editor.document().lines.clone();
         let head = editor.selection().head;
@@ -354,18 +368,23 @@ impl Workbench {
         for (handle, list) in &lists {
             let pid = list["pid"].as_u64().unwrap_or_default();
             let forward_stable = list["enableForwardStability"] == json!(true);
+            let suppress_suggestions = list["suppressSuggestions"] == json!(true);
             list_ids.push((*handle, pid));
             for completion in list["items"].as_array().into_iter().flatten() {
                 if completion["isInlineEdit"] == json!(true) {
                     continue;
                 }
                 if let Some(item) = completion_item(&lines, head, editor.document().indentation, *handle, pid, completion) {
-                    items.push(Item { forward_stable, ..item });
+                    items.push(Item { forward_stable, suppress_suggestions, ..item });
                 }
             }
         }
         let version = editor.text_model().version_id;
-        let preserved = preserve.and_then(|id| self.inline_completions.items.iter().find(|item| (item.handle, item.pid, item.idx) == id)).filter(|item| can_be_reused(item, &lines, head)).cloned();
+        let target = match for_suggest_widget {
+            true => &self.inline_completions.suggest_widget_items,
+            false => &self.inline_completions.items,
+        };
+        let preserved = preserve.and_then(|id| target.iter().find(|item| (item.handle, item.pid, item.idx) == id)).filter(|item| can_be_reused(item, &lines, head)).cloned();
         if let Some(preserved) = preserved {
             match items.iter().position(|item| item.edit == preserved.edit) {
                 Some(index) => items[..=index].rotate_right(1),
@@ -376,7 +395,12 @@ impl Workbench {
             }
         }
         let old = std::mem::replace(&mut self.inline_completions.lists, list_ids);
-        self.inline_completions.items = items;
+        let (target, other) = match for_suggest_widget {
+            true => (&mut self.inline_completions.suggest_widget_items, &mut self.inline_completions.items),
+            false => (&mut self.inline_completions.items, &mut self.inline_completions.suggest_widget_items),
+        };
+        *target = items;
+        other.clear();
         self.inline_completions.version = version;
         for (handle, pid) in old {
             if !self.inline_completions.lists.contains(&(handle, pid)) {
@@ -425,6 +449,7 @@ impl Workbench {
         self.inline_completions.edits = edits;
         self.inline_completions.ghost_item = item;
         if ghosts == self.inline_completions.ghosts {
+            self.quick_suggest_inline_completions_changed(cx);
             return;
         }
         self.inline_completions.ghosts = ghosts.clone();
@@ -459,6 +484,13 @@ impl Workbench {
             }
         }
         cx.notify();
+        self.quick_suggest_inline_completions_changed(cx);
+    }
+
+    /// `canShowQuickSuggest`: a visible inline suggestion (`inlineSuggestionVisible`) lets the suggest widget open by
+    /// itself unless its list sets `suppressSuggestions`.
+    pub(super) fn can_show_quick_suggest(&self) -> bool {
+        self.inline_completions.ghost_item.as_ref().is_none_or(|item| !item.suppress_suggestions)
     }
 
     /// The edits, ghost texts and item of `state`: the suggest item's edit, previewed with `editor.suggest.preview` or
@@ -510,10 +542,8 @@ impl Workbench {
 
     /// `_computeAugmentation`: the first item whose edit, less the prefix it shares with the text up to the suggest
     /// edit's end, starts where the suggest edit does, covers it and continues its text.
-    // shortcut: the items stand for both lists of `InlineCompletionsSource`, so the candidates are the latest answer
-    // with or without the suggest item; keep two lists if a provider answers both kinds differently.
     fn augmentation(&self, suggest_edit: &Replacement, lines: &[String]) -> Option<(Item, Replacement)> {
-        for item in &self.inline_completions.items {
+        for item in &self.inline_completions.suggest_widget_items {
             if suggest_edit.end < item.edit.start {
                 continue;
             }
@@ -616,7 +646,7 @@ impl Workbench {
     }
 
     /// `stop`: the ghost text goes; an explicit cancel tells the provider the item was rejected.
-    fn stop_inline_completions(&mut self, explicit: bool, cx: &mut Context<Self>) {
+    pub(super) fn stop_inline_completions(&mut self, explicit: bool, cx: &mut Context<Self>) {
         if let Some(item) = &self.inline_completions.ghost_item {
             self.end_of_lifetime(item, if explicit { REJECTED } else { IGNORED });
         }
@@ -625,6 +655,7 @@ impl Workbench {
         self.inline_completions.fetched = None;
         self.inline_completions.cycle = 0;
         self.inline_completions.items.clear();
+        self.inline_completions.suggest_widget_items.clear();
         self.inline_completions.shown = None;
         for (handle, pid) in std::mem::take(&mut self.inline_completions.lists) {
             self.free_inline_completion_list(handle, pid, "empty");
@@ -676,6 +707,7 @@ impl Workbench {
         self.end_of_lifetime(&item, ACCEPTED);
         self.inline_completions.shown = None;
         self.inline_completions.items.clear();
+        self.inline_completions.suggest_widget_items.clear();
         self.update_ghost_text(cx);
         match &item.snippet {
             // The edit's range is deleted with the additional edits, then the snippet goes in at its start.
@@ -857,7 +889,7 @@ fn completion_item(lines: &[String], head: Position, indentation: crate::editor:
         let (start, end) = positions(&edit["range"]);
         additional_edits.push((start, end, edit["text"].as_str().unwrap_or_default().to_owned()));
     }
-    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, original: (start, end), forward_stable: false, command: completion["command"].clone(), snippet, additional_edits })
+    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, original: (start, end), forward_stable: false, suppress_suggestions: false, command: completion["command"].clone(), snippet, additional_edits })
 }
 
 #[cfg(test)]
