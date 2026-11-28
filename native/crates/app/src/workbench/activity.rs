@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Div, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px, svg};
+use gpui::{Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px, relative, svg};
 use serde_json::Value;
 
 use super::Workbench;
@@ -40,9 +40,26 @@ struct ProgressActivity {
     shown: Option<Instant>,
 }
 
+/// progressIndicator.ts `ScopedProgressIndicator` under a `withCompositeProgress`: discrete, worked of total, or
+/// infinite (`showWhile`). A discrete runner gone infinite stays infinite: `worked` on a done runner has no total.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum CompositeProgress {
+    Discrete { total: f64, worked: f64 },
+    Infinite { after_discrete: bool },
+}
+
+/// The progress bar of a container (`withPaneCompositeProgress`) or of a view (`withViewProgress`), by its id.
+struct ScopedProgress {
+    scope: String,
+    state: CompositeProgress,
+    /// `ProgressBar.show(delay)`: hidden until `options.delay` passes.
+    visible: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Activities {
     progress: HashMap<u64, ProgressActivity>,
+    bars: HashMap<u64, ScopedProgress>,
 }
 
 /// compositeBarActions.ts `getVisibleBadges` and `updateActivity`: progress wins over numbers; numbers add up and
@@ -130,23 +147,40 @@ impl Workbench {
         }
     }
 
-    /// `showOnActivityBar` for `$startProgress` at a view container or view location (Explorer, Source Control,
-    /// Extensions, or an id).
-    pub(crate) fn start_activity_progress(&mut self, handle: u64, location: &Value, delay: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
-        let container = match location {
+    /// `showOnActivityBar` and `withCompositeProgress` for `$startProgress` at a view container or view location
+    /// (Explorer, Source Control, Extensions, or an id): the badge, and the progress bar of the container or the view.
+    pub(crate) fn start_activity_progress(&mut self, handle: u64, location: &Value, delay: Option<u64>, total: Option<f64>, window: &mut Window, cx: &mut Context<Self>) {
+        let (container, scope) = match location {
             Value::Number(number) => match number.as_u64() {
-                Some(1) => "workbench.view.explorer".to_owned(),
-                Some(3) => "workbench.view.scm".to_owned(),
-                Some(5) => "workbench.view.extensions".to_owned(),
+                Some(1) => ("workbench.view.explorer".to_owned(), "workbench.view.explorer".to_owned()),
+                Some(3) => ("workbench.view.scm".to_owned(), "workbench.view.scm".to_owned()),
+                Some(5) => ("workbench.view.extensions".to_owned(), "workbench.view.extensions".to_owned()),
                 _ => return,
             },
-            Value::String(id) if id.starts_with("workbench.view.") => id.clone(),
+            Value::String(id) if id.starts_with("workbench.view.") => (id.clone(), id.clone()),
             Value::String(view) => match self.view_container_of_view(view) {
-                Some(container) => container,
+                Some(container) => (container, view.clone()),
                 None => return,
             },
             _ => return,
         };
+        let state = match total {
+            Some(total) => CompositeProgress::Discrete { total, worked: 0. },
+            None => CompositeProgress::Infinite { after_discrete: false },
+        };
+        self.activities.bars.insert(handle, ScopedProgress { scope, state, visible: delay.is_none() });
+        if let Some(delay) = delay {
+            cx.spawn_in(window, async move |workbench, cx| {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if let Some(bar) = workbench.activities.bars.get_mut(&handle) {
+                        bar.visible = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         self.activities.progress.insert(handle, ProgressActivity { container, shown: None });
         let delay = delay.map_or(PROGRESS_DELAY, Duration::from_millis);
         cx.spawn_in(window, async move |workbench, cx| {
@@ -162,8 +196,36 @@ impl Workbench {
         .detach();
     }
 
-    /// The progress ended: an unshown badge goes, a shown one after its minimum time.
+    /// `withCompositeProgress` `updateProgress` for a reported step: an increment works the discrete bar, starting one
+    /// of `step.total` (100 by default) on an infinite bar; a step without one turns the bar infinite.
+    pub(crate) fn report_activity_progress(&mut self, handle: u64, step: &Value, cx: &mut Context<Self>) {
+        let Some(bar) = self.activities.bars.get_mut(&handle) else { return };
+        bar.state = match (bar.state, step["increment"].as_f64()) {
+            (CompositeProgress::Discrete { total, worked }, Some(increment)) => CompositeProgress::Discrete { total, worked: worked + increment },
+            (CompositeProgress::Infinite { after_discrete: false }, Some(increment)) => CompositeProgress::Discrete { total: step["total"].as_f64().unwrap_or(100.), worked: increment },
+            (CompositeProgress::Discrete { .. }, None) => CompositeProgress::Infinite { after_discrete: true },
+            (state, _) => state,
+        };
+        cx.notify();
+    }
+
+    /// The 2px `progressBar.background` bar of the latest shown progress at `scope`, a container or view id: worked
+    /// of total (progressbar.ts `worked`), else the infinite bit. The caller places it.
+    pub(super) fn scoped_progress_bar(&self, scope: &str) -> Option<Div> {
+        let (_, progress) = self.activities.bars.iter().filter(|(_, bar)| bar.visible && bar.scope == scope).max_by_key(|(handle, _)| **handle)?;
+        let color = self.color("progressBar.background");
+        let bar = div().absolute().left_0().w_full().h(px(2.)).overflow_hidden().debug_selector(|| "scoped-progress-bar".into());
+        Some(match progress.state {
+            CompositeProgress::Discrete { total, worked } => bar.child(div().h_full().w(relative((worked.min(total) / total) as f32)).bg(color).debug_selector(|| "scoped-progress-worked".into())),
+            CompositeProgress::Infinite { .. } => bar.child(super::quick_input_view::infinite_progress_bit("scoped-progress", color)),
+        })
+    }
+
+    /// The progress ended: its bar goes (`done`), an unshown badge goes, a shown one after its minimum time.
     pub(crate) fn end_activity_progress(&mut self, handle: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activities.bars.remove(&handle).is_some() {
+            cx.notify();
+        }
         let Some(progress) = self.activities.progress.get(&handle) else { return };
         let Some(shown) = progress.shown else {
             self.activities.progress.remove(&handle);

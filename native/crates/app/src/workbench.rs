@@ -1728,7 +1728,11 @@ impl Workbench {
     }
 
     fn side_bar_title_text(&self, name: String) -> Div {
+        // part.css: the side bar's composite progress bar runs along the title's bottom 2px.
+        let container = if self.side_bar_view == SideBarView::Extensions { Some(extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
         div()
+            .relative()
+            .children(container.and_then(|container| self.scoped_progress_bar(container)).map(|bar| bar.bottom_0()))
             .h(px(32.))
             .flex_none()
             .flex()

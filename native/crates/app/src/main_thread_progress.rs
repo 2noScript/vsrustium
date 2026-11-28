@@ -66,7 +66,7 @@ impl Workbench {
             Some(LOCATION_WINDOW) => (Priority::Silent, true),
             // progressService.ts `withPaneCompositeProgress` and `withViewProgress`: the activity bar badge.
             _ => {
-                self.start_activity_progress(handle, &options["location"], options["delay"].as_u64(), window, cx);
+                self.start_activity_progress(handle, &options["location"], options["delay"].as_u64(), options["total"].as_f64(), window, cx);
                 return Outcome::done();
             }
         };
@@ -98,6 +98,7 @@ impl Workbench {
     /// `$progressReport(handle, { message, increment })`.
     pub(crate) fn report_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let handle = args[0].as_u64().unwrap_or_default();
+        self.report_activity_progress(handle, &args[1], cx);
         let Some(task) = self.notifications.progress.get_mut(&handle) else { return Outcome::done() };
         let message = args[1]["message"].as_str().filter(|message| !message.is_empty()).map(str::to_owned);
         if message.is_some() {

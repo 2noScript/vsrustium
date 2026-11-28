@@ -357,6 +357,38 @@ fn progress_at_a_view_container_badges_its_activity_bar_item(cx: &mut TestAppCon
     assert!(!badges(window_cx).contains(&Badge::Progress));
 }
 
+/// progressService.ts `withCompositeProgress`: the Explorer's progress bar along its title's bottom after
+/// `options.delay`, infinite until an increment makes it worked of 100, gone at the end; a view location's progress
+/// is the view's own bar.
+#[gpui::test]
+fn progress_at_a_view_container_shows_its_progress_bar_under_the_title(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let stores = stores();
+    let dir = std::env::temp_dir().join(format!("code-gpui-composite-progress-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, window_cx) = open(Some(dir), &stores, cx);
+    let bar = |window_cx: &mut VisualTestContext| {
+        window_cx.run_until_parked();
+        window_cx.debug_bounds("scoped-progress-bar")
+    };
+    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.start_progress(&[serde_json::json!(7), serde_json::json!({ "location": 1, "delay": 200 })], window, cx)));
+    assert!(bar(window_cx).is_none(), "hidden until the delay passes");
+    window_cx.executor().advance_clock(Duration::from_millis(200));
+    let shown = bar(window_cx).expect("shown after the delay");
+    assert_eq!(f32::from(shown.size.height), 2.);
+    assert!(window_cx.debug_bounds("scoped-progress-worked").is_none(), "infinite before an increment");
+    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.report_progress(&[serde_json::json!(7), serde_json::json!({ "increment": 25 })], window, cx)));
+    let worked = bar(window_cx).and_then(|_| window_cx.debug_bounds("scoped-progress-worked")).expect("discrete after an increment");
+    assert_eq!(f32::from(worked.size.width), f32::from(shown.size.width) / 4.);
+    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.end_progress(&[serde_json::json!(7)], window, cx)));
+    assert!(bar(window_cx).is_none(), "done hides the bar at once");
+    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.start_progress(&[serde_json::json!(8), serde_json::json!({ "location": "outline" })], window, cx)));
+    workbench.read_with(window_cx, |workbench, _| {
+        assert!(workbench.scoped_progress_bar("outline").is_some());
+        assert!(workbench.scoped_progress_bar("workbench.view.explorer").is_none());
+    });
+}
+
 /// layoutDensityActions.ts: Compact writes `window.density.layout`, and the rail narrows to 40px and the cards close up.
 #[gpui::test]
 fn the_compact_layout_density_narrows_the_rail_and_joins_the_cards(cx: &mut TestAppContext) {
