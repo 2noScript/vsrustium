@@ -31,6 +31,38 @@ fn settings_editor_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, 
     (workbench, cx)
 }
 
+/// Chromium's rows in Commonly Used on 18.2px lines: the 42px group title, Editor: Font Size (number input) 105.61px,
+/// Editor: Format On Save (checkbox, two description lines at this width) 97.82px, Files: Auto Save (select) 106.61px.
+#[gpui::test]
+fn the_rows_take_chromiums_heights(cx: &mut TestAppContext) {
+    let (_workbench, cx) = settings_editor_window(cx);
+    let heights = ["settings-group-0", "setting-item-1", "setting-item-2", "setting-item-3"].map(|name| cx.debug_bounds(name).unwrap().size.height);
+    let chromium = [42., 105.61, 97.82, 106.61];
+    assert!(heights.iter().zip(chromium).all(|(height, chromium)| (f32::from(*height) - chromium).abs() < 0.5), "{heights:?}");
+}
+
+/// inputBox.css: Editor: Font Size's input is 25px tall, its text 7px in (a 1px border, 6px of padding).
+#[gpui::test]
+fn the_number_input_takes_input_box_css(cx: &mut TestAppContext) {
+    let (_workbench, cx) = settings_editor_window(cx);
+    let input = cx.debug_bounds("setting-text-editor.fontSize").unwrap();
+    let text = cx.debug_bounds("setting-text-value-editor.fontSize").unwrap();
+    assert_eq!((input.size.height, text.origin.x - input.origin.x), (gpui::px(25.), gpui::px(7.)));
+}
+
+/// The search box is a code editor with simpleEditorOptions.ts's `cursorBlinking`: "solid" keeps its caret through the
+/// off half of the blink, where a native input's caret hides.
+#[gpui::test]
+fn a_solid_cursor_blinking_keeps_the_search_caret(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    let carets = workbench.update(cx, |workbench, _| {
+        workbench.update_user_setting("editor.cursorBlinking", json!("solid"));
+        let off_phase = std::time::Duration::from_millis(600);
+        (workbench.input_caret_on(InputId::SettingsSearch, off_phase), workbench.input_caret_on(InputId::Find, off_phase))
+    });
+    assert_eq!(carets, (true, false));
+}
+
 /// suggestEnabledInput.ts `getSuggestEnabledInputOptions`: the search box's editor draws its text at 13px.
 #[gpui::test]
 fn the_search_text_is_13px(cx: &mut TestAppContext) {
