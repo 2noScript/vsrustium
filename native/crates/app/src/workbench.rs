@@ -131,6 +131,7 @@ mod preferences;
 pub(crate) mod terminal_view;
 pub(crate) mod opener;
 mod terminal_host;
+pub(crate) mod terminal_editor;
 mod external_terminal;
 mod terminal_contrib;
 mod terminal_find;
@@ -894,6 +895,7 @@ impl Workbench {
         workbench.register_output_actions();
         workbench.register_logs_actions();
         workbench.register_terminal_actions();
+        workbench.register_terminal_editor_actions();
         workbench.register_problems_panel_view();
         workbench.register_output_panel_view();
         workbench.register_debug_console_panel_view();
@@ -1051,6 +1053,7 @@ impl Workbench {
         self.capture_notebook_status_editor();
         self.drop_closed_search_editors();
         self.drop_closed_playground();
+        self.sync_terminal_editors(cx);
         self.load_search_editor_widget();
         self.find_editor_changed();
         self.schedule_keybinding_marks(cx);

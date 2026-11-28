@@ -40,6 +40,13 @@ pub struct TerminalColors {
 }
 
 impl TerminalColors {
+    /// The editor location: the background falls back to `editor.background` (terminalInstance.ts `getBackgroundColor`).
+    pub fn in_editor(theme: &Theme) -> Self {
+        let background = theme.color("terminal.background").or_else(|| theme.color("editor.background")).expect("editor.background has a registry default");
+        let cursor_accent = theme.color("terminalCursor.background").unwrap_or(background);
+        TerminalColors { background, cursor_accent, ..Self::new(theme) }
+    }
+
     /// The panel location: the background falls back to `panel.background`.
     pub fn new(theme: &Theme) -> Self {
         let variant = match theme.kind {

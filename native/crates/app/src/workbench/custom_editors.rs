@@ -283,6 +283,10 @@ impl Workbench {
             return Some((model.uri.clone(), model.view_type.clone()));
         }
         let editor = self.editors.active()?;
+        // terminalMainContribution.ts registers the terminal editor `exclusive`: `getEditors` lists none for it.
+        if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME {
+            return None;
+        }
         match self.webview_panels.panels.iter().find(|panel| editor.document().is(&panel.scheme, &panel.path)) {
             Some(panel) => panel.custom.as_ref().map(|custom| (custom.resource.clone(), panel.view_type.clone())),
             None => Some((editor.document().uri(), TEXT_EDITOR_ID.to_owned())),
