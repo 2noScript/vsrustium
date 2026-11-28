@@ -237,7 +237,7 @@ fn main() -> anyhow::Result<()> {
     builtins.extend(exthost::scan::scan_dev_system_extensions(&app_root)?);
     // Artur: user extensions live in ~/.vsrustium/extensions, the default user data dir's extensions folder.
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
-    UserExtensions::new(extensions_folder.clone(), VERSION).clean_up()?;
+    UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
     // storageMainService.ts: no storage during extension tests, so each test run starts empty.
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     let shared_storage = match extension_tests {
@@ -379,7 +379,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
     let profile = user_data_profile::ProfileState::resolve(&user_data, &app.user_extensions_folder, workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
-    let user_extensions = UserExtensions { extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profile.profiles.profiles_home.clone()), ..UserExtensions::new(app.user_extensions_folder.clone(), VERSION) };
+    let user_extensions = UserExtensions { extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profile.profiles.profiles_home.clone()), ..UserExtensions::new(app.user_extensions_folder.clone(), &VERSION) };
     let mut extensions = builtins.clone();
     add_user_extensions(&mut extensions, user_extensions.scan()?);
     if let Some(development) = &development {
@@ -674,7 +674,8 @@ fn run_extension_host(
 ) -> anyhow::Result<()> {
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
-    let mut init = init_data(&paths, &extensions, VERSION);
+    let mut init = init_data(&paths, &extensions, &VERSION);
+    init["quality"] = product::get("quality").clone();
     // StateService of main.ts: `storage.json` in the global storage folder.
     let global_storage = user_data.join("User/globalStorage");
     std::fs::create_dir_all(&global_storage)?;
@@ -741,8 +742,11 @@ fn run_extension_host(
     Ok(())
 }
 
-/// package.json `version`.
-const VERSION: &str = "1.147.0";
+/// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
+static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match product::get("quality").as_str() {
+    Some(quality) if quality != "stable" => format!("1.147.0-{quality}"),
+    _ => "1.147.0".to_owned(),
+});
 
 const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";

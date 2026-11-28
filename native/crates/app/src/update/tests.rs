@@ -32,12 +32,13 @@ fn a_higher_version_is_an_update_and_a_lower_one_never() {
     let offered = |feed: &[u8], build: &Build| parse_feed(FEED, 200, feed, build).unwrap().map(|update| update.product_version);
     // Only stable releases: the next stable.
     assert_eq!(offered(&release("bbbb", "1.148.0", 2_000), &on("1.147.0", 1_000)).as_deref(), Some("1.148.0"));
-    // A newer pre-release on the pre-release channel.
-    assert_eq!(offered(&release("bbbb", "1.149.0-pre.1", 3_000), &on("1.148.0", 2_000)).as_deref(), Some("1.149.0-pre.1"));
-    // A stable newer than the running pre-release, on either channel.
-    assert_eq!(offered(&release("cccc", "1.149.0", 4_000), &on("1.149.0-pre.1", 3_000)).as_deref(), Some("1.149.0"));
-    // Switched to latest on a pre-release newer than the latest stable: no downgrade, even from a later build.
-    assert_eq!(offered(&release("cccc", "1.148.0", 4_000), &on("1.149.0-pre.1", 3_000)), None);
+    // A newer Insiders build on the pre-release channel, then a later build of the same Insiders version.
+    assert_eq!(offered(&release("bbbb", "1.149.0-insider", 3_000), &on("1.148.0", 2_000)).as_deref(), Some("1.149.0-insider"));
+    assert_eq!(offered(&release("dddd", "1.149.0-insider", 3_500), &on("1.149.0-insider", 3_000)).as_deref(), Some("1.149.0-insider"));
+    // The stable of the running Insiders version, on either channel.
+    assert_eq!(offered(&release("cccc", "1.149.0", 4_000), &on("1.149.0-insider", 3_000)).as_deref(), Some("1.149.0"));
+    // Switched to latest on an Insiders build newer than the latest stable: no downgrade, even from a later build.
+    assert_eq!(offered(&release("cccc", "1.148.0", 4_000), &on("1.149.0-insider", 3_000)), None);
     // The same version: only a later build.
     assert_eq!(offered(&release("cccc", "1.148.0", 2_500), &on("1.148.0", 2_000)).as_deref(), Some("1.148.0"));
     assert!(parse_feed(FEED, 200, &release("cccc", "next", 4_000), &on("1.148.0", 2_000)).is_err());

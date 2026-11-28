@@ -567,7 +567,7 @@ impl Workbench {
             _ => HashMap::new(),
         };
         let detect_locale = self.setting("terminal.integrated.detectLocale");
-        create_environment(std::env::vars(), &[configured_env, launch_env.clone()], crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
+        create_environment(std::env::vars(), &[configured_env, launch_env.clone()], &crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
     }
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.

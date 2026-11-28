@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn a_github_releases_url_reads_the_releases_api() {
         assert_eq!(release_api_url("https://github.com/rokartur/vsrustium/releases", "1.148.0"), "https://api.github.com/repos/rokartur/vsrustium/releases/tags/v1.148.0");
-        assert_eq!(release_api_url("http://127.0.0.1:8080/o/r/releases/", "1.148.0-pre.1"), "http://127.0.0.1:8080/o/r/releases/tags/v1.148.0-pre.1");
+        assert_eq!(release_api_url("http://127.0.0.1:8080/o/r/releases/", "1.148.0-insider"), "http://127.0.0.1:8080/o/r/releases/tags/v1.148.0-insider");
     }
 
     #[test]
