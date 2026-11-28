@@ -171,9 +171,13 @@ impl Workbench {
         self.part_of_group(self.editors.id).is_some_and(|part| self.is_compact_part(part))
     }
 
+    /// The relayout of a compact toggle clamps the new window's focus scroll back to 0.
     fn set_compact(&mut self, part: u32, compact: bool) {
         let active_editor = self.part_active_group(part).and_then(|group| self.editors.group_active_tab(group)).map(|editor| editor.model_id);
         let Some(state) = self.auxiliary_windows.windows.iter_mut().find(|window| window.part == part) else { return };
+        if state.compact.is_some() != compact {
+            state.focus_scrolled = false;
+        }
         state.compact = compact.then_some(active_editor);
     }
 

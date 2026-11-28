@@ -86,6 +86,20 @@ fn a_new_empty_editor_window_draws_its_group_16px_up_until_it_gets_an_editor(cx:
     assert_eq!(scroll(cx), 0.);
 }
 
+/// Toggle Window Compact Mode relayouts the window, which clamps the 16px focus scroll back to 0.
+#[gpui::test]
+fn compact_mode_ends_the_new_empty_editor_windows_focus_scroll(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("empty-compact", &["a.txt"], cx);
+    run(&workbench, "workbench.action.newEmptyEditorWindow", cx);
+    let part = workbench.read_with(cx, |workbench, _| workbench.auxiliary_windows.part_ids().next().unwrap());
+    let scroll = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.refresh_focus_scroll(part));
+    assert_eq!(scroll(cx), 16.);
+    workbench.update(cx, |workbench, _| workbench.set_compact(part, false));
+    assert_eq!(scroll(cx), 16.);
+    workbench.update(cx, |workbench, _| workbench.set_compact(part, true));
+    assert_eq!(scroll(cx), 0.);
+}
+
 #[gpui::test]
 fn closing_an_editor_window_moves_its_dirty_editors_to_the_main_window(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("close", &["a.txt", "b.txt"], cx);
