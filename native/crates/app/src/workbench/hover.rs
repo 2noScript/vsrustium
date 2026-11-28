@@ -368,6 +368,9 @@ impl Workbench {
     /// A managed hover (`ActionViewItem`) traps the focus and gives it back to the element; a delayed one does
     /// neither, and shows nothing when its hover already shows (`showInstantHover`'s identity check).
     fn show_and_focus_hover_for_active_element(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_update_tooltip(window, cx) {
+            return;
+        }
         let Some((id, managed)) = self.focused_hover_target(window) else { return };
         let Some(target) = self.hovers.painted.borrow().get(&id).cloned() else { return };
         if !managed && self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id == id) {

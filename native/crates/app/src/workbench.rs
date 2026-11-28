@@ -1439,7 +1439,7 @@ impl Workbench {
             .child(self.action_bar(
                 "activity",
                 true,
-                action_bar::TabOrder { previous: Vec::new(), next: vec!["global-activity"] },
+                action_bar::TabOrder { previous: vec![update_title_bar::TOOLBAR], next: vec!["global-activity"] },
                 div()
                     .flex()
                     .flex_col()

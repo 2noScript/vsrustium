@@ -640,3 +640,30 @@ fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAp
     assert_eq!(state(cx), state_of("b.txt", false, true), "Enter opens the editor with the focus");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// updateTitleBarEntry.ts: the entry is `MenuId.TitleBarUpdate`'s toolbar, a tab stop before the activity bar, and
+/// `workbench.action.showHover` on it shows its sticky tooltip with the focus on its buttons (`focusTooltip`).
+#[gpui::test]
+fn show_hover_on_the_update_title_bar_entry_focuses_its_tooltip(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-update-entry", cx);
+    cx.update(|window, _| window.activate_window());
+    let update = crate::update::Update { version: "b".into(), product_version: "1.148.0".into(), timestamp: 2, url: String::new(), sha256hash: String::new() };
+    workbench.update_in(cx, |workbench, window, cx| workbench.update_state_changed(&crate::update::State::Downloaded { update }, window, cx));
+    cx.run_until_parked();
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| (workbench.focused_action_bar(window), workbench.hovers.sticky_shown(super::super::update_title_bar::TOOLTIP), workbench.update_title_bar.focused_button))
+    };
+
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(state(cx), (Some("title-update"), false, None), "Shift+Tab from the activity bar");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert_eq!(state(cx), (Some("title-update"), true, Some(0)), "the tooltip with its first button focused");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), (Some("title-update"), true, Some(1)), "Tab stays in the tooltip");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (Some("title-update"), false, None));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx).0, Some("activity"), "Tab goes on to the activity bar");
+}
