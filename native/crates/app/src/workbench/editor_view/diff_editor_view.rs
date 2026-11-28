@@ -14,7 +14,8 @@ use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
-use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
+use crate::diff_editor::unchanged_regions::UnchangedRegion;
+use crate::diff_editor::{ComputedDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
 use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, visible_column};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{range, uri_parts};
@@ -592,7 +593,7 @@ impl Workbench {
 
     /// One line number of the inline original editor, over the `gutter-delete` margin of a removed line.
     fn original_line_number(&self, input: &DiffInput, original: &OpenEditor, index: usize, metrics: EditorMetrics) -> Div {
-        let removed = diff_change(input, ZoneSide::Original, index).is_some();
+        let removed = diff_change(input.diff.as_ref(), ZoneSide::Original, index).is_some();
         // lineNumbers.ts: the original editor's own cursor line is `active-line-number`, focused or not.
         let number_color = if original.selection().head.line == index { "editorLineNumber.activeForeground" } else { "editorLineNumber.foreground" };
         div()
@@ -670,9 +671,9 @@ impl Workbench {
     /// A diff side editor's line and character decorations of the active diff (`line-insert`, `char-insert`,
     /// `line-delete`, `char-delete`).
     pub(super) fn diff_line_decorations(&self, editor: &OpenEditor, index: usize, char_width: f32, scroll_left: f32) -> Vec<Div> {
-        let Some((input, side)) = self.diff_side_of(editor) else { return Vec::new() };
-        let Some(change) = diff_change(input, side, index) else {
-            return self.unchanged_line_background(input, side, index + 1).map(|line| line.left(px(scroll_left))).into_iter().collect();
+        let Some((diff, unchanged, side)) = self.diff_lines_of(editor) else { return Vec::new() };
+        let Some(change) = diff_change(diff, side, index) else {
+            return self.unchanged_line_background(unchanged, side, index + 1).map(|line| line.left(px(scroll_left))).into_iter().collect();
         };
         let text = &editor.document().lines[index];
         let mut decorations: Vec<Div> = self.line_background(side).into_iter().map(|line| line.left(px(scroll_left))).collect();
@@ -687,8 +688,8 @@ impl Workbench {
 
     /// A diff side editor's margin of a changed line: `gutter-insert` and the `+` sign, `gutter-delete` and the `-`.
     pub(super) fn diff_margin(&self, editor: &OpenEditor, index: usize, metrics: EditorMetrics) -> Vec<Div> {
-        let Some((input, side)) = self.diff_side_of(editor) else { return Vec::new() };
-        if diff_change(input, side, index).is_none() {
+        let Some((diff, _, side)) = self.diff_lines_of(editor) else { return Vec::new() };
+        if diff_change(diff, side, index).is_none() {
             return Vec::new();
         }
         let mut margin: Vec<Div> = self.margin_background(side, metrics.content_left()).into_iter().collect();
@@ -705,6 +706,16 @@ impl Workbench {
             return Some((input, ZoneSide::Modified));
         }
         input.original_editor.as_ref().filter(|original| original.model_id == editor.model_id).map(|_| (input, ZoneSide::Original))
+    }
+
+    /// The diff, unchanged regions and side `editor` shows: of the active diff, or of its file in the multi diff editor.
+    fn diff_lines_of(&self, editor: &OpenEditor) -> Option<(Option<&ComputedDiff>, &[UnchangedRegion], ZoneSide)> {
+        if let Some((input, side)) = self.diff_side_of(editor) {
+            return Some((input.diff.as_ref(), &input.unchanged, side));
+        }
+        let (index, side) = self.editors.multi_diff_side(editor.model_id)?;
+        let file = &self.editors.active_multi_diff()?.files[index];
+        Some((file.diff.as_ref(), &file.unchanged, side))
     }
 
     pub(super) fn diff_render_indicators(&self) -> bool {
@@ -874,8 +885,8 @@ fn place_original_zones(input: &mut DiffInput) {
 }
 
 /// The change 0-based line `index` of `side` is in.
-fn diff_change(input: &DiffInput, side: ZoneSide, index: usize) -> Option<&diff::LineRangeMapping> {
-    let changes = &input.diff.as_ref()?.diff.changes;
+fn diff_change(diff: Option<&ComputedDiff>, side: ZoneSide, index: usize) -> Option<&diff::LineRangeMapping> {
+    let changes = &diff?.diff.changes;
     changes.iter().find(|change| if side == ZoneSide::Modified { change.modified.contains(index + 1) } else { change.original.contains(index + 1) })
 }
 

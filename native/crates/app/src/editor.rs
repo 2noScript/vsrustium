@@ -833,6 +833,9 @@ impl EditorGroup {
 
     /// The code editor a tab shows: a diff's focused side editor, a merge editor's result model, else the tab itself.
     fn code_editor_of<'a>(&'a self, tab: &'a OpenEditor) -> Option<&'a OpenEditor> {
+        if let Some(editor) = self.multi_diffs.get(&tab.model_id).and_then(MultiDiffInput::focused_editor) {
+            return Some(editor);
+        }
         if let Some(diff) = self.diffs.get(&tab.model_id).filter(|diff| diff.modified_editor.is_some()) {
             return if diff.original_focused { diff.original_editor.as_ref() } else { diff.modified_editor.as_ref() };
         }
@@ -862,6 +865,9 @@ impl EditorGroup {
             return self.code_editor_mut(id);
         }
         let id = *self.recent.first()?;
+        if self.multi_diffs.get(&id).is_some_and(|input| input.focused_editor().is_some()) {
+            return self.multi_diffs.get_mut(&id).and_then(MultiDiffInput::focused_editor_mut);
+        }
         if self.diffs.get(&id).is_some_and(|diff| diff.modified_editor.is_some()) {
             let diff = self.diffs.get_mut(&id).expect("checked above");
             return if diff.original_focused { diff.original_editor.as_mut() } else { diff.modified_editor.as_mut() };
@@ -946,8 +952,7 @@ impl EditorGroup {
 
     /// The tab, model or diff side editor with id `model_id`.
     pub fn editor_by_id(&self, model_id: u32) -> Option<&OpenEditor> {
-        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
-        self.editors.iter().chain(&self.models).chain(side_editors).find(|editor| editor.model_id == model_id)
+        self.code_editors().find(|editor| editor.model_id == model_id)
     }
 
     /// Gives a diff its own code editor of each side's model, at the start of the model.
@@ -956,7 +961,7 @@ impl EditorGroup {
         input.modified_editor = self.side_editor(&input.modified);
     }
 
-    fn side_editor(&mut self, side: &crate::diff_editor::Side) -> Option<OpenEditor> {
+    pub fn side_editor(&mut self, side: &crate::diff_editor::Side) -> Option<OpenEditor> {
         let model = self.model(&side.scheme, &side.path)?.model.clone();
         self.next_model_id += 1;
         Some(OpenEditor::of_model(model, false, self.next_model_id))
@@ -971,16 +976,31 @@ impl EditorGroup {
         }
     }
 
-    /// The group's code editors: its tabs, its models without a tab (which the diff views draw by hand) and its diff
-    /// editors' modified editors.
+    /// The group's code editors: its tabs, its models without a tab (which the diff views draw by hand), its diff
+    /// editors' side editors and its multi diff editors' file side editors.
     pub fn code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
         let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
-        self.editors.iter().chain(&self.models).chain(side_editors)
+        let file_editors = self.multi_diffs.values().flat_map(MultiDiffInput::editors);
+        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors)
     }
 
     pub fn code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
         let side_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
-        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).find(|editor| editor.model_id == model_id)
+        let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
+        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).chain(file_editors).find(|editor| editor.model_id == model_id)
+    }
+
+    /// The active multi diff editor's file and side whose code editor is `model_id`.
+    pub fn multi_diff_side(&self, model_id: u32) -> Option<(usize, crate::diff_editor::ZoneSide)> {
+        self.active_multi_diff()?.side_of(model_id)
+    }
+
+    /// Makes `model_id`, a file side's code editor of the active multi diff editor, its active one.
+    pub fn focus_multi_diff_side(&mut self, model_id: u32) -> bool {
+        let Some(input) = self.recent.first().and_then(|id| self.multi_diffs.get_mut(id)) else { return false };
+        let Some((file, side)) = input.side_of(model_id) else { return false };
+        input.focus(file, side);
+        true
     }
 
     pub fn diff_modified<'a>(&'a self, input: &'a DiffInput) -> Option<&'a OpenEditor> {
@@ -1061,7 +1081,8 @@ impl EditorGroup {
     fn keep_or_dispose(&mut self, model: OpenEditor) {
         self.save_view_state(&model);
         // A diff's side editors hold the model too, but the model stays in `models` for `model` to find.
-        let diff_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).filter(|editor| editor.as_ref().is_some_and(|editor| Rc::ptr_eq(&editor.model, &model.model))).count();
+        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors));
+        let diff_editors = side_editors.filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
         if Rc::strong_count(&model.model) - diff_editors > 1 {
             return;
         }
@@ -1271,7 +1292,8 @@ impl EditorGroup {
     pub fn sync_editors(&mut self) {
         let others = self.other_groups.iter_mut().flat_map(|group| &mut group.editors);
         let diff_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
-        for editor in self.editors.iter_mut().chain(others).chain(diff_editors) {
+        let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
+        for editor in self.editors.iter_mut().chain(others).chain(diff_editors).chain(file_editors) {
             editor.sync_with_model();
         }
     }

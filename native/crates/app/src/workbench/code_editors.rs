@@ -1,4 +1,5 @@
-//! Several code editors in one group (a diff's sides, a notebook's cells, the playground's snippets), each its own
+//! Several code editors in one group (a diff's sides, a multi diff's file sides, a notebook's cells, the playground's
+//! snippets), each its own
 //! `OpenEditor`. The focused one owns the group's viewport and text area cells; the others keep theirs here and draw
 //! swapped in (`with_code_editor`) before the tab's body, which places them with `code_editor_area`.
 
@@ -45,8 +46,10 @@ impl Workbench {
 
     /// A press on an unfocused code editor of the active tab focuses it (codeEditorWidget.ts: the DOM focus moves).
     pub(super) fn focus_code_editor(&mut self, model_id: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let original = self.editors.active_diff().and_then(|diff| diff.original_editor.as_ref()).is_some_and(|editor| editor.model_id == model_id);
-        self.editors.focus_diff_side(original);
+        if !self.editors.focus_multi_diff_side(model_id) {
+            let original = self.editors.active_diff().and_then(|diff| diff.original_editor.as_ref()).is_some_and(|editor| editor.model_id == model_id);
+            self.editors.focus_diff_side(original);
+        }
         self.code_editor_focus_moved();
         window.focus(&self.editor_focus, cx);
         cx.notify();

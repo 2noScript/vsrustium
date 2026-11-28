@@ -137,14 +137,6 @@ impl DiffInput {
         }
         self.unchanged_key = Some(key);
     }
-
-    /// The unchanged region whose original (`ZoneSide::Original`) or modified 1-based `line` it contains.
-    pub fn unchanged_at(&self, side: ZoneSide, line: usize) -> Option<usize> {
-        self.unchanged.iter().position(|region| match side {
-            ZoneSide::Original => region.original_range().contains(line),
-            ZoneSide::Modified => region.modified_range().contains(line),
-        })
-    }
 }
 
 /// `diffEditor.*` settings the view reads, with diffEditor.ts defaults.

@@ -230,3 +230,55 @@ fn a_read_only_file_has_no_gutter(cx: &mut TestAppContext) {
     assert_eq!(width, 0.);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// diffEditorItemTemplate.ts: each file side is a code editor drawn where the list shows it. A press focuses that
+/// side; the modified side takes typing and undo and its diff follows, the original stays read-only, and find opens
+/// over the focused side.
+#[gpui::test]
+fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-editing", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (original, modified, line_height) = workbench.read_with(cx, |workbench, _| {
+        let file = &workbench.editors.active_multi_diff().unwrap().files[0];
+        (file.original_editor.as_ref().unwrap().model_id, file.modified_editor.as_ref().unwrap().model_id, workbench.multi_diff_line_height())
+    });
+    let selector = |id: u32| -> &'static str { format!("text-area-{id}").leak() };
+    let line = |path: &str, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join(path)).unwrap().document().lines[1].clone());
+    let changes = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].diff.as_ref().unwrap().diff.changes.len());
+    assert_eq!(changes(cx), 2);
+
+    let area = cx.debug_bounds(selector(modified)).expect("the modified side draws as a code editor");
+    cx.simulate_click(point(area.right() - px(40.), area.top() + px(line_height * 1.5)), Modifiers::none());
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(line("b.txt", cx), "TWOx");
+    let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
+    run("undo", cx);
+    cx.run_until_parked();
+    assert_eq!(line("b.txt", cx), "TWO");
+    run("cursorHomeSelect", cx);
+    cx.simulate_input("two");
+    cx.run_until_parked();
+    assert_eq!((line("b.txt", cx), changes(cx)), ("two".to_string(), 1), "the edit recomputes the file's diff");
+
+    let area = cx.debug_bounds(selector(original)).expect("the original side draws as a code editor");
+    cx.simulate_click(point(area.right() - px(40.), area.top() + px(line_height * 0.5)), Modifiers::none());
+    let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    assert_eq!(active, original, "the press focused the original side");
+    cx.simulate_input("y");
+    cx.run_until_parked();
+    assert_eq!(line("a.txt", cx), "two", "the original side is read-only");
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("actions.find", vec![], window, cx)));
+    cx.run_until_parked();
+    let area = cx.debug_bounds(selector(original)).unwrap();
+    let find = cx.debug_bounds("find-widget").expect("the find widget shows");
+    assert!(find.left() >= area.left() && find.right() <= area.right(), "the find widget {find:?} is over the focused original side {area:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

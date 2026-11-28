@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::Workbench;
 use crate::commands::Outcome;
-use crate::diff_editor::unchanged_regions::{OutlineSymbol, RevealPreference, UnchangedDrag, breadcrumb_items, flatten_symbols};
+use crate::diff_editor::unchanged_regions::{OutlineSymbol, RevealPreference, UnchangedDrag, UnchangedRegion, breadcrumb_items, flatten_symbols};
 use crate::diff_editor::{DiffInput, ZoneSide};
 use crate::editor::Position;
 use crate::workbench::hover::{HoverContent, HoverOptions};
@@ -337,8 +337,11 @@ impl Workbench {
     }
 
     /// The `diff-unchanged-lines` background of a line in an unchanged region.
-    pub(super) fn unchanged_line_background(&self, input: &DiffInput, side: ZoneSide, line: usize) -> Option<Div> {
-        input.unchanged_at(side, line)?;
+    pub(super) fn unchanged_line_background(&self, unchanged: &[UnchangedRegion], side: ZoneSide, line: usize) -> Option<Div> {
+        unchanged.iter().find(|region| match side {
+            ZoneSide::Original => region.original_range().contains(line),
+            ZoneSide::Modified => region.modified_range().contains(line),
+        })?;
         let color = self.theme.color("diffEditor.unchangedCodeBackground")?;
         Some(div().absolute().top_0().bottom_0().left_0().right_0().bg(color))
     }

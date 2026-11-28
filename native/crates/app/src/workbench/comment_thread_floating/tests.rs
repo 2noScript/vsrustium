@@ -155,7 +155,7 @@ fn a_multi_diff_file_makes_room_for_its_floating_thread(cx: &mut TestAppContext)
     request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), uri("b.txt"), json!({ "comments": [comment], "collapseState": 1 })], cx);
     cx.run_until_parked();
 
-    let modified = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().model_id);
+    let modified = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id);
     let line_height = crate::editor::LINE_HEIGHT;
     // Lines 1-16 and 24-60 hide behind unchanged_regions_view.rs's 24px placeholders; line 22 is the sixth row.
     let (code_top, content_bottom) = (24. + 5. * line_height, 24. + 7. * line_height);

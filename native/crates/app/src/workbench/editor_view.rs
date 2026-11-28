@@ -106,7 +106,7 @@ impl Workbench {
                 // searchEditor.ts draws its query widget where a text editor has its breadcrumbs.
                 SEARCH_EDITOR_SCHEME => part.child(self.search_editor_query(window, cx)),
                 crate::output::OUTPUT_SCHEME => part.child(self.output_title_actions(window, cx)),
-                MULTI_DIFF_EDITOR_SCHEME => part.child(self.multi_diff_editor_body(window, cx)),
+                _ if self.editors.active_multi_diff().is_some() => part.child(self.multi_diff_editor_body(window, cx)),
                 // breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider.
                 "untitled" | TERMINAL_EDITOR_SCHEME => part,
                 // mergeEditor.ts: the merge editor has no breadcrumbs.
@@ -120,7 +120,7 @@ impl Workbench {
                 None if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) => part,
                 None if self.shows_webview(editor) => part.child(self.webview_editor_body(editor)),
                 None if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) => part.child(self.notebook_editor_body(window, cx)),
-                None if editor.document().scheme == MULTI_DIFF_EDITOR_SCHEME => part,
+                None if self.editors.active_multi_diff().is_some() => part,
                 None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),
                 None if editor.document().open_error.is_some() => part.child(self.editor_placeholder(cx)),
                 None => match (self.editors.active_merge(), secondary) {
@@ -645,6 +645,9 @@ impl Workbench {
     }
 
     pub(super) fn editor_metrics(&self, editor: &OpenEditor, window: &mut Window) -> EditorMetrics {
+        if self.editors.multi_diff_side(editor.model_id).is_some() {
+            return self.multi_diff_editor_metrics(editor, window);
+        }
         let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.editors.active_diff().is_some() {
@@ -755,6 +758,9 @@ impl Workbench {
         // A code editor of the tab without the focus (code_editors.rs) lays out, scrolls and takes presses as itself.
         let drawn = self.editors.drawn;
         let model_id = editor.model_id;
+        // diffEditorItemTemplate.ts: a multi diff file's editor has no scrollbars, ruler or shadow
+        // (`handleMouseWheel: false`), the list scrolls it.
+        let in_multi_diff = self.editors.multi_diff_side(model_id).is_some();
         self.editor_accessibility(div().id(("text-area", editor.model_id as usize)), editor, window)
             .debug_selector(move || format!("text-area-{model_id}"))
             .flex_1()
@@ -766,10 +772,12 @@ impl Workbench {
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
             .on_key_down(cx.listener(Self::editor_key_down))
             .on_key_up(cx.listener(Self::inspect_tokens_key_up))
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| match drawn {
-                Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_wheel(event, window, cx)),
-                None => workbench.editor_wheel(event, window, cx),
-            }))
+            .when(!in_multi_diff, |area| {
+                area.on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| match drawn {
+                    Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_wheel(event, window, cx)),
+                    None => workbench.editor_wheel(event, window, cx),
+                }))
+            })
             .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !event.bounds.contains(&event.event.position) {
                     workbench.drag_files_over_text(None, false, cx);
@@ -910,15 +918,15 @@ impl Workbench {
                             cx.notify();
                         })),
                     )
-                    .when(!in_cell, |area| area.child(self.overview_ruler(editor).absolute().top_0().right_0().h_full()))
-                    .child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0())
+                    .when(!in_cell && !in_multi_diff, |area| area.child(self.overview_ruler(editor).absolute().top_0().right_0().h_full()))
+                    .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(VERTICAL_SCROLLBAR_WIDTH)).on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_scrollbar_context_menu(event.position, window, cx)),
                     )),
             )
-            .when(editor.scroll.top > 0., |area| area.child(div().absolute().top_0().left_0().right(px(VERTICAL_SCROLLBAR_WIDTH)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
+            .when(editor.scroll.top > 0. && !in_multi_diff, |area| area.child(div().absolute().top_0().left_0().right(px(VERTICAL_SCROLLBAR_WIDTH)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
             .children(self.minimap(editor, cx))
             .child(
                 shifted()
@@ -1291,9 +1299,10 @@ impl Workbench {
     }
 
     pub(super) fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        // Of a notebook's cells, the playground's snippets or a diff's sides only the focused one has the code editor's focus.
+        // Of a notebook's cells, the playground's snippets or a (multi) diff's sides only the focused one has the code
+        // editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
-        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some();
+        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some();
         let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
         let cursor_look = if focused { self.focused_cursor_look(editor, window, cx) } else { None };
         let scroll_left = editor.scroll.left;
@@ -1995,7 +2004,7 @@ impl Workbench {
     /// `getEditorOptions` in the playground's editors.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
