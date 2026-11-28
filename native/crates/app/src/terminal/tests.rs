@@ -207,3 +207,24 @@ fn the_primary_status_is_the_most_severe() {
     instance.remove_status("a");
     assert_eq!(instance.statuses.iter().map(|status| status.id).collect::<Vec<_>>(), ["b", "c"]);
 }
+
+/// terminalEnvironment.test.ts `escapeNonWindowsPath`: expanding characters are dropped and a quote in the name does
+/// not end the quoting, so a file name cannot run a second command.
+#[test]
+fn paths_are_quoted_for_the_shell_that_reads_them() {
+    assert_eq!(escape_non_windows_path("/a/b c.py", Some("zsh")), "'/a/b c.py'");
+    assert_eq!(escape_non_windows_path("/a/x'; touch p; '.py", Some("zsh")), "'/a/x'\\'' touch p '\\''.py'");
+    assert_eq!(escape_non_windows_path("/a/it's \"q\"", Some("bash")), "$'/a/it\\'s \"q\"'");
+    assert_eq!(escape_non_windows_path("/a/$(id)`id`", None), "'/a/(id)id'");
+    assert_eq!(escape_non_windows_path("/a/it's", Some("fish")), "'/a/it\\'s'");
+    assert_eq!(escape_non_windows_path("/a/it's", Some("pwsh")), "'/a/it''s'");
+    assert_eq!(escape_non_windows_path("/a\\b", Some("zsh")), "'/a\\\\b'");
+}
+
+#[test]
+fn a_power_shell_terminal_runs_a_path_with_its_call_operator() {
+    let launch = ShellLaunchConfig { executable: "/usr/local/bin/pwsh".into(), cwd: std::env::temp_dir(), extension_pty: true, ..Default::default() };
+    let (instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
+    assert_eq!(instance.prepare_path_for_shell("/a/b c.ps1"), "& '/a/b c.ps1'");
+    assert_eq!(instance.prepare_path_for_shell("/a/b\u{7}.ps1"), "'/a/b.ps1'");
+}
