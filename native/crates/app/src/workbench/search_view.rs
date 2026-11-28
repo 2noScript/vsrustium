@@ -382,8 +382,9 @@ impl Workbench {
         let new_editor = ("new-file", "search.action.openNewEditorFromView", true);
         let actions = [refresh, ("clear-all", "search.action.clearSearchResults", can_clear), new_editor, (view_mode.0, view_mode.1, has_results), collapse];
         let mut bar = div().flex().gap(px(4.));
-        for (icon, command, enabled) in actions {
-            bar = bar.child(self.search_action(icon, command, enabled, cx));
+        // Keyed by slot: a toggled action keeps the focus.
+        for (slot, (icon, command, enabled)) in actions.into_iter().enumerate() {
+            bar = bar.child(self.action_bar_item(super::view_locations::SEARCH_VIEW, &slot.to_string(), self.search_action(icon, command, enabled, cx), cx));
         }
         bar
     }

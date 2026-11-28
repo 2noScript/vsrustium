@@ -178,7 +178,7 @@ impl Workbench {
             true => self.search_action("ungroup-by-ref-type", "refactorPreview.groupByType", true, cx),
             false => self.search_action("group-by-ref-type", "refactorPreview.groupByFile", true, cx),
         };
-        div().flex().when(has_categories, |actions| actions.child(action))
+        div().flex().when(has_categories, |actions| actions.child(self.action_bar_item(REFACTOR_PREVIEW_ID, "group", action, cx)))
     }
 
     /// The message without a preview, else the tree over the Apply and Discard buttons.

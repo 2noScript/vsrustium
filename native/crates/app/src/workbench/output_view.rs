@@ -286,10 +286,10 @@ impl Workbench {
             .items_center()
             .gap(px(4.))
             .when(self.view_filter_in_header(OUTPUT_VIEW_ID), |actions| actions.child(self.output_filter_box(window, cx)))
-            .child(self.output_select_box(label, cx))
-            .child(self.search_action("clear-all", "workbench.output.action.clearOutput", true, cx))
-            .child(self.search_action(scroll_icon, "workbench.output.action.toggleAutoScroll", true, cx))
-            .when(level_settable, |actions| actions.child(self.output_dropdown_action("gear", self.output_view.level_menu_bounds.clone(), Workbench::show_output_log_level_menu, cx)))
+            .child(self.action_bar_item(OUTPUT_VIEW_ID, "channel", self.output_select_box(label, cx), cx))
+            .child(self.action_bar_item(OUTPUT_VIEW_ID, "clear", self.search_action("clear-all", "workbench.output.action.clearOutput", true, cx), cx))
+            .child(self.action_bar_item(OUTPUT_VIEW_ID, "scroll", self.search_action(scroll_icon, "workbench.output.action.toggleAutoScroll", true, cx), cx))
+            .when(level_settable, |actions| actions.child(self.action_bar_item(OUTPUT_VIEW_ID, "level", self.output_dropdown_action("gear", self.output_view.level_menu_bounds.clone(), Workbench::show_output_log_level_menu, cx), cx)))
     }
 
     /// The filter dropdown shows as checked while level or category filters hide lines.
@@ -310,7 +310,7 @@ impl Workbench {
     }
 
     /// selectBox.css `.monaco-select-box` in an action bar on macOS: 11px text, 24px high, 100px wide at least.
-    fn output_select_box(&self, label: String, cx: &mut Context<Self>) -> impl IntoElement {
+    fn output_select_box(&self, label: String, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let bounds = self.output_view.channel_menu_bounds.clone();
         let foreground = self.foreground_or("dropdown.foreground");
         div()
@@ -333,14 +333,23 @@ impl Workbench {
             .child(label)
             .child(self.icon("chevron-down", 16., 16., foreground).absolute().right(px(4.)))
             .child(bounds_tracker(bounds.clone()))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                workbench.show_output_channel_menu(bounds.get(), window, cx);
+            .on_mouse_down(MouseButton::Left, cx.listener({
+                let bounds = bounds.clone();
+                move |workbench, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_output_channel_menu(bounds.get(), window, cx);
+                }
+            }))
+            // Enter and Space on the focused item: gpui's keyboard click.
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    workbench.show_output_channel_menu(bounds.get(), window, cx);
+                }
             }))
     }
 
     /// A title action that opens a submenu below itself.
-    fn output_dropdown_action(&self, icon: &'static str, bounds: Rc<Cell<Bounds<Pixels>>>, show: fn(&mut Workbench, Bounds<Pixels>, &mut Window, &mut Context<Workbench>), cx: &mut Context<Self>) -> impl IntoElement {
+    fn output_dropdown_action(&self, icon: &'static str, bounds: Rc<Cell<Bounds<Pixels>>>, show: fn(&mut Workbench, Bounds<Pixels>, &mut Window, &mut Context<Workbench>), cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
         self.icon(icon, 22., 16., self.foreground_or("icon.foreground"))
             .id(icon)
@@ -349,9 +358,17 @@ impl Workbench {
             .cursor_pointer()
             .hover(|action| action.bg(hover))
             .child(bounds_tracker(bounds.clone()))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                show(workbench, bounds.get(), window, cx);
+            .on_mouse_down(MouseButton::Left, cx.listener({
+                let bounds = bounds.clone();
+                move |workbench, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    show(workbench, bounds.get(), window, cx);
+                }
+            }))
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    show(workbench, bounds.get(), window, cx);
+                }
             }))
     }
 

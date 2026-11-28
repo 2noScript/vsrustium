@@ -229,7 +229,7 @@ impl Workbench {
             .flex()
             .items_center()
             .when(self.view_filter_in_header(COMMENTS_VIEW_ID), |actions| actions.child(self.comments_filter_box(window, cx)))
-            .when(!resources.is_empty(), |actions| actions.child(self.search_action(icon, command, true, cx)))
+            .when(!resources.is_empty(), |actions| actions.child(self.action_bar_item(COMMENTS_VIEW_ID, "expand", self.search_action(icon, command, true, cx), cx)))
     }
 
     fn comments_filter_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {

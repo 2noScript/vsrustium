@@ -193,31 +193,40 @@ impl Workbench {
                 }
                 filters.push(MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: self.setting(setting) == true, alt: None });
             }
-            let context = context.clone();
-            bar = bar.child(self.outline_action_button("filter", "Filter Entries".into()).on_mouse_down(
+            let filter = self.outline_menu_button("filter", "Filter Entries".into(), filters, context.clone(), cx);
+            bar = bar.child(self.action_bar_item(OUTLINE_VIEW, "filter", filter, cx));
+        }
+        // Keyed by slot: Collapse All and Expand All take turns.
+        for (slot, action) in menu_actions(&navigation, MenuId::ViewTitle, &context).into_iter().enumerate() {
+            let MenuAction::Command { id, title, .. } = action else { continue };
+            let icon = if id == "outline.collapse" { "collapse-all" } else { "expand-all" };
+            let button = self.outline_action_button(icon, title).on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                drop(workbench.execute_command(&id, Vec::new(), window, cx));
+            }));
+            bar = bar.child(self.action_bar_item(OUTLINE_VIEW, &slot.to_string(), button, cx));
+        }
+        let secondary_actions = menu_actions(&secondary, MenuId::ViewTitle, &context);
+        let more = self.outline_menu_button("ellipsis", "More Actions...".into(), secondary_actions, context, cx);
+        bar.child(self.action_bar_item(OUTLINE_VIEW, "more", more, cx))
+    }
+
+    /// A button opening `actions` where the mouse went down, or below the button for Enter and Space.
+    fn outline_menu_button(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let (pressed_actions, pressed_context) = (actions.clone(), context.clone());
+        self.outline_action_button(icon, title)
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_context_menu_actions(filters.clone(), &context, Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
+                    workbench.show_context_menu_actions(pressed_actions.clone(), &pressed_context, Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
                 }),
-            ));
-        }
-        for action in menu_actions(&navigation, MenuId::ViewTitle, &context) {
-            let MenuAction::Command { id, title, .. } = action else { continue };
-            let icon = if id == "outline.collapse" { "collapse-all" } else { "expand-all" };
-            bar = bar.child(self.outline_action_button(icon, title).on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
-                cx.stop_propagation();
-                drop(workbench.execute_command(&id, Vec::new(), window, cx));
-            })));
-        }
-        let secondary_actions = menu_actions(&secondary, MenuId::ViewTitle, &context);
-        bar.child(self.outline_action_button("ellipsis", "More Actions...".into()).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                workbench.show_context_menu_actions(secondary_actions.clone(), &context, Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
-            }),
-        ))
+            )
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    workbench.show_context_menu_actions(actions.clone(), &context, Bounds::new(event.position(), Default::default()), Vec::new(), window, cx);
+                }
+            }))
     }
 
     fn outline_action_button(&self, icon: &'static str, title: String) -> gpui::Stateful<Div> {

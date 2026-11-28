@@ -7,13 +7,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, div,
+    AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div,
     prelude::FluentBuilder, px,
 };
 use serde_json::json;
 
 use super::Workbench;
-use super::hover::HoverOptions;
+use super::action_bar::TabOrder;
+use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{Alignment, Part, Position};
 use super::view_locations::{is_generated_container, location_code};
 use crate::commands::Outcome;
@@ -75,6 +76,14 @@ pub(super) struct Panel {
     auxiliary_bar: CompositeBar,
     /// The part a dragged view container is over (`CompositeDragAndDropObserver` `onDragEnter`).
     drop_target: Option<Part>,
+}
+
+/// A part title's action bars (actionbar.ts), one tab stop each: the composite bar's tabs and the global actions.
+pub(super) const PANEL_TITLE_BARS: [&str; 2] = ["panel-composite-bar", "panel-global-actions"];
+pub(super) const AUXILIARY_BAR_TITLE_BARS: [&str; 2] = ["auxiliarybar-composite-bar", "auxiliarybar-global-actions"];
+
+fn title_bars(part: Part) -> [&'static str; 2] {
+    if part == Part::AuxiliaryBar { AUXILIARY_BAR_TITLE_BARS } else { PANEL_TITLE_BARS }
 }
 
 /// A global title action: its codicon, tooltip, command and whether it is toggled.
@@ -384,16 +393,17 @@ impl Workbench {
         let shown = self.tabs_that_fit(part, active, window);
         self.composite_bar(part).actions_view.set(active);
         let background = if part == Part::AuxiliaryBar { "sideBar.background" } else { "panel.background" };
+        let tabs_bar = title_bars(part)[0];
         let mut tabs: Vec<AnyElement> = Vec::new();
         let mut overflowing = Vec::new();
         for tab in self.part_tabs(part) {
             match shown.contains(&tab.id) {
-                true => tabs.push(self.panel_tab(&tab, Some(tab.id) == active, tabs.is_empty(), background, window, cx)),
+                true => tabs.push(self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, Some(tab.id) == active, tabs.is_empty(), background, window, cx), cx).into_any_element()),
                 false => overflowing.push(MenuAction::Command { id: format!("{}.focus", tab.view), title: panel_tab_label(&tab, self), enabled: true, checked: Some(tab.id) == active, alt: None }),
             }
         }
         if !overflowing.is_empty() {
-            tabs.push(self.panel_overflow_action(part, overflowing, cx));
+            tabs.push(self.action_bar_item(tabs_bar, "additionalComposites.action", self.panel_overflow_action(part, overflowing, cx), cx).into_any_element());
         }
         let drop_feedback = active.is_none() && self.panel.drop_target == Some(part);
         let (content, view_actions) = match active {
@@ -407,6 +417,7 @@ impl Workbench {
             _ => None,
         });
         let progress_bars = active.into_iter().chain(merged_view).filter_map(|scope| self.scoped_progress_bar(scope)).map(|bar| bar.top(px(-2.)));
+        let view_actions = merged_view.zip(view_actions);
         self.pane_composite_card(part, background)
             .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
                 let over = event.bounds.contains(&event.event.position);
@@ -422,8 +433,22 @@ impl Workbench {
             }))
             .child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx).on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
                 workbench.drop_view_on_location(dragged.id, part, cx);
+            })).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
+                // Tab past the global actions reaches the content, the next in the DOM order.
+                if event.keystroke.key == "tab" && !event.keystroke.modifiers.shift {
+                    cx.stop_propagation();
+                    workbench.focus_pane_composite(part, window, cx);
+                }
             })))
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars).on_key_down(cx.listener(
+                move |workbench, event: &KeyDownEvent, window, cx| {
+                    // Shift+Tab out of the content reaches the title's last action bar.
+                    let [tabs_bar, global_bar] = title_bars(part);
+                    if event.keystroke.key == "tab" && event.keystroke.modifiers.shift && [global_bar, merged_view.unwrap_or(global_bar), tabs_bar].into_iter().any(|bar| workbench.focus_action_bar(bar, window, cx)) {
+                        cx.stop_propagation();
+                    }
+                },
+            )))
     }
 
     /// The container's content and title actions: a single view merged into it (its body, its actions in the
@@ -463,8 +488,11 @@ impl Workbench {
     }
 
     /// `.composite.title`: the tab strip's background with its bottom line, tabs on the left, then the active view's
-    /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right.
-    fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<AnyElement>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
+    /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right; Tab walks the three
+    /// action bars in that order.
+    fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
+        let [tabs_bar, global_bar] = title_bars(part);
+        let view_bar = view_actions.as_ref().map(|(view, _)| *view);
         let foreground = self.color("icon.foreground");
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.color("surface.border"));
         let bar = self.composite_bar(part);
@@ -482,25 +510,27 @@ impl Workbench {
             .when(!self.compact_density(), |title| title.rounded_t(px(8.)))
             .child(bottom_line)
             .child(size_tracker(bar.title_bounds.clone()))
-            .children(tabs)
+            .child(self.action_bar(tabs_bar, false, TabOrder { previous: Vec::new(), next: view_bar.into_iter().chain([global_bar]).collect() }, div().h_full().flex().children(tabs), cx))
             // The actions keep their width: the tab layout measures them, so they must not shrink for tabs that overflow.
-            .child(div().relative().flex_none().ml_auto().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, view_actions| {
+            .child(div().relative().flex_none().ml_auto().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
+                let tab_order = TabOrder { previous: vec![tabs_bar], next: vec![global_bar] };
                 // The bar's 4px gap is the separator's right margin.
-                bar.child(view_actions).child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground")))
-            }).children(actions.into_iter().map(|(icon, title, command, toggled)| {
+                bar.child(self.action_bar(view, false, tab_order, div().flex().items_center().child(view_actions), cx)).child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground")))
+            }).child(self.action_bar(global_bar, false, TabOrder { previous: view_bar.into_iter().chain([tabs_bar]).collect(), next: Vec::new() }, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
                 let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
-                self.icon(icon, 22., 16., foreground).id(command).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
+                let action = self.icon(icon, 22., 16., foreground).id(command).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
                     move |workbench, _, window, cx| {
                         workbench.execute_command(command, Vec::new(), window, cx);
                     },
-                ))
-            })))
+                ));
+                self.action_bar_item(global_bar, command, action, cx)
+            })), cx)))
     }
 
     /// A composite bar tab (`.action-item` with 16px padding); the checked one is the part's own fill, connected to
     /// the content. Its width is the fractional one Chromium lays out: GPUI rounds a text element's width up, which
     /// made the Problems tab with its badge 2px wider than the reference's.
-    fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, background: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, background: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
         let dragged = DraggedComposite { id, label: view.title.into(), foreground, background: self.color(background) };
@@ -541,6 +571,7 @@ impl Workbench {
             .when(active && !(first && self.compact_density()), |tab| tab.rounded_tl(px(7.)))
             .child(div().flex_none().w(px(text_width(view.title, 13., window))).whitespace_nowrap().line_height(px(24.)).child(view.title))
             .children(badge)
+            .child(self.panel_tab_hover(view))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             // compositeBar.ts: a view dropped on a tab moves into that container.
             .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
@@ -551,7 +582,25 @@ impl Workbench {
                 Some(view) => (view.open)(workbench, window, cx),
                 None => workbench.show_panel_container(id, cx),
             }))
-            .into_any_element()
+    }
+
+    /// compositeBarActions.ts `computeTitle`: the name and the keybinding of the open command of the container's
+    /// first view that has one (viewContainerModel.ts `keybindingId`), above a bottom panel, else below.
+    fn panel_tab_hover(&self, tab: &CompositeTab) -> impl IntoElement {
+        let part = self.container_location(tab.id);
+        let position = if part == Part::Panel && self.arrangement().panel == Position::Bottom && !self.is_panel_maximized() { HoverPosition::Above } else { HoverPosition::Below };
+        let command = match tab.view {
+            super::problems_view::MARKERS_VIEW_ID => Some("workbench.actions.view.problems"),
+            super::output_view::OUTPUT_VIEW_ID => Some("workbench.action.output.toggleOutput"),
+            "workbench.panel.repl.view" => Some("workbench.debug.action.toggleRepl"),
+            "terminal" => Some("workbench.action.terminal.toggleTerminal"),
+            _ => None,
+        };
+        let content = match command {
+            Some(command) => HoverContent::Action { title: tab.title, command },
+            None => HoverContent::Text(tab.title.to_string()),
+        };
+        self.hover_target(SharedString::from(format!("composite-tab-hover-{}", tab.id)), content, HoverOptions::composite_bar(position))
     }
 
     /// compositeBar.ts `updateCompositeSwitcher`: the tabs that fit before the title actions (the active one kept,
@@ -637,7 +686,7 @@ impl Workbench {
     }
 
     /// compositeBarActions.ts `CompositeOverflowActivityActionViewItem`: the "..." item listing the tabs that do not fit.
-    fn panel_overflow_action(&self, part: Part, actions: Vec<MenuAction>, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_overflow_action(&self, part: Part, actions: Vec<MenuAction>, cx: &mut Context<Self>) -> Stateful<Div> {
         let bounds = self.composite_bar(part).overflow_bounds.clone();
         let foreground = self.foreground_or("panelTitle.inactiveForeground");
         div()
@@ -651,11 +700,19 @@ impl Workbench {
             .child(self.icon("ellipsis", 22., 16., foreground))
             .child(self.action_hover("Additional Views", "additionalComposites.action", HoverOptions::instant()))
             .child(super::output_view::bounds_tracker(bounds.clone()))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                workbench.show_context_menu_actions(actions.clone(), &Default::default(), bounds.get(), Vec::new(), window, cx);
+            .on_mouse_down(MouseButton::Left, cx.listener({
+                let (actions, bounds) = (actions.clone(), bounds.clone());
+                move |workbench, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_context_menu_actions(actions.clone(), &Default::default(), bounds.get(), Vec::new(), window, cx);
+                }
             }))
-            .into_any_element()
+            // Enter and Space on the focused item: gpui's keyboard click.
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    workbench.show_context_menu_actions(actions.clone(), &Default::default(), bounds.get(), Vec::new(), window, cx);
+                }
+            }))
     }
 
     /// paneCompositePart.ts `.empty-pane-message-area`, in `editorGroup.dropBackground` while a tab is dragged over the part.

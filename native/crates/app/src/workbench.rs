@@ -1436,7 +1436,7 @@ impl Workbench {
             .child(self.action_bar(
                 "activity",
                 true,
-                action_bar::TabOrder { previous: None, next: Some("global-activity") },
+                action_bar::TabOrder { previous: Vec::new(), next: vec!["global-activity"] },
                 div()
                     .flex()
                     .flex_col()
@@ -1450,7 +1450,7 @@ impl Workbench {
             // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
             .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
-            .child(self.action_bar("global-activity", true, action_bar::TabOrder { previous: Some("activity"), next: None }, div().child(self.action_bar_item("global-activity", "manage",
+            .child(self.action_bar("global-activity", true, action_bar::TabOrder { previous: vec!["activity"], next: Vec::new() }, div().child(self.action_bar_item("global-activity", "manage",
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .id("manage")
                     .role(gpui::Role::Button)

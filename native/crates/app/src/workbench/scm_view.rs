@@ -416,8 +416,9 @@ impl Workbench {
         };
         self.scm_view_context(&mut context);
         // paneview.css: a header action is its 20px label and a 4px margin, 24px apart as these 22px buttons 2px apart.
-        let inline = self.inline_actions(MenuId::ScmTitle, &context, args.clone(), foreground, cx).gap(px(2.));
-        let actions = div().flex().items_center().gap(px(2.)).child(inline).child(self.scm_more_actions(context, args, foreground, cx));
+        let inline = self.inline_actions(MenuId::ScmTitle, Some(SCM_CHANGES_VIEW), &context, args.clone(), foreground, cx).gap(px(2.));
+        let more = self.scm_more_actions(context, args, foreground, cx);
+        let actions = div().flex().items_center().gap(px(2.)).child(inline).child(self.action_bar_item(SCM_CHANGES_VIEW, "more", more, cx));
         let show_actions = self.scm.input_focus.is_focused(window) || self.scm.list_focus.is_focused(window);
         // scmViewPane.ts: no repository shows the view's welcome content.
         let body = match providers.is_empty() {
@@ -524,7 +525,7 @@ impl Workbench {
             );
         }
         let context = self.scm_context(provider, None, None, window);
-        toolbar = toolbar.child(self.inline_actions(MenuId::ScmTitle, &context, vec![Self::provider_arg(provider)], foreground, cx));
+        toolbar = toolbar.child(self.inline_actions(MenuId::ScmTitle, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
         let count = provider.count();
         let show_count = match self.setting("scm.providerCountBadge").as_str() {
             Some("visible") => true,
@@ -691,7 +692,7 @@ impl Workbench {
         let foreground = self.foreground_or("sideBar.foreground");
         let collapsed = self.scm.collapsed.contains(&(provider.handle, group.handle));
         let context = self.scm_context(provider, Some(group), None, window);
-        let actions = self.inline_actions(MenuId::ScmResourceGroupContext, &context, vec![Self::group_arg(provider, group)], foreground, cx);
+        let actions = self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx);
         let key = (provider.handle, group.handle);
         let selected = self.scm.selected == Some((provider.handle, group.handle, None));
         let badge = div()
@@ -754,7 +755,7 @@ impl Workbench {
         };
         let context = self.scm_context(provider, Some(group), Some(resource), window);
         let args = vec![Self::resource_arg(provider, group, resource)];
-        let actions = self.inline_actions(MenuId::ScmResourceStateContext, &context, args.clone(), foreground, cx);
+        let actions = self.inline_actions(MenuId::ScmResourceStateContext, None, &context, args.clone(), foreground, cx);
         let decoration = self.scm_decoration(&path);
         let language = self.languages.language_of(&path, "").to_string();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
@@ -809,11 +810,11 @@ impl Workbench {
 
     /// The `inline` group of a menu as icon buttons (`createAndFillInActionBarActions` with `primaryGroup` inline or
     /// navigation): a command's icon, else its title.
-    pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
+    /// In a title, `bar` names the view whose action bar (actionbar.ts) the buttons are items of.
+    pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, bar: Option<&'static str>, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let primary = if matches!(menu, MenuId::ScmTitle | MenuId::ViewTitle) { "navigation" } else { "inline" };
         let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
-        let mut bar = div().flex().items_center();
         let commands: Vec<(String, String)> = items
             .into_iter()
             .filter_map(|item| match &item.entry {
@@ -821,10 +822,15 @@ impl Workbench {
                 crate::menus::Entry::Submenu { .. } => None,
             })
             .collect();
+        let mut buttons = div().flex().items_center();
         for (id, title) in commands {
-            bar = bar.child(self.command_button(&id, title, args.clone(), foreground, cx));
+            let button = self.command_button(&id, title, args.clone(), foreground, cx);
+            buttons = buttons.child(match bar {
+                Some(bar) => self.action_bar_item(bar, &id, button, cx),
+                None => button,
+            });
         }
-        bar
+        buttons
     }
 
     /// A menu command as a toolbar button (`MenuEntryActionViewItem`): its icon, else its title, with its hover.

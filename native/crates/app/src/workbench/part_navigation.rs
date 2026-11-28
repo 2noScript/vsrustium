@@ -43,13 +43,18 @@ impl Workbench {
 
     /// `getCurrentlyFocusedPart`: the part holding the focus, none when it is nowhere in the workbench.
     pub(super) fn focused_part(&self, window: &Window, cx: &App) -> Option<FocusPart> {
-        if let Some(part) = self.focused_action_bar_part(window) {
-            return Some(part);
+        let bar = self.focused_action_bar(window);
+        match bar {
+            Some("activity" | "global-activity") => return Some(FocusPart::ActivityBar),
+            Some(bar) if super::panel::PANEL_TITLE_BARS.contains(&bar) => return Some(FocusPart::Panel),
+            Some(bar) if super::panel::AUXILIARY_BAR_TITLE_BARS.contains(&bar) => return Some(FocusPart::AuxiliaryBar),
+            _ => {}
         }
         if self.status_bar_focus.is_focused(window) {
             return Some(FocusPart::StatusBar);
         }
-        if let Some(view) = self.focused_movable_view(window) {
+        // The other bars are views' title actions, named by their view.
+        if let Some(view) = bar.or_else(|| self.focused_movable_view(window)) {
             return Some(match self.container_location(self.view_container(&self.movable_view(view)?)) {
                 Part::SideBar => FocusPart::SideBar,
                 Part::AuxiliaryBar => FocusPart::AuxiliaryBar,
@@ -109,7 +114,7 @@ impl Workbench {
     }
 
     /// viewPaneContainer.ts `focus`: the active container's first expanded view.
-    fn focus_pane_composite(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_pane_composite(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         let container = if part == Part::SideBar { self.side_bar_container() } else { self.active_container_in(part) };
         // The extensions viewlet is no view container in the port; its open command focuses its search box.
         let Some(container) = container else { return drop(self.execute_command("workbench.view.extensions", Vec::new(), window, cx)) };

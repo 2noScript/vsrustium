@@ -433,3 +433,61 @@ fn the_activity_bar_items_take_the_keyboard_focus_with_their_hover(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), crate::workbench::search_view::SideBarView::Search);
 }
+
+/// paneCompositePart.ts title: the tabs, the merged view's actions and the global actions are three action bars,
+/// one tab stop each, between the part before and the content.
+#[gpui::test]
+fn the_panel_title_bars_take_the_keyboard_focus_with_their_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-panel-title", cx);
+    let focused = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| {
+            let handles = workbench.action_bars.handles.borrow();
+            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
+        })
+    };
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+
+    run("workbench.panel.markers.view.focus", cx);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx).as_deref(), Some("panel-global-actions:workbench.action.toggleMaximizedPanel"), "Shift+Tab from the content");
+    run("workbench.action.showHover", cx);
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Maximize Panel Size"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(focused(cx).as_deref(), Some("panel-global-actions:workbench.action.toggleMaximizedPanel"), "the hover gives the item its focus back");
+    cx.simulate_keystrokes("shift-tab");
+    let view_action = focused(cx);
+    assert!(view_action.as_deref().is_some_and(|item| item.starts_with("workbench.panel.markers.view:")), "the view's actions: {view_action:?}");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx).as_deref(), Some("panel-composite-bar:workbench.panel.markers"));
+    cx.simulate_keystrokes("right");
+    assert_eq!(focused(cx).as_deref(), Some("panel-composite-bar:workbench.panel.output"));
+    run("workbench.action.showHover", cx);
+    assert!(shown(&workbench, cx).is_some_and(|text| text.starts_with("Output")), "{:?}", shown(&workbench, cx));
+    cx.simulate_keystrokes("escape tab");
+    assert_eq!(focused(cx), view_action, "Tab from the tabs");
+    cx.simulate_keystrokes("tab right");
+    assert_eq!(focused(cx).as_deref(), Some("panel-global-actions:workbench.action.closePanel"));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx), None, "Tab past the global actions leaves the title");
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_movable_view(window)), Some("workbench.panel.markers.view"));
+}
+
+/// A side bar view alone in its container merges its actions into the composite title, the tab stop before its body.
+#[gpui::test]
+fn a_merged_view_title_is_the_tab_stop_before_its_body(cx: &mut TestAppContext) {
+    use crate::workbench::input_box_view::InputId;
+    use crate::workbench::search_view::SearchField;
+    let (workbench, cx) = open_workbench("hover-merged-title", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.search", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.search.toggle_replace_focus.clone(), cx));
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    let bar = workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window));
+    assert_eq!(bar, Some("workbench.view.search"), "Shift+Tab from the body");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_input(window)), Some(InputId::Search(SearchField::Query)), "Tab from the title");
+}

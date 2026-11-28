@@ -18,11 +18,11 @@ pub(super) struct ActionBars {
     last: HashMap<&'static str, FocusHandle>,
 }
 
-/// The bars Tab and Shift+Tab reach from a bar.
-#[derive(Clone, Copy, Default)]
+/// The bars Tab and Shift+Tab reach from a bar, nearest first: the first with an item drawn takes the focus.
+#[derive(Default)]
 pub(super) struct TabOrder {
-    pub previous: Option<&'static str>,
-    pub next: Option<&'static str>,
+    pub previous: Vec<&'static str>,
+    pub next: Vec<&'static str>,
 }
 
 struct DrawnItem {
@@ -38,13 +38,11 @@ impl Workbench {
         container.on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
             let keystroke = &event.keystroke;
             let tab_to = match (keystroke.key.as_str(), keystroke.modifiers.shift) {
-                ("tab", false) => tab_order.next,
-                ("tab", true) => tab_order.previous,
+                ("tab", false) => &tab_order.next,
+                ("tab", true) => &tab_order.previous,
                 _ => return workbench.action_bar_key(bar, vertical, event, window, cx),
             };
-            if let Some(tab_to) = tab_to
-                && workbench.focus_action_bar(tab_to, window, cx)
-            {
+            if tab_to.iter().any(|tab_to| workbench.focus_action_bar(tab_to, window, cx)) {
                 cx.stop_propagation();
             }
         }))
@@ -57,7 +55,8 @@ impl Workbench {
         let drawn = self.action_bars.drawn.clone();
         let border = self.theme.color("focusBorder");
         let painted = focus.clone();
-        item.track_focus(&focus)
+        item.relative()
+            .track_focus(&focus)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
                 canvas(move |bounds, _, _| drawn.borrow_mut().entry(bar).or_default().push(DrawnItem { focus, bounds }), move |bounds, _, window, _| {
@@ -107,14 +106,10 @@ impl Workbench {
         self.action_bars.last.insert(bar, focus);
     }
 
-    /// The part holding the focused bar item.
-    pub(super) fn focused_action_bar_part(&self, window: &Window) -> Option<super::part_navigation::FocusPart> {
+    /// The bar holding the focused item.
+    pub(super) fn focused_action_bar(&self, window: &Window) -> Option<&'static str> {
         let drawn = self.action_bars.drawn.borrow();
-        let (bar, _) = drawn.iter().find(|(_, items)| items.iter().any(|item| item.focus.is_focused(window)))?;
-        Some(match *bar {
-            "activity" | "global-activity" => super::part_navigation::FocusPart::ActivityBar,
-            other => unreachable!("the action bar {other} has no part"),
-        })
+        drawn.iter().find(|(_, items)| items.iter().any(|item| item.focus.is_focused(window))).map(|(bar, _)| *bar)
     }
 
     /// The focused bar item's bounds as last drawn.
