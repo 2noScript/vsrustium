@@ -113,7 +113,6 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 
 ## Gap audit: shell
 
-- [ ] workbench/parts/activitybar: SCM, Debug, Extensions clicks and badges are class 1, add a named test and drop the clause S
 - [ ] extension/theme-*: breadcrumb symbol, light bulb, language status likely class 1, prove with pixel-check (host lane) S
 - [ ] platform/quickinput: QuickWidget class 1; QuickTree class 4 (chat); anchored pickers for editor tabs, separator buttons (terminal run recent), item hovers class 3 M
 - [ ] workbench/services/actions: about 38 unmapped `contributes.menus` ids (debug/*, terminal/*, testing/*, scm/repository*, scm/artifact*, viewContainer/title, webview/context, extension/context, editor/title/run, modalEditor/editorTitle, notebook/cell/execute, notebook/kernelSource, mergeEditor/result/title, comments peek, issue/reporter); chat/*, agents/*, ports/*, statusBar/remoteIndicator class 4; touchBar class 2 L

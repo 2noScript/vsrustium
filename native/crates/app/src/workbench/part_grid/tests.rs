@@ -373,6 +373,29 @@ fn the_source_control_run_and_debug_and_extensions_items_open_their_views(cx: &m
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// scm/browser/activity.ts `SCMActiveRepositoryController` count badge and extensionsViewlet.ts `StatusUpdater`: the
+/// Source Control item counts the changes, the Extensions item the extensions that need a restart.
+#[gpui::test]
+fn the_source_control_and_extensions_items_badge_their_counts(cx: &mut TestAppContext) {
+    use super::super::activity::Badge;
+    use serde_json::{Value, json};
+    let (workbench, window_cx) = open(None, &stores(), cx);
+    let badges = |container: &'static str, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.container_badges(container));
+    assert!(!badges("workbench.view.scm", window_cx).iter().any(|badge| matches!(badge, Badge::Number(1..))));
+    assert!(!badges("workbench.view.extensions", window_cx).iter().any(|badge| matches!(badge, Badge::Number(1..))));
+
+    let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, json!(false), input];
+    workbench.update_in(window_cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register, window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 3 })], window, cx));
+        let location = std::path::PathBuf::from("/pub.a");
+        workbench.extensions_viewlet.installed = vec![exthost::scan::ScannedExtension { id: "pub.a".into(), location, description: json!({ "name": "a", "isBuiltin": false }) }];
+    });
+    assert!(badges("workbench.view.scm", window_cx).contains(&Badge::Number(3)));
+    assert!(badges("workbench.view.extensions", window_cx).contains(&Badge::Number(1)));
+}
+
 /// progressService.ts `withCompositeProgress`: the Explorer's progress bar along its title's bottom after
 /// `options.delay`, infinite until an increment makes it worked of 100, gone at the end; a view location's progress
 /// is the view's own bar.
