@@ -247,7 +247,7 @@ impl Workbench {
             "Running in Restricted Mode\n\nSome [features are disabled](command:{LIST_UNSUPPORTED_EXTENSIONS_COMMAND_ID}) because this [{target} is not trusted](command:{MANAGE_TRUST_COMMAND_ID})."
         );
         let item = self.extension_status_item(&entry, foreground, cx);
-        Some(item.child(self.hover_target("status.workspaceTrust", HoverContent::Markdown(tooltip), HoverOptions::status_bar())))
+        Some(item.child(self.hover_target("status.workspaceTrust", HoverContent::Markdown(json!({ "value": tooltip, "isTrusted": true, "supportThemeIcons": true })), HoverOptions::status_bar())))
     }
 
     /// `getBannerItem`: while the window is untrusted, unless `security.workspace.trust.banner` hides it or it was

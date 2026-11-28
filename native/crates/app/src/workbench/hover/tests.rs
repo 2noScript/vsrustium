@@ -349,13 +349,43 @@ fn a_right_clicked_target_gets_its_hover_after_the_menu_closes(cx: &mut TestAppC
     assert_eq!(shown(&workbench, cx).as_deref(), Some("Toggle Panel (⌘J)"));
 }
 
-/// A `---` paragraph is a 1px rule, 8px below the paragraph before it and 4px above the one after it.
-#[test]
-fn a_rule_paragraph_collapses_its_margins() {
-    use crate::notifications::Node;
-    let text = || vec![Node::Text("a".into())];
-    assert_eq!(super::paragraphs_height(&[text(), text()]), 19. + 8. + 19.);
-    assert_eq!(super::paragraphs_height(&[text(), Vec::new(), text()]), 19. + 8. + 1. + 4. + 19.);
+/// Shows `markdown` as a managed hover on `target` and draws the measuring frame and the one after it.
+fn show_markdown_hover(workbench: &gpui::Entity<Workbench>, markdown: serde_json::Value, target: Bounds<gpui::Pixels>, cx: &mut gpui::VisualTestContext) -> Bounds<gpui::Pixels> {
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_managed_hover("target", super::HoverContent::Markdown(markdown), HoverOptions::element(), target, window, cx));
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            drop(window.draw(cx));
+        });
+    }
+    cx.debug_bounds("workbench-hover").expect("the hover draws")
+}
+
+/// breakpointsView.ts:444: the breakpoints hint (js-debug's `unverifiedBreakpoints`) renders through the markdown
+/// renderer, wraps at the 500px max width, and the hover sits on that measured size, 3px above its target.
+#[gpui::test]
+fn a_markdown_hover_wraps_at_the_max_width_and_is_placed_by_its_measured_size(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-markdown-wrap", cx);
+    let message = "Some of your breakpoints could not be set. If you're having an issue, you can [troubleshoot your launch configuration](command:extension.js-debug.createDiagnostics).";
+    let target = Bounds { origin: point(px(300.), px(400.)), size: size(px(16.), px(22.)) };
+    let hover = show_markdown_hover(&workbench, serde_json::json!({ "value": message, "isTrusted": true }), target, cx);
+    assert_eq!(hover.size, size(px(500. + 2. * 8. + 2.), px(2. * 19. + 2. * 2. + 2.)), "two lines of 500px contents in the 8px by 2px padding and the border");
+    let viewport = cx.update(|window, _| window.viewport_size().map(f32::from));
+    let placed = layout_hover(viewport, target.map(f32::from), hover.size.map(f32::from), &HoverOptions::element(), None);
+    assert_eq!(hover.origin.map(f32::from), placed.origin, "placed by the measured size");
+    assert_eq!(placed.side, HoverPosition::Above);
+    let links = workbench.read_with(cx, |workbench, _| super::hover_link_hrefs(workbench.hovers.shown.as_ref().unwrap()));
+    assert_eq!(links, ["command:extension.js-debug.createDiagnostics"]);
+}
+
+/// hoverWidget.css: a `---` rule is 1px, 8px below the paragraph before it (its 4px top margin collapses) and 4px
+/// above the one after it (its -4px bottom margin), as the terminal decoration's hover draws it.
+#[gpui::test]
+fn a_markdown_rule_collapses_its_margins(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-markdown-rule", cx);
+    let target = Bounds { origin: point(px(300.), px(400.)), size: size(px(16.), px(22.)) };
+    let hover = show_markdown_hover(&workbench, serde_json::json!({ "value": "Show Command Actions\n\n---\n\nCommand executed now and took 1ms" }), target, cx);
+    assert_eq!(hover.size.height, px(19. + 8. + 1. + 4. + 19. + 2. * 2. + 2.));
 }
 
 /// hoverWidget.ts `addFocusTrap`: in a trapFocus hover Tab moves from the container through its links and back to the
@@ -367,7 +397,7 @@ fn tab_loops_over_a_trap_focus_hovers_links(cx: &mut TestAppContext) {
     let before = side_bar(cx);
     workbench.update_in(cx, |workbench, window, cx| {
         window.focus(&workbench.status_bar_focus, cx);
-        let content = super::HoverContent::Markdown("See [one](command:workbench.action.toggleSidebarVisibility) and [two](https://example.com)".into());
+        let content = super::HoverContent::Markdown(serde_json::json!({ "value": "See [one](command:workbench.action.toggleSidebarVisibility) and [two](https://example.com)", "isTrusted": true }));
         let bounds = Bounds { origin: point(px(100.), px(100.)), size: size(px(50.), px(20.)) };
         workbench.show_focused_hover(super::HoverTarget { id: "target".into(), content, options: HoverOptions::managed(), bounds, mouse_x: None }, true, window, cx);
     });

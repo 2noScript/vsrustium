@@ -38,6 +38,8 @@ pub struct Span {
     pub code: bool,
     /// The link target, kept only where `isLinkAllowed` lets it through.
     pub link: Option<String>,
+    /// The link has the keyboard focus (`a:focus`); the workbench hover sets it, parsing never does.
+    pub focused: bool,
 }
 
 /// `IMarkdownString` with the fields the renderer reads.

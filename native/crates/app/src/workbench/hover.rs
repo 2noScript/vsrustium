@@ -2,18 +2,21 @@
 //! `HoverWidget` in a context view, placed by its `layout` and drawn as hover.css, hoverWidget.css and the
 //! Modern UI frosted glass draw it. Targets add `hover_target` as a child; the editor hover reuses the widget.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, DispatchPhase, ElementId, FocusHandle, HitboxBehavior, Hsla, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, DispatchPhase, ElementId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
     TextRun, Window, canvas, div, point, prelude::*, px, rgba,
 };
+use serde_json::Value;
 
 use super::Workbench;
 use super::context_menu::{LayoutAnchorPosition, layout2d};
+use super::markdown_view::MarkdownStyle;
+use crate::markdown::{Block, MarkdownString, Span, parse};
 use crate::notifications::{Node, parse_linked_text};
 
 #[cfg(test)]
@@ -30,7 +33,6 @@ const PADDING_X: f32 = 8.;
 const PADDING_Y: f32 = 2.;
 const MAX_WIDTH: f32 = 700.;
 const TEXT_MAX_WIDTH: f32 = 500.;
-const PARAGRAPH_GAP: f32 = 8.;
 /// CompositeMouseTracker's `_eventDebounceDelay` and WorkbenchHoverDelegate's `timeLimit`.
 const MOUSE_OUT_DELAY: Duration = Duration::from_millis(200);
 /// `.with-pointer` has 3px corners; roundedCorners.css gives other hovers cornerRadius.large.
@@ -52,8 +54,8 @@ pub enum HoverContent {
     Action { title: &'static str, command: &'static str },
     /// editorTabsControl.ts `getHoverTitle` of a preview editor: the title, then "(_preview_ $(gear))".
     Preview(String),
-    /// A trusted markdown tooltip: paragraphs split by a blank line, each linked text (`[label](href)`).
-    Markdown(String),
+    /// An `IMarkdownString` tooltip: `value`, with `isTrusted` and `supportThemeIcons`.
+    Markdown(Value),
     /// languageStatus.ts `_combinedEntryTooltip`: one row per status of the current view model.
     LanguageStatus,
     /// updateTooltip.ts, pointing at the title bar's update entry.
@@ -154,6 +156,8 @@ struct ShownHover {
     return_focus: Option<FocusHandle>,
     /// The markdown link with the focus, by its order in the hover; none while the container has it.
     focused_link: Option<usize>,
+    /// The markdown contents' size, measured by the first frame, which draws the hover hidden.
+    measured: Rc<Cell<Option<Size<f32>>>>,
 }
 
 #[derive(Default)]
@@ -328,7 +332,7 @@ impl Workbench {
             return;
         }
         self.hovers.last = Some(target.clone());
-        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None });
+        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default() });
         cx.notify();
     }
 
@@ -336,7 +340,7 @@ impl Workbench {
     pub(super) fn last_hover_text(&self, window: &Window) -> Option<String> {
         let content = &self.hovers.last.as_ref()?.content;
         Some(match content {
-            HoverContent::Markdown(text) => text.split("\n\n").filter(|paragraph| paragraph.trim() != "---").map(|paragraph| linked_text_label(&parse_linked_text(paragraph))).collect(),
+            HoverContent::Markdown(markdown) => MarkdownString::from_value(markdown).value.split("\n\n").filter(|paragraph| paragraph.trim() != "---").map(|paragraph| linked_text_label(&parse_linked_text(paragraph))).collect(),
             _ => self.hover_text(content, window),
         })
     }
@@ -421,8 +425,7 @@ impl Workbench {
             }
             "enter" | "space" if !modifiers.modified() => {
                 let Some(href) = shown.focused_link.and_then(|link| hover_link_hrefs(shown).into_iter().nth(link)) else { return false };
-                self.dismiss_hover(cx);
-                self.open_notification_link(&href, window, cx);
+                self.open_hover_link(&href, window, cx);
                 return true;
             }
             _ => {}
@@ -474,7 +477,8 @@ impl Workbench {
 
     fn hover_text(&self, content: &HoverContent, window: &Window) -> String {
         match content {
-            HoverContent::Text(text) | HoverContent::Preview(text) | HoverContent::Markdown(text) => text.clone(),
+            HoverContent::Text(text) | HoverContent::Preview(text) => text.clone(),
+            HoverContent::Markdown(markdown) => MarkdownString::from_value(markdown).value.to_owned(),
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(title, command, &self.key_context(window)),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
             HoverContent::Update => "Update".into(),
@@ -484,7 +488,10 @@ impl Workbench {
     pub(super) fn hover_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hover = self.hovers.shown.as_ref()?;
         let preview = matches!(hover.target.content, HoverContent::Preview(_));
-        let markdown = matches!(hover.target.content, HoverContent::Markdown(_));
+        let markdown = match &hover.target.content {
+            HoverContent::Markdown(markdown) => Some(markdown),
+            _ => None,
+        };
         let update = hover.target.content == HoverContent::Update;
         let language_status = match &hover.target.content {
             HoverContent::LanguageStatus => Some(self.language_status_hover(window, cx)),
@@ -492,25 +499,25 @@ impl Workbench {
             _ => None,
         };
         let interactive_rows = language_status.is_some();
-        let paragraphs: Vec<Vec<Node>> = match markdown {
-            // A `---` paragraph is a rule, kept as a paragraph without nodes.
-            true => hover.text.split("\n\n").map(|paragraph| if paragraph.trim() == "---" { Vec::new() } else { parse_linked_text(paragraph) }).collect(),
-            false => vec![vec![Node::Text(hover.text.clone())]],
-        };
-        // shortcut: a markdown paragraph is one line of text; wrap it at 500px when one longer than that shows.
-        let mut content_width = paragraphs.iter().map(|nodes| text_width(&linked_text_label(nodes), false, window)).fold(0., f32::max);
+        let is_markdown = markdown.is_some();
+        // Markdown is measured as it draws.
+        let mut content_width = if is_markdown { 0. } else { text_width(&hover.text, false, window) };
         if preview {
             content_width += text_width(" (", false, window) + text_width("preview", true, window) + text_width(" )", false, window) + FONT_SIZE;
         }
-        let mut content_height = paragraphs_height(&paragraphs);
+        let mut content_height = LINE_HEIGHT;
         // `.markdown-hover > .hover-contents`: max-width 500px, word-wrap.
-        let wraps = !markdown && !preview && language_status.is_none();
+        let wraps = !is_markdown && !preview && language_status.is_none();
         if wraps && content_width > TEXT_MAX_WIDTH {
             content_width = TEXT_MAX_WIDTH;
             content_height = wrapped_lines(&hover.text, window) as f32 * LINE_HEIGHT;
         }
         if let Some((content_size, _)) = &language_status {
             (content_width, content_height) = (content_size.width, content_size.height);
+        }
+        let measuring = is_markdown && hover.measured.get().is_none();
+        if let Some(measured) = hover.measured.get() {
+            (content_width, content_height) = (measured.width, measured.height);
         }
         let size = Size { width: (content_width + 2. * PADDING_X).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH };
         let viewport = window.viewport_size();
@@ -524,14 +531,18 @@ impl Workbench {
         let border = self.color("editorHoverWidget.border");
         let high_contrast = self.theme.kind.is_high_contrast();
         let gear = self.app_root.join("node_modules/@vscode/codicons/src/icons/gear.svg");
+        // The measuring frame lays the contents out at the window's origin, where nothing narrows them.
+        let origin = if measuring { point(0., 0.) } else { layout.origin };
         let panel = div()
             .id("workbench-hover")
+            .debug_selector(|| "workbench-hover".into())
             .track_focus(&self.workbench_hover_focus)
             .absolute()
-            .left(px(layout.origin.x))
-            .top(px(layout.origin.y))
-            .w(px(size.width))
-            .when(!update, |panel| panel.h(px(size.height)))
+            .left(px(origin.x))
+            .top(px(origin.y))
+            .when(measuring, |panel| panel.invisible())
+            .when(!measuring, |panel| panel.w(px(size.width)))
+            .when(!update && !measuring, |panel| panel.h(px(size.height)))
             .px(px(PADDING_X))
             .py(px(PADDING_Y))
             .border_1()
@@ -553,7 +564,7 @@ impl Workbench {
                 }])
             })
             .when_some(language_status.map(|(_, rows)| rows), |panel, rows| panel.child(rows))
-            .when(markdown, |panel| panel.child(self.markdown_paragraphs(paragraphs, hover.focused_link, cx)))
+            .when_some(markdown, |panel, markdown| panel.child(self.hover_markdown(markdown, hover, cx)))
             .when(wraps, |panel| panel.child(div().whitespace_normal().child(hover.text.clone())))
             .when(preview, |panel| panel.child(
                 div()
@@ -582,12 +593,12 @@ impl Workbench {
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.hovers.mouse_in_hover = *hovered;
                 match hovered {
-                    true if preview || markdown || interactive_rows || workbench.hovers.locked => workbench.hovers.hiding = None,
+                    true if preview || is_markdown || interactive_rows || workbench.hovers.locked => workbench.hovers.hiding = None,
                     false if workbench.hovers.target.is_none() && !workbench.hovers.locked => workbench.hide_hover_later(cx),
                     _ => {}
                 }
             }));
-        let caret = layout.pointer.map(|offset| self.hover_pointer(layout.side, layout.origin, size, offset));
+        let caret = layout.pointer.filter(|_| !measuring).map(|offset| self.hover_pointer(layout.side, layout.origin, size, offset));
         let widget = div().absolute().inset_0().child(panel).children(caret);
         let element = match hover.fade_in {
             true => widget.with_animation(("hover-fade-in", hover.serial), Animation::new(Duration::from_millis(100)), |widget, delta| widget.opacity(delta)).into_any_element(),
@@ -596,41 +607,36 @@ impl Workbench {
         Some(element)
     }
 
-    fn markdown_paragraphs(&self, paragraphs: Vec<Vec<Node>>, focused_link: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
-        let link_color = self.color("textLink.foreground");
-        let focus_border = self.color("focusBorder");
-        let mut link_index = 0;
-        let rule_color = self.theme.color("editorHoverWidget.border").map(|color| Hsla::from(color).opacity(0.5));
-        let mut column = div().flex().flex_col();
-        let mut after_rule = false;
-        for (paragraph, nodes) in paragraphs.into_iter().enumerate() {
-            let top = paragraph_top(paragraph, nodes.is_empty(), after_rule);
-            after_rule = nodes.is_empty();
-            if nodes.is_empty() {
-                column = column.child(div().mt(px(top)).mx(px(-PADDING_X)).h(px(1.)).when_some(rule_color, |rule, color| rule.bg(color)));
-                continue;
+    /// hoverWidget.ts: `_markdownRenderer.render` of the contents into `.hover-contents`, at most 500px wide, with the
+    /// focused link outlined. A canvas over them records their size for the next frame's layout.
+    fn hover_markdown(&self, markdown: &Value, hover: &ShownHover, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut blocks = parse(&MarkdownString::from_value(markdown));
+        if let Some(link) = hover.focused_link {
+            for span in link_spans(&mut blocks).into_iter().nth(link).into_iter().flatten() {
+                span.focused = true;
             }
-            let mut row = div().flex().mt(px(top));
-            for (index, node) in nodes.into_iter().enumerate() {
-                row = match node {
-                    Node::Text(text) => row.child(text),
-                    Node::Link { label, href, .. } => {
-                        let focused = focused_link == Some(link_index);
-                        link_index += 1;
-                        // `.monaco-hover a:focus`: a 1px focusBorder outline drawn inside the link.
-                        let outline = div().absolute().inset_0().border_1().border_color(focus_border);
-                        row.child(
-                            div().id(("hover-link", paragraph * 100 + index)).relative().cursor_pointer().text_color(link_color).child(label).when(focused, |link| link.child(outline)).on_click(cx.listener(move |workbench, _, window, cx| {
-                                workbench.dismiss_hover(cx);
-                                workbench.open_notification_link(&href, window, cx);
-                            })),
-                        )
-                    }
-                };
-            }
-            column = column.child(row);
         }
-        column
+        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link) };
+        let measured = hover.measured.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                if measured.get().is_none() {
+                    measured.set(Some(bounds.size.map(f32::from)));
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0();
+        div().relative().max_w(px(TEXT_MAX_WIDTH)).whitespace_normal().child(self.markdown_blocks("workbench-hover", &blocks, style, "", cx)).child(measure)
+    }
+
+    /// A hover link clicked or opened with Enter: the hover hides, then the opener opens the link. Links the markdown
+    /// string does not trust never get here: parsing drops them to text.
+    fn open_hover_link(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_hover(cx);
+        self.open_notification_link(href, window, cx);
     }
 
     /// `.workbench-hover-pointer:after`: a 6px square turned 45 degrees, centered on the hover's edge, in the solid
@@ -690,26 +696,6 @@ impl Hovers {
     }
 }
 
-/// hover.css: a paragraph has an 8px margin between paragraphs; a rule (`hr`: 4px top, -4px bottom margin, a 1px
-/// line) collapses with them into 8px above it and 4px below it.
-fn paragraph_top(index: usize, rule: bool, after_rule: bool) -> f32 {
-    match (index, rule, after_rule) {
-        (0, _, _) => 0.,
-        (_, false, true) => 4.,
-        _ => PARAGRAPH_GAP,
-    }
-}
-
-fn paragraphs_height(paragraphs: &[Vec<Node>]) -> f32 {
-    let mut height = 0.;
-    let mut after_rule = false;
-    for (index, nodes) in paragraphs.iter().enumerate() {
-        height += paragraph_top(index, nodes.is_empty(), after_rule) + if nodes.is_empty() { 1. } else { LINE_HEIGHT };
-        after_rule = nodes.is_empty();
-    }
-    height
-}
-
 fn wrapped_lines(text: &str, window: &Window) -> usize {
     let run = TextRun { len: text.len(), font: window.text_style().font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     let lines = window.text_system().shape_text(text.to_string().into(), px(FONT_SIZE), &[run], Some(px(TEXT_MAX_WIDTH)), None);
@@ -725,18 +711,39 @@ fn linked_text_label(nodes: &[Node]) -> String {
 
 /// The hrefs of the hover's markdown links, in tab order.
 fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
-    if !matches!(shown.target.content, HoverContent::Markdown(_)) {
-        return Vec::new();
-    }
-    let mut hrefs = Vec::new();
-    for paragraph in shown.text.split("\n\n") {
-        for node in parse_linked_text(paragraph) {
-            if let Node::Link { href, .. } = node {
-                hrefs.push(href);
+    let HoverContent::Markdown(markdown) = &shown.target.content else { return Vec::new() };
+    let mut blocks = parse(&MarkdownString::from_value(markdown));
+    link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect()
+}
+
+/// The spans of each link (`<a>`) in the order markdown_view draws them; the styled parts of one link are adjacent
+/// spans with its href. shortcut: two links to one href with nothing between them count as one, split them by a link
+/// id in `Span` if a hover ever has such links.
+fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
+    let mut links: Vec<Vec<&mut Span>> = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Paragraph(inline) | Block::Heading(_, inline) => {
+                let mut previous: Option<(String, usize)> = None;
+                for span in &mut inline.spans {
+                    let Some(href) = span.link.clone() else {
+                        previous = None;
+                        continue;
+                    };
+                    let continues = previous.as_ref().is_some_and(|(previous_href, end)| *previous_href == href && *end == span.range.start);
+                    previous = Some((href, span.range.end));
+                    match links.last_mut().filter(|_| continues) {
+                        Some(link) => link.push(span),
+                        None => links.push(vec![span]),
+                    }
+                }
             }
+            Block::List { items, .. } => items.iter_mut().for_each(|item| links.extend(link_spans(item))),
+            Block::Quote(blocks) => links.extend(link_spans(blocks)),
+            Block::Code { .. } | Block::Rule => {}
         }
     }
-    hrefs
+    links
 }
 
 /// hoverWidget.ts `addFocusTrap`: Tab goes from the container through the links and from the last link (the after
