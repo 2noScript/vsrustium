@@ -352,6 +352,7 @@ impl Workbench {
         let focused = self.comments.view.tree_focus.is_focused(window);
         let list = div()
             .id("comments-tree")
+            .debug_selector(|| "comments-tree".into())
             .track_focus(&self.comments.view.tree_focus)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| workbench.comments_tree_key_down(event, window, cx)))
             .flex_1()
@@ -368,15 +369,24 @@ impl Workbench {
             let message = div().pl(px(20.)).line_height(px(22.)).child(message);
             return div().flex_1().min_h_0().flex().flex_col().child(list.child(message));
         }
+        let selected = self.comments.view.selected.as_ref();
         let mut rows = Vec::new();
         for resource in &resources {
             let collapsed = self.comments.collapsed.contains(&resource.uri);
-            rows.push(self.comments_resource_row(resource, collapsed, focused, cx));
+            rows.push((self.comments_resource_row(resource, collapsed, focused, cx), 1, selected == Some(&Row::Resource(resource.uri.clone()))));
             if !collapsed {
-                rows.extend(resource.threads.iter().map(|(controller, thread)| self.comment_thread_row(*controller, thread, focused, cx)));
+                for (controller, thread) in &resource.threads {
+                    rows.push((self.comment_thread_row(*controller, thread, focused, cx), 2, selected == Some(&Row::Thread(*controller, thread.handle))));
+                }
             }
         }
-        div().flex_1().min_h_0().flex().flex_col().child(list.children(rows))
+        let depths: Vec<usize> = rows.iter().map(|(_, depth, _)| *depth).collect();
+        let active: Vec<usize> = rows.iter().enumerate().filter(|(_, (_, _, selected))| *selected).map(|(index, _)| index).collect();
+        let group = gpui::SharedString::from("comments-tree");
+        let guides = self.tree_guides_in_group(group.clone(), depths, &active);
+        let inset = self.pane_row_inset();
+        let rows = rows.into_iter().enumerate().map(|(index, (row, _, _))| div().relative().flex_none().child(row).children(guides.row(index, inset)));
+        div().flex_1().min_h_0().flex().flex_col().child(list.group(group).children(rows))
     }
 
     /// The selected row's background and, in the focused tree, its `list.focusOutline`.
@@ -409,14 +419,17 @@ impl Workbench {
         let selected = self.comments.view.selected == Some(Row::Resource(key.clone()));
         let row = div()
             .id(gpui::SharedString::from(format!("comments-resource-{key}")))
+            .debug_selector(|| "comments-resource-row".into())
             .h(px(ROW_HEIGHT))
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(8.))
+            .mx(px(self.pane_row_inset()))
+            .rounded(px(4.))
+            .pl(px(11.))
             .cursor_pointer();
         self.list_row_selection(row, selected, tree_focused)
-            .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground).mr(px(2.)))
+            .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground).mr(px(3.)))
             .children(icon.map(|icon| icon.mr(px(6.))))
             .child(div().flex_none().child(name))
             .children(description.map(|description| super::icon_label::label_description().opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(description)))
@@ -447,6 +460,7 @@ impl Workbench {
             (start, _) => format!("[Ln {}]", start.unwrap_or(1)),
         });
         let first_line = div()
+            .debug_selector(|| "comments-thread-line".into())
             .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
@@ -477,7 +491,7 @@ impl Workbench {
         });
         let thread_handle = thread.handle;
         let selected = self.comments.view.selected == Some(Row::Thread(controller, thread_handle));
-        let row = div().id(gpui::SharedString::from(format!("comments-thread-{controller}-{thread_handle}"))).flex_none().pl(px(30.)).cursor_pointer();
+        let row = div().id(gpui::SharedString::from(format!("comments-thread-{controller}-{thread_handle}"))).flex_none().mx(px(self.pane_row_inset())).rounded(px(4.)).pl(px(38.)).cursor_pointer();
         self.list_row_selection(row, selected, tree_focused)
             .child(first_line)
             .children(replies)
