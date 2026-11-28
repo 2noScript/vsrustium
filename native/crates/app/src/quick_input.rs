@@ -32,6 +32,8 @@ pub enum Event {
     TriggerButton(i64, Option<bool>),
     /// An item's or a header's button: its handle and the button's index.
     TriggerItemButton(i64, i64, Option<bool>),
+    /// `onDidCustom`: the custom button was pressed.
+    Custom,
 }
 
 /// A `TransferQuickInputButton`; its icon is a codicon id or an image file.
@@ -96,6 +98,8 @@ pub struct Item {
     pub icon_path: Option<IconPath>,
     /// `iconClasses` of a file (`getIconClasses(resource)`): the file icon theme draws its icon.
     pub file_icon: Option<PathBuf>,
+    /// `FileKind.FOLDER` for `file_icon`: the folder icon of the theme.
+    pub folder_icon: bool,
     /// `iconClasses` of a language (`getIconClassesForLanguageId`).
     pub language_icon: Option<String>,
     pub buttons: Vec<Button>,
@@ -174,6 +178,13 @@ pub struct QuickInput {
     pub value_selection: Option<(usize, usize)>,
     pub can_select_many: bool,
     pub can_accept_in_background: bool,
+    /// `ok === true`: the OK button shows without `can_select_many` too (`'default'` shows it only with it).
+    pub ok: bool,
+    /// `okLabel`, "OK" when unset.
+    pub ok_label: Option<String>,
+    /// `customButton` with its `customLabel`; `customButtonSecondary` draws it in the secondary colors.
+    pub custom_label: Option<String>,
+    pub custom_secondary: bool,
     pub match_on_label: bool,
     pub match_on_description: bool,
     pub match_on_detail: bool,
@@ -229,6 +240,10 @@ impl QuickInput {
             value_selection: None,
             can_select_many: false,
             can_accept_in_background: false,
+            ok: false,
+            ok_label: None,
+            custom_label: None,
+            custom_secondary: false,
             match_on_label: true,
             match_on_description: false,
             match_on_detail: false,

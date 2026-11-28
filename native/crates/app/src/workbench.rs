@@ -70,6 +70,7 @@ pub(crate) mod extensions_view;
 mod bulk_undo;
 mod file_compare;
 mod file_dialogs;
+pub mod simple_file_dialog;
 mod file_participants;
 mod find_options_widget;
 mod find_widget;

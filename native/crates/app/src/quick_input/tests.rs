@@ -46,6 +46,7 @@ fn drain(input: &mut QuickInput) -> Vec<String> {
             Event::Hide => "hide".into(),
             Event::TriggerButton(handle, checked) => format!("button {handle} {checked:?}"),
             Event::TriggerItemButton(item, button, checked) => format!("item button {item} {button} {checked:?}"),
+            Event::Custom => "custom".into(),
         })
         .collect()
 }
