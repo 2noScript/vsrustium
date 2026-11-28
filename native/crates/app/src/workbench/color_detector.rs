@@ -2,6 +2,7 @@
 //! extension providers (or the worker's default ones), each drawn as a small color box injected before its range;
 //! `_executeDocumentColorProvider` and `_executeColorPresentationProvider`.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::channel::oneshot;
@@ -28,14 +29,21 @@ const EDITOR_FONT_SIZE: f32 = 12.;
 
 #[derive(Default)]
 pub(super) struct ColorDetector {
+    /// The active code editor when last checked, whose change is `onDidChangeModel`.
     pub(super) model_id: Option<u32>,
+    /// Each drawn code editor's detector by model id (colorDetector.ts is an editor contribution).
+    pub(super) editors: HashMap<u32, EditorColors>,
+    /// The color picker the hover shows.
+    pub(super) picker: Option<super::color_picker::HoverColorPicker>,
+    pub(super) standalone: Option<super::standalone_color_picker::StandalonePicker>,
+}
+
+#[derive(Default)]
+pub(super) struct EditorColors {
     pub(super) colors: Vec<ColorData>,
     /// `DecoratorLimitReporter.limited`: `editor.colorDecoratorsLimit` when the model has more colors.
     pub(super) limited: Option<usize>,
     compute: Option<Task<()>>,
-    /// The color picker the hover shows.
-    pub(super) picker: Option<super::color_picker::HoverColorPicker>,
-    pub(super) standalone: Option<super::standalone_color_picker::StandalonePicker>,
 }
 
 /// `IColorData`: a color, its range, and the provider that found it (`None`: the default provider).
@@ -53,45 +61,60 @@ impl Workbench {
         self.commands.register("_executeColorPresentationProvider", |workbench, args, _, cx| workbench.execute_color_presentation_provider(&args, cx));
     }
 
-    /// `onDidChangeModel`.
+    /// `onDidChangeModel` of the active code editor; detectors of code editors that are gone end.
     pub(super) fn color_detector_model_changed(&mut self, cx: &mut Context<Self>) {
+        let editors = &self.editors;
+        self.color_detector.editors.retain(|id, _| editors.editor_by_id(*id).is_some() || editors.all_editors().any(|editor| editor.model_id == *id));
         let model_id = self.editors.active().map(|editor| editor.model_id);
         if model_id != self.color_detector.model_id {
-            self.update_colors(cx);
+            self.color_detector.model_id = model_id;
+            if let Some(model_id) = model_id {
+                self.update_colors(model_id, cx);
+            }
+        }
+    }
+
+    /// A code editor drawn without the focus (it is `editors.active()` now) gets its detector the first time.
+    pub(super) fn detect_colors_of_drawn_editor(&mut self, cx: &mut Context<Self>) {
+        let model_id = self.editors.active().expect("a drawn code editor").model_id;
+        if !self.color_detector.editors.contains_key(&model_id) {
+            self.update_colors(model_id, cx);
         }
     }
 
     /// The registry or `editor.colorDecorators`, `editor.defaultColorDecorators`, `editor.colorDecoratorsLimit` changed.
     pub(super) fn color_providers_changed(&mut self, cx: &mut Context<Self>) {
-        self.update_colors(cx);
+        let ids: Vec<u32> = self.color_detector.editors.keys().copied().collect();
+        for model_id in ids {
+            self.update_colors(model_id, cx);
+        }
     }
 
-    /// `onDidChangeModelContent`: the colors are computed again `RECOMPUTE_TIME` after the first edit.
+    /// `onDidChangeModelContent` of the active editor's model: each of its editors' colors are computed again
+    /// `RECOMPUTE_TIME` after the first edit.
     pub(super) fn color_detector_content_changed(&mut self, cx: &mut Context<Self>) {
-        if self.color_detector.model_id.is_none() || self.color_detector.compute.is_some() {
-            return;
+        let Some(active) = self.editors.active() else { return };
+        let model = active.model.clone();
+        let ids: Vec<u32> = self.color_detector.editors.iter().filter(|(_, detector)| detector.compute.is_none()).map(|(id, _)| *id).collect();
+        for model_id in ids {
+            let Some(editor) = self.editors.editor_by_id(model_id) else { continue };
+            if std::rc::Rc::ptr_eq(&editor.model, &model) && self.color_decorators_enabled(editor) {
+                self.begin_compute_colors(model_id, RECOMPUTE_TIME, cx);
+            }
         }
-        self.begin_compute_colors(RECOMPUTE_TIME, cx);
     }
 
-    /// `updateColors`.
-    fn update_colors(&mut self, cx: &mut Context<Self>) {
-        self.remove_color_decorations();
-        self.color_detector.compute = None;
-        let Some(editor) = self.editors.active() else {
-            self.color_detector.model_id = None;
-            self.color_detector.limited = None;
-            return;
-        };
-        if self.color_detector.model_id != Some(editor.model_id) {
-            self.color_detector.limited = None;
+    /// `updateColors` of the code editor `model_id`.
+    fn update_colors(&mut self, model_id: u32, cx: &mut Context<Self>) {
+        self.remove_color_decorations(model_id);
+        let Some(editor) = self.editors.editor_by_id(model_id) else { return };
+        let enabled = self.color_decorators_enabled(editor);
+        let detector = self.color_detector.editors.entry(model_id).or_default();
+        detector.compute = None;
+        detector.limited = None;
+        if enabled {
+            self.begin_compute_colors(model_id, Duration::ZERO, cx);
         }
-        self.color_detector.model_id = Some(editor.model_id);
-        if !self.color_decorators_enabled(editor) {
-            self.color_detector.model_id = None;
-            return;
-        }
-        self.begin_compute_colors(Duration::ZERO, cx);
     }
 
     /// `isEnabled`: the deprecated `[languageId].colorDecorators.enable` false wins over `editor.colorDecorators`.
@@ -103,12 +126,11 @@ impl Workbench {
         self.suggest_setting(editor, "editor.colorDecorators") != json!(false)
     }
 
-    fn begin_compute_colors(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let Some(model_id) = self.color_detector.model_id else { return };
-        self.color_detector.compute = Some(cx.spawn(async move |workbench, cx| {
+    fn begin_compute_colors(&mut self, model_id: u32, delay: Duration, cx: &mut Context<Self>) {
+        let compute = cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
             let Ok(pending) = workbench.update(cx, |workbench, cx| {
-                let editor = workbench.editors.active().filter(|editor| editor.model_id == model_id)?;
+                let editor = workbench.editors.editor_by_id(model_id)?;
                 Some(workbench.find_color_data(editor, cx))
             }) else {
                 return;
@@ -116,14 +138,14 @@ impl Workbench {
             let Some(pending) = pending else { return };
             let colors = pending.await.unwrap_or_default();
             let _ = workbench.update(cx, |workbench, cx| {
-                workbench.color_detector.compute = None;
-                if workbench.color_detector.model_id == Some(model_id) {
-                    workbench.update_color_decorators(colors);
-                    workbench.refresh_language_status(cx);
-                    cx.notify();
-                }
+                let Some(detector) = workbench.color_detector.editors.get_mut(&model_id) else { return };
+                detector.compute = None;
+                workbench.update_color_decorators(model_id, colors);
+                workbench.refresh_language_status(cx);
+                cx.notify();
             });
-        }));
+        });
+        self.color_detector.editors.entry(model_id).or_default().compute = Some(compute);
     }
 
     /// `_findColorData` with `ColorDataCollector`: every extension provider in reverse score order; the default
@@ -160,31 +182,39 @@ impl Workbench {
     }
 
     /// `updateColorDecorators`: up to `editor.colorDecoratorsLimit` boxes, each `0.8em` plus `0.2em` margins wide.
-    fn update_color_decorators(&mut self, colors: Vec<ColorData>) {
-        let Some(model_id) = self.color_detector.model_id else { return };
-        let Some(editor) = self.editors.active().filter(|editor| editor.model_id == model_id) else { return };
+    /// A code editor of another group, after its group lost the focus, keeps no detector: its next draw starts one.
+    fn update_color_decorators(&mut self, model_id: u32, colors: Vec<ColorData>) {
+        let Some(editor) = self.editors.editor_by_id(model_id) else {
+            self.color_detector.editors.remove(&model_id);
+            return;
+        };
         let limit = self.suggest_setting(editor, "editor.colorDecoratorsLimit").as_u64().unwrap_or(500) as usize;
         let columns = (INNER_WIDTH_EM + 2. * MARGIN_EM) / EDITOR_CHAR_EM;
-        self.color_detector.limited = (colors.len() > limit).then_some(limit);
         let injections = colors.iter().take(limit).enumerate().map(|(id, color)| InjectedText { position: color.start, columns, owner: InjectionOwner::Color, id, at_range_start: true }).collect();
-        self.color_detector.colors = colors;
-        let editor = self.editors.active_mut().expect("checked above");
-        editor.set_injected_text(InjectionOwner::Color, injections);
+        let detector = self.color_detector.editors.get_mut(&model_id).expect("checked by the caller");
+        detector.limited = (colors.len() > limit).then_some(limit);
+        detector.colors = colors;
+        self.editors.code_editor_mut(model_id).expect("found above").set_injected_text(InjectionOwner::Color, injections);
     }
 
-    fn remove_color_decorations(&mut self) {
-        self.color_detector.colors.clear();
-        if let Some(model_id) = self.color_detector.model_id
-            && let Some(editor) = self.editors.editors.iter_mut().chain(&mut self.editors.models).find(|editor| editor.model_id == model_id)
-        {
+    fn remove_color_decorations(&mut self, model_id: u32) {
+        if let Some(detector) = self.color_detector.editors.get_mut(&model_id) {
+            detector.colors.clear();
+        }
+        if let Some(editor) = self.editors.code_editor_mut(model_id) {
             editor.set_injected_text(InjectionOwner::Color, Vec::new());
         }
     }
 
+    /// The colors of `editor`'s detector.
+    pub(super) fn editor_colors(&self, editor: &OpenEditor) -> &[ColorData] {
+        self.color_detector.editors.get(&editor.model_id).map_or(&[], |detector| &detector.colors)
+    }
+
     /// colorPicker.css `.colorpicker-color-decoration`: the color in a 0.8em box with a 0.1em border (`#eee` on dark
     /// and high contrast themes, `#000` on light ones), 0.2em margins, the pointer cursor; a click shows the picker.
-    pub(super) fn color_decorator_element(&self, id: usize, left: f32, line_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let data = self.color_detector.colors.get(id)?;
+    pub(super) fn color_decorator_element(&self, editor: &OpenEditor, id: usize, left: f32, line_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let data = self.editor_colors(editor).get(id)?;
         let em = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
         let border = match self.theme.kind.is_light() {
             true => gpui::rgb(0x000000),
@@ -216,8 +246,8 @@ impl Workbench {
     }
 
     /// `ColorDetector.getColorData`: the color whose range holds `position`.
-    pub(super) fn color_data_at(&self, position: Position) -> Option<&ColorData> {
-        self.color_detector.colors.iter().find(|color| color.start <= position && position <= color.end)
+    pub(super) fn color_data_at(&self, editor: &OpenEditor, position: Position) -> Option<&ColorData> {
+        self.editor_colors(editor).iter().find(|color| color.start <= position && position <= color.end)
     }
 
     /// `_executeDocumentColorProvider`: `{ range, color: [r, g, b, a] }` of every color of a model.

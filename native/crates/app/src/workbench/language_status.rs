@@ -357,7 +357,7 @@ impl Workbench {
     /// limitIndicator.contribution.ts: a Warning for each feature of the active editor its limit cut short.
     fn limit_indicator_statuses(&self, editor: &crate::editor::OpenEditor) -> Vec<Status> {
         let only_shown = |limit: Option<usize>| limit.map(|limit| format!("only {limit} shown for performance reasons"));
-        let colors = only_shown(self.color_detector.limited.filter(|_| self.color_detector.model_id == Some(editor.model_id)));
+        let colors = only_shown(self.color_detector.editors.get(&editor.model_id).and_then(|detector| detector.limited));
         let folding = only_shown(editor.folding_limited);
         let source_truncated = self.diagnostics.service.is_source_truncated(&editor.document().uri_string());
         let shown = !self.filters_validation_decorations();

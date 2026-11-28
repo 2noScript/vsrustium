@@ -113,6 +113,7 @@ impl Workbench {
                 continue;
             }
             let area = self.with_code_editor(id, |workbench| {
+                workbench.detect_colors_of_drawn_editor(cx);
                 let editor = workbench.editors.active().expect("drawn above");
                 workbench.text_area(editor, window, cx).into_any_element()
             });
