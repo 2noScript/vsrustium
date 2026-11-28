@@ -2146,6 +2146,7 @@ impl Workbench {
         let [(info_lines, info_color), (error_lines, error_color)] = self.keybinding_ruler_marks(editor);
         let [(marker_info_lines, marker_info), (marker_warning_lines, marker_warning), (marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
         let quick_diff = self.quick_diff_ruler_lines(editor);
+        let [(resolved_lines, resolved), (unresolved_lines, unresolved), (draft_lines, draft)] = self.comment_ruler_lines(editor);
         let decoration_marks = self.text_decoration_ruler_marks(editor);
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
@@ -2186,6 +2187,9 @@ impl Workbench {
                     (&marker_info_lines, marker_info, (lanes.right_x, lanes.right_width)),
                     (&marker_warning_lines, marker_warning, (lanes.right_x, lanes.right_width)),
                     (&marker_error_lines, marker_error, (lanes.right_x, lanes.right_width)),
+                    (&resolved_lines, resolved, center),
+                    (&unresolved_lines, unresolved, center),
+                    (&draft_lines, draft, center),
                     (&highlight_lines, highlight, center),
                     (&read_lines, read_color, center),
                     (&write_lines, write_color, center),
