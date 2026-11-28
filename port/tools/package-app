@@ -44,6 +44,10 @@ mkdirSync(app, { recursive: true });
 
 cpSync('native/target/release/vsrustium', join(contents, 'MacOS/vsrustium'));
 cpSync(realpathSync(Bun.which('bun')!), join(contents, 'MacOS/bun'));
+// gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).
+const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', 'vsrustium');
+mkdirSync(join(app, 'bin'));
+writeFileSync(join(app, 'bin/code'), shellCommand, { mode: 0o755 });
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 cpSync(join(vscodeSrc, 'package.json'), join(app, 'package.json'));
 cpSync('out-exthost/bootstrap-exthost.js', join(app, 'out-exthost/bootstrap-exthost.js'));

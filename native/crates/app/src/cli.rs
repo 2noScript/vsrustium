@@ -1,0 +1,192 @@
+//! code/node/cli.ts, run when `bin/<applicationName>` starts the app binary with `ELECTRON_RUN_AS_NODE=1` (the port of
+//! resources/darwin/bin/code.sh): help and version, `-` reads stdin into a file, `--wait` waits for a marker file
+//! the app deletes once the editors close, and every other command line goes to the app.
+
+use std::io::{IsTerminal, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use crate::argv::{self, OPTIONS};
+use crate::product;
+
+/// `main(argv)`: the process exit code. As cli.js the arguments start after the binary and code.sh's `$CLI`.
+pub fn main(process_args: Vec<String>) -> i32 {
+    let args = process_args.get(2..).unwrap_or_default();
+    let (parsed, warnings) = match argv::parse_and_validate(args) {
+        Ok(parsed) => parsed,
+        // cli.ts prints the error and returns: the exit code stays 0.
+        Err(error) => {
+            eprintln!("{error}");
+            return 0;
+        }
+    };
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    let product = |key: &str| product::get(key).as_str();
+    let executable = product("applicationName").expect("product.json has applicationName");
+    if let Some((command, _)) = &parsed.subcommand {
+        eprintln!("The '{command}' subcommand is not supported by {}.", product::name_long());
+        return 1;
+    }
+    if parsed.flag("help") {
+        println!("{}", argv::build_help_message(product::name_long(), executable, product("version").unwrap_or_default(), OPTIONS, false, terminal_columns()));
+        return 0;
+    }
+    if parsed.flag("version") {
+        println!("{}", argv::build_version_message(product("version"), product("commit")));
+        return 0;
+    }
+    let mut argv = args.to_vec();
+    let reads_stdin = parsed.positional.iter().any(|arg| arg == "-");
+    argv.retain(|arg| arg != "-");
+    let mut stdin_file = None;
+    let mut stdin_reader = None;
+    let piped_stdin = !std::io::stdin().is_terminal();
+    if piped_stdin && reads_stdin {
+        let path = random_path("code-stdin", 3);
+        match create_user_only_file(&path) {
+            Ok(file) => {
+                stdin_reader = Some(std::thread::spawn(move || copy_stdin(file)));
+                argv::add_arg(&mut argv, &[&path.to_string_lossy()]);
+                argv::add_arg(&mut argv, &["--skip-add-to-recently-opened"]);
+                println!("Reading from stdin via: {}", path.display());
+                stdin_file = Some(path);
+            }
+            Err(error) => println!("Failed to create file to read via stdin: {error}"),
+        }
+    }
+    let mut wait_marker = None;
+    if parsed.flag("wait") {
+        let path = random_path("", 8);
+        match create_user_only_file(&path) {
+            Ok(_) => {
+                if parsed.flag("verbose") {
+                    println!("Marker file for --wait created: {}", path.display());
+                }
+                argv::add_arg(&mut argv, &["--waitMarkerFilePath", &path.to_string_lossy()]);
+                wait_marker = Some(path);
+            }
+            Err(error) if parsed.flag("verbose") => eprintln!("Failed to create marker file for --wait: {error}"),
+            Err(_) => {}
+        }
+    }
+    let shows_output = parsed.flag("verbose") || parsed.flag("status");
+    let mut child = match spawn_app(&argv, shows_output) {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    // The user piped data but forgot the `-` argument.
+    if piped_stdin && !reads_stdin && stdin_has_data_within(Duration::from_secs(1)) {
+        println!("{}", argv::build_stdin_message(executable, false));
+    }
+    if parsed.flag("wait") {
+        wait_until_deleted(wait_marker.as_deref(), &mut child);
+        if let Some(path) = &stdin_file {
+            let _ = std::fs::remove_file(path);
+        }
+    } else if let Some(reader) = stdin_reader {
+        // Without `--wait` the CLI lives until stdin closed, so the file gets all of it.
+        let _ = reader.join();
+    }
+    if shows_output {
+        let _ = child.wait();
+    }
+    0
+}
+
+/// `ELECTRON_RUN_AS_NODE` dropped and `VSCODE_CLI` set (cli.ts, `isLaunchedFromCli`); on macOS through `open -n -g`
+/// as upstream when the binary is in an app bundle, so the app starts as from the Dock (issue 102975). `--verbose`
+/// and `--status` print the app's output: upstream redirects `open`'s to temp files, the port runs the binary.
+fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::process::Child> {
+    let exe = std::env::current_exe()?;
+    let mut env: Vec<(String, String)> = std::env::vars().filter(|(key, _)| key != "ELECTRON_RUN_AS_NODE" && key != "_").collect();
+    env.push(("VSCODE_CLI".into(), "1".into()));
+    // bootstrap-node.ts `setupCurrentWorkingDirectory`.
+    if !env.iter().any(|(key, _)| key == "VSCODE_CWD") {
+        env.push(("VSCODE_CWD".into(), std::env::current_dir()?.to_string_lossy().into_owned()));
+    }
+    env.push(("ELECTRON_NO_ATTACH_CONSOLE".into(), "1".into()));
+    let bundled = exe.parent().and_then(Path::parent).is_some_and(|contents| contents.join("Info.plist").is_file());
+    let mut command = match bundled && !shows_output {
+        true => {
+            let mut command = Command::new("/usr/bin/open");
+            command.args(["-n", "-g", "-a"]).arg(&exe);
+            for (key, value) in &env {
+                command.arg("--env").arg(format!("{key}={value}"));
+            }
+            command.arg("--args").args(argv).env_clear().envs(env);
+            command
+        }
+        false => {
+            let mut command = Command::new(&exe);
+            command.args(argv).env_clear().envs(env).process_group(0);
+            command
+        }
+    };
+    if !shows_output {
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    command.spawn()
+}
+
+/// cli.ts `--wait`: until the marker is deleted (pfs.ts `whenDeleted`, checked each second) or the launch failed.
+fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child) {
+    loop {
+        if let Ok(Some(status)) = child.try_wait()
+            && !status.success()
+        {
+            return;
+        }
+        if marker.is_none_or(|marker| !marker.exists()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// extpath.ts `randomPath(tmpdir(), prefix, length)`.
+fn random_path(prefix: &str, length: usize) -> PathBuf {
+    let name = crate::local_history::random_name(length);
+    std::env::temp_dir().join(if prefix.is_empty() { name } else { format!("{prefix}-{name}") })
+}
+
+/// stdin.ts `createStdInFile` and wait.ts `createWaitMarkerFileSync`: mode 0600 (vscode-remote-release 9048), and a
+/// new file only, so a planted symlink in the temp folder is not followed.
+fn create_user_only_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
+/// stdin.ts `readFromStdin`: each chunk appended as it arrives, so watchers see the file grow.
+// shortcut: the bytes are written as they come; upstream decodes them from the terminal encoding, UTF-8 on macOS.
+fn copy_stdin(mut file: std::fs::File) {
+    let mut buffer = [0; 64 * 1024];
+    let mut stdin = std::io::stdin().lock();
+    while let Ok(read) = stdin.read(&mut buffer) {
+        if read == 0 || file.write_all(&buffer[..read]).is_err() {
+            return;
+        }
+    }
+}
+
+/// stdin.ts `stdinDataListener`: whether a `data` event comes within `timeout`; an end of input is none.
+fn stdin_has_data_within(timeout: Duration) -> bool {
+    let mut poll = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd for the length passed.
+    let ready = unsafe { libc::poll(&mut poll, 1, timeout.as_millis() as i32) };
+    ready > 0 && std::io::stdin().read(&mut [0]).is_ok_and(|read| read > 0)
+}
+
+/// `process.stdout.columns` on a terminal, else 80 (argv.ts `buildHelpMessage`).
+fn terminal_columns() -> usize {
+    let mut size = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: TIOCGWINSZ writes one winsize to the pointer.
+    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
+    if ok && size.ws_col > 0 && std::io::stdout().is_terminal() { usize::from(size.ws_col) } else { 80 }
+}

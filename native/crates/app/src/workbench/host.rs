@@ -13,6 +13,7 @@ use objc2_foundation::NSString;
 use serde_json::Value;
 
 use super::Workbench;
+use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
 use super::lifecycle::ShutdownReason;
 use super::workspace_actions::Openable;
 use crate::commands::Outcome;
@@ -100,6 +101,7 @@ impl Workbench {
             let profile = if reason == ShutdownReason::Reload { workbench.cli_profile.clone() } else { Default::default() };
             let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, ..WindowRequest::default() };
             workbench.lifecycle.window_closed = true;
+            workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             window.remove_window();
             cx.spawn(async move |_, cx| {
@@ -207,28 +209,64 @@ impl Workbench {
 
 /// launchMainService.ts `startOpenWindow` for a second instance's command line: without paths the last active window
 /// comes to the front (the macOS default of `window.openWithoutArgumentsInNewWindow`), or an empty window opens with
-/// `on` or `--new-window`; folders and workspaces open as in `open_new_window`, files in the last active window.
+/// `on` or `--new-window`. With paths, windowsMainService.ts `open`: `--add` folders join the last active window,
+/// files open there (or in the first folder's window), folders and workspaces in new windows unless `--reuse-window`,
+/// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window.
 pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, cx: &mut App) {
-    let paths: Vec<PathBuf> = crate::positional_indexes(&args).into_iter().map(|index| cwd.join(&args[index])).filter(|path| path.exists()).collect();
+    let parsed = match crate::argv::parse_and_validate(&args[1..]) {
+        Ok((parsed, _)) => parsed,
+        Err(error) => return eprintln!("[windows] {error}"),
+    };
     let profile = CliProfile::from_args(&args);
-    let new_window = args.iter().any(|arg| arg == "--new-window" || arg == "-n");
-    let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>()).filter(|_| !new_window);
-    if paths.is_empty() {
-        let in_new_window = profile.is_forced() || last_active.and_then(|handle| handle.read(cx).ok()).is_none_or(|workbench| workbench.setting("window.openWithoutArgumentsInNewWindow") == "on");
+    let CommandLine { workspaces, folders_to_add, files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
+    let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
+    let setting = |key: &str, cx: &App| last_active.and_then(|handle| handle.read(cx).ok()).map(|workbench| workbench.setting(key));
+    if parsed.positional.is_empty() {
+        let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
         match last_active.filter(|_| !in_new_window) {
-            Some(handle) => drop(handle.update(cx, |_, window, _| window.activate_window())),
-            None => open_command_line_window(None, profile, cx),
+            Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
+                workbench.open_command_line_files(files, None, window, cx);
+                window.activate_window();
+            })),
+            None => open_command_line_window(None, files, profile, cx),
         }
         return;
     }
-    for path in paths {
-        match (Openable::of(path), last_active) {
-            (Openable::File(path), Some(handle)) => drop(handle.update(cx, |workbench, window, cx| {
-                workbench.open_file(path, true, window, cx);
-                window.activate_window();
-            })),
-            (openable, _) => open_command_line_window(Some(openable.path().to_owned()), profile.clone(), cx),
+    if !folders_to_add.is_empty()
+        && let Some(handle) = last_active
+    {
+        drop(handle.update(cx, |workbench, window, cx| {
+            if let Err(error) = workbench.add_workspace_folders(folders_to_add.into_iter().map(|folder| (folder, None)).collect(), None, window, cx) {
+                workbench.notify_error(error);
+            }
+            window.activate_window();
+        }));
+    }
+    // `shouldOpenNewWindow`: forced by the flags, else `window.openFoldersInNewWindow`, else new unless `--wait`.
+    let folder_in_new_window = match (new_window, reuse_window, setting("window.openFoldersInNewWindow", cx)) {
+        (_, true, _) => false,
+        (true, _, _) => true,
+        (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
+        _ => !parsed.flag("wait"),
+    };
+    let files_in_new_window = (new_window && !reuse_window) || (!reuse_window && setting("window.openFilesInNewWindow", cx).is_some_and(|value| value == "on"));
+    let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
+    for (index, path) in workspaces.into_iter().enumerate() {
+        // shortcut: a folder with a `--wait` marker opens in a new window, as `relaunch` closes the reused window and
+        // with it the marker; carry the marker into the relaunched window to reuse it as upstream does.
+        let reuse = index == 0 && !folder_in_new_window && files.is_none();
+        match last_active.filter(|_| reuse) {
+            Some(handle) => drop(handle.update(cx, |workbench, window, cx| workbench.relaunch(ShutdownReason::Load, Some(path), window, cx))),
+            None => open_command_line_window(Some(path), files.take().unwrap_or_default(), profile.clone(), cx),
         }
+    }
+    let Some(files) = files else { return };
+    match last_active.filter(|_| !files_in_new_window) {
+        Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
+            workbench.open_command_line_files(files, None, window, cx);
+            window.activate_window();
+        })),
+        None => open_command_line_window(None, files, profile, cx),
     }
 }
 
@@ -236,23 +274,27 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, cx: &mut App) {
 /// workspace unless a window has it open already (that one comes to the front), any other path as an empty window's
 /// file, nothing as an empty window. Opened after the caller's update.
 pub(super) fn open_new_window(path: Option<PathBuf>, cx: &mut App) {
-    open_command_line_window(path, CliProfile::default(), cx);
+    open_command_line_window(path, FilesToOpen::default(), CliProfile::default(), cx);
 }
 
-/// `open_new_window` for a command line, with its `--profile` or `--profile-temp`.
-fn open_command_line_window(path: Option<PathBuf>, profile: CliProfile, cx: &mut App) {
+/// `open_new_window` for a command line, with its `--profile` or `--profile-temp` and the files to open in it.
+fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profile: CliProfile, cx: &mut App) {
     let mut request = WindowRequest { profile, ..WindowRequest::default() };
     match path.map(Openable::of) {
         Some(Openable::Workspace(path)) => request.workspace = Some(config::workspace::Workspace::open(path)),
-        Some(Openable::File(path)) => request.file = Some(path),
+        Some(Openable::File(path)) => files.open.insert(0, FileToOpen { path, line: None, column: None }),
         None => {}
     }
+    request.files = files;
     cx.defer(move |cx| {
         let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].path.clone()));
         let windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
         let existing = windows.filter(|_| location.is_some()).find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location() == location));
         match existing {
-            Some(handle) => drop(handle.update(cx, |_, window, _| window.activate_window())),
+            Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
+                workbench.open_command_line_files(request.files, None, window, cx);
+                window.activate_window();
+            })),
             None => open_window_or_log(request, cx),
         }
     });
