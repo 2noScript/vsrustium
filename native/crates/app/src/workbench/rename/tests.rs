@@ -183,5 +183,16 @@ fn cmd_enter_previews_the_edit_and_apply_runs_its_file_and_text_edits(cx: &mut T
     cx.run_until_parked();
     assert_eq!(text(&workbench, cx), "start();\nfunction start() {}\n");
     assert!(!dir.join("main.txt").exists() && dir.join("start.txt").exists(), "the file edit ran between the text edits");
-    std::fs::remove_file(dir.join("start.txt")).unwrap();
+
+    run(&workbench, cx, "undo");
+    for message in receiver.try_iter() {
+        if let Some(work) = message.files {
+            work.run(&mut files::disk::Disk);
+        }
+    }
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "the edit's elements are one group");
+    assert_eq!(text(&workbench, cx), "main();\nfunction main() {}\n");
+    assert!(dir.join("main.txt").exists() && !dir.join("start.txt").exists(), "one undo takes back the file edit too");
+    std::fs::remove_file(dir.join("main.txt")).unwrap();
 }
