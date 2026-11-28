@@ -31,8 +31,9 @@ pub(super) struct OutlinePane {
     key: Option<(u32, u32)>,
     pub(super) status: Status,
     /// The rows whose expansion differs from `outline.collapseItems`, per model.
-    toggled: HashSet<(u32, String)>,
-    selected: Option<String>,
+    pub(super) toggled: HashSet<(u32, String)>,
+    pub(super) selected: Option<String>,
+    pub(super) find: super::outline_find::OutlineFind,
     pub(super) view_state: super::outline_actions::OutlineViewState,
     /// The model and cursor `revealActiveElement` last followed.
     followed: Option<(u32, crate::editor::Position)>,
@@ -49,7 +50,7 @@ pub(super) enum Status {
 
 impl OutlinePane {
     pub(super) fn new(cx: &mut Context<Workbench>) -> Self {
-        OutlinePane { focus: cx.focus_handle(), key: None, status: Status::NoProvider, toggled: HashSet::new(), selected: None, view_state: Default::default(), followed: None, _request: None, _loading: None }
+        OutlinePane { focus: cx.focus_handle(), key: None, status: Status::NoProvider, toggled: HashSet::new(), selected: None, find: super::outline_find::OutlineFind::new(cx), view_state: Default::default(), followed: None, _request: None, _loading: None }
     }
 }
 
@@ -60,6 +61,17 @@ pub(super) struct Row<'a> {
     group: Option<&'a str>,
     element: Option<&'a OutlineElement>,
     pub(super) has_children: bool,
+}
+
+impl Row<'_> {
+    /// `DocumentSymbolNavigationLabelProvider`: the group's label or the symbol's name.
+    pub(super) fn label(&self) -> &str {
+        match (self.group, self.element) {
+            (Some(label), _) => label,
+            (None, Some(element)) => &element.symbol.name,
+            (None, None) => "",
+        }
+    }
 }
 
 const NO_EDITOR_MESSAGE: &str = "The active editor cannot provide outline information.";
@@ -79,6 +91,10 @@ impl Workbench {
         let key = self.editors.active().map(|editor| (editor.model_id, editor.text_model().version_id));
         if self.outline_pane.key == key {
             return;
+        }
+        // `_handleEditorChanged`: another editor gets a new tree, without the find widget and its history.
+        if self.outline_pane.key.map(|(model_id, _)| model_id) != key.map(|(model_id, _)| model_id) {
+            self.outline_pane.find = super::outline_find::OutlineFind::new(cx);
         }
         self.outline_pane.key = key;
         self.outline_pane._loading = None;
@@ -111,7 +127,7 @@ impl Workbench {
     }
 
     pub(super) fn outline_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
-        let show_actions = self.outline_pane.focus.is_focused(window);
+        let show_actions = self.outline_pane.focus.is_focused(window) || self.outline_pane.find.focus.is_focused(window);
         super::view_panes::ViewPane { id: super::view_panes::OUTLINE_VIEW, title: "Outline".into(), description: None, actions: Some(self.outline_title_actions(window, cx).into_any_element()), show_actions, body: self.outline_pane_body(window, cx) }
     }
 
@@ -142,20 +158,34 @@ impl Workbench {
         let (model_id, outline) = (*model_id, self.outline_with_markers(*model_id, outline));
         let focused = self.outline_pane.focus.is_focused(window);
         let rows = self.outline_rows(model_id, &outline);
-        let elements: Vec<AnyElement> = rows.iter().enumerate().map(|(index, row)| self.outline_row(model_id, row, index, focused, cx)).collect();
-        div()
+        let query = self.outline_query();
+        // The find moves the tree's focus trait to its first match; elsewhere the focused row is the selected one.
+        let focused_row = self.outline_pane.find.focused.as_deref().or(self.outline_pane.selected.as_deref());
+        let active: Vec<usize> = rows.iter().position(|row| Some(row.id) == focused_row).into_iter().collect();
+        let group = gpui::SharedString::from("outline-tree");
+        let guides = self.tree_guides_in_group(group.clone(), rows.iter().map(|row| row.depth).collect(), &active);
+        let inset = self.pane_row_inset();
+        let elements: Vec<AnyElement> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset)).into_any_element())
+            .collect();
+        let tree = div()
             .id("outline-tree")
+            .group(group)
             .track_focus(&self.outline_pane.focus)
             .size_full()
             .overflow_y_scroll()
+            // `AbstractFindController.open`: `paddingTop: 30` under the widget.
+            .when(self.outline_pane.find.is_open(), |tree| tree.pt(px(30.)))
             .line_height(px(ROW_HEIGHT))
             .children(elements)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| {
                 if workbench.outline_key_down(event.keystroke.key.as_str(), window, cx) {
                     cx.stop_propagation();
                 }
-            }))
-            .into_any_element()
+            }));
+        div().relative().size_full().child(tree).children(self.outline_find_widget(window, cx)).into_any_element()
     }
 
     /// `_applyMarkersToOutline`: the errors and warnings of the model counted per element, with `problems.visibility`
@@ -182,7 +212,9 @@ impl Workbench {
     /// siblings in the Sort By order (`OutlineTreeSorter`).
     pub(super) fn outline_rows<'a>(&self, model_id: u32, outline: &'a OutlineModel) -> Vec<Row<'a>> {
         let expanded = |id: &str| self.outline_row_expanded(model_id, id);
-        let shown = |element: &OutlineElement| self.shows_symbol_kind("outline", element.symbol.kind);
+        let shown_kind = |element: &OutlineElement| self.shows_symbol_kind("outline", element.symbol.kind);
+        let filter = self.outline_query().filter(|query| query.filter_mode);
+        let shown = |element: &OutlineElement| shown_kind(element) && filter.as_ref().is_none_or(|query| query.keeps(element, &shown_kind));
         let sort_by = self.outline_pane.view_state.sort_by;
         let mut rows = Vec::new();
         let push_elements = |rows: &mut Vec<Row<'a>>, elements, depth| push_elements(rows, elements, depth, sort_by, &expanded, &shown);
@@ -190,6 +222,9 @@ impl Workbench {
             OutlineChildren::Elements => push_elements(&mut rows, &outline.groups[0].children, 0),
             OutlineChildren::Groups => {
                 for group in &outline.groups {
+                    if filter.as_ref().is_some_and(|query| query.matches(&group.label).is_none() && !group.children.iter().any(|element| shown(element))) {
+                        continue;
+                    }
                     rows.push(Row { depth: 0, id: &group.id, group: Some(&group.label), element: None, has_children: true });
                     if expanded(&group.id) {
                         push_elements(&mut rows, &group.children, 1);
@@ -201,7 +236,8 @@ impl Workbench {
     }
 
     /// `DocumentSymbolRenderer`: twistie, colored symbol icon, name and detail, and the problem badge.
-    fn outline_row(&self, model_id: u32, row: &Row, index: usize, tree_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn outline_row(&self, model_id: u32, row: &Row, index: usize, tree_focused: bool, row_focused: bool, query: Option<&super::outline_find::OutlineQuery>, cx: &mut Context<Self>) -> AnyElement {
+        let highlights = query.and_then(|query| query.matches(row.label())).unwrap_or_default();
         let id = row.id.to_string();
         let selected = self.outline_pane.selected.as_deref() == Some(row.id);
         let indent = self.tree_indent();
@@ -218,8 +254,8 @@ impl Workbench {
             false => div().id(("outline-twistie", index)).size(px(16.)).flex_none(),
         };
         let content = match (row.group, row.element) {
-            (Some(label), _) => div().child(label.to_string()),
-            (None, Some(element)) => self.outline_element_label(element, (tree_focused && selected).then(|| self.list_selection_icon_color())),
+            (Some(label), _) => div().child(self.find_highlighted_text(label.to_string(), &highlights)),
+            (None, Some(element)) => self.outline_element_label(element, &highlights, row_focused || selected, (tree_focused && selected).then(|| self.list_selection_icon_color())),
             (None, None) => div(),
         };
         let (selection, selection_foreground) = match tree_focused {
@@ -231,6 +267,7 @@ impl Workbench {
         let clicked = id.clone();
         div()
             .id(("outline-row", index))
+            .debug_selector(move || format!("outline-row-{index}"))
             .relative()
             .h(px(ROW_HEIGHT))
             .flex_none()
@@ -239,19 +276,21 @@ impl Workbench {
             .cursor_pointer()
             .mx(px(self.pane_row_inset()))
             .rounded(px(4.))
-            // monaco-tl-twistie: 3px row inset and 8px base indent, then the indent per level.
+            // monaco-tl-twistie: 3px row inset and 8px base indent, then the indent per level. Its box is 16px and 6px
+            // padding-right, drawn translateX(3px), so the contents start 3px after the drawn chevron.
             .pl(px(11. + indent * row.depth as f32))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .when(selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
             .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)))
             .child(twistie)
-            .child(content.flex_1().min_w_0().flex().items_center())
+            .child(content.debug_selector(move || format!("outline-row-contents-{index}")).ml(px(3.)).flex_1().min_w_0().flex().items_center())
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.outline_row_clicked(&clicked, event.click_count() > 1, window, cx)))
             .into_any_element()
     }
 
-    /// `icon_color` overrides the symbol color on a selected row of the focused tree.
-    fn outline_element_label(&self, element: &OutlineElement, icon_color: Option<gpui::Rgba>) -> Div {
+    /// `icon_color` overrides the symbol color on a selected row of the focused tree; iconlabel.css shows the detail
+    /// at full opacity on a focused or selected row.
+    fn outline_element_label(&self, element: &OutlineElement, highlights: &[std::ops::Range<usize>], focused_or_selected: bool, icon_color: Option<gpui::Rgba>) -> Div {
         let symbol = &element.symbol;
         let codicon = crate::symbol_icons::codicon(symbol.kind);
         let icon_color = icon_color.or_else(|| crate::symbol_icons::color_key(codicon).and_then(|key| self.theme.color(key))).unwrap_or(self.color("foreground"));
@@ -270,13 +309,13 @@ impl Workbench {
             .overflow_hidden()
             .whitespace_nowrap()
             .when(self.setting("outline.icons") != false, |label| label.child(self.icon(codicon, 16., 16., icon_color).mr(px(6.)).flex_none()))
-            .child(div().flex_none().when_some(label_color, |name, color| name.text_color(color)).when(deprecated, |name| name.line_through().opacity(0.66)).child(symbol.name.replace('\n', "⏎")))
-            .when(!symbol.detail.is_empty(), |label| label.child(div().ml(px(6.5)).text_size(px(11.7)).opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().child(symbol.detail.clone())))
+            .child(div().flex_none().when_some(label_color, |name, color| name.text_color(color)).when(deprecated, |name| name.line_through().opacity(0.66)).child(self.find_highlighted_text(symbol.name.replace('\n', "⏎"), highlights)))
+            .when(!symbol.detail.is_empty(), |label| label.child(div().ml(px(6.5)).text_size(px(11.7)).opacity(if focused_or_selected { 1. } else { 0.7 }).min_w_0().overflow_hidden().text_ellipsis().child(symbol.detail.clone())))
             .children(badge)
     }
 
     /// `DocumentSymbolFilter`: `<prefix>.show<Kind>` of the symbol's kind, shown when unset.
-    fn shows_symbol_kind(&self, prefix: &str, kind: u64) -> bool {
+    pub(super) fn shows_symbol_kind(&self, prefix: &str, kind: u64) -> bool {
         let Some(name) = SHOW_KIND.get(kind as usize) else { return true };
         self.setting(&format!("{prefix}.{name}")) != false
     }
@@ -392,7 +431,7 @@ impl Workbench {
 
     /// The tree's keys: Up and Down move the selection, Left collapses or goes to the parent, Right expands or goes
     /// to the first child, Enter and Space open the selected symbol.
-    fn outline_key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn outline_key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.active_notebook_editor().is_some() {
             return false;
         }

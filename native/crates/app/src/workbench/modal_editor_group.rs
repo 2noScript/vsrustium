@@ -84,7 +84,7 @@ impl Workbench {
                 if workbench.shows_webview(editor) {
                     return div().flex_1().min_h_0().flex().flex_col().child(workbench.webview_editor_body(editor));
                 }
-                let breadcrumbs = (workbench.setting("breadcrumbs.enabled") != json!(false)).then(|| workbench.breadcrumbs(editor, cx));
+                let breadcrumbs = (workbench.setting("breadcrumbs.enabled") != json!(false)).then(|| workbench.breadcrumbs(editor, window, cx));
                 let part = div().flex_1().min_h_0().flex().flex_col().children(breadcrumbs);
                 match secondary {
                     Some(secondary) => part.child(workbench.side_by_side_body(secondary, editor, window, cx)),

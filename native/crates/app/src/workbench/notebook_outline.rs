@@ -24,7 +24,7 @@ impl Workbench {
         let tab = editor.tab_model_id;
         let model = self.host.notebooks.model(&editor.notebook)?;
         let entries = self.notebook_outline(model);
-        let (headers_only, code_cells) = (self.setting("notebook.outline.showMarkdownHeadersOnly") != false, self.setting("notebook.outline.showCodeCells") == true);
+        let (headers_only, code_cells) = self.notebook_outline_filters();
         let rows = self.notebook_outline_rows(tab, &entries, headers_only, code_cells);
         let selected = self.outline_pane.view_state.follow_cursor.then(|| active_shown_entry(&entries, editor.focus, headers_only, code_cells)).flatten();
         let focused = self.outline_pane.focus.is_focused(window);
@@ -73,14 +73,16 @@ impl Workbench {
                     .child(twistie)
                     .child(
                         div()
+                            // tree.css: the twistie's 6px padding-right less its translateX(3px).
+                            .ml(px(3.))
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .items_center()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .children(icon.map(|icon| icon.mr(px(6.))))
-                            .child(entry.label.replace('\n', "\u{23ce}")),
+                            .children(icon)
+                            .child(format!(" {}", entry.label.replace('\n', "\u{23ce}"))),
                     )
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         window.focus(&workbench.outline_pane.focus, cx);
@@ -90,6 +92,27 @@ impl Workbench {
             );
         }
         Some(div().id("notebook-outline-tree").track_focus(&self.outline_pane.focus).size_full().overflow_y_scroll().line_height(px(ROW_HEIGHT)).children(elements).into_any_element())
+    }
+
+    /// outlinePane.ts `updateAllCollapsedCtx` while a notebook editor is active: every top entry is a leaf or collapsed.
+    pub(super) fn notebook_outline_all_collapsed(&self) -> Option<bool> {
+        let editor = self.active_notebook_editor()?;
+        let model = self.host.notebooks.model(&editor.notebook)?;
+        let (headers_only, code_cells) = self.notebook_outline_filters();
+        let rows = self.notebook_outline_rows(editor.tab_model_id, &self.notebook_outline(model), headers_only, code_cells);
+        Some(rows.iter().filter(|row| row.depth == 0).all(|row| !row.has_children || !self.outline_row_expanded(editor.tab_model_id, &row.entry.to_string())))
+    }
+
+    fn notebook_outline_filters(&self) -> (bool, bool) {
+        (self.setting("notebook.outline.showMarkdownHeadersOnly") != false, self.setting("notebook.outline.showCodeCells") == true)
+    }
+
+    /// The active notebook editor's outline tab and the ids of its entries that have children.
+    pub(super) fn notebook_outline_parents(&self) -> Option<(u32, Vec<String>)> {
+        let editor = self.active_notebook_editor()?;
+        let entries = self.notebook_outline(self.host.notebooks.model(&editor.notebook)?);
+        let parents = (0..entries.len()).filter(|index| entries.iter().any(|entry| entry.parent == Some(*index))).map(|index| index.to_string()).collect();
+        Some((editor.tab_model_id, parents))
     }
 
     /// `getChildren` from the top, each shown entry followed by its shown children when expanded.

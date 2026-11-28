@@ -110,7 +110,7 @@ impl Workbench {
                 // mergeEditor.ts: the merge editor has no breadcrumbs.
                 _ if self.editors.active_merge().is_some() => part,
                 _ if compact || self.setting("breadcrumbs.enabled") == json!(false) => part,
-                _ => part.child(self.breadcrumbs(editor, cx).opacity(self.unfocused_editor_opacity(window))),
+                _ => part.child(self.breadcrumbs(editor, window, cx).opacity(self.unfocused_editor_opacity(window))),
             })
             .map(|part| match self.editors.active_diff() {
                 Some(diff) => part.child(self.diff_editor_body(diff, editor, window, cx)),
@@ -546,7 +546,7 @@ impl Workbench {
 
     /// The file's path below its workspace folder, one item per segment (breadcrumbs.filePath relative), after the
     /// folder's name in a workspace (`BreadcrumbsModel._initFilePathInfo`).
-    pub(super) fn breadcrumbs(&self, editor: &OpenEditor, cx: &mut Context<Self>) -> Div {
+    pub(super) fn breadcrumbs(&self, editor: &OpenEditor, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("breadcrumb.foreground");
         // A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
         let is_notebook = matches!(editor.document().scheme.as_str(), crate::notebook::CELL_SCHEME | crate::notebook::NOTEBOOK_EDITOR_SCHEME);
@@ -571,7 +571,7 @@ impl Workbench {
         }
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
-            Some(items) => items.into_iter().map(|(icon, name)| (icon.map(|icon| icon.mr(px(6.))), name)).collect(),
+            Some(items) => items,
             None => self
                 .breadcrumb_symbols(editor)
                 .into_iter()
@@ -598,12 +598,14 @@ impl Workbench {
         // first one starts 16px in, measured against the reference with ui-pair.
         let items = file_items.chain(symbol_items).enumerate().map(|(index, (icon, segment))| {
             div()
+                .debug_selector(move || format!("breadcrumb-item-{index}"))
                 .flex()
                 .items_center()
                 .when(index == 0, |item| item.pl(px(16.)))
                 .whitespace_nowrap()
                 .when_some(icon, |item, icon| item.child(icon))
-                .child(segment)
+                // GPUI rounds a text's box up to a whole pixel; Chromium puts the separator at the label's exact width.
+                .child(div().w(px(label_width(&segment, window))).child(segment))
                 .when(index < last, |item| item.child(self.icon("chevron-right", 16., 16., foreground)))
         });
         // editorGroupView.ts: the title's bottom border, drawn over the breadcrumbs' last row.
@@ -2342,6 +2344,11 @@ struct LineColors {
     primary_cursor: Rgba,
     secondary_cursor: Rgba,
     selection: Rgba,
+}
+
+fn label_width(text: &str, window: &Window) -> f32 {
+    let run = window.text_style().to_run(text.len());
+    f32::from(window.text_system().shape_line(text.to_owned().into(), px(13.), &[run], None).width)
 }
 
 /// editorStatus.ts `getSelectionLabel`: the primary cursor's line and visible column for one cursor, the

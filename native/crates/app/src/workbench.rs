@@ -103,6 +103,7 @@ mod goto_definition_link;
 mod goto_symbol;
 mod marker_navigation;
 mod hierarchy_peek;
+mod outline_find;
 mod outline_pane;
 mod peek_view;
 mod references_peek;
