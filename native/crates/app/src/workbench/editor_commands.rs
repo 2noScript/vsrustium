@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
-use gpui::{ClipboardEntry, ClipboardItem, Context, Window};
+use gpui::{ClipboardItem, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -361,12 +361,11 @@ impl Workbench {
             if workbench.edit_blocked(true, cx) {
                 return Outcome::done();
             }
-            let Some(ClipboardEntry::String(clipboard)) = cx.read_from_clipboard().and_then(|item| item.entries().first().cloned()) else { return Outcome::done() };
-            let metadata = clipboard.metadata_json::<Value>().unwrap_or_default();
-            if workbench.try_paste_with_providers(&clipboard.text(), &metadata, window, cx) {
+            let Some((text, metadata, files)) = super::paste_edits::clipboard_contents(cx) else { return Outcome::done() };
+            if workbench.try_paste_with_providers(&text, &metadata, &files, window, cx) {
                 return Outcome::done();
             }
-            workbench.default_paste(&clipboard.text(), &metadata, cx)
+            workbench.default_paste(&text, &metadata, cx)
         });
     }
 

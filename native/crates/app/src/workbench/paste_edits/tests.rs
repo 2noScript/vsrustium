@@ -102,7 +102,8 @@ fn dropped_files_go_through_the_drop_providers(cx: &mut TestAppContext) {
     let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideDocumentOnDropEdits").collect();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].args[3], json!({ "lineNumber": 1, "column": 2 }));
-    assert_eq!(calls[0].args[4]["items"][0][1]["asString"], json!("file:///elsewhere/c.md"));
+    assert_eq!(calls[0].args[4]["items"][0][1]["fileData"]["name"], json!("c.md"));
+    assert_eq!(calls[0].args[4]["items"][1][1]["asString"], json!("file:///elsewhere/c.md"));
     for call in calls {
         let _ = call.reply.expect("a call").send(Ok(json!([{ "title": "Insert Link", "kind": "markdown.link", "insertText": "[c](c.md)", "yieldTo": [] }])));
     }
@@ -114,4 +115,43 @@ fn dropped_files_go_through_the_drop_providers(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.select_paste_edit(1, window, cx));
     cx.run_until_parked();
     assert_eq!(text(&workbench, cx), "a/elsewhere/c.mdb");
+}
+
+/// dataTransfer.ts `toExternalVSDataTransfer` on paste: the clipboard's files go to the providers as file items
+/// (`asFile()`, read through `$resolvePasteFileData` while they are asked) and as the `text/uri-list` of their paths.
+#[gpui::test]
+fn pasted_files_reach_the_providers_as_file_items(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "paste-files", "");
+    let image = dir.join("shot.png");
+    std::fs::write(&image, [137, 80]).unwrap();
+    let metadata = json!({ "supportsCopy": false, "supportsPaste": true, "pasteMimeTypes": ["image/*"], "providedPasteEditKinds": ["markdown.link.image"] });
+    workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(5), json!("*"), metadata]));
+    let entries = vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![image.clone()].into())), gpui::ClipboardEntry::String(gpui::ClipboardString::new("shot.png".into()))];
+    cx.write_to_clipboard(ClipboardItem { entries });
+    run(&workbench, cx, "editor.action.clipboardPasteAction");
+    let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$providePasteEdits").collect();
+    assert_eq!(calls.len(), 1, "the provider of image/* is asked for the png");
+    let items = &calls[0].args[4]["items"];
+    assert_eq!(items[0], json!(["text/plain", { "id": "0", "asString": "shot.png" }]));
+    assert_eq!(items[1][0], json!("image/png"));
+    assert_eq!(items[1][1]["fileData"]["name"], json!("shot.png"));
+    assert_eq!(items[2][0], json!("text/uri-list"));
+    let data_id = items[1][1]["fileData"]["id"].as_str().unwrap().to_owned();
+    let resolved = workbench.read_with(cx, |workbench, _| workbench.transfer_file_path(0, &data_id));
+    assert_eq!(resolved, Ok(json!(image.to_string_lossy())));
+    for call in calls {
+        let _ = call.reply.expect("a call").send(Ok(json!([])));
+    }
+    cx.run_until_parked();
+    let resolved = workbench.read_with(cx, |workbench, _| workbench.transfer_file_path(0, &data_id));
+    assert_eq!(resolved.unwrap_err()["message"], json!("No data transfer found"), "the request is disposed once the edits are in");
+
+    let metadata = json!({ "supportsCopy": false, "supportsPaste": true, "pasteMimeTypes": ["text/uri-list"], "providedPasteEditKinds": ["markdown.link"] });
+    workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(6), json!("*"), metadata]));
+    crate::clipboard::write_resources(std::slice::from_ref(&image));
+    cx.write_to_clipboard(ClipboardItem::new_string("shot.png".into()));
+    run(&workbench, cx, "editor.action.clipboardPasteAction");
+    let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$providePasteEdits").collect();
+    assert_eq!(calls.len(), 1, "mergeInDataFromCopy adds the resources Explorer copied as a uri list");
+    assert_eq!(calls[0].args[4]["items"][1][1]["asString"], json!(crate::editor_history::file_uri_string(&image)));
 }

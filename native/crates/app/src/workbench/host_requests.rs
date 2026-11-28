@@ -53,6 +53,8 @@ pub const HOST_REQUESTS: &[(&str, &str)] = &[
     ("MainThreadPower", "$startPowerSaveBlocker"),
     ("MainThreadPower", "$stopPowerSaveBlocker"),
     ("MainThreadPower", "$isPowerSaveBlockerStarted"),
+    ("MainThreadLanguageFeatures", "$resolvePasteFileData"),
+    ("MainThreadLanguageFeatures", "$resolveDocumentOnDropFileData"),
 ];
 
 #[cfg(test)]
@@ -67,6 +69,7 @@ impl Workbench {
         let arg = |index: usize| args.get(index).unwrap_or(&null);
         self.release_host_models(cx);
         match (proxy, method) {
+            ("MainThreadLanguageFeatures", _) => self.transfer_file_path(arg(1).as_u64().unwrap_or_default(), arg(2).as_str().unwrap_or_default()),
             ("MainThreadClipboard", "$readText") => Ok(json!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default())),
             ("MainThreadClipboard", "$writeText") => {
                 cx.write_to_clipboard(ClipboardItem::new_string(arg(0).as_str().unwrap_or_default().to_string()));
