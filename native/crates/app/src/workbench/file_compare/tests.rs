@@ -38,10 +38,23 @@ fn the_compare_commands_open_diff_editors(cx: &mut TestAppContext) {
         })
     };
 
+    let ruler_background = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.overview_ruler_background(workbench.editors.active().unwrap()));
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(a.clone(), true, window, cx));
+    assert!(ruler_background(cx).is_some(), "the ruler hides the minimap's highlights");
     cx.simulate_input("x");
     cx.simulate_keystrokes("cmd-k d");
     cx.run_until_parked();
+    assert_eq!(ruler_background(cx), None, "a diff's side has no minimap, so its line backgrounds show under the ruler");
+    let has_symbols = workbench.update(cx, |workbench, _| {
+        workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]);
+        workbench.has_document_symbol_provider(workbench.editors.active().unwrap().model_id)
+    });
+    assert!(has_symbols, "the breadcrumbs ask the providers for the diff's modified editor");
+    workbench.update(cx, |workbench, cx| workbench.outline_providers_changed(cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    let (asks_providers, message) = workbench.read_with(cx, |workbench, _| (!matches!(workbench.outline_pane.status, crate::workbench::outline_pane::Status::NoProvider), workbench.outline_message()));
+    assert!(asks_providers, "the breadcrumbs show the modified side's symbols");
+    assert_eq!(message.as_deref(), Some("The active editor cannot provide outline information."), "outlinePane.ts: a diff input has no `getOriginalUri`");
     assert_eq!(active_diff(cx), ("showModifications".into(), a.clone(), a.clone(), "a.txt (in file) \u{2194} a.txt".into()));
     let saved_text = workbench.read_with(cx, |workbench, _| workbench.editors.model("showModifications", &a).unwrap().document().lines.clone());
     assert_eq!(saved_text, ["one", "two", ""], "the original side is the file on disk");
@@ -59,5 +72,7 @@ fn the_compare_commands_open_diff_editors(cx: &mut TestAppContext) {
     assert_eq!(selected, json!(true));
     run("compareFiles", vec![uri(&b)], cx);
     assert_eq!(active_diff(cx), ("file".into(), a.clone(), b.clone(), "a.txt \u{2194} b.txt".into()));
+    let original_cursor = workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().unwrap().original_editor.as_ref().map(|editor| editor.selections[0].head));
+    assert_eq!(original_cursor, Some(crate::editor::Position::new(0, 0)), "the original side has its own cursor, not a.txt's text editor's at (0, 1)");
     std::fs::remove_dir_all(dir).unwrap();
 }

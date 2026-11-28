@@ -350,7 +350,7 @@ impl Workbench {
             }
         }
         let mut swapped = DiffInput::new(input.modified, input.original, input.label);
-        self.editors.attach_modified_editor(&mut swapped);
+        self.editors.attach_side_editors(&mut swapped);
         self.editors.diffs.insert(id, swapped);
         self.update_diff_editor();
     }
@@ -443,7 +443,7 @@ impl Workbench {
         let part_width = self.diff_part_width.clone();
         let measure = canvas(move |bounds, _, _| part_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0();
         let mut body = div().flex_1().min_h_0().relative().flex().child(measure);
-        let original = self.editors.model(&input.original.scheme, &input.original.path);
+        let original = input.original_editor.as_ref().or_else(|| self.editors.model(&input.original.scheme, &input.original.path));
         if !input.inline_now
             && let Some(original) = original
         {
@@ -462,9 +462,10 @@ impl Workbench {
             if let Some(original) = original
                 && self.setting("diffEditor.hideOriginalLineNumbers") != json!(true)
             {
-                // diffEditorWidget.ts: inline, the original editor shows up to its decorations, its line numbers.
-                let metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::Off, self.editor_zoom.multiplier());
-                let width = (metrics.glyph_margin_width() + metrics.line_numbers_width).max(5.);
+                // diffEditorWidget.ts: inline, the original editor shows up to its decorations, its line numbers
+                // (no glyph margin: `_adjustOptionsForLeftHandSide`).
+                let metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
+                let width = metrics.line_numbers_width.max(5.);
                 body = body.child(self.original_pane(input, original, modified, false, window, cx).w(px(width)).flex_none());
             }
         }
@@ -486,11 +487,12 @@ impl Workbench {
     /// The original editor, read-only and scrolled with the modified one: its lines, the deleted line and character
     /// decorations, the `-` signs and the diagonal fill under the side with fewer lines.
     fn original_pane(&self, input: &DiffInput, original: &OpenEditor, modified: &OpenEditor, side_by_side: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let metrics = EditorMetrics::measure(window, original.document().lines.len(), if side_by_side { LineNumbers::On } else { LineNumbers::Off }, self.editor_zoom.multiplier());
+        let metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
         let line_height = metrics.line_height;
         let decorations_width = diff_decorations_width(metrics.char_width);
         // `_adjustOptionsForLeftHandSide`: the glyph margin shows side by side.
-        let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + decorations_width;
+        let glyph_margin = if side_by_side { metrics.glyph_margin_width() } else { 0. };
+        let content_left = glyph_margin + metrics.line_numbers_width + decorations_width;
         let zones: Vec<&DiffZone> = input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).collect();
         let scroll_top = modified.scroll.top;
         let height = self.editors.viewport.height;
@@ -517,7 +519,7 @@ impl Workbench {
             }
             let zones_below: f32 = zones.iter().filter(|zone| zone.after_line == index + 1).map(|zone| zone.lines as f32 * line_height).sum();
             if top + line_height + zones_below >= scroll_top {
-                rows.push(self.original_line(input, original, index, metrics, decorations_width).absolute().top(px(top - scroll_top)).left_0().right_0());
+                rows.push(self.original_line(input, original, index, metrics, glyph_margin, decorations_width).absolute().top(px(top - scroll_top)).left_0().right_0());
                 let mut zone_top = top + line_height;
                 for zone in zones.iter().filter(|zone| zone.after_line == index + 1) {
                     rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
@@ -540,19 +542,22 @@ impl Workbench {
     }
 
     /// One line of the original editor: margin background and sign, number, line and character backgrounds, text.
-    fn original_line(&self, input: &DiffInput, original: &OpenEditor, index: usize, metrics: EditorMetrics, decorations_width: f32) -> Div {
+    fn original_line(&self, input: &DiffInput, original: &OpenEditor, index: usize, metrics: EditorMetrics, glyph_margin: f32, decorations_width: f32) -> Div {
         let line_number = index + 1;
         let changes = input.diff.as_ref().map_or(&[][..], |diff| &diff.diff.changes[..]);
         let change = changes.iter().find(|change| change.original.contains(line_number));
         let text = &original.document().lines[index];
         let tab_size = original.document().indentation.tab_size;
         let char_width = metrics.char_width;
-        let mut content = div().absolute().top_0().bottom_0().right_0().left(px(metrics.glyph_margin_width() + metrics.line_numbers_width + decorations_width));
+        // lineNumbers.ts: the original editor's own cursor line is `active-line-number`, focused or not.
+        let number_color = if original.selection().head.line == index { "editorLineNumber.activeForeground" } else { "editorLineNumber.foreground" };
+        let content_left = glyph_margin + metrics.line_numbers_width + decorations_width;
+        let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left));
         content = content.children(self.unchanged_line_background(input, ZoneSide::Original, line_number));
         if let Some(change) = change {
             content = content.children(self.line_background(ZoneSide::Original));
             if !change.modified.is_empty() {
-                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
+                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width, true).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
             }
         }
         for level in 0..original.text_model().guides.get(index).copied().unwrap_or(0) {
@@ -564,9 +569,9 @@ impl Workbench {
         div()
             .h(px(metrics.line_height))
             .flex()
-            .when(change.is_some(), |row| row.children(self.margin_background(ZoneSide::Original, metrics.glyph_margin_width() + metrics.line_numbers_width + decorations_width)))
-            .child(div().w(px(metrics.glyph_margin_width())).flex_none())
-            .child(div().w(px(metrics.line_numbers_width)).flex_none().flex().justify_end().whitespace_nowrap().text_color(self.color("editorLineNumber.foreground")).child(line_number.to_string()))
+            .when(change.is_some(), |row| row.children(self.margin_background(ZoneSide::Original, content_left)))
+            .child(div().w(px(glyph_margin)).flex_none())
+            .child(div().w(px(metrics.line_numbers_width)).flex_none().flex().justify_end().whitespace_nowrap().text_color(self.color(number_color)).child(line_number.to_string()))
             .child(div().w(px(decorations_width)).flex_none().when(change.is_some() && self.diff_render_indicators(), |lane| lane.child(self.diff_sign(ZoneSide::Original, metrics))))
             .child(content)
     }
@@ -611,7 +616,7 @@ impl Workbench {
             let Some(text) = document.lines.get(line_number - 1) else { break };
             let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).children(self.line_background(ZoneSide::Original));
             if !change.modified.is_empty() {
-                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
+                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width, false).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
             }
             let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size);
             content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
@@ -641,7 +646,7 @@ impl Workbench {
         let text = &editor.document().lines[index];
         let mut decorations: Vec<Div> = self.line_background(ZoneSide::Modified).into_iter().map(|line| line.left(px(scroll_left))).collect();
         if !change.original.is_empty() {
-            for (left, width) in char_ranges(change, ZoneSide::Modified, index + 1, text, editor.document().indentation.tab_size, char_width) {
+            for (left, width) in char_ranges(change, ZoneSide::Modified, index + 1, text, editor.document().indentation.tab_size, char_width, true) {
                 decorations.push(self.char_background(ZoneSide::Modified, left, width));
             }
         }
@@ -697,7 +702,8 @@ impl Workbench {
             ZoneSide::Modified => ("diffEditor.insertedTextBackground", "diffEditor.insertedTextBorder"),
             ZoneSide::Original => ("diffEditor.removedTextBackground", "diffEditor.removedTextBorder"),
         };
-        let mut decoration = div().absolute().top_0().h_full().left(px(left)).w(px(width));
+        let mut decoration = div().absolute().top_0().h_full().left(px(left));
+        decoration = if width.is_infinite() { decoration.right_0() } else { decoration.w(px(width)) };
         if let Some(background) = self.theme.color(text) {
             decoration = decoration.bg(background);
         }
@@ -723,7 +729,8 @@ impl Workbench {
     pub(super) fn diff_sign(&self, side: ZoneSide, metrics: EditorMetrics) -> Div {
         let name = if side == ZoneSide::Modified { "add" } else { "remove" };
         let opacity = if self.theme.kind.is_high_contrast() { 1. } else { 0.7 };
-        self.icon(name, metrics.line_height, 11., self.color("editor.foreground")).opacity(opacity)
+        // style.css: `display: flex; align-items: center` puts the glyph at the left of its lane, centered in the line.
+        div().h(px(metrics.line_height)).flex().items_center().child(self.icon(name, 11., 11., self.color("editor.foreground"))).opacity(opacity)
     }
 
     /// overviewRulerFeature.ts: the original's removed lines in the left lane, the modified's inserted ones in the
@@ -811,8 +818,15 @@ fn twice_as_opaque(color: Rgba) -> Rgba {
 /// The character ranges of `change` on 1-based `line_number` of one side, as (left, width) in pixels; a range
 /// reaching past the line's end fills to the line break (`shouldFillLineOnLineBreak`), an empty one is 3px wide
 /// (`diff-range-empty`).
-pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32) -> Vec<(f32, f32)> {
+/// The left and width of each inner change on a line; `f32::INFINITY` is `width: 100%`. `fill_line_break`: a model
+/// decoration's `shouldFillLineOnLineBreak` (diffAddDecoration, diffDeleteDecoration), the line filled to its end
+/// where the change goes on; without it (an inline decoration of the inline view's deleted lines) the change
+/// covers only the line's text, and nothing on an empty line (viewLineRenderer.ts).
+pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32, fill_line_break: bool) -> Vec<(f32, f32)> {
     let line_length = text.chars().count();
+    if !fill_line_break && line_length == 0 {
+        return Vec::new();
+    }
     let x = |column: usize| visible_column(text, column.min(line_length), tab_size) as f32 * char_width;
     let mut ranges = Vec::new();
     for inner in change.inner_changes.iter().flatten() {
@@ -821,9 +835,10 @@ pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_
             continue;
         }
         let start = if range.start.line == line_number { range.start.column - 1 } else { 0 };
-        let (end, fill_line_break) = if range.end.line == line_number { (range.end.column - 1, false) } else { (line_length, true) };
+        let continues = range.end.line != line_number;
+        let end = if continues { line_length } else { range.end.column - 1 };
         let left = x(start);
-        let width = x(end) - left + if fill_line_break { char_width } else { 0. };
+        let width = if continues && fill_line_break { f32::INFINITY } else { x(end) - left };
         if range.is_empty() {
             ranges.push((left, 3.));
         } else if width > 0. {

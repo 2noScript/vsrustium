@@ -455,6 +455,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::OpenEditorsContext, None, "workbench.action.closeEditorsInGroup", "Close All", "4_close", 40., None, None),
     // fileActions.contribution.ts, the ExplorerContext items of the commands the port has.
     (MenuId::ExplorerContext, None, "explorer.openToSide", "Open to the Side", "navigation", 10., Some("!explorerResourceIsFolder && hasResource"), None),
+    (MenuId::ExplorerContext, None, "explorer.openWith", "Open With...", "navigation", 20., Some("!explorerResourceIsFolder && explorerResourceAvailableEditorIds"), None),
     (MenuId::ExplorerContext, None, "explorer.newFile", "New File...", "navigation", 4., Some("explorerResourceIsFolder"), Some("!explorerResourceReadonly")),
     (MenuId::ExplorerContext, None, "explorer.newFolder", "New Folder...", "navigation", 6., Some("explorerResourceIsFolder"), Some("!explorerResourceReadonly")),
     (MenuId::ExplorerContext, None, "addRootFolder", "Add Folder to Workspace...", "2_workspace", 10., Some("explorerResourceIsRoot && (enterMultiRootWorkspaceSupport || workbenchState == 'workspace')"), None),

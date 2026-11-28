@@ -313,6 +313,11 @@ impl Workbench {
         let is_root = tree.focused.is_none() || tree.is_root(&stat);
         context.insert("explorerResourceIsRoot".into(), json!(is_root));
         context.insert("explorerResourceIsFolder".into(), json!(is_root || stat.is_dir()));
+        // explorerView.ts `setContextKeys`: the ids of the editors that can open the focused resource.
+        if let Some(focused) = &tree.focused {
+            let ids: Vec<String> = self.resource_editors("file", focused, false).into_iter().map(|(id, ..)| id).collect();
+            context.insert("explorerResourceAvailableEditorIds".into(), json!(ids.join(",")));
+        }
         // shortcut: no file is read-only; `files.readonlyInclude` and read-only file systems are not ported.
         context.insert("explorerResourceReadonly".into(), json!(false));
         context.insert("explorerResourceParentReadOnly".into(), json!(false));

@@ -34,8 +34,11 @@ fn focus_view_commands_open_the_explorer_pane_and_focus_it(cx: &mut TestAppConte
         cx.run_until_parked();
         workbench.update_in(cx, |workbench, window, _| {
             assert!(workbench.view_pane_expanded(PaneContainer::Explorer, view), "{view} expanded");
-            let focus = if view == TIMELINE_VIEW { &workbench.timeline.focus } else { &workbench.outline_pane.focus };
-            assert!(focus.is_focused(window), "{view} focused");
+            if view == TIMELINE_VIEW {
+                assert!(workbench.timeline.focus.is_focused(window), "{view} focused");
+            } else {
+                assert!(workbench.timeline.focus.is_focused(window), "no editor: the outline shows a message and its hidden tree takes no focus");
+            }
         });
     }
 

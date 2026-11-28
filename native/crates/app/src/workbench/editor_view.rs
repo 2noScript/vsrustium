@@ -571,14 +571,15 @@ impl Workbench {
         }
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
-            Some(items) => items,
+            Some(items) => items.into_iter().map(|(icon, name)| (icon.map(|icon| icon.mr(px(6.))), name)).collect(),
             None => self
                 .breadcrumb_symbols(editor)
                 .into_iter()
                 .map(|(kind, name)| {
                     let codicon = kind.map(crate::symbol_icons::codicon);
                     let color = codicon.and_then(crate::symbol_icons::color_key).and_then(|key| self.theme.color(key)).unwrap_or(foreground);
-                    let icon = codicon.filter(|_| self.setting("breadcrumbs.icons") != false).map(|codicon| self.icon(codicon, 16., 16., color));
+                    // `.outline-element-icon`: 3px after the symbol icon, where a file icon's `::before` has 6px.
+                    let icon = codicon.filter(|_| self.setting("breadcrumbs.icons") != false).map(|codicon| self.icon(codicon, 16., 16., color).mr(px(3.)));
                     (icon, name)
                 })
                 .collect(),
@@ -591,7 +592,7 @@ impl Workbench {
                 (true, Some(path)) => self.file_icons.as_ref().and_then(|icons| icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., BREADCRUMBS_HEIGHT, foreground)),
                 (true, None) => self.document_icon(editor, BREADCRUMBS_HEIGHT, foreground),
             };
-            (file_icon, segment)
+            (file_icon.map(|icon| icon.mr(px(6.))), segment)
         });
         // breadcrumbsWidget.css: an item is its icon, its label and the 16px separator codicon, without gaps; the
         // first one starts 16px in, measured against the reference with ui-pair.
@@ -601,7 +602,7 @@ impl Workbench {
                 .items_center()
                 .when(index == 0, |item| item.pl(px(16.)))
                 .whitespace_nowrap()
-                .when_some(icon, |item, icon| item.child(icon.mr(px(6.))))
+                .when_some(icon, |item, icon| item.child(icon))
                 .child(segment)
                 .when(index < last, |item| item.child(self.icon("chevron-right", 16., 16., foreground)))
         });
@@ -704,8 +705,6 @@ impl Workbench {
 
     pub(super) fn text_area(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let metrics = self.editor_metrics(editor, window);
-        let in_diff = self.editors.active_diff().is_some();
-
         let area_left = self.text_area_left.clone();
         let area_bounds = self.text_area_bounds.clone();
         let focus = self.editor_focus.clone();
@@ -716,11 +715,8 @@ impl Workbench {
         let top_whitespace = self.editors.viewport.top_whitespace;
         let stop_rendering_line_after = self.stop_rendering_line_after;
         let minimap_settings = self.minimap_settings();
-        let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME || self.is_interactive_input(editor);
-        // cellEditorOptions.ts and simpleEditorOptions.ts: no minimap and no overview ruler lanes in a cell or input editor.
-        // walkThroughPart.ts `getEditorOptions`: no minimap in the playground's editors either.
-        let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        let minimap_enabled = !in_diff && !in_cell && !in_snippet && minimap_settings.enabled;
+        let in_cell = self.in_cell_editor(editor);
+        let minimap_enabled = self.minimap_enabled(editor);
         let viewport = self.editors.viewport;
         let lines = editor.visible_lines(viewport);
         let zones = editor.zones_between(lines.clone());
@@ -981,6 +977,23 @@ impl Workbench {
             }
         });
         self.editor_focus_listeners = vec![blur, banner_blur, text_blur, text_focus, window_deactivated];
+    }
+
+    /// wordHighlighter.ts `onDidFocusEditorText` when a quick input gives the focus back: its query runs 50 ms
+    /// later (`runDelayer`) even when the picked command showed another quick input meanwhile, which GPUI never
+    /// reports as a focus of the editor; an edit by the command replaces it (`_onPositionChanged` stops).
+    pub(super) fn editor_text_focus_returned(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active() else { return };
+        let at = (editor.model_id, editor.text_model().version_id);
+        cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                let Some(editor) = workbench.editors.active_mut().filter(|editor| (editor.model_id, editor.text_model().version_id) == at) else { return };
+                editor.refresh_highlights();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn editor_widget_blurred(&mut self, blurred_at: &Cell<Option<(u32, u32)>>, cx: &mut Context<Self>) {
@@ -1933,6 +1946,27 @@ impl Workbench {
 
     /// decorationsOverviewRuler.ts `_render`, in device pixels: word highlights, matched brackets and find matches in the center lane, the cursor
     /// across all lanes, then the 1px border on the left and top edges.
+    /// cellEditorOptions.ts and simpleEditorOptions.ts: no minimap and no overview ruler lanes in a cell or input editor.
+    fn in_cell_editor(&self, editor: &OpenEditor) -> bool {
+        editor.document().scheme == crate::notebook::CELL_SCHEME || self.is_interactive_input(editor)
+    }
+
+    /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, walkThroughPart.ts
+    /// `getEditorOptions` in the playground's editors.
+    fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
+        let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
+        self.editors.active_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && self.minimap_settings().enabled
+    }
+
+    /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
+    /// the ruler hides the minimap's line highlights under it.
+    pub(super) fn overview_ruler_background(&self, editor: &OpenEditor) -> Option<Rgba> {
+        self.theme.color("editorOverviewRuler.background").or_else(|| {
+            (self.minimap_enabled(editor) && self.minimap_settings().layout.side == crate::editor::minimap::MinimapSide::Right)
+                .then(|| Rgba::try_from(self.theme.tokens.color_map()[2].as_str()).expect("the token color map holds hex colors"))
+        })
+    }
+
     fn overview_ruler(&self, editor: &OpenEditor) -> gpui::Canvas<()> {
         let line_count = editor.document().lines.len();
         let [(highlight_lines, highlight), (read_lines, read_color), (write_lines, write_color)] = self.word_highlight_ruler_lines(editor);
@@ -1969,13 +2003,7 @@ impl Workbench {
         let quick_diff = self.quick_diff_ruler_lines(editor);
         let decoration_marks = self.text_decoration_ruler_marks(editor);
         let border = self.theme.color("editorOverviewRuler.border");
-        // `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
-        // the ruler hides the minimap's line highlights under it.
-        let minimap = self.minimap_settings();
-        let background = self.theme.color("editorOverviewRuler.background").or_else(|| {
-            (minimap.enabled && minimap.layout.side == crate::editor::minimap::MinimapSide::Right)
-                .then(|| Rgba::try_from(self.theme.tokens.color_map()[2].as_str()).expect("the token color map holds hex colors"))
-        });
+        let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;
         let zones: Vec<(usize, f32)> = editor.view_zones.iter().map(|zone| (zone.anchor.map_or(0, |anchor| anchor.line + usize::from(!zone.before)), zone.height)).collect();
         let line_top = move |line: usize| top_whitespace + line as f32 * line_height + zones.iter().filter(|zone| zone.0 <= line).map(|zone| zone.1).sum::<f32>();

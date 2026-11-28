@@ -909,18 +909,29 @@ impl EditorGroup {
     /// Opens a diff editor of two open models as `open` opens an editor; `entry` is its text-less tab document.
     pub fn open_diff(&mut self, entry: TextDocument, input: DiffInput, preview: bool) {
         let mut input = input;
-        self.attach_modified_editor(&mut input);
+        self.attach_side_editors(&mut input);
         self.next_model_id += 1;
         self.diffs.insert(self.next_model_id, input);
         let editor = OpenEditor::new(entry, preview, self.next_model_id);
         self.insert(editor, preview);
     }
 
-    /// Gives a diff its own code editor of the modified model, at the start of the model.
-    pub fn attach_modified_editor(&mut self, input: &mut DiffInput) {
-        let Some(model) = self.model(&input.modified.scheme, &input.modified.path).map(|editor| editor.model.clone()) else { return };
+    /// The tab, model or diff side editor with id `model_id`.
+    pub fn editor_by_id(&self, model_id: u32) -> Option<&OpenEditor> {
+        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
+        self.editors.iter().chain(&self.models).chain(side_editors).find(|editor| editor.model_id == model_id)
+    }
+
+    /// Gives a diff its own code editor of each side's model, at the start of the model.
+    pub fn attach_side_editors(&mut self, input: &mut DiffInput) {
+        input.original_editor = self.side_editor(&input.original);
+        input.modified_editor = self.side_editor(&input.modified);
+    }
+
+    fn side_editor(&mut self, side: &crate::diff_editor::Side) -> Option<OpenEditor> {
+        let model = self.model(&side.scheme, &side.path)?.model.clone();
         self.next_model_id += 1;
-        input.modified_editor = Some(OpenEditor::of_model(model, false, self.next_model_id));
+        Some(OpenEditor::of_model(model, false, self.next_model_id))
     }
 
     /// The modified side's editor of a diff taken out of `diffs` (its `modified_editor` and `modified`): its own,
@@ -1005,8 +1016,8 @@ impl EditorGroup {
     /// is disposed.
     fn keep_or_dispose(&mut self, model: OpenEditor) {
         self.save_view_state(&model);
-        // A diff's modified editor holds the model too, but the model stays in `models` for `model` to find.
-        let diff_editors = self.diffs.values().filter(|diff| diff.modified_editor.as_ref().is_some_and(|editor| Rc::ptr_eq(&editor.model, &model.model))).count();
+        // A diff's side editors hold the model too, but the model stays in `models` for `model` to find.
+        let diff_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).filter(|editor| editor.as_ref().is_some_and(|editor| Rc::ptr_eq(&editor.model, &model.model))).count();
         if Rc::strong_count(&model.model) - diff_editors > 1 {
             return;
         }
@@ -1162,13 +1173,15 @@ impl EditorGroup {
         let mut copy = OpenEditor::of_model(model, false, self.next_model_id);
         copy.restore_view_state(&view_state, self.viewport);
         let diff = self.diffs.get(&tab_id).map(|diff| {
-            let view_state = diff.modified_editor.as_ref().map(|editor| editor.view_state(self.viewport));
-            (DiffInput { inline_now: diff.inline_now, ..DiffInput::new(diff.original.clone(), diff.modified.clone(), diff.label.clone()) }, view_state)
+            let view_state = |editor: &Option<OpenEditor>| editor.as_ref().map(|editor| editor.view_state(self.viewport));
+            (DiffInput { inline_now: diff.inline_now, ..DiffInput::new(diff.original.clone(), diff.modified.clone(), diff.label.clone()) }, view_state(&diff.original_editor), view_state(&diff.modified_editor))
         });
-        if let Some((mut input, view_state)) = diff {
-            self.attach_modified_editor(&mut input);
-            if let (Some(editor), Some(view_state)) = (input.modified_editor.as_mut(), view_state) {
-                editor.restore_view_state(&view_state, self.viewport);
+        if let Some((mut input, original_state, modified_state)) = diff {
+            self.attach_side_editors(&mut input);
+            for (editor, view_state) in [(input.original_editor.as_mut(), original_state), (input.modified_editor.as_mut(), modified_state)] {
+                if let (Some(editor), Some(view_state)) = (editor, view_state) {
+                    editor.restore_view_state(&view_state, self.viewport);
+                }
             }
             self.diffs.insert(copy.model_id, input);
         }
@@ -1213,7 +1226,7 @@ impl EditorGroup {
     /// Every editor's cursors follow the edits other editors of its model made (render calls it each frame).
     pub fn sync_editors(&mut self) {
         let others = self.other_groups.iter_mut().flat_map(|group| &mut group.editors);
-        let diff_editors = self.diffs.values_mut().filter_map(|diff| diff.modified_editor.as_mut());
+        let diff_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         for editor in self.editors.iter_mut().chain(others).chain(diff_editors) {
             editor.sync_with_model();
         }

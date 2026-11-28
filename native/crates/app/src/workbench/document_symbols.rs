@@ -11,11 +11,11 @@ use crate::outline_model::{DocumentSymbol, OutlineModel, Range};
 
 pub(super) const REGISTER: &str = "$registerDocumentSymbolProvider";
 
-/// `LRUCache<string, CacheEntry>(15, 0.7)`: the model id, the version the outline was computed for and the outline,
-/// the last used last.
+/// `LRUCache<string, CacheEntry>(15, 0.7)`: the model id, the version and the provider handles the outline was
+/// computed for, and the outline, the last used last.
 #[derive(Default)]
 pub(super) struct DocumentSymbols {
-    cache: Vec<(u32, u32, OutlineModel)>,
+    cache: Vec<(u32, u32, Vec<u64>, OutlineModel)>,
 }
 
 const CACHE_LIMIT: usize = 15;
@@ -42,7 +42,7 @@ impl Workbench {
 
     /// `documentSymbolProvider.has(model)`.
     pub(super) fn has_document_symbol_provider(&self, model_id: u32) -> bool {
-        let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.model_id == model_id) else { return false };
+        let Some(editor) = self.editors.editor_by_id(model_id) else { return false };
         let uri = editor.document().uri();
         !self.language_features.ordered(REGISTER, &Candidate { uri: &uri, language: &editor.document().language_id }).is_empty()
     }
@@ -50,18 +50,21 @@ impl Workbench {
     /// `OutlineModelService.getOrCreate`: the cached model of this version, else every provider asked in score order
     /// (a failing one gives no symbols), grouped by provider under its display name. `None` for a closed model.
     pub(super) fn outline_model(&mut self, model_id: u32, cx: &mut Context<Self>) -> Task<Option<OutlineModel>> {
-        let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.model_id == model_id) else { return Task::ready(None) };
+        let Some(editor) = self.editors.editor_by_id(model_id) else { return Task::ready(None) };
         let version = editor.text_model().version_id;
-        if let Some(index) = self.document_symbols.cache.iter().position(|(id, cached, _)| *id == model_id && *cached == version) {
+        let uri = editor.document().uri();
+        let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
+        let registrations = self.language_features.ordered(REGISTER, &candidate);
+        // outlineModel.ts `getOrCreate`: a provider registered or gone since makes the cached outline stale.
+        let providers: Vec<u64> = registrations.iter().map(|registration| registration.handle).collect();
+        if let Some(index) = self.document_symbols.cache.iter().position(|(id, cached, handles, _)| *id == model_id && *cached == version && *handles == providers) {
             let entry = self.document_symbols.cache.remove(index);
-            let outline = entry.2.clone();
+            let outline = entry.3.clone();
             self.document_symbols.cache.push(entry);
             return Task::ready(Some(outline));
         }
-        let uri = editor.document().uri();
-        let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
         let mut calls = Vec::new();
-        for registration in self.language_features.ordered(REGISTER, &candidate) {
+        for registration in registrations {
             let label = registration.args.get(2).and_then(Value::as_str).unwrap_or("Unknown Outline Provider").to_string();
             calls.push((label, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone()])));
         }
@@ -78,7 +81,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, _| {
                 let cache = &mut workbench.document_symbols.cache;
                 cache.retain(|(id, ..)| *id != model_id);
-                cache.push((model_id, version, outline.clone()));
+                cache.push((model_id, version, providers, outline.clone()));
                 if cache.len() > CACHE_LIMIT {
                     cache.drain(..cache.len() - CACHE_TRIM);
                 }
