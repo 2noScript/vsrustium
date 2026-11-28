@@ -122,6 +122,11 @@ impl Workbench {
         self.editor_groups.drawing_inactive = was_inactive;
     }
 
+    /// Whether the active group's body asked for unfocused code editor `model_id` last frame.
+    pub(super) fn code_editor_shown(&self, model_id: u32) -> bool {
+        self.code_editors.wanted.borrow().contains(&(self.editors.id, model_id))
+    }
+
     /// The body drew: what it did not place is dropped.
     pub(super) fn unfocused_code_editors_placed(&self) {
         self.code_editors.drawn.borrow_mut().clear();

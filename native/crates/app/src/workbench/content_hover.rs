@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use config::configuration::Overrides;
-use gpui::{Bounds, Context, Modifiers, Pixels, Point, Task};
+use gpui::{Bounds, Context, Modifiers, MouseMoveEvent, Pixels, Point, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -243,6 +243,25 @@ impl Workbench {
         }
     }
 
+    /// A move over unfocused code editor `model_id` of the tab with its text area at `origin`, or off it (`None`):
+    /// that editor's own `_onEditorMouseMove` and `_onEditorMouseLeave`.
+    pub(super) fn code_editor_mouse_moved(&mut self, model_id: u32, origin: Option<Point<Pixels>>, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(origin) = origin else {
+            let anchored = |anchor: Option<Anchor>| anchor.is_some_and(|anchor| anchor.model_id == model_id);
+            if anchored(self.content_hover.shown.as_ref().map(|shown| shown.anchor)) || anchored(self.content_hover.operation.as_ref().map(|operation| operation.anchor)) {
+                self.content_hover_mouse_left(event.position, cx);
+            }
+            return;
+        };
+        self.with_code_editor(model_id, |workbench| {
+            let target = match workbench.active_editor_text_at(origin, event.position, window) {
+                Some((line, visible)) => MouseTarget::Text { line, visible },
+                None => MouseTarget::Other,
+            };
+            workbench.content_hover_mouse_moved(target, event.position, event.modifiers, false, cx);
+        });
+    }
+
     /// `_onEditorMouseLeave`: leaving the text area for anywhere but the widget hides it.
     pub(super) fn content_hover_mouse_left(&mut self, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         self.content_hover.reschedule = None;
@@ -272,12 +291,13 @@ impl Workbench {
         self.set_content_hover_result(None, cx);
     }
 
-    /// The controller's editor listeners, run on every render: `onDidChangeModel` and `_onEditorScrollChanged` hide
-    /// the hover.
+    /// The listeners of the hover's code editor, run on every render: `onDidChangeModel` (it no longer shows) and
+    /// `_onEditorScrollChanged` hide the hover.
     pub(super) fn follow_content_hover_editor(&mut self) {
         let Some(shown) = &self.content_hover.shown else { return };
-        let current = self.editors.active().map(|editor| (editor.model_id, (editor.scroll.top, editor.scroll.left)));
-        if current != Some((shown.anchor.model_id, shown.scroll)) {
+        let model_id = shown.anchor.model_id;
+        let shows = self.editors.active().is_some_and(|editor| editor.model_id == model_id) || self.code_editor_shown(model_id);
+        if !shows || self.editor_scroll(model_id) != shown.scroll {
             self.content_hover.operation = None;
             self.content_hover.reschedule = None;
             self.content_hover.shown = None;
@@ -285,8 +305,8 @@ impl Workbench {
         }
     }
 
-    fn editor_scroll(&self) -> (f32, f32) {
-        self.editors.active().map_or((0., 0.), |editor| (editor.scroll.top, editor.scroll.left))
+    fn editor_scroll(&self, model_id: u32) -> (f32, f32) {
+        self.editors.editor_by_id(model_id).map_or((0., 0.), |editor| (editor.scroll.top, editor.scroll.left))
     }
 
     pub(super) fn register_content_hover_commands(&mut self) {
@@ -350,7 +370,7 @@ impl Workbench {
         }
         let parts = shown.parts.iter().filter(|part| part.start.column <= anchor.start && part.end.column >= anchor.end).cloned().collect();
         let complete = shown.complete;
-        let scroll = self.editor_scroll();
+        let scroll = self.editor_scroll(anchor.model_id);
         self.set_content_hover_result(Some(Shown { anchor, parts, complete, keyboard: source == HoverSource::Keyboard, initial_mouse: mouse, closest_distance: None, scroll }), cx);
         self.start_hover_operation(anchor, mode, source, false, mouse, cx);
         true
@@ -419,7 +439,7 @@ impl Workbench {
         let Some((anchor, source)) = self.operation(serial).map(|operation| (operation.anchor, operation.source)) else { return };
         let mut calls = Vec::new();
         let mut color_hover = None;
-        if let Some(editor) = self.editors.active().filter(|editor| editor.model_id == anchor.model_id) {
+        if let Some(editor) = self.editors.editor_by_id(anchor.model_id) {
             let uri = editor.document().uri();
             let language = editor.document().language_id.clone();
             let candidate = Candidate { uri: &uri, language: &language };
@@ -461,8 +481,8 @@ impl Workbench {
     /// One provider's hover: getHover.ts `isValid` keeps only one with a range and contents.
     fn hover_provider_answered(&mut self, serial: usize, ordinal: usize, answer: Result<Result<Value, Value>, oneshot::Canceled>, cx: &mut Context<Self>) {
         let Some(anchor) = self.operation(serial).map(|operation| operation.anchor) else { return };
-        let part = match (answer, self.editors.active()) {
-            (Ok(Ok(hover)), Some(editor)) if editor.model_id == anchor.model_id && hover["range"].is_object() && !crate::markdown::is_empty(&hover["contents"]) => {
+        let part = match (answer, self.editors.editor_by_id(anchor.model_id)) {
+            (Ok(Ok(hover)), Some(editor)) if hover["range"].is_object() && !crate::markdown::is_empty(&hover["contents"]) => {
                 let (start, end) = super::host_requests::range(editor, &hover["range"]);
                 let contents = hover["contents"].as_array().cloned().unwrap_or_default();
                 Some(Part { participant: Participant::Markdown, ordinal, start, end, content: PartContent::Markdown(contents) })
@@ -507,7 +527,7 @@ impl Workbench {
     /// `_triggerSyncComputation`: the marker and unicode parts of the anchor's line decorations.
     fn trigger_sync_hover(&mut self, serial: usize, cx: &mut Context<Self>) {
         let Some(anchor) = self.operation(serial).map(|operation| operation.anchor) else { return };
-        let parts = match self.editors.active().filter(|editor| editor.model_id == anchor.model_id) {
+        let parts = match self.editors.editor_by_id(anchor.model_id) {
             Some(editor) => {
                 let mut parts = marker_parts(editor, anchor);
                 parts.extend(self.unicode_parts(editor, anchor));
@@ -545,7 +565,7 @@ impl Workbench {
         }
         let complete = operation.state == State::Idle;
         let (insist, keyboard, initial_mouse) = (operation.insist, operation.source == HoverSource::Keyboard, operation.initial_mouse);
-        let scroll = self.editor_scroll();
+        let scroll = self.editor_scroll(anchor.model_id);
         let result = || Shown { anchor, parts: parts.clone(), complete, keyboard, initial_mouse, closest_distance: None, scroll };
         if !self.content_hover.shown.as_ref().is_some_and(|shown| shown.complete) {
             self.set_content_hover_result(Some(result()), cx);
