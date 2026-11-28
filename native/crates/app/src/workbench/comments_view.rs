@@ -146,7 +146,8 @@ impl Workbench {
             // comments.contribution.ts `UnresolvedCommentsBadge`: the unresolved threads with comments.
             badge: |workbench| {
                 let threads = workbench.comments.controllers.iter().flat_map(|controller| &controller.threads);
-                Some(threads.filter(|thread| thread.state == Some(0) && !thread.comments.is_empty()).count())
+                let number = threads.filter(|thread| thread.state == Some(0) && !thread.comments.is_empty()).count();
+                Some(super::panel::NumberBadge { number, description: |unresolved| format!("{unresolved} Unresolved Comments") })
             },
         });
         self.register_commenting_commands();

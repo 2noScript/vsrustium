@@ -46,7 +46,13 @@ pub struct PanelView {
     /// A `hideIfEmpty` container shows its tab only while one of its views' `when` holds.
     pub visible: fn(&Workbench) -> bool,
     /// The activity count the view's tab shows (`IActivity.badge`).
-    pub badge: fn(&Workbench) -> Option<usize>,
+    pub badge: fn(&Workbench) -> Option<NumberBadge>,
+}
+
+/// activity.ts `NumberBadge`: a count with the description its tab's hover appends.
+pub struct NumberBadge {
+    pub number: usize,
+    pub description: fn(usize) -> String,
 }
 
 /// A pane composite part's tab strip, title actions and content as last painted.
@@ -534,7 +540,8 @@ impl Workbench {
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
         let dragged = DraggedComposite { id, label: view.title.into(), foreground, background: self.color(background) };
-        let badge = self.tab_badge(view).map(|count| {
+        let badge = self.tab_badge(view).map(|badge| {
+            let count = badge.number;
             let text = count.to_string();
             let text_width = text_width(&text, 10., window);
             let width = badge_width(text_width);
@@ -571,7 +578,7 @@ impl Workbench {
             .when(active && !(first && self.compact_density()), |tab| tab.rounded_tl(px(7.)))
             .child(div().flex_none().w(px(text_width(view.title, 13., window))).whitespace_nowrap().line_height(px(24.)).child(view.title))
             .children(badge)
-            .child(self.panel_tab_hover(view))
+            .child(self.panel_tab_hover(view, window))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             // compositeBar.ts: a view dropped on a tab moves into that container.
             .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
@@ -586,7 +593,7 @@ impl Workbench {
 
     /// compositeBarActions.ts `computeTitle`: the name and the keybinding of the open command of the container's
     /// first view that has one (viewContainerModel.ts `keybindingId`), above a bottom panel, else below.
-    fn panel_tab_hover(&self, tab: &CompositeTab) -> impl IntoElement {
+    fn panel_tab_hover(&self, tab: &CompositeTab, window: &Window) -> impl IntoElement {
         let part = self.container_location(tab.id);
         let position = if part == Part::Panel && self.arrangement().panel == Position::Bottom && !self.is_panel_maximized() { HoverPosition::Above } else { HoverPosition::Below };
         let command = match tab.view {
@@ -596,9 +603,14 @@ impl Workbench {
             "terminal" => Some("workbench.action.terminal.toggleTerminal"),
             _ => None,
         };
-        let content = match command {
-            Some(command) => HoverContent::Action { title: tab.title, command },
-            None => HoverContent::Text(tab.title.to_string()),
+        // compositeBarActions.ts `computeTitle`: the name with its keybinding, then " - " and the badge's description.
+        let content = match (command, self.tab_badge(tab)) {
+            (Some(command), None) => HoverContent::Action { title: tab.title, command },
+            (None, None) => HoverContent::Text(tab.title.to_string()),
+            (command, Some(badge)) => {
+                let title = command.map_or(tab.title.to_string(), |command| self.keybindings.resolver.append_keybinding(tab.title, command, &self.key_context(window)));
+                HoverContent::Text(format!("{title} - {}", (badge.description)(badge.number)))
+            }
         };
         self.hover_target(SharedString::from(format!("composite-tab-hover-{}", tab.id)), content, HoverOptions::composite_bar(position))
     }
@@ -737,23 +749,23 @@ pub(super) struct CompositeTab {
 
 impl Workbench {
     /// The activity count of the tab's view (`IActivity.badge`).
-    fn tab_badge(&self, tab: &CompositeTab) -> Option<usize> {
+    fn tab_badge(&self, tab: &CompositeTab) -> Option<NumberBadge> {
         let view = self.panel.views.iter().find(|view| view.view_id == tab.view)?;
-        (view.badge)(self).filter(|count| *count > 0)
+        (view.badge)(self).filter(|badge| badge.number > 0)
     }
 }
 
 /// compositeBarActions.ts `getActions`: a tab's name with its number badge, "{0} ({1})".
 fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
     match workbench.tab_badge(view) {
-        Some(count) => format!("{} ({count})", view.title),
+        Some(badge) => format!("{} ({})", view.title, badge.number),
         None => view.title.to_string(),
     }
 }
 
 /// The width `panel_tab` paints: 16px padding each side, the title, and the badge 2px after it.
 fn panel_tab_width(view: &CompositeTab, workbench: &Workbench, window: &Window) -> f32 {
-    let badge = workbench.tab_badge(view).map_or(0., |count| 2. + badge_width(text_width(&count.to_string(), 10., window)));
+    let badge = workbench.tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), 10., window)));
     32. + text_width(view.title, 13., window) + badge
 }
 
