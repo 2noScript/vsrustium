@@ -876,7 +876,7 @@ impl Workbench {
             .overflow_hidden()
             .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| workbench.start_floating_drag(key, event, cx)))
-            .child(self.comment_thread_head(widget, thread, head_height, state_color, true, window, cx));
+            .child(self.comment_thread_head(widget, thread, head_height, Some(state_color), true, window, cx));
         let comments = div()
             .id("comment-thread-floating-comments")
             .size_full()

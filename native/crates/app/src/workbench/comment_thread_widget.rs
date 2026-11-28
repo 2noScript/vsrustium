@@ -186,7 +186,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn comment_thread_mut(&mut self, controller: u64, thread: u64) -> Option<&mut Thread> {
+    pub(super) fn comment_thread_mut(&mut self, controller: u64, thread: u64) -> Option<&mut Thread> {
         let controller = self.comments.controllers.iter_mut().find(|candidate| candidate.handle == controller)?;
         controller.threads.iter_mut().find(|candidate| candidate.handle == thread)
     }
@@ -310,6 +310,7 @@ impl Workbench {
         let arrow_height = (line_height / 3.).round();
         let frame_width = (line_height / 9.).round();
         let state_color = self.comment_thread_state_color(thread);
+        let state_styled = thread.state_styled_in.contains(&editor.model_id);
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
         // zoneWidget.ts `show`: the arrow is not pretty at column 1 and moves to column 2.
@@ -345,8 +346,8 @@ impl Workbench {
             .border_b(px(frame_width))
             .border_color(state_color)
             .bg(self.color("peekViewResult.background"))
-            .child(self.comment_thread_head(widget, thread, head_height, state_color, false, window, cx))
-            .child(div().border_t_1().border_color(state_color).child(body));
+            .child(self.comment_thread_head(widget, thread, head_height, state_styled.then_some(state_color), false, window, cx))
+            .child(div().when(state_styled, |body| body.border_t_1().border_color(state_color)).child(body));
         let element = div()
             .id(gpui::SharedString::from(format!("comment-thread-{}-{}", widget.controller, widget.thread)))
             .absolute()
@@ -375,9 +376,9 @@ impl Workbench {
     }
 
     /// `CommentThreadHeader`: the label ("Start discussion" for a thread without comments), the title actions and
-    /// Collapse (Delete for a thread without comments; a floating widget's `collapseAction` is Close), on the state
-    /// color at 10%.
-    pub(super) fn comment_thread_head(&self, widget: &ThreadWidget, thread: &Thread, height: f32, state_color: Rgba, floating: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Collapse (Delete for a thread without comments; a floating widget's `collapseAction` is Close), on
+    /// `state_color` at 10% when given.
+    pub(super) fn comment_thread_head(&self, widget: &ThreadWidget, thread: &Thread, height: f32, state_color: Option<Rgba>, floating: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let label = match (&thread.label, thread.comments.is_empty()) {
             (Some(label), _) => label.clone(),
             (None, true) => "Start discussion".to_owned(),
@@ -412,13 +413,12 @@ impl Workbench {
                 false => workbench.toggle_comment_thread(controller, thread_handle, cx),
             }));
         actions.push(collapse.into_any_element());
-        let background = Rgba { a: state_color.a * 0.1, ..state_color };
         div()
             .h(px(height))
             .line_height(px(height))
             .flex()
             .items_center()
-            .bg(background)
+            .when_some(state_color, |head, color| head.bg(Rgba { a: color.a * 0.1, ..color }))
             .child(div().ml(px(20.)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
             // The actions take their own clicks: a floating widget's title drags from everywhere else.
             .child(div().flex_none().flex().items_center().pr(px(2.)).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
@@ -549,6 +549,6 @@ fn widget_height(thread: &Thread, reply: Option<Option<u64>>, reaction_handler: 
     ((head + body + arrow + frame + 8.) / line_height).ceil() * line_height
 }
 
-fn same_resource(uri: &Value, resource: &Value) -> bool {
+pub(super) fn same_resource(uri: &Value, resource: &Value) -> bool {
     uri["path"] == resource["path"] && uri["scheme"] == resource["scheme"]
 }
