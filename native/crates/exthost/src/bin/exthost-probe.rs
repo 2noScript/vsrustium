@@ -98,6 +98,7 @@ fn main() -> anyhow::Result<()> {
         builtins: extensions.clone(),
         user: UserExtensions::new(user_data.join("extensions"), "1.147.0"),
         running: extensions.clone(),
+        proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
     };
     let mut changes = Vec::new();
     for job in jobs {

@@ -354,6 +354,7 @@ pub struct WindowExtensions {
     pub builtins: Vec<ScannedExtension>,
     pub user: UserExtensions,
     pub running: Vec<ScannedExtension>,
+    pub proposed_api: crate::proposed_api::ProposedApi,
 }
 
 impl WindowExtensions {
@@ -378,7 +379,7 @@ impl WindowExtensions {
             }
             Job::Delta(to_add, to_remove) => (to_add, to_remove),
         };
-        crate::proposed_api::update_enabled_api_proposals(&mut to_add);
+        self.proposed_api.update_enabled_api_proposals(&mut to_add);
         let (to_add, to_remove) = session.applicable_delta(&to_add, &to_remove);
         self.running.retain(|extension| !to_remove.contains(&extension.id.to_lowercase()));
         self.running.extend(to_add.iter().map(|extension| (*extension).clone()));

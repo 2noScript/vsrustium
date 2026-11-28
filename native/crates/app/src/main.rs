@@ -218,15 +218,6 @@ fn main() -> anyhow::Result<()> {
     let workspace = paths.next_if(|_| opens_workspace).map(Workspace::open);
     let file = paths.next();
     let development = ExtensionDevelopment::from_args(&args)?;
-    exthost::proposed_api::init(exthost::proposed_api::ProposedApi::new(
-        &exthost::proposed_api::Environment {
-            is_built: app_root.ends_with("Contents/Resources/app"),
-            is_extension_development: development.is_some(),
-            quality: product::quality(),
-            enabled_proposed_api: exthost::proposed_api::enabled_proposed_api(&args),
-        },
-        product::get("extensionEnabledApiProposals"),
-    ));
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
     let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
@@ -398,7 +389,16 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     if let Some(development) = &development {
         development.add_extension(&mut extensions)?;
     }
-    exthost::proposed_api::update_enabled_api_proposals(&mut extensions);
+    let proposed_api = exthost::proposed_api::ProposedApi::new(
+        &exthost::proposed_api::Environment {
+            is_built: app_root.ends_with("Contents/Resources/app"),
+            is_extension_development: development.is_some(),
+            quality: product::quality(),
+            enabled_proposed_api: exthost::proposed_api::enabled_proposed_api(&args),
+        },
+        product::get("extensionEnabledApiProposals"),
+    );
+    proposed_api.update_enabled_api_proposals(&mut extensions);
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     perf::mark("code/willInitStorage");
     let storage = match extension_tests {
@@ -451,7 +451,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         }
         settings.update_workspace_trust(false);
     }
-    let window_extensions = WindowExtensions { builtins: builtins.clone(), user: user_extensions.clone_for_profile(), running: extensions.clone() };
+    let window_extensions = WindowExtensions { builtins: builtins.clone(), user: user_extensions.clone_for_profile(), running: extensions.clone(), proposed_api: proposed_api.clone() };
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
         None => settings_theme(&extensions, &settings)?,
@@ -521,6 +521,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.skip_dialogs = development.as_ref().is_some_and(|development| development.tests_path.is_some());
                 workbench.refresh_keyboard_mapper();
                 workbench.extension_development = development.is_some();
+                workbench.proposed_api = proposed_api.clone();
                 workbench.cli_profile = cli_profile.clone();
                 workbench.load_keybindings(keybindings::default_keybindings(&extensions), keybindings_file.clone(), cx);
                 workbench.watch_settings_files(window, cx);

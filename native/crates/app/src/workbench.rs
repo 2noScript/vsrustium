@@ -308,6 +308,8 @@ pub struct Workbench {
     pub app_icon: Option<&'static [u8]>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
+    /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
+    pub proposed_api: exthost::proposed_api::ProposedApi,
     proxy_auth: proxy_auth::ProxyAuth,
     /// The command line profile this window was opened with, kept by a reload as the window's configuration is.
     pub cli_profile: crate::CliProfile,
@@ -645,6 +647,7 @@ impl Workbench {
             host_colors: themes::host_color_scheme(),
             app_icon: None,
             extension_development: false,
+            proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),
             unexpected_errors: Default::default(),
