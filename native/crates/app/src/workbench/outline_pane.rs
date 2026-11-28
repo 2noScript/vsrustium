@@ -62,6 +62,8 @@ pub(super) struct Row<'a> {
     pub(super) has_children: bool,
 }
 
+const NO_EDITOR_MESSAGE: &str = "The active editor cannot provide outline information.";
+
 impl Workbench {
     /// outlinePane.ts listens to `IOutlineService.onDidChange`: a provider registered after the editor opened
     /// builds the outline again.
@@ -74,8 +76,7 @@ impl Workbench {
     /// outline again; the previous tree stays until the answer, the loading message shows after 100ms.
     pub(super) fn refresh_outline_pane(&mut self, cx: &mut Context<Self>) {
         self.reveal_outline_active_element(false, cx);
-        // outlinePane.ts asks `EditorResourceAccessor.getOriginalUri(input)`, which a diff input has none of.
-        let key = self.editors.active().filter(|_| self.editors.active_diff().is_none()).map(|editor| (editor.model_id, editor.text_model().version_id));
+        let key = self.editors.active().map(|editor| (editor.model_id, editor.text_model().version_id));
         if self.outline_pane.key == key {
             return;
         }
@@ -114,18 +115,31 @@ impl Workbench {
         super::view_panes::ViewPane { id: super::view_panes::OUTLINE_VIEW, title: "Outline".into(), description: None, actions: Some(self.outline_title_actions(window, cx).into_any_element()), show_actions, body: self.outline_pane_body(window, cx) }
     }
 
+    /// outlinePane.ts `_showMessage`: the text shown in place of the tree, which it hides.
+    pub(super) fn outline_message(&self) -> Option<String> {
+        // `EditorResourceAccessor.getOriginalUri` has no uri for a diff input; the breadcrumbs still use the outline.
+        if self.editors.active_diff().is_some() {
+            return Some(NO_EDITOR_MESSAGE.into());
+        }
+        match &self.outline_pane.status {
+            Status::NoProvider => Some(NO_EDITOR_MESSAGE.into()),
+            Status::Loading(name) => Some(format!("Loading document symbols for '{name}'...")),
+            Status::Ready { name, outline, .. } if outline.groups.is_empty() => Some(format!("No symbols found in document '{name}'")),
+            Status::Ready { .. } => None,
+        }
+    }
+
     /// `.outline-pane`: the message, or the tree of the active editor's symbols.
     pub(super) fn outline_pane_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(body) = self.notebook_outline_pane_body(window, cx) {
             return body;
         }
         let message = |text: String| div().pt(px(10.)).px(px(22.)).opacity(0.5).line_height(px(18.2)).child(text).into_any_element();
-        let (model_id, outline) = match &self.outline_pane.status {
-            Status::NoProvider => return message("The active editor cannot provide outline information.".into()),
-            Status::Loading(name) => return message(format!("Loading document symbols for '{name}'...")),
-            Status::Ready { name, outline, .. } if outline.groups.is_empty() => return message(format!("No symbols found in document '{name}'")),
-            Status::Ready { model_id, outline, .. } => (*model_id, self.outline_with_markers(*model_id, outline)),
-        };
+        if let Some(text) = self.outline_message() {
+            return message(text);
+        }
+        let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { unreachable!("outline_message covers the other states") };
+        let (model_id, outline) = (*model_id, self.outline_with_markers(*model_id, outline));
         let focused = self.outline_pane.focus.is_focused(window);
         let rows = self.outline_rows(model_id, &outline);
         let elements: Vec<AnyElement> = rows.iter().enumerate().map(|(index, row)| self.outline_row(model_id, row, index, focused, cx)).collect();

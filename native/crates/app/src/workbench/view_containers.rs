@@ -77,9 +77,17 @@ impl Workbench {
         self.register_open_editors_commands();
         for id in [FILE_VIEW, OUTLINE_VIEW, TIMELINE_VIEW] {
             self.commands.register(format!("{id}.focus"), move |workbench, _, window, cx| {
+                let previous_focus = window.focused(cx);
                 if !workbench.open_moved_view(id, cx) {
                     drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
                     workbench.expand_pane(PaneContainer::Explorer, id, cx);
+                }
+                // outlinePane.ts `focus` moves to the tree, which a message hides, so the focus stays where it was.
+                if id == OUTLINE_VIEW && workbench.active_notebook_editor().is_none() && workbench.outline_message().is_some() {
+                    if let Some(previous_focus) = previous_focus {
+                        window.focus(&previous_focus, cx);
+                    }
+                    return Outcome::done();
                 }
                 let focus = match id {
                     OUTLINE_VIEW => workbench.outline_pane.focus.clone(),

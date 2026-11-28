@@ -52,8 +52,9 @@ fn the_compare_commands_open_diff_editors(cx: &mut TestAppContext) {
     assert!(has_symbols, "the breadcrumbs ask the providers for the diff's modified editor");
     workbench.update(cx, |workbench, cx| workbench.outline_providers_changed(cx));
     cx.executor().advance_clock(std::time::Duration::from_millis(200));
-    let outline_status = workbench.read_with(cx, |workbench, _| matches!(workbench.outline_pane.status, crate::workbench::outline_pane::Status::NoProvider));
-    assert!(outline_status, "outlinePane.ts: a diff input has no `getOriginalUri`, so the outline has no editor");
+    let (asks_providers, message) = workbench.read_with(cx, |workbench, _| (!matches!(workbench.outline_pane.status, crate::workbench::outline_pane::Status::NoProvider), workbench.outline_message()));
+    assert!(asks_providers, "the breadcrumbs show the modified side's symbols");
+    assert_eq!(message.as_deref(), Some("The active editor cannot provide outline information."), "outlinePane.ts: a diff input has no `getOriginalUri`");
     assert_eq!(active_diff(cx), ("showModifications".into(), a.clone(), a.clone(), "a.txt (in file) \u{2194} a.txt".into()));
     let saved_text = workbench.read_with(cx, |workbench, _| workbench.editors.model("showModifications", &a).unwrap().document().lines.clone());
     assert_eq!(saved_text, ["one", "two", ""], "the original side is the file on disk");
