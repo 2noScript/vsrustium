@@ -211,3 +211,23 @@ fn recently_used_focuses_the_last_accepted_item(cx: &mut TestAppContext) {
     let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("suggest/memories/recentlyUsed").map(str::to_owned));
     assert_eq!(serde_json::from_str::<Value>(&stored.unwrap()).unwrap()[0][0], "plaintext/foo");
 }
+
+/// suggestWidgetStatus.ts: `editor.suggest.showStatusBar` adds a row under the list with the
+/// `suggestWidgetStatusbarMenu` actions that hold for the focused item.
+#[gpui::test]
+fn the_status_bar_shows_the_actions_of_the_focused_item(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "foo fob bar\n");
+    workbench.update(cx, |workbench, _| _ = workbench.settings.lock().unwrap().update_value("editor.suggest.showStatusBar", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
+    type_text(&workbench, cx, "f");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let widget = cx.debug_bounds("suggest-widget").expect("the widget draws");
+    let status_bar = cx.debug_bounds("suggest-status-bar").expect("the status bar draws");
+    assert_eq!(f32::from(widget.size.height), 3. * crate::editor::LINE_HEIGHT + 2.);
+    assert_eq!(f32::from(status_bar.bottom()), f32::from(widget.bottom()) - 1.);
+    let titles = workbench.update_in(cx, |workbench, window, _| {
+        let actions = crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::SuggestWidgetStatusBar, &workbench.key_context(window));
+        actions.into_iter().filter_map(|action| if let crate::menus::MenuAction::Command { title, .. } = action { Some(title) } else { None }).collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["Insert", "Show More"]);
+}

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, ScrollWheelEvent, StyledText, Task, Window, deferred, div, point, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, ScrollWheelEvent, SharedString, StyledText, Task, Window, deferred, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -11,6 +11,8 @@ use super::editor_message::horizontal_in_page;
 use super::suggest_controller::InsertFlags;
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position, visible_column};
 use crate::filters::create_matches;
+use crate::keybindings;
+use crate::menus::{MenuAction, MenuId, menu_group_actions};
 use crate::suggest::CompletionItem;
 use crate::symbol_icons::completion_kind_icon;
 
@@ -295,16 +297,18 @@ impl Workbench {
         let item_height = LINE_HEIGHT;
         let count = self.suggest_items().len();
         let message = matches!(state, State::Loading | State::Empty);
+        let status_bar_height = if !message && self.suggest_setting(editor, "editor.suggest.showStatusBar") == Value::Bool(true) { item_height } else { 0. };
         // The persisted 430px width is the list's; the 1px borders come on top (432px measured in 1.147.0).
         let (width, height) = match message {
             true => (DEFAULT_WIDTH / 2. + 2., item_height + 2.),
-            false => (DEFAULT_WIDTH + 2., count.min(VISIBLE_ITEMS) as f32 * item_height + 2.),
+            false => (DEFAULT_WIDTH + 2., status_bar_height + count.min(VISIBLE_ITEMS) as f32 * item_height + 2.),
         };
         let cursor_bottom = editor_bounds.origin.y + line_top + LINE_HEIGHT;
         let max_below = (window_size.height - cursor_bottom - VERTICAL_PADDING).min(height);
         let max_above = (editor_bounds.origin.y + line_top - VERTICAL_PADDING).min(height);
         let above = !message && height > max_below && max_above > max_below;
-        let height = if above { height.min(max_above.max(item_height + 2.)) } else { height.min(max_below.max(item_height + 2.)) };
+        let min_height = item_height + status_bar_height + 2.;
+        let height = if above { height.min(max_above.max(min_height)) } else { height.min(max_below.max(min_height)) };
         let top = if above { line_top - height } else { line_top + LINE_HEIGHT };
         // suggestWidget.ts `beforeRender`: the layout's width adds `horizontalPadding` (14px) to the drawn one.
         let left = horizontal_in_page(left, width + 14., editor_bounds, window_size);
@@ -339,7 +343,10 @@ impl Workbench {
             let text = if state == State::Loading { "Loading..." } else { "No suggestions." };
             widget = widget.flex_row().items_center().child(div().pl(px(22.)).child(text));
         } else {
-            widget = widget.child(self.suggest_rows(height - 2., cx));
+            widget = widget.child(self.suggest_rows(height - 2. - status_bar_height, cx));
+            if status_bar_height > 0. {
+                widget = widget.child(self.suggest_status_bar(item_height, window, cx));
+            }
         }
         let mut layer = div().absolute().top_0().left_0().child(widget);
         let anchor = gpui::Bounds { origin: gpui::point(left, top), size: gpui::size(width, height) };
@@ -426,6 +433,53 @@ impl Workbench {
                     .children(docs),
             );
         Some(details)
+    }
+
+    /// suggestWidgetStatus.ts: the `suggestWidgetStatusbarMenu` actions, group `left` on the left and the rest on the
+    /// right, as `TextOnlyMenuEntryActionViewItem`s: `title (keybinding)` with Enter as ⏎, joined by commas.
+    fn suggest_status_bar(&self, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+        let context = self.key_context(window);
+        let bar = |left: bool, cx: &mut Context<Self>| {
+            let actions = menu_group_actions(&self.menus, MenuId::SuggestWidgetStatusBar, &context, |group| (group == "left") == left);
+            let mut commands = Vec::new();
+            for action in actions {
+                if let MenuAction::Command { id, title, .. } = action {
+                    let keybinding = self.keybindings.resolver.lookup_primary_keybinding(&id, &context).map(|item| keybindings::label(&item.keybinding));
+                    let label = match keybinding {
+                        Some(keybinding) => format!("{title} ({})", enter_and_escape_symbols(&keybinding)),
+                        None => title,
+                    };
+                    commands.push((id, label));
+                }
+            }
+            let count = commands.len();
+            let items = commands.into_iter().enumerate().map(|(index, (id, label))| {
+                let label = if index + 1 < count { format!("{label},") } else { label };
+                div().id(SharedString::from(format!("suggest-status-{id}-{index}"))).when(index + 1 < count, |item| item.mr(px(EDITOR_FONT_SIZE * 0.8 * 0.3))).cursor_pointer().child(label).on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    cx.stop_propagation();
+                    drop(workbench.execute_command(&id, vec![], window, cx));
+                }))
+            });
+            div().flex().items_center().when(left, |bar| bar.pr(px(8.))).children(items)
+        };
+        let (left, right) = (bar(true, cx), bar(false, cx));
+        div()
+            .debug_selector(|| "suggest-status-bar".into())
+            .flex()
+            .flex_none()
+            .justify_between()
+            .items_center()
+            .w_full()
+            .h(px(height))
+            .px(px(4.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(EDITOR_FONT_SIZE * 0.8))
+            .border_t_1()
+            .border_color(self.color("editorSuggestWidget.border"))
+            .text_color(self.color("editorSuggestWidgetStatus.foreground"))
+            .child(left)
+            .child(right)
     }
 
     fn suggest_rows(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -523,6 +577,13 @@ impl Workbench {
 /// suggestWidgetDetails.ts `auto-wrap`: a detail without indented lines is laid out as `white-space: normal` with
 /// `word-break: break-all` (runs of whitespace collapse, lines break after `columns` characters); one with them keeps
 /// its lines as `pre-wrap`.
+/// `TextOnlyMenuEntryActionViewItem._symbolPrintEnter`.
+fn enter_and_escape_symbols(keybinding: &str) -> String {
+    static ENTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\benter\b").unwrap());
+    static ESCAPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bEscape\b").unwrap());
+    ESCAPE.replace_all(&ENTER.replace_all(keybinding, "\u{23CE}"), "Esc").into_owned()
+}
+
 fn break_all(detail: &str, columns: usize) -> Vec<String> {
     let lines: Vec<&str> = detail.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
     if lines.iter().skip(1).any(|line| line.starts_with(char::is_whitespace)) {
