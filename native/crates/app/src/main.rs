@@ -432,10 +432,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // The extensions the user disabled stay out of the host and the registries (extensionEnablementService.ts).
     let developed: Vec<String> = extensions.iter().filter(|extension| extension.description["isUnderDevelopment"] == true).map(|extension| extension.id.clone()).collect();
     let installed = extensions.clone();
+    // Read before locking storage.profile: for the default profile application_storage is the same mutex.
+    let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
         workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref())
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
