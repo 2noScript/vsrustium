@@ -118,3 +118,61 @@ fn keys_typed_right_after_cmd_f_go_to_the_find_input(cx: &mut TestAppContext) {
     assert_eq!((search.as_str(), count, dirty), ("the", 2, false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// findController.ts: each code editor has its own controller and widget. A widget opened in one group stays open
+/// and drawn there while another group has the focus and its own widget closed; the histories are the window's.
+#[gpui::test]
+fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-find-per-group-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "the cat\nand the dog").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    cx.run_until_parked();
+    let (left, right, right_id) = workbench.read_with(cx, |workbench, _| {
+        let groups = workbench.groups_in_grid_order();
+        (groups[0], groups[1], workbench.editors.active().unwrap().model_id)
+    });
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("actions.find", vec![], window, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("dog");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_group(left, window, cx));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (left_find, right_find) = workbench.update(cx, |workbench, _| {
+        let state = |workbench: &Workbench| (workbench.find.controller.state.is_revealed, workbench.find.controller.state.search_string.clone(), workbench.find.controller.state.matches_count);
+        let right_find = workbench.with_group(right, |workbench| state(workbench));
+        (state(workbench), right_find)
+    });
+    assert!(!left_find.0, "the focused group's editor has its own find widget, closed: {left_find:?}");
+    assert_eq!(right_find, (true, "dog".to_string(), 1), "the other group's widget stays open");
+    let area = cx.debug_bounds(format!("text-area-{right_id}").leak()).unwrap();
+    let find = cx.debug_bounds("find-widget").expect("the unfocused group draws its find widget");
+    assert!(find.left() >= area.left() && find.right() <= area.right(), "the find widget {find:?} is over the right group's editor {area:?}");
+    let history = workbench.read_with(cx, |workbench, _| workbench.find.find_history.elements().to_vec());
+    assert_eq!(history, ["dog"], "the find history is the window's, shared by every code editor's widget");
+
+    // `FindModelBoundToEditorModel` listens to its model: an edit in the left editor finds again in the right one.
+    cx.simulate_input("dog ");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let right_matches = workbench.update(cx, |workbench, _| workbench.with_group(right, |workbench| workbench.find.controller.model.as_ref().unwrap().matches.len()));
+    assert_eq!(right_matches, 2, "the right editor's widget found the typed dog");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

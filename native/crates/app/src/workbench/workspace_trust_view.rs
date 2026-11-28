@@ -63,6 +63,7 @@ impl Workbench {
             detail: None,
             details,
             checkbox,
+            checkbox_checked: false,
             buttons: vec![
                 DialogButton { label: "Yes, I trust the authors".into(), detail: Some(format!("Trust {target} and enable all features")) },
                 DialogButton { label: "No, I don't trust the authors".into(), detail: Some(format!("Open {target} in restricted mode")) },
@@ -113,6 +114,7 @@ impl Workbench {
                 "If you don't trust the authors of these files, we do not recommend continuing as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more.".into(),
             ],
             checkbox: None,
+            checkbox_checked: false,
             buttons: vec![
                 DialogButton { label: trust_label.into(), detail: None },
                 DialogButton { label: "Manage".into(), detail: None },

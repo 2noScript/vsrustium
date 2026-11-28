@@ -291,9 +291,7 @@ impl Workbench {
         }
         let first = model.first_reference().expect("not empty");
         let peek = model.references.len() > 1 && preference == "gotoAndPeek";
-        // shortcut: one editor group, so Open Definition to the Side opens in it; the editor groups row adds the side.
-        let _ = action.open_to_side;
-        if !self.open_reference(&model.references[first].location, !peek, window, cx) {
+        if !self.open_reference(&model.references[first].location, action.open_to_side, !peek, window, cx) {
             return;
         }
         if peek {
@@ -306,11 +304,15 @@ impl Workbench {
     }
 
     /// `_openReference`: the target selection range (or the range) collapsed to its start, revealed near the top
-    /// when outside the viewport, and highlighted for 350ms.
-    pub(super) fn open_reference(&mut self, location: &Location, highlight: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// when outside the viewport, and highlighted for 350ms; `side_by_side` opens it in SIDE_GROUP.
+    pub(super) fn open_reference(&mut self, location: &Location, side_by_side: bool, highlight: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.start.0, "endColumn": range.start.1 });
-        if self.try_show_text_document(&location.resource, &json!({ "selection": selection, "selectionRevealType": 3 }), window, cx).is_err() {
+        let mut options = json!({ "selection": selection, "selectionRevealType": 3 });
+        if side_by_side {
+            options["position"] = json!(super::webview_panels::SIDE_GROUP);
+        }
+        if self.try_show_text_document(&location.resource, &options, window, cx).is_err() {
             return false;
         }
         if highlight {
@@ -432,7 +434,7 @@ impl Workbench {
         let location = model.references[*index].location.clone();
         self.show_symbol_navigation_message(window, cx);
         let navigation = self.goto_symbol.navigation.take();
-        self.open_reference(&location, false, window, cx);
+        self.open_reference(&location, false, false, window, cx);
         self.goto_symbol.navigation = navigation;
     }
 

@@ -43,7 +43,8 @@ impl Workbench {
             cx.background_executor().timer(DIRTY_TEXT_FILE_TRACKER_DELAY).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.ensure_dirty_text_files_are_opened();
-                cx.notify();
+                // The opened tabs reach the host: TypeScript validates only files with a text tab.
+                workbench.editors_changed(cx);
             });
         }));
     }

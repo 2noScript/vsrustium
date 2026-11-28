@@ -1,195 +1,622 @@
-//! The workbench undo stack of platform/undoRedo/common/undoRedoService.ts for workspace elements: one past and
-//! future per resource, an element on the stack of every resource it touches, undone only while it is the last
-//! past element of all of them. The file operations of the Explorer and of `workspace.applyEdit` are such elements
-//! (`FileUndoRedoElement`). shortcut: no resource elements; the text editors keep their own undo (editor/, M8),
-//! ordered against these by their stamps (workbench/bulk_undo.rs).
+//! platform/undoRedo/common/undoRedoService.ts: one past and future per resource. A resource element sits on its
+//! resource's stack; a workspace element sits on the stack of every resource it touches and runs only while it is
+//! the closest element of all of them, else it splits into resource elements or flushes their stacks. Elements are
+//! plain data: `undo`/`redo` return the next step (`Next`), the caller shows its dialog or runs its work and
+//! passes the step back. Resources are `(comparison key, label)` pairs, as `getUriComparisonKey` and
+//! `getResourceLabel` give them.
 
 use std::collections::{BTreeMap, HashSet};
 
-pub struct Element<T> {
-    pub id: u64,
-    pub label: String,
-    pub confirm_before_undo: bool,
-    pub source: u64,
-    /// `UndoRedoGroup` id, 0 for none.
-    pub group: u64,
-    /// When it was pushed, in the order of every undo element (`next_undo_stamp`, `groupOrder`).
-    pub stamp: u64,
-    source_order: u64,
-    /// The comparison keys of its resources, with their labels.
-    resources: Vec<(String, String)>,
-    /// Labels of resources whose stack dropped the element from its future (`RemovedResourceReason.NoParallelUniverses`).
-    removed: Vec<String>,
-    /// `None` while the element runs.
-    actual: Option<T>,
+/// `IWorkspaceUndoRedoElement.split`: one resource element per resource, none when the element cannot split. The
+/// parts keep the element's label, as `MultiModelEditStackElement.split` gives them.
+pub trait Split: Sized {
+    fn split(&self) -> Vec<((String, String), Self)>;
 }
 
-#[derive(Default)]
-struct Stack {
-    past: Vec<u64>,
-    future: Vec<u64>,
-}
-
-pub struct UndoRedo<T> {
-    elements: BTreeMap<u64, Element<T>>,
-    stacks: BTreeMap<String, Stack>,
-    /// Resources with an undo or redo running.
-    locked: HashSet<String>,
-    next_id: u64,
-    next_source_order: u64,
-}
-
-impl<T> Default for UndoRedo<T> {
-    fn default() -> Self {
-        UndoRedo { elements: BTreeMap::new(), stacks: BTreeMap::new(), locked: HashSet::new(), next_id: 1, next_source_order: 1 }
-    }
-}
-
-/// Whether `begin` runs an element's undo or its redo.
+/// Whether an element runs its undo or its redo.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Direction {
     Undo,
     Redo,
 }
 
-impl<T> UndoRedo<T> {
-    /// `pushElement` of a workspace element: each resource's future is dropped, the element joins its past.
-    /// `resources` are `(comparison key, label)` pairs, as `getUriComparisonKey` and `getResourceLabel` give them.
-    pub fn push(&mut self, label: String, resources: Vec<(String, String)>, source: u64, group: u64, confirm_before_undo: bool, actual: T) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        let source_order = self.next_source_order;
-        self.next_source_order += 1;
+#[derive(Clone, Copy, PartialEq)]
+enum RemovedResourceReason {
+    ExternalRemoval,
+    NoParallelUniverses,
+}
+
+/// `ResourceStackElement` (`Resource`) or `WorkspaceStackElement` with its `removedResources` and
+/// `invalidatedResources`, each `(comparison key, label, reason)`, empty for null.
+enum Kind {
+    Resource { is_valid: bool },
+    Workspace { removed: Vec<(String, String, RemovedResourceReason)>, invalidated: Vec<(String, String, RemovedResourceReason)> },
+}
+
+pub struct StackElement<E> {
+    pub id: u64,
+    pub label: String,
+    pub confirm_before_undo: bool,
+    /// `UndoRedoGroup` id, 0 for none.
+    pub group: u64,
+    /// `UndoRedoSource` id, 0 for none.
+    pub source: u64,
+    /// `groupOrder` and `sourceOrder`: when it was pushed, in the order of every undo element (`next_undo_stamp`),
+    /// 0 for an element split off a workspace element.
+    pub order: u64,
+    resources: Vec<(String, String)>,
+    kind: Kind,
+    /// `None` while the element runs.
+    actual: Option<E>,
+}
+
+/// `ResourceEditStack`: `past` and `future` hold element ids, the closest last.
+struct ResourceEditStack {
+    label: String,
+    past: Vec<u64>,
+    future: Vec<u64>,
+    locked: bool,
+    version: u64,
+}
+
+/// `ResourceEditStackSnapshot`: the element ids of one resource's stack, past first, then the future closest first.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ResourceEditStackSnapshot {
+    pub key: String,
+    pub elements: Vec<u64>,
+}
+
+/// What the caller does next for an undo or redo.
+pub enum Next<E> {
+    Done,
+    /// `_confirmAndContinueUndo`: "Would you like to undo '{0}'?"; Yes goes on with `confirm_undo`.
+    Confirm(ConfirmUndo),
+    /// `_confirmAndExecuteWorkspaceUndo`: "Would you like to undo '{0}' across all files?", answered with
+    /// `undo_in_all_files`, `undo_this_file`, or nothing for Cancel.
+    ConfirmWorkspace(ConfirmWorkspaceUndo),
+    /// The element's `undo()` or `redo()`: run `work`, then `finish` it, or `fail` it when it threw.
+    Run(Running<E>),
+}
+
+pub struct ConfirmUndo {
+    pub label: String,
+    key: String,
+    source: u64,
+}
+
+pub struct ConfirmWorkspaceUndo {
+    pub label: String,
+    pub files: usize,
+    key: String,
+    id: u64,
+    /// `EditStackSnapshot`: the affected stacks with their versions, `None` for a missing one.
+    snapshot: Vec<(String, Option<u64>)>,
+}
+
+pub struct Running<E> {
+    pub id: u64,
+    pub direction: Direction,
+    pub work: E,
+    group: u64,
+    undo_confirmed: bool,
+    locked: Vec<String>,
+}
+
+pub struct UndoRedoService<E> {
+    elements: BTreeMap<u64, StackElement<E>>,
+    stacks: BTreeMap<String, ResourceEditStack>,
+    next_id: u64,
+    /// `notificationService.warn` messages, for the caller to show.
+    pub warnings: Vec<String>,
+}
+
+impl<E> Default for UndoRedoService<E> {
+    fn default() -> Self {
+        UndoRedoService { elements: BTreeMap::new(), stacks: BTreeMap::new(), next_id: 1, warnings: Vec::new() }
+    }
+}
+
+impl<E: Split> UndoRedoService<E> {
+    /// `pushElement`: an element of one distinct resource is a resource element, of more a workspace element.
+    pub fn push(&mut self, label: String, resources: Vec<(String, String)>, group: u64, source: u64, confirm_before_undo: bool, actual: E) -> u64 {
         let mut seen = HashSet::new();
         let resources: Vec<(String, String)> = resources.into_iter().filter(|(key, _)| seen.insert(key.clone())).collect();
-        for (key, label) in &resources {
-            let stack = self.stacks.entry(key.clone()).or_default();
-            for future in std::mem::take(&mut stack.future) {
-                if let Some(element) = self.elements.get_mut(&future) {
-                    element.removed.push(label.clone());
-                }
-            }
+        let kind = match resources.len() {
+            1 => Kind::Resource { is_valid: true },
+            _ => Kind::Workspace { removed: Vec::new(), invalidated: Vec::new() },
+        };
+        let order = crate::editor::next_undo_stamp();
+        let id = self.insert(StackElement { id: 0, label, confirm_before_undo, group, source, order, resources, kind, actual: Some(actual) });
+        let resources = self.elements[&id].resources.clone();
+        for (key, label) in resources {
+            let stack = self.stacks.entry(key.clone()).or_insert_with(|| ResourceEditStack { label, past: Vec::new(), future: Vec::new(), locked: false, version: 1 });
+            let future = std::mem::take(&mut stack.future);
             stack.past.push(id);
+            stack.version += 1;
+            let label = stack.label.clone();
+            for future in future {
+                self.remove_resource(future, &key, &label, RemovedResourceReason::NoParallelUniverses);
+            }
         }
-        let stamp = crate::editor::next_undo_stamp();
-        self.elements.insert(id, Element { id, label, confirm_before_undo, source, group, stamp, source_order, resources, removed: Vec::new(), actual: Some(actual) });
         self.collect_garbage();
         id
     }
 
-    /// `_findClosestUndoElementWithSource` / `_findClosestRedoElementWithSource`: of the elements of `source` that
-    /// are next on some stack, the one pushed last.
-    pub fn closest(&self, source: u64, direction: Direction) -> Option<&Element<T>> {
-        let mut closest: Option<&Element<T>> = None;
-        for stack in self.stacks.values() {
-            let next = match direction {
-                Direction::Undo => stack.past.last(),
-                Direction::Redo => stack.future.last(),
-            };
-            let Some(element) = next.and_then(|id| self.elements.get(id)) else { continue };
-            if element.source == source && closest.is_none_or(|closest| element.source_order > closest.source_order) {
-                closest = Some(element);
-            }
+    /// `getLastElement`: the closest past element, none while the stack has a future.
+    pub fn last_element(&self, key: &str) -> Option<&E> {
+        let stack = self.stacks.get(key)?;
+        if !stack.future.is_empty() {
+            return None;
         }
-        closest
+        self.elements[stack.past.last()?].actual.as_ref()
+    }
+
+    /// `getElements`: the past and future of the resource, a running element left out.
+    pub fn elements(&self, key: &str) -> (Vec<&E>, Vec<&E>) {
+        let Some(stack) = self.stacks.get(key) else { return (Vec::new(), Vec::new()) };
+        let actual = |ids: &Vec<u64>| ids.iter().filter_map(|id| self.elements[id].actual.as_ref()).collect();
+        (actual(&stack.past), actual(&stack.future))
+    }
+
+    pub fn has_elements(&self, key: &str) -> bool {
+        self.stacks.get(key).is_some_and(|stack| !stack.past.is_empty() || !stack.future.is_empty())
+    }
+
+    pub fn can_undo(&self, key: &str) -> bool {
+        self.stacks.get(key).is_some_and(|stack| !stack.past.is_empty())
+    }
+
+    pub fn can_redo(&self, key: &str) -> bool {
+        self.stacks.get(key).is_some_and(|stack| !stack.future.is_empty())
+    }
+
+    pub fn can_undo_source(&self, source: u64) -> bool {
+        self.closest_with_source(source, Direction::Undo).is_some()
+    }
+
+    pub fn can_redo_source(&self, source: u64) -> bool {
+        self.closest_with_source(source, Direction::Redo).is_some()
     }
 
     /// `getClosestPastElement` / `getClosestFutureElement` of one resource's stack.
-    pub fn next_on_resource(&self, key: &str, direction: Direction) -> Option<&Element<T>> {
-        self.next_on(key, direction).and_then(|id| self.elements.get(&id))
+    pub fn closest(&self, key: &str, direction: Direction) -> Option<&StackElement<E>> {
+        let stack = self.stacks.get(key)?;
+        let id = match direction {
+            Direction::Undo => stack.past.last(),
+            Direction::Redo => stack.future.last(),
+        };
+        id.map(|id| &self.elements[id])
     }
 
     /// `_findClosestUndoElementInGroup` / `_findClosestRedoElementInGroup`: of the group's elements next on some
-    /// stack, the one pushed last for undo, first for redo.
-    pub fn next_in_group(&self, group: u64, direction: Direction) -> Option<&Element<T>> {
-        let mut next: Option<&Element<T>> = None;
+    /// stack, the one pushed last for undo, first for redo, with its resource's key.
+    pub fn closest_in_group(&self, group: u64, direction: Direction) -> Option<(String, &StackElement<E>)> {
+        if group == 0 {
+            return None;
+        }
+        let mut matched: Option<(String, &StackElement<E>)> = None;
         for key in self.stacks.keys() {
-            let Some(element) = self.next_on_resource(key, direction).filter(|element| element.group == group) else { continue };
+            let Some(candidate) = self.closest(key, direction).filter(|candidate| candidate.group == group) else { continue };
             let better = match direction {
-                Direction::Undo => next.is_none_or(|next| element.stamp > next.stamp),
-                Direction::Redo => next.is_none_or(|next| element.stamp < next.stamp),
+                Direction::Undo => matched.as_ref().is_none_or(|(_, matched)| candidate.order > matched.order),
+                Direction::Redo => matched.as_ref().is_none_or(|(_, matched)| candidate.order < matched.order),
             };
             if better {
-                next = Some(element);
+                matched = Some((key.clone(), candidate));
             }
         }
-        next
+        matched
     }
 
-    /// `_checkWorkspaceUndo` and `moveBackward`, or their redo twins: the element's work to run, locked until
-    /// `finish` or `fail`. A check that fails flushes the stacks of the element's resources (a file element cannot
-    /// split) and returns the warning upstream shows.
-    pub fn begin(&mut self, id: u64, direction: Direction) -> Result<T, String> {
-        let element = &self.elements[&id];
-        let verb = match direction {
-            Direction::Undo => "undo",
-            Direction::Redo => "redo",
-        };
-        let label = element.label.clone();
-        let keys: Vec<String> = element.resources.iter().map(|(key, _)| key.clone()).collect();
-        let warning = if !element.removed.is_empty() {
-            Some(format!("Could not {verb} '{label}' across all files. The following files have been modified in an incompatible way: {}.", element.removed.join(", ")))
-        } else {
-            let changed: Vec<String> = element.resources.iter().filter(|(key, _)| self.next_on(key, direction) != Some(id)).map(|(_, label)| label.clone()).collect();
-            let locked: Vec<String> = element.resources.iter().filter(|(key, _)| self.locked.contains(key)).map(|(_, label)| label.clone()).collect();
-            if !changed.is_empty() {
-                Some(format!("Could not {verb} '{label}' across all files because changes were made to {}", changed.join(", ")))
-            } else if !locked.is_empty() {
-                Some(format!("Could not {verb} '{label}' across all files because there is already an undo or redo operation running on {}", locked.join(", ")))
-            } else {
-                None
-            }
-        };
-        if let Some(warning) = warning {
-            for key in &keys {
-                self.remove_elements(key);
-            }
-            return Err(warning);
-        }
-        for key in &keys {
-            let stack = self.stacks.get_mut(key).expect("an element's resources have stacks");
-            let (from, to) = match direction {
-                Direction::Undo => (&mut stack.past, &mut stack.future),
-                Direction::Redo => (&mut stack.future, &mut stack.past),
-            };
-            from.pop();
-            to.push(id);
-            self.locked.insert(key.clone());
-        }
-        Ok(self.elements.get_mut(&id).expect("checked above").actual.take().expect("an unlocked element holds its work"))
-    }
-
-    /// The element ran: its work, ready to run the other way, goes back on it.
-    pub fn finish(&mut self, id: u64, actual: T) {
-        let element = self.elements.get_mut(&id).expect("a running element stays on the stacks");
-        element.actual = Some(actual);
-        for (key, _) in &element.resources {
-            self.locked.remove(key);
+    /// `removeElements`: the resource's stack goes; the workspace elements on it can no longer run in it.
+    pub fn remove_elements(&mut self, key: &str) {
+        let Some(stack) = self.stacks.remove(key) else { return };
+        for id in stack.past.iter().chain(&stack.future) {
+            self.remove_resource(*id, key, &stack.label, RemovedResourceReason::ExternalRemoval);
         }
         self.collect_garbage();
     }
 
-    /// `_onError`: an element that failed drops the stacks of all its resources.
-    pub fn fail(&mut self, id: u64) {
-        let keys: Vec<String> = self.elements[&id].resources.iter().map(|(key, _)| key.clone()).collect();
-        self.elements.remove(&id);
+    /// `setElementsValidFlag`: marks the resource's elements that pass `filter`.
+    pub fn set_elements_valid_flag(&mut self, key: &str, is_valid: bool, filter: impl Fn(&E) -> bool) {
+        let Some(stack) = self.stacks.get(key) else { return };
+        for id in stack.past.iter().chain(&stack.future) {
+            let element = self.elements.get_mut(id).expect("a stack's elements exist");
+            if !element.actual.as_ref().is_some_and(&filter) {
+                continue;
+            }
+            match &mut element.kind {
+                Kind::Resource { is_valid: valid } => *valid = is_valid,
+                Kind::Workspace { invalidated, .. } if is_valid => invalidated.retain(|(invalid, _, _)| invalid != key),
+                Kind::Workspace { invalidated, .. } => {
+                    if !invalidated.iter().any(|(invalid, _, _)| invalid == key) {
+                        invalidated.push((key.to_owned(), stack.label.clone(), RemovedResourceReason::ExternalRemoval));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn create_snapshot(&self, key: &str) -> ResourceEditStackSnapshot {
+        let elements = match self.stacks.get(key) {
+            Some(stack) => stack.past.iter().chain(stack.future.iter().rev()).copied().collect(),
+            None => Vec::new(),
+        };
+        ResourceEditStackSnapshot { key: key.to_owned(), elements }
+    }
+
+    /// `restoreSnapshot`: the stack keeps the elements up to the first that differs from the snapshot; a stack
+    /// left empty goes.
+    pub fn restore_snapshot(&mut self, snapshot: &ResourceEditStackSnapshot) {
+        let Some(stack) = self.stacks.get_mut(&snapshot.key) else { return };
+        let mut is_ok = true;
+        let mut index = 0;
+        let mut remove_past_after = None;
+        let mut removed = Vec::new();
+        for (i, id) in stack.past.iter().enumerate() {
+            if is_ok && snapshot.elements.get(index) != Some(id) {
+                is_ok = false;
+                remove_past_after = Some(i);
+            }
+            if !is_ok {
+                removed.push(*id);
+            }
+            index += 1;
+        }
+        let mut remove_future_before = None;
+        for (i, id) in stack.future.iter().enumerate().rev() {
+            if is_ok && snapshot.elements.get(index) != Some(id) {
+                is_ok = false;
+                remove_future_before = Some(i);
+            }
+            if !is_ok {
+                removed.push(*id);
+            }
+            index += 1;
+        }
+        if let Some(after) = remove_past_after {
+            stack.past.truncate(after);
+        }
+        if let Some(before) = remove_future_before {
+            stack.future.drain(..=before);
+        }
+        stack.version += 1;
+        let label = stack.label.clone();
+        for id in removed {
+            self.remove_resource(id, &snapshot.key, &label, RemovedResourceReason::ExternalRemoval);
+        }
+        if !self.has_elements(&snapshot.key) {
+            self.remove_elements(&snapshot.key);
+        }
+        self.collect_garbage();
+    }
+
+    /// `undo(resource)`.
+    pub fn undo(&mut self, key: &str) -> Next<E> {
+        self.undo_with(key, 0, false)
+    }
+
+    /// `undo(source)`: the source's element pushed last.
+    pub fn undo_source(&mut self, source: u64) -> Next<E> {
+        match self.closest_with_source(source, Direction::Undo) {
+            Some(key) => self.undo_with(&key, source, false),
+            None => Next::Done,
+        }
+    }
+
+    /// The Yes of `_confirmAndContinueUndo`.
+    pub fn confirm_undo(&mut self, prompt: ConfirmUndo) -> Next<E> {
+        self.undo_with(&prompt.key, prompt.source, true)
+    }
+
+    /// "Undo in {0} Files": the element is checked again, the dialog may have taken a while.
+    pub fn undo_in_all_files(&mut self, prompt: ConfirmWorkspaceUndo) -> Next<E> {
+        let Some(element) = self.elements.get(&prompt.id) else { return Next::Done };
+        if let Some(error) = self.check_workspace(&prompt.key, element.id, &prompt.snapshot, Direction::Undo, false) {
+            return error;
+        }
+        self.execute_workspace(&prompt.key, prompt.id, &prompt.snapshot, Direction::Undo, true)
+    }
+
+    /// "Undo this File": the element splits, this resource's part runs.
+    pub fn undo_this_file(&mut self, prompt: ConfirmWorkspaceUndo) -> Next<E> {
+        if self.elements.contains_key(&prompt.id) {
+            self.split_workspace_element(prompt.id, Direction::Undo, &[]);
+        }
+        self.undo_with(&prompt.key, 0, true)
+    }
+
+    /// `redo(resource)`.
+    pub fn redo(&mut self, key: &str) -> Next<E> {
+        let Some(id) = self.stacks.get(key).and_then(|stack| stack.future.last().copied()) else { return Next::Done };
+        let group = self.elements[&id].group;
+        if let Some((matched_key, matched)) = self.closest_in_group(group, Direction::Redo)
+            && matched.id != id
+        {
+            return self.redo(&matched_key);
+        }
+        match self.elements[&id].kind {
+            Kind::Workspace { .. } => self.workspace_run(key, id, Direction::Redo, false),
+            Kind::Resource { .. } => self.resource_run(key, id, Direction::Redo, false),
+        }
+    }
+
+    /// `redo(source)`: the source's element undone first.
+    pub fn redo_source(&mut self, source: u64) -> Next<E> {
+        match self.closest_with_source(source, Direction::Redo) {
+            Some(key) => self.redo(&key),
+            None => Next::Done,
+        }
+    }
+
+    /// The element ran: its work, ready to run the other way, goes back on it, the locks go, and the next element of
+    /// its group follows (`_continueUndoInGroup` / `_continueRedoInGroup`).
+    pub fn finish(&mut self, running: Running<E>) -> Next<E> {
+        self.release(&running.locked);
+        if let Some(element) = self.elements.get_mut(&running.id) {
+            element.actual = Some(running.work);
+        }
+        self.collect_garbage();
+        let Some((key, _)) = self.closest_in_group(running.group, running.direction) else { return Next::Done };
+        match running.direction {
+            Direction::Undo => self.undo_with(&key, 0, running.undo_confirmed),
+            Direction::Redo => self.redo(&key),
+        }
+    }
+
+    /// `_onError`: an element that failed drops the stacks of all its resources; the caller shows the error.
+    pub fn fail(&mut self, running: Running<E>) {
+        self.release(&running.locked);
+        let keys: Vec<String> = self.elements[&running.id].resources.iter().map(|(key, _)| key.clone()).collect();
+        self.elements.remove(&running.id);
         for key in &keys {
-            self.locked.remove(key);
             self.remove_elements(key);
         }
     }
 
-    /// `removeElements`: forgets the resource's stack.
-    pub fn remove_elements(&mut self, key: &str) {
-        self.stacks.remove(key);
+    fn insert(&mut self, mut element: StackElement<E>) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        element.id = id;
+        self.elements.insert(id, element);
+        id
+    }
+
+    /// `_undo`: an element of a group waits for the group's later ones; one of another source, or one that asks,
+    /// asks first unless `undo_confirmed`.
+    pub fn undo_with(&mut self, key: &str, source: u64, undo_confirmed: bool) -> Next<E> {
+        let Some(id) = self.stacks.get(key).and_then(|stack| stack.past.last().copied()) else { return Next::Done };
+        let element = &self.elements[&id];
+        if let Some((matched_key, matched)) = self.closest_in_group(element.group, Direction::Undo)
+            && matched.id != id
+        {
+            return self.undo_with(&matched_key, source, undo_confirmed);
+        }
+        if (element.source != source || element.confirm_before_undo) && !undo_confirmed {
+            return Next::Confirm(ConfirmUndo { label: element.label.clone(), key: key.to_owned(), source });
+        }
+        match element.kind {
+            Kind::Workspace { .. } => self.workspace_run(key, id, Direction::Undo, undo_confirmed),
+            Kind::Resource { .. } => self.resource_run(key, id, Direction::Undo, undo_confirmed),
+        }
+    }
+
+    /// `_workspaceUndo` / `_workspaceRedo`; an undo that can split and is alone in its group asks first.
+    fn workspace_run(&mut self, key: &str, id: u64, direction: Direction, undo_confirmed: bool) -> Next<E> {
+        let snapshot: Vec<(String, Option<u64>)> = self.elements[&id].resources.iter().map(|(key, _)| (key.clone(), self.stacks.get(key).map(|stack| stack.version))).collect();
+        if let Some(error) = self.check_workspace(key, id, &snapshot, direction, false) {
+            return error;
+        }
+        if direction == Direction::Undo && self.can_split(id) && !self.is_part_of_undo_group(id) {
+            let element = &self.elements[&id];
+            return Next::ConfirmWorkspace(ConfirmWorkspaceUndo { label: element.label.clone(), files: snapshot.len(), key: key.to_owned(), id, snapshot });
+        }
+        self.execute_workspace(key, id, &snapshot, direction, undo_confirmed)
+    }
+
+    /// The end of `_confirmAndExecuteWorkspaceUndo` / `_executeWorkspaceRedo`: checked again with the invalidated
+    /// resources, moved on every stack, locked while it runs.
+    fn execute_workspace(&mut self, key: &str, id: u64, snapshot: &[(String, Option<u64>)], direction: Direction, undo_confirmed: bool) -> Next<E> {
+        if let Some(error) = self.check_workspace(key, id, snapshot, direction, true) {
+            return error;
+        }
+        let keys: Vec<String> = snapshot.iter().map(|(key, _)| key.clone()).collect();
+        for key in &keys {
+            self.move_element(key, id, direction);
+        }
+        self.run(id, direction, keys, undo_confirmed)
+    }
+
+    /// `_resourceUndo` / `_resourceRedo`: an invalid element flushes its stack, a locked stack warns.
+    fn resource_run(&mut self, key: &str, id: u64, direction: Direction, undo_confirmed: bool) -> Next<E> {
+        let element = &self.elements[&id];
+        if let Kind::Resource { is_valid: false } = element.kind {
+            let stack = self.stacks.get_mut(key).expect("the element is on it");
+            stack.past.clear();
+            stack.future.clear();
+            stack.version += 1;
+            self.collect_garbage();
+            return Next::Done;
+        }
+        if self.stacks[key].locked {
+            self.warnings.push(format!("Could not {} '{}' because there is already an undo or redo operation running.", verb(direction), element.label));
+            return Next::Done;
+        }
+        self.move_element(key, id, direction);
+        self.run(id, direction, vec![key.to_owned()], undo_confirmed)
+    }
+
+    /// `_safeInvokeWithLocks` up to the invoke: the element's work goes to the caller.
+    fn run(&mut self, id: u64, direction: Direction, keys: Vec<String>, undo_confirmed: bool) -> Next<E> {
+        for key in &keys {
+            if let Some(stack) = self.stacks.get_mut(key) {
+                stack.locked = true;
+            }
+        }
+        let element = self.elements.get_mut(&id).expect("checked by the caller");
+        let work = element.actual.take().expect("an element on a stack top is not running");
+        Next::Run(Running { id, direction, work, group: element.group, undo_confirmed, locked: keys })
+    }
+
+    fn release(&mut self, keys: &[String]) {
+        for key in keys {
+            if let Some(stack) = self.stacks.get_mut(key) {
+                stack.locked = false;
+            }
+        }
+    }
+
+    /// `moveBackward` / `moveForward`.
+    fn move_element(&mut self, key: &str, id: u64, direction: Direction) {
+        let stack = self.stacks.get_mut(key).expect("checked: the element is the closest on it");
+        let (from, to) = match direction {
+            Direction::Undo => (&mut stack.past, &mut stack.future),
+            Direction::Redo => (&mut stack.future, &mut stack.past),
+        };
+        from.pop();
+        to.push(id);
+        stack.version += 1;
+    }
+
+    /// `_checkWorkspaceUndo` / `_checkWorkspaceRedo`: `None` when the element can run in every resource, else
+    /// what `_tryToSplitAndUndo` makes of it.
+    fn check_workspace(&mut self, key: &str, id: u64, snapshot: &[(String, Option<u64>)], direction: Direction, check_invalidated: bool) -> Option<Next<E>> {
+        let element = &self.elements[&id];
+        let Kind::Workspace { removed, invalidated } = &element.kind else { unreachable!("a resource element is not checked across files") };
+        let (verb, label) = (verb(direction), element.label.clone());
+        if !removed.is_empty() {
+            let (message, ignore) = (format!("Could not {verb} '{label}' across all files. {}", removed_message(removed)), removed.iter().map(|(key, _, _)| key.clone()).collect::<Vec<_>>());
+            return Some(self.try_to_split(key, id, direction, &ignore, message));
+        }
+        if check_invalidated && !invalidated.is_empty() {
+            let (message, ignore) = (format!("Could not {verb} '{label}' across all files. {}", removed_message(invalidated)), invalidated.iter().map(|(key, _, _)| key.clone()).collect::<Vec<_>>());
+            return Some(self.try_to_split(key, id, direction, &ignore, message));
+        }
+        // `missingEditStack`: a stack that went is locked and has no label.
+        let stacks: Vec<Option<&ResourceEditStack>> = snapshot.iter().map(|(key, _)| self.stacks.get(key)).collect();
+        let closest = |stack: &ResourceEditStack| match direction {
+            Direction::Undo => stack.past.last().copied(),
+            Direction::Redo => stack.future.last().copied(),
+        };
+        let stack_label = |stack: &Option<&ResourceEditStack>| stack.map(|stack| stack.label.clone()).unwrap_or_default();
+        let changed: Vec<String> = stacks.iter().filter(|stack| stack.and_then(closest) != Some(id)).map(stack_label).collect();
+        if !changed.is_empty() {
+            let message = format!("Could not {verb} '{label}' across all files because changes were made to {}", changed.join(", "));
+            return Some(self.try_to_split(key, id, direction, &[], message));
+        }
+        let locked: Vec<String> = stacks.iter().filter(|stack| stack.is_none_or(|stack| stack.locked)).map(stack_label).collect();
+        if !locked.is_empty() {
+            let message = format!("Could not {verb} '{label}' across all files because there is already an undo or redo operation running on {}", locked.join(", "));
+            return Some(self.try_to_split(key, id, direction, &[], message));
+        }
+        let changed_meanwhile = snapshot.iter().any(|(key, version)| version.is_some() && self.stacks.get(key).map(|stack| stack.version) != *version);
+        if changed_meanwhile {
+            let message = format!("Could not {verb} '{label}' across all files because an undo or redo operation occurred in the meantime");
+            return Some(self.try_to_split(key, id, direction, &[], message));
+        }
+        None
+    }
+
+    /// `_tryToSplitAndUndo` / `_tryToSplitAndRedo`: the element splits and this resource's part runs, or, when it
+    /// cannot split, the stacks of all its resources are flushed.
+    fn try_to_split(&mut self, key: &str, id: u64, direction: Direction, ignore: &[String], message: String) -> Next<E> {
+        self.warnings.push(message);
+        if self.can_split(id) {
+            self.split_workspace_element(id, direction, ignore);
+            return match direction {
+                Direction::Undo => self.undo_with(key, 0, true),
+                Direction::Redo => self.redo(key),
+            };
+        }
+        let keys: Vec<String> = self.elements[&id].resources.iter().map(|(key, _)| key.clone()).collect();
+        for key in &keys {
+            self.remove_elements(key);
+        }
+        Next::Done
+    }
+
+    // shortcut: a running element (its work taken) does not split and flushes instead, upstream splits it; only a
+    // redo started while the same element's undo still runs differs.
+    fn can_split(&self, id: u64) -> bool {
+        self.elements[&id].actual.as_ref().is_some_and(|actual| !actual.split().is_empty())
+    }
+
+    /// `_splitPastWorkspaceElement` / `_splitFutureWorkspaceElement`: on each stack but the ignored ones, the
+    /// element's part for that resource takes its place, or it goes when there is none.
+    fn split_workspace_element(&mut self, id: u64, direction: Direction, ignore: &[String]) {
+        let element = &self.elements[&id];
+        let parts = element.actual.as_ref().expect("checked by can_split").split();
+        let label = element.label.clone();
+        let resources = element.resources.clone();
+        let mut individual = BTreeMap::new();
+        for ((key, resource_label), actual) in parts {
+            let part = StackElement { id: 0, label: label.clone(), confirm_before_undo: false, group: 0, source: 0, order: 0, resources: vec![(key.clone(), resource_label)], kind: Kind::Resource { is_valid: true }, actual: Some(actual) };
+            individual.insert(key, part);
+        }
+        for (key, _) in resources {
+            if ignore.contains(&key) {
+                continue;
+            }
+            let replacement = individual.remove(&key).map(|part| self.insert(part));
+            let stack = self.stacks.get_mut(&key).expect("a workspace element's stacks exist");
+            let ids = match direction {
+                Direction::Undo => &mut stack.past,
+                Direction::Redo => &mut stack.future,
+            };
+            if let Some(j) = ids.iter().rposition(|element| *element == id) {
+                match replacement {
+                    Some(replacement) => ids[j] = replacement,
+                    None => drop(ids.remove(j)),
+                }
+            }
+            stack.version += 1;
+        }
         self.collect_garbage();
     }
 
-    fn next_on(&self, key: &str, direction: Direction) -> Option<u64> {
-        let stack = self.stacks.get(key)?;
-        match direction {
-            Direction::Undo => stack.past.last().copied(),
-            Direction::Redo => stack.future.last().copied(),
+    /// `_isPartOfUndoGroup`: another element of the element's group is ready to be undone.
+    fn is_part_of_undo_group(&self, id: u64) -> bool {
+        let group = self.elements[&id].group;
+        if group == 0 {
+            return false;
+        }
+        for stack in self.stacks.values() {
+            let Some(past) = stack.past.last() else { continue };
+            if *past == id && stack.past.len() >= 2 && self.elements[&stack.past[stack.past.len() - 2]].group == group {
+                return true;
+            }
+            if *past != id && self.elements[past].group == group {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `_findClosestUndoElementWithSource` / `_findClosestRedoElementWithSource`: the resource whose closest
+    /// element of `source` was pushed last for undo, first for redo.
+    fn closest_with_source(&self, source: u64, direction: Direction) -> Option<String> {
+        if source == 0 {
+            return None;
+        }
+        let mut matched: Option<(&String, u64)> = None;
+        for key in self.stacks.keys() {
+            let Some(candidate) = self.closest(key, direction).filter(|candidate| candidate.source == source) else { continue };
+            let better = match direction {
+                Direction::Undo => matched.is_none_or(|(_, order)| candidate.order > order),
+                Direction::Redo => matched.is_none_or(|(_, order)| candidate.order < order),
+            };
+            if better {
+                matched = Some((key, candidate.order));
+            }
+        }
+        matched.map(|(key, _)| key.clone())
+    }
+
+    /// `WorkspaceStackElement.removeResource`; resource elements ignore it.
+    fn remove_resource(&mut self, id: u64, key: &str, label: &str, reason: RemovedResourceReason) {
+        let Some(StackElement { kind: Kind::Workspace { removed, .. }, .. }) = self.elements.get_mut(&id) else { return };
+        if !removed.iter().any(|(removed, _, _)| removed == key) {
+            removed.push((key.to_owned(), label.to_owned(), reason));
         }
     }
 
@@ -200,93 +627,26 @@ impl<T> UndoRedo<T> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn resources(names: &[&str]) -> Vec<(String, String)> {
-        names.iter().map(|name| (name.to_string(), name.to_string())).collect()
-    }
-
-    /// `multi resource elements` of undoRedoService.test.ts, with the undo and redo the caller runs.
-    #[test]
-    fn a_workspace_element_moves_on_every_stack_it_touches() {
-        let mut stack = UndoRedo::default();
-        let id = stack.push("typing 1".into(), resources(&["test1.txt", "test2.txt"]), 1, 0, false, "work");
-        assert_eq!(stack.closest(1, Direction::Undo).map(|element| element.id), Some(id));
-        assert!(stack.closest(1, Direction::Redo).is_none());
-        assert!(stack.closest(2, Direction::Undo).is_none(), "another source does not see it");
-
-        assert_eq!(stack.begin(id, Direction::Undo), Ok("work"));
-        assert!(stack.closest(1, Direction::Undo).is_none());
-        stack.finish(id, "redo work");
-        assert_eq!(stack.closest(1, Direction::Redo).map(|element| element.id), Some(id));
-
-        assert_eq!(stack.begin(id, Direction::Redo), Ok("redo work"));
-        stack.finish(id, "work");
-        assert_eq!(stack.closest(1, Direction::Undo).map(|element| element.id), Some(id));
-    }
-
-    #[test]
-    fn the_last_element_of_the_source_undoes_first() {
-        let mut stack = UndoRedo::default();
-        let first = stack.push("Create a".into(), resources(&["a"]), 1, 0, true, ());
-        let second = stack.push("Create b".into(), resources(&["b"]), 1, 0, false, ());
-        assert_eq!(stack.closest(1, Direction::Undo).map(|element| element.id), Some(second));
-        stack.begin(second, Direction::Undo).unwrap();
-        stack.finish(second, ());
-        let next = stack.closest(1, Direction::Undo).unwrap();
-        assert_eq!((next.id, next.confirm_before_undo), (first, true));
-    }
-
-    #[test]
-    fn a_later_change_to_one_resource_flushes_the_element() {
-        let mut stack = UndoRedo::default();
-        let rename = stack.push("Rename a to b".into(), resources(&["b", "a"]), 1, 0, false, ());
-        stack.push("Create b/c".into(), resources(&["b"]), 2, 0, false, ());
-        assert_eq!(stack.begin(rename, Direction::Undo), Err("Could not undo 'Rename a to b' across all files because changes were made to b".into()));
-        assert!(stack.closest(1, Direction::Undo).is_none());
-        assert!(stack.closest(2, Direction::Undo).is_none(), "the flushed stacks drop every element on them");
-    }
-
-    #[test]
-    fn a_new_element_drops_the_future_it_replaces() {
-        let mut stack = UndoRedo::default();
-        let both = stack.push("Delete 2 files".into(), resources(&["a", "b"]), 1, 0, false, ());
-        stack.begin(both, Direction::Undo).unwrap();
-        stack.finish(both, ());
-        stack.push("Create a".into(), resources(&["a"]), 1, 0, false, ());
-        assert_eq!(stack.closest(1, Direction::Redo).map(|element| element.id), Some(both), "b's future still holds it");
-        assert_eq!(
-            stack.begin(both, Direction::Redo),
-            Err("Could not redo 'Delete 2 files' across all files. The following files have been modified in an incompatible way: a.".into())
-        );
-    }
-
-    #[test]
-    fn a_failed_element_drops_its_stacks() {
-        let mut stack = UndoRedo::default();
-        let id = stack.push("Paste a".into(), resources(&["a"]), 1, 0, false, ());
-        stack.begin(id, Direction::Undo).unwrap();
-        stack.fail(id);
-        assert!(stack.closest(1, Direction::Redo).is_none());
-        assert!(stack.elements.is_empty());
-    }
-
-    /// `_findClosestUndoElementInGroup` takes the group's element pushed last, `_findClosestRedoElementInGroup` the
-    /// one pushed first.
-    #[test]
-    fn a_group_undoes_last_first_and_redoes_first_first() {
-        let mut stack = UndoRedo::default();
-        let create = stack.push("Create a".into(), resources(&["a"]), 0, 7, false, ());
-        let rename = stack.push("Rename b to c".into(), resources(&["c", "b"]), 0, 7, false, ());
-        stack.push("Create d".into(), resources(&["d"]), 0, 8, false, ());
-        assert_eq!(stack.next_in_group(7, Direction::Undo).map(|element| element.id), Some(rename));
-        for id in [rename, create] {
-            stack.begin(id, Direction::Undo).unwrap();
-            stack.finish(id, ());
-        }
-        assert!(stack.next_in_group(7, Direction::Undo).is_none());
-        assert_eq!(stack.next_in_group(7, Direction::Redo).map(|element| element.id), Some(create));
+fn verb(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Undo => "undo",
+        Direction::Redo => "redo",
     }
 }
+
+/// `RemovedResources.createMessage`.
+fn removed_message(removed: &[(String, String, RemovedResourceReason)]) -> String {
+    let labels = |reason: RemovedResourceReason| removed.iter().filter(|(_, _, removed)| *removed == reason).map(|(_, label, _)| label.as_str()).collect::<Vec<_>>().join(", ");
+    let (external, no_parallel) = (labels(RemovedResourceReason::ExternalRemoval), labels(RemovedResourceReason::NoParallelUniverses));
+    let mut messages = Vec::new();
+    if !external.is_empty() {
+        messages.push(format!("The following files have been closed and modified on disk: {external}."));
+    }
+    if !no_parallel.is_empty() {
+        messages.push(format!("The following files have been modified in an incompatible way: {no_parallel}."));
+    }
+    messages.join("\n")
+}
+
+#[cfg(test)]
+mod tests;

@@ -139,7 +139,7 @@ impl Workbench {
 
     /// `extensionsWorkbenchService.install(id)`: the gallery lookup and the download run off the UI thread, then the
     /// host installs the VSIX and starts the extension. A built-in cannot be installed from the gallery.
-    pub(super) fn install_from_gallery(&mut self, id: String, version: Option<String>, pre_release: bool, cx: &mut Context<Self>) -> Outcome {
+    pub(crate) fn install_from_gallery(&mut self, id: String, version: Option<String>, pre_release: bool, cx: &mut Context<Self>) -> Outcome {
         let installed = self.extensions.iter().find(|extension| extension.id.eq_ignore_ascii_case(&id));
         let builtin = installed.is_some_and(|extension| extension.description["isBuiltin"] == true);
         let operation = if installed.is_some() { Operation::Update } else { Operation::Install };

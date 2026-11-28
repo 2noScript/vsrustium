@@ -25,7 +25,38 @@ pub struct ColumnSelectData {
     pub to_visible: usize,
 }
 
+/// The commands that end with multicursor.ts `announceCursorChange`.
+pub const ANNOUNCES_CURSOR_CHANGE: [&str; 13] = [
+    "editor.action.insertCursorAbove",
+    "editor.action.insertCursorBelow",
+    "editor.action.insertCursorAtEndOfEachLineSelected",
+    "editor.action.addCursorsToBottom",
+    "editor.action.addCursorsToTop",
+    "editor.action.addSelectionToNextFindMatch",
+    "editor.action.addSelectionToPreviousFindMatch",
+    "editor.action.moveSelectionToNextFindMatch",
+    "editor.action.moveSelectionToPreviousFindMatch",
+    "editor.action.selectHighlights",
+    "editor.action.changeAll",
+    "editor.action.focusNextCursor",
+    "editor.action.focusPreviousCursor",
+];
+
 impl OpenEditor {
+    /// multicursor.ts `announceCursorChange`: the cursors not among `before`, at their view positions.
+    pub fn cursor_change_announcement(&self, before: &[Selection]) -> Option<String> {
+        let mut added = Vec::new();
+        for selection in self.selections.iter().filter(|selection| !before.contains(selection)) {
+            let (line, column) = self.view_column(selection.head);
+            added.push(format!("line {} column {}", line + 1, column + 1));
+        }
+        match added.len() {
+            0 => None,
+            1 => Some(format!("Cursor added: {}", added[0])),
+            _ => Some(format!("Cursors added: {}", added.join(", "))),
+        }
+    }
+
     /// `insertCursorAbove`/`insertCursorBelow` (`addCursorUp`/`addCursorDown` on logical lines): every
     /// cursor stays and gets a copy one line up or down, anchor and head moved by `translateUp`/`translateDown`.
     pub fn insert_cursors_vertically(&mut self, down: bool) -> Reveal {

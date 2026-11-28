@@ -322,6 +322,8 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
     });
     assert_eq!(active, "a.txt", "the press focused the original editor");
     assert_eq!(selection, (crate::editor::Position::new(1, 0), crate::editor::Position::new(1, 3)), "the word at the original cursor is selected there");
+    let status = workbench.read_with(cx, |workbench, _| workbench.active_text_editor_control().unwrap().document().name());
+    assert_eq!(status, "b.txt", "the status bar and breadcrumbs follow `getCodeEditor(diffEditor)`, the modified side");
     run("actions.find", cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.find.find_input.value.clone()), "two", "find seeds from the original editor's selection, not the modified's TWO");
     cx.run_until_parked();
@@ -339,6 +341,17 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
 
     workbench.update(cx, |workbench, _| workbench.editors.focus_diff_side(false));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name()), "b.txt");
+    let revealed = workbench.update(cx, |workbench, _| {
+        workbench.find_editor_changed();
+        workbench.find.controller.state.is_revealed
+    });
+    assert!(!revealed, "the modified side has its own find widget, closed");
+    workbench.update(cx, |workbench, _| workbench.editors.focus_diff_side(true));
+    let revealed = workbench.update(cx, |workbench, _| {
+        workbench.find_editor_changed();
+        workbench.find.controller.state.is_revealed
+    });
+    assert!(revealed, "the original side's widget stayed open");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

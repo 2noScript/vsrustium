@@ -117,6 +117,7 @@ impl Workbench {
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
                     // storageService's `onWillSaveState` on shutdown: a webview's state changes without an editor change.
                     workbench.save_editor_part_state();
+                    workbench.save_suggest_memory();
                     then(workbench, window, cx)
                 });
             }

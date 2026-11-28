@@ -1,6 +1,6 @@
 //! undoRedoService.ts workspace elements of `workspace.applyEdit` and the other bulk edits: the text edits (bulkTextEdits.ts
 //! pushes one `MultiModelEditStackElement` for the models it edited), the file edits (`FileUndoRedoElement`, kept in
-//! the Explorer's `UndoRedo`), and the `UndoRedoGroup` that runs every element of one workspace edit together.
+//! the Explorer's `UndoRedoService`), and the `UndoRedoGroup` that runs every element of one workspace edit together.
 //! Undo in one model of a multi-file text edit offers to undo it in every file, Redo then redoes it in every file.
 
 use std::path::PathBuf;
@@ -9,9 +9,9 @@ use files::operations::FileUndo;
 use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
 
 use super::Workbench;
-use super::explorer_actions::{confirm, run_file_element};
+use super::explorer_actions::run_undo_steps;
 use crate::commands::Outcome;
-use crate::undo_redo::Direction;
+use crate::undo_redo::{Direction, Next, Split};
 
 /// One text edit of a workspace edit: each model with its alternative version before and after the edit.
 pub(super) struct WorkspaceTextEdit {
@@ -24,11 +24,18 @@ pub(super) struct WorkspaceTextEdit {
     pub stamp: u64,
 }
 
-/// An element of an undo group: a workspace text edit by index, or a file element by id.
-#[derive(Clone, Copy, PartialEq)]
+/// An element of an undo group: a workspace text edit by index, or a file element by the key of its resource.
+#[derive(Clone, PartialEq)]
 enum GroupElement {
     Text(usize),
-    File(u64),
+    File(String),
+}
+
+/// `FileUndoRedoElement` does not split.
+impl Split for FileUndo {
+    fn split(&self) -> Vec<((String, String), Self)> {
+        Vec::new()
+    }
 }
 
 impl Workbench {
@@ -46,7 +53,7 @@ impl Workbench {
             return;
         }
         let resources = undo.resources().iter().map(|resource| (resource.path.to_lowercase(), resource.path.clone())).collect();
-        self.explorer.undo.push("Workspace Edit".into(), resources, 0, undo.group, false, undo);
+        self.explorer.undo.push("Workspace Edit".into(), resources, undo.group, 0, false, undo);
     }
 
     /// `undo`/`redo` in the active editor (undoRedoService.ts `undo(resource)`): the later of the model's own last
@@ -60,17 +67,18 @@ impl Workbench {
             (Direction::Undo, (undo, _)) => undo,
             (Direction::Redo, (_, redo)) => redo,
         };
+        let key = path.to_string_lossy().to_lowercase();
         let file = match scheme.as_str() {
-            "file" => self.explorer.undo.next_on_resource(&path.to_string_lossy().to_lowercase(), direction),
+            "file" => self.explorer.undo.closest(&key, direction),
             _ => None,
         };
         let file_first = file.filter(|file| match (direction, text_stamp) {
             (_, None) => true,
-            (Direction::Undo, Some(stamp)) => file.stamp > stamp,
-            (Direction::Redo, Some(stamp)) => file.stamp < stamp,
+            (Direction::Undo, Some(stamp)) => file.order > stamp,
+            (Direction::Redo, Some(stamp)) => file.order < stamp,
         });
         let (element, group) = match file_first {
-            Some(file) => (GroupElement::File(file.id), file.group),
+            Some(file) => (GroupElement::File(key.clone()), file.group),
             None => {
                 let index = self.workspace_text_edit_at(direction)?;
                 (GroupElement::Text(index), self.workspace_text_edits[index].group)
@@ -82,16 +90,13 @@ impl Workbench {
         }
         match element {
             GroupElement::Text(index) => Some(self.workspace_text_undo(index, direction, window, cx)),
-            GroupElement::File(id) => {
-                let file = file_first.expect("a file element was picked");
-                // `_confirmAndContinueUndo`: an element of another source (the Explorer's) or one that asks first.
-                let confirm_first = direction == Direction::Undo && (file.source != 0 || file.confirm_before_undo);
-                let label = file.label.clone();
+            GroupElement::File(key) => {
+                let next = match direction {
+                    Direction::Undo => self.explorer.undo.undo(&key),
+                    Direction::Redo => self.explorer.undo.redo(&key),
+                };
                 cx.spawn_in(window, async move |workbench, cx| {
-                    if confirm_first && !confirm(&workbench, cx, PromptLevel::Info, format!("Would you like to undo '{label}'?"), None, "Yes").await {
-                        return;
-                    }
-                    run_file_element(&workbench, cx, id, direction).await;
+                    run_undo_steps(&workbench, cx, next).await;
                 })
                 .detach();
                 Some(Outcome::done())
@@ -144,7 +149,7 @@ impl Workbench {
             })
     }
 
-    /// The group's elements that can run next in `direction`, with their stamps.
+    /// The group's elements that can run next in `direction`, with when they were pushed.
     fn ready_in_group(&self, group: u64, direction: Direction) -> Vec<(u64, GroupElement)> {
         let mut ready = Vec::new();
         for (index, element) in self.workspace_text_edits.iter().enumerate() {
@@ -152,8 +157,8 @@ impl Workbench {
                 ready.push((element.stamp, GroupElement::Text(index)));
             }
         }
-        if let Some(file) = self.explorer.undo.next_in_group(group, direction) {
-            ready.push((file.stamp, GroupElement::File(file.id)));
+        if let Some((key, file)) = self.explorer.undo.closest_in_group(group, direction) {
+            ready.push((file.order, GroupElement::File(key)));
         }
         ready
     }
@@ -188,20 +193,33 @@ impl Workbench {
 /// `_continueUndoInGroup` / `_continueRedoInGroup`: the group's ready elements one after another, the one pushed last
 /// first for undo, first pushed first for redo, until none is left or one cannot run.
 pub(super) async fn run_undo_group(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, group: u64, direction: Direction) {
+    enum Step {
+        Ran,
+        File(Next<FileUndo>),
+    }
     loop {
-        let next = workbench.update(cx, |workbench, _| {
+        let next = workbench.update(cx, |workbench, cx| {
             let ready = workbench.ready_in_group(group, direction);
-            match direction {
+            let next = match direction {
                 Direction::Undo => ready.into_iter().max_by_key(|(stamp, _)| *stamp),
                 Direction::Redo => ready.into_iter().min_by_key(|(stamp, _)| *stamp),
+            };
+            match next {
+                Some((_, GroupElement::Text(index))) => {
+                    workbench.run_workspace_text_edit(index, direction, cx);
+                    Some(Step::Ran)
+                }
+                Some((_, GroupElement::File(key))) => Some(Step::File(match direction {
+                    Direction::Undo => workbench.explorer.undo.undo_with(&key, 0, true),
+                    Direction::Redo => workbench.explorer.undo.redo(&key),
+                })),
+                None => None,
             }
         });
         match next {
-            Ok(Some((_, GroupElement::Text(index)))) => {
-                let _ = workbench.update(cx, |workbench, cx| workbench.run_workspace_text_edit(index, direction, cx));
-            }
-            Ok(Some((_, GroupElement::File(id)))) => {
-                if !run_file_element(workbench, cx, id, direction).await {
+            Ok(Some(Step::Ran)) => {}
+            Ok(Some(Step::File(steps))) => {
+                if run_undo_steps(workbench, cx, steps).await.is_none() {
                     return;
                 }
             }

@@ -25,7 +25,7 @@ use crate::file_actions::{self, Deleted, IncrementalNaming, Severity};
 use crate::host_sync::FileJob;
 use crate::input_box::InputBox;
 use crate::menus::MenuId;
-use crate::undo_redo::{Direction, UndoRedo};
+use crate::undo_redo::{Direction, Next, UndoRedoService};
 
 #[cfg(test)]
 mod tests;
@@ -46,7 +46,7 @@ pub struct ExplorerState {
     pub drop_target: Option<PathBuf>,
     expand_timer: Option<Task<()>>,
     /// The workbench's file elements: the Explorer's and `workspace.applyEdit`'s (bulk_undo.rs).
-    pub(super) undo: UndoRedo<FileUndo>,
+    pub(super) undo: UndoRedoService<FileUndo>,
     pub scroll: ScrollHandle,
     pub find: ExplorerFind,
     pub type_navigation: super::type_navigation::TypeNavigation,
@@ -64,7 +64,7 @@ pub struct ExplorerEdit {
 
 impl ExplorerState {
     pub fn new(cx: &mut gpui::App) -> Self {
-        ExplorerState { focus: cx.focus_handle(), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, expand_timer: None, undo: UndoRedo::default(), scroll: ScrollHandle::new(), find: ExplorerFind::new(cx), type_navigation: Default::default() }
+        ExplorerState { focus: cx.focus_handle(), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, expand_timer: None, undo: UndoRedoService::default(), scroll: ScrollHandle::new(), find: ExplorerFind::new(cx), type_navigation: Default::default() }
     }
 }
 
@@ -163,7 +163,7 @@ impl Workbench {
         });
         self.commands.register("workbench.files.action.focusFilesExplorer", |workbench, _, window, cx| workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
         self.commands.register("workbench.files.action.showActiveFileInExplorer", |workbench, _, window, cx| {
-            let Some(path) = workbench.editors.active().map(|editor| editor.document().path.clone()) else { return Outcome::done() };
+            let Some(path) = workbench.active_editor_primary_path() else { return Outcome::done() };
             workbench.execute_command("revealInExplorer", vec![json!({ "scheme": "file", "path": path })], window, cx)
         });
         // fileCommands.ts `REVEAL_IN_EXPLORER_COMMAND_ID` over `getResourceForCommand`: the resource, else the focused
@@ -397,7 +397,7 @@ impl Workbench {
     /// explorerView.ts `selectActiveFile` with `explorer.autoReveal`: selects the active file unless
     /// `explorer.autoRevealExclude` matches it, and with `true` scrolls a row out of view to the middle (`reveal(item, 0.5)`).
     pub(super) fn reveal_active_file(&mut self) {
-        let Some(path) = self.active_notebook_resource().map(|(_, path)| path).or_else(|| self.editors.active().map(|editor| editor.document().path.clone())) else { return };
+        let Some(path) = self.active_notebook_resource().map(|(_, path)| path).or_else(|| self.active_editor_primary_path()) else { return };
         // `EditorResourceAccessor.getOriginalUri`: a custom editor or media preview reveals its file.
         let path = self.webview_resource(&path).unwrap_or(path);
         let auto_reveal = self.setting("explorer.autoReveal");
@@ -411,6 +411,18 @@ impl Workbench {
         tree.reveal(&path);
         if auto_reveal == json!(true) {
             self.reveal_explorer_focus(true);
+        }
+    }
+
+    /// `EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: PRIMARY })`: a diff's modified side,
+    /// whichever side has the focus; a multi diff editor has no resource.
+    fn active_editor_primary_path(&self) -> Option<PathBuf> {
+        if self.editors.active_multi_diff().is_some() {
+            return None;
+        }
+        match self.editors.active_diff() {
+            Some(diff) => Some(diff.modified.path.clone()),
+            None => self.editors.active().map(|editor| editor.document().path.clone()),
         }
     }
 
@@ -795,8 +807,8 @@ impl Workbench {
         Outcome::done()
     }
 
-    /// `UndoCommand` and `RedoCommand` with the Explorer focused: the last file edit, after asking when it was
-    /// pushed with `confirmBeforeUndo` (undoRedoService.ts `_confirmAndContinueUndo`).
+    /// `UndoCommand` and `RedoCommand` with the Explorer focused: `undo(UNDO_REDO_SOURCE)`, then the text edits of
+    /// its group.
     pub(super) fn explorer_undo(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Outcome> {
         let direction = match command {
             "undo" => Direction::Undo,
@@ -807,13 +819,13 @@ impl Workbench {
         if !focused || self.setting("explorer.enableUndo") != json!(true) {
             return None;
         }
-        let element = self.explorer.undo.closest(UNDO_SOURCE, direction)?;
-        let (id, group, label, confirm_first) = (element.id, element.group, element.label.clone(), element.confirm_before_undo && direction == Direction::Undo);
+        let next = match direction {
+            Direction::Undo if self.explorer.undo.can_undo_source(UNDO_SOURCE) => self.explorer.undo.undo_source(UNDO_SOURCE),
+            Direction::Redo if self.explorer.undo.can_redo_source(UNDO_SOURCE) => self.explorer.undo.redo_source(UNDO_SOURCE),
+            _ => return None,
+        };
         cx.spawn_in(window, async move |workbench, cx| {
-            if confirm_first && !confirm(&workbench, cx, PromptLevel::Info, format!("Would you like to undo '{label}'?"), None, "Yes").await {
-                return;
-            }
-            if run_file_element(&workbench, cx, id, direction).await {
+            if let Some(group) = run_undo_steps(&workbench, cx, next).await {
                 super::bulk_undo::run_undo_group(&workbench, cx, group, direction).await;
             }
         })
@@ -1231,40 +1243,55 @@ async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowCont
     }
 }
 
-/// `_workspaceUndo`/`_workspaceRedo` of a file element: the edits that reverse it run on the host thread, the
-/// models follow its moves. False when it could not run (the warning or error is shown).
-pub(super) async fn run_file_element(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, id: u64, direction: Direction) -> bool {
-    let job = workbench.update(cx, |workbench, _| workbench.explorer.undo.begin(id, direction).map(|undo| workbench.host.run_files(FileJob::Reverse(undo))));
-    let receiver = match job {
-        Ok(Ok(receiver)) => receiver,
-        Ok(Err(warning)) => {
+/// The steps the undo/redo service asks for: its confirmation, then each file element of the group, whose edits
+/// reverse on the host thread while the models follow its moves. The group of the last element that ran, `None`
+/// when none did or one failed (the warning or error is shown).
+pub(super) async fn run_undo_steps(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, mut next: Next<FileUndo>) -> Option<u64> {
+    let mut ran = None;
+    loop {
+        let warnings = workbench.update(cx, |workbench, _| std::mem::take(&mut workbench.explorer.undo.warnings)).ok()?;
+        for warning in warnings {
             notify_error(workbench, cx, warning).await;
-            return false;
         }
-        Err(_) => return false,
-    };
-    let result = receiver.await.unwrap_or_else(|_| Err(files::FileError { name: "Error".into(), message: "Canceled".into(), operation: None }));
-    let failed = workbench.update(cx, |workbench, cx| {
-        cx.notify();
-        match result {
-            Ok(undo) => {
-                workbench.follow_explorer_moves(&undo);
-                workbench.explorer.undo.finish(id, undo);
-                None
+        next = match next {
+            Next::Done => return ran,
+            Next::Confirm(prompt) => {
+                if !confirm(workbench, cx, PromptLevel::Info, format!("Would you like to undo '{}'?", prompt.label), None, "Yes").await {
+                    return ran;
+                }
+                workbench.update(cx, |workbench, _| workbench.explorer.undo.confirm_undo(prompt)).ok()?
             }
-            Err(error) => {
-                workbench.explorer.undo.fail(id);
-                Some(error.message)
+            Next::ConfirmWorkspace(_) => unreachable!("file elements do not split"),
+            Next::Run(mut running) => {
+                let group = running.work.group;
+                let receiver = workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Reverse(std::mem::take(&mut running.work)))).ok()?;
+                let result = receiver.await.unwrap_or_else(|_| Err(files::FileError { name: "Error".into(), message: "Canceled".into(), operation: None }));
+                let next = workbench.update(cx, |workbench, cx| {
+                    cx.notify();
+                    match result {
+                        Ok(undo) => {
+                            workbench.follow_explorer_moves(&undo);
+                            running.work = undo;
+                            Ok(workbench.explorer.undo.finish(running))
+                        }
+                        Err(error) => {
+                            workbench.explorer.undo.fail(running);
+                            Err(error.message)
+                        }
+                    }
+                });
+                match next.ok()? {
+                    Ok(next) => {
+                        ran = Some(group);
+                        next
+                    }
+                    Err(error) => {
+                        notify_error(workbench, cx, error).await;
+                        return None;
+                    }
+                }
             }
-        }
-    });
-    match failed {
-        Ok(None) => true,
-        Ok(Some(error)) => {
-            notify_error(workbench, cx, error).await;
-            false
-        }
-        Err(_) => false,
+        };
     }
 }
 
@@ -1277,7 +1304,7 @@ async fn apply_bulk_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindow
         .update(cx, |workbench, cx| {
             workbench.follow_explorer_moves(&undo);
             let resources = undo.resources().iter().map(|resource| (resource.path.to_lowercase(), resource.path.clone())).collect();
-            workbench.explorer.undo.push(label, resources, UNDO_SOURCE, undo.group, confirm_before_undo, undo);
+            workbench.explorer.undo.push(label, resources, undo.group, UNDO_SOURCE, confirm_before_undo, undo);
             cx.notify();
         })
         .map_err(|error| error.to_string())

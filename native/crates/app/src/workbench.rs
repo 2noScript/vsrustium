@@ -51,6 +51,7 @@ mod editor_message;
 pub mod editor_status;
 mod editor_view;
 mod explorer_actions;
+pub(crate) mod extension_bisect;
 mod extension_management;
 pub(crate) mod extension_host_restart;
 mod user_data_profile;
@@ -944,6 +945,8 @@ impl Workbench {
         workbench.register_workspace_trust_commands();
         workbench.register_workspace_trust_editor_commands();
         workbench.register_host_commands();
+        workbench.register_activation_error_commands();
+        workbench.register_extension_bisect_commands();
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();

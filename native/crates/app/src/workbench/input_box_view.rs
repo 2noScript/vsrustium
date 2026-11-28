@@ -645,7 +645,8 @@ impl Workbench {
             .overflow_hidden()
             // inputBox.css: the input element has the text cursor.
             .cursor_text()
-            .track_focus(&focus)
+            // The find widget of a code editor without the focus shares the focused one's handles (find_widget.rs `sibling`).
+            .when(!(matches!(id, InputId::Find | InputId::Replace) && self.editor_groups.drawing_inactive), |input| input.track_focus(&focus))
             .on_key_down(cx.listener(move |workbench, event, window, cx| workbench.input_key_down(id, event, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event, window, cx| workbench.input_mouse_down(id, event, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event, window, cx| workbench.input_mouse_move(id, event, window, cx)))

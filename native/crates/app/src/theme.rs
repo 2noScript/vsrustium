@@ -447,6 +447,7 @@ pub(crate) enum ColorValue {
 }
 
 const MINIMAP_FIND_MATCH: ColorValue = ColorValue::Opacity(&ColorValue::Key("editorOverviewRuler.findMatchForeground"), 0.8);
+const SUGGEST_STATUS_FOREGROUND: ColorValue = ColorValue::Transparent(&ColorValue::Key("editorSuggestWidget.foreground"), 0.5);
 const MINIMAP_SLIDER: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.background"), 0.5);
 const MINIMAP_SLIDER_HOVER: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.hoverBackground"), 0.5);
 const MINIMAP_SLIDER_ACTIVE: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.activeBackground"), 0.5);
@@ -1168,6 +1169,9 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "editorGutter.commentRangeForeground" => (Opaque(&Key("list.inactiveSelectionBackground"), &Key("editor.background")), Darken(&Opaque(&Key("list.inactiveSelectionBackground"), &Key("editor.background")), 0.05), Hex("#FFFFFF")),
         "editorGutter.commentGlyphForeground" => (Key("editor.foreground"), Key("editor.foreground"), Hex("#000000")),
         "editorGutter.commentUnresolvedGlyphForeground" | "editorGutter.commentDraftGlyphForeground" => (Key("editorGutter.commentGlyphForeground"), Key("editorGutter.commentGlyphForeground"), Key("editorGutter.commentGlyphForeground")),
+        "editorOverviewRuler.commentForeground" => (Key("editorGutter.commentRangeForeground"), Key("editorGutter.commentRangeForeground"), Key("editorGutter.commentRangeForeground")),
+        "editorOverviewRuler.commentUnresolvedForeground" => (Key("editorOverviewRuler.commentForeground"), Key("editorOverviewRuler.commentForeground"), Key("editorOverviewRuler.commentForeground")),
+        "editorOverviewRuler.commentDraftForeground" => (Key("editorOverviewRuler.commentUnresolvedForeground"), Key("editorOverviewRuler.commentUnresolvedForeground"), Key("editorOverviewRuler.commentUnresolvedForeground")),
         "editorGhostText.foreground" => (Hex("#ffffff56"), Hex("#0007"), None),
         "editorGhostText.border" => (None, None, Transparent(&Hex("#FFFFFF"), 0.8)),
         "editorInlayHint.background" => (Transparent(&Key("badge.background"), 0.1), Transparent(&Key("badge.background"), 0.1), Transparent(&Hex("#FFFFFF"), 0.1)),
@@ -1228,6 +1232,7 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "editorSuggestWidget.selectedBackground" => (Key("quickInputList.focusBackground"), Key("quickInputList.focusBackground"), Key("editorSuggestWidget.foreground")),
         "editorSuggestWidget.highlightForeground" => (Key("list.highlightForeground"), Key("list.highlightForeground"), Key("list.highlightForeground")),
         "editorSuggestWidget.focusHighlightForeground" => (Key("list.focusHighlightForeground"), Key("list.focusHighlightForeground"), Key("editorSuggestWidget.selectedForeground")),
+        "editorSuggestWidgetStatus.foreground" => (SUGGEST_STATUS_FOREGROUND, SUGGEST_STATUS_FOREGROUND, SUGGEST_STATUS_FOREGROUND),
         _ => (None, None, None),
     }
 }
@@ -1313,6 +1318,9 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "editorGutter.commentRangeForeground" => Hex("#000000"),
         "editorGutter.commentGlyphForeground" => Hex("#FFFFFF"),
         "editorGutter.commentUnresolvedGlyphForeground" | "editorGutter.commentDraftGlyphForeground" => Key("editorGutter.commentGlyphForeground"),
+        "editorOverviewRuler.commentForeground" => Key("editorGutter.commentRangeForeground"),
+        "editorOverviewRuler.commentUnresolvedForeground" => Key("editorOverviewRuler.commentForeground"),
+        "editorOverviewRuler.commentDraftForeground" => Key("editorOverviewRuler.commentUnresolvedForeground"),
         "editorGhostText.border" => Transparent(&Hex("#292929"), 0.8),
         "editorInlayHint.background" => Transparent(&Key("badge.background"), 0.1),
         "editorInlayHint.typeForeground" | "editorInlayHint.parameterForeground" => Key("editorInlayHint.foreground"),
@@ -1341,6 +1349,7 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "editorSuggestWidget.selectedBackground" => Key("editorSuggestWidget.foreground"),
         "editorSuggestWidget.highlightForeground" => Key("list.highlightForeground"),
         "editorSuggestWidget.focusHighlightForeground" => Key("editorSuggestWidget.selectedForeground"),
+        "editorSuggestWidgetStatus.foreground" => SUGGEST_STATUS_FOREGROUND,
         "settings.focusedRowBorder" => Key("focusBorder"),
         "settings.checkboxBackground" => Key("checkbox.background"),
         "settings.checkboxForeground" => Key("checkbox.foreground"),

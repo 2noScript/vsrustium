@@ -448,6 +448,11 @@ impl Workbench {
                     input.remove_item(handle);
                 }
             }
+            Event::TriggerItemButton(handle, _, _) if matches!(self.quick_access_pick(id, handle), Some(Accept::Symbol(_))) => {
+                let Some(Accept::Symbol(target)) = self.quick_access_pick(id, handle) else { return };
+                self.hide_quick_input_by_id(id, window, cx);
+                self.go_to_symbol(&target, false, true, window, cx);
+            }
             Event::TriggerItemButton(handle, _, _) if matches!(self.quick_access_pick(id, handle), Some(Accept::Editor { .. })) => {
                 let Some(Accept::Editor { group, model_id }) = self.quick_access_pick(id, handle) else { return };
                 // `TriggerAction.REMOVE_ITEM` once the editor closed.
@@ -515,10 +520,10 @@ impl Workbench {
             Accept::Command { id, label } => (id, label),
             Accept::File { path, .. } => return self.open_file_pick(path, in_background, window, cx),
             Accept::Show { prefix, include_help } => return self.show_quick_access(prefix, true, include_help, window, cx),
-            Accept::Position(position) => return self.go_to_position(position, in_background, window, cx),
+            Accept::Position(position) => return self.go_to_location(position, in_background, false, window, cx),
             Accept::Terminal(terminal) => return self.accept_terminal_pick(terminal, in_background, window, cx),
             Accept::Editor { group, model_id } => return self.accept_editor_pick(group, model_id, in_background, window, cx),
-            Accept::Symbol(target) => return self.go_to_symbol(&target, in_background, window, cx),
+            Accept::Symbol(target) => return self.go_to_symbol(&target, in_background, false, window, cx),
             Accept::WorkspaceSymbol(symbol) => return self.open_workspace_symbol(symbol, in_background, window, cx),
             Accept::Nothing => return,
         };
