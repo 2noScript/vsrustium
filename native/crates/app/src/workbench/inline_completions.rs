@@ -14,7 +14,7 @@ use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner};
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, char_column, utf16_column};
-use crate::ghost_text::{GhostText, GhostTextMode, Replacement, compute_ghost_text, inline_completion_is_visible};
+use crate::ghost_text::{GhostText, GhostTextMode, Replacement, compute_ghost_text, end_positions_after_applying, inline_completion_is_visible, remove_common_prefix_and_suffix, secondary_edits};
 use crate::language_features::Candidate;
 
 pub(super) const REGISTER: &str = "$registerInlineCompletionsSupport";
@@ -40,10 +40,12 @@ pub(super) struct InlineCompletions {
     /// The item whose show the provider heard (`handleItemDidShow`).
     shown: Option<(u64, u64, u64)>,
     request: Option<Task<()>>,
-    /// The view zone of the ghost text's additional lines and the lines it shows.
-    zone: Option<(u32, Vec<String>)>,
-    /// The ghost text drawn now, by injection id.
-    ghost: Option<GhostText>,
+    /// The view zones of the ghost texts' additional lines and the lines each shows.
+    zones: Vec<(u32, Vec<String>)>,
+    /// `state`: the ghost text at each cursor, the primary one first; the injection ids number their parts in order.
+    ghosts: Vec<GhostText>,
+    /// `state.edits`: the edit behind each ghost text, applied together on accept.
+    edits: Vec<Replacement>,
 }
 
 #[derive(Clone, Debug)]
@@ -116,7 +118,7 @@ impl Workbench {
     /// `inlineSuggestionVisible`, `inlineSuggestionHasIndentation`, `inlineSuggestionHasIndentationLessThanTabSize`,
     /// `editor.hasSelection` and `cursorBeforeGhostText`.
     pub(super) fn inline_completions_context(&self, context: &mut std::collections::HashMap<String, Value>) {
-        let ghost = self.inline_completions.ghost.as_ref().filter(|ghost| !ghost.is_empty());
+        let ghost = self.inline_completions.ghosts.first().filter(|ghost| !ghost.is_empty());
         context.insert("inlineSuggestionVisible".into(), json!(ghost.is_some()));
         let Some(editor) = self.editors.active() else { return };
         context.insert("editor.hasSelection".into(), json!(editor.selections.iter().any(|selection| !selection.is_empty())));
@@ -189,7 +191,7 @@ impl Workbench {
         if self.suggest_setting(editor, "editor.inlineSuggest.enabled") == json!(false) {
             return;
         }
-        if self.inline_completions.ghost.is_some() && self.selected_item().is_some_and(|item| item.handle != handle) {
+        if !self.inline_completions.ghosts.is_empty() && self.selected_item().is_some_and(|item| item.handle != handle) {
             return;
         }
         self.trigger_inline_completions(false, false, Some((handle, change_hint)), cx);
@@ -200,7 +202,7 @@ impl Workbench {
         if !self.inline_completions.active {
             return;
         }
-        if self.inline_completions.ghost.is_some() {
+        if !self.inline_completions.ghosts.is_empty() {
             self.stop_inline_completions(false, cx);
         } else {
             self.update_ghost_text(cx);
@@ -355,8 +357,8 @@ impl Workbench {
         selected.or(visible.first()).map(|item| (*item).clone())
     }
 
-    /// `state`: the selected item's ghost text in `editor.inlineSuggest` mode (`subwordSmart`), drawn as injected
-    /// text on its line and a view zone for its other lines.
+    /// `state`: the selected item's ghost text in `editor.inlineSuggest` mode (`subwordSmart`) at each cursor its edit
+    /// repeats at, drawn as injected text on its line and a view zone for its other lines.
     fn update_ghost_text(&mut self, cx: &mut Context<Self>) {
         // `selectedInlineCompletionIndex`: a selection no visible item has resets, so it does not jump back later.
         if let Some(selected) = &self.inline_completions.selected
@@ -364,34 +366,35 @@ impl Workbench {
         {
             self.inline_completions.selected = None;
         }
-        let ghost = self.current_ghost_text();
-        if ghost == self.inline_completions.ghost {
+        let (edits, ghosts) = self.current_ghost_texts();
+        self.inline_completions.edits = edits;
+        if ghosts == self.inline_completions.ghosts {
             return;
         }
-        self.inline_completions.ghost = ghost.clone();
+        self.inline_completions.ghosts = ghosts.clone();
         let line_height = self.editors.viewport.line_height;
         let Some(editor) = self.editors.active_mut() else { return };
-        if let Some((zone, _)) = self.inline_completions.zone.take() {
+        for (zone, _) in std::mem::take(&mut self.inline_completions.zones) {
             editor.remove_view_zone(zone);
         }
         let mut injections = Vec::new();
-        if let Some(ghost) = &ghost {
+        for ghost in &ghosts {
             let mut extra_lines: Vec<String> = Vec::new();
-            for (id, part) in ghost.parts.iter().enumerate() {
+            for part in &ghost.parts {
                 let mut part_lines = part.text.split('\n');
                 let first = part_lines.next().unwrap_or_default();
-                injections.push(InjectedText { position: Position::new(ghost.line, part.column), columns: first.chars().count() as f32, owner: InjectionOwner::GhostText, id, at_range_start: false });
+                injections.push(InjectedText { position: Position::new(ghost.line, part.column), columns: first.chars().count() as f32, owner: InjectionOwner::GhostText, id: injections.len(), at_range_start: false });
                 extra_lines.extend(part_lines.map(String::from));
             }
             // `additionalLinesOriginalSuffix`: the rest of the line after a multi-line ghost text moves to its last line.
             if !extra_lines.is_empty() {
                 let line_end = editor.document().lines[ghost.line].chars().count();
                 let zone = editor.add_view_zone(Some(Position::new(ghost.line, line_end)), extra_lines.len() as f32 * line_height);
-                self.inline_completions.zone = Some((zone, extra_lines));
+                self.inline_completions.zones.push((zone, extra_lines));
             }
         }
         editor.set_injected_text(InjectionOwner::GhostText, injections);
-        if let Some(item) = self.selected_item().filter(|_| ghost.is_some()) {
+        if let Some(item) = self.selected_item().filter(|_| !ghosts.is_empty()) {
             let key = (item.handle, item.pid, item.idx);
             if self.inline_completions.shown != Some(key) {
                 self.inline_completions.shown = Some(key);
@@ -402,28 +405,42 @@ impl Workbench {
         cx.notify();
     }
 
-    fn current_ghost_text(&self) -> Option<GhostText> {
-        if !self.inline_completions.active {
-            return None;
-        }
-        let editor = self.editors.active()?;
+    /// The edits and ghost texts of `state`: the selected item's edit and its `getSecondaryEdits` at the other
+    /// cursors, each kept where its ghost text shows; nothing when the primary one does not.
+    fn current_ghost_texts(&self) -> (Vec<Replacement>, Vec<GhostText>) {
+        let Some(editor) = self.editors.active().filter(|_| self.inline_completions.active) else { return Default::default() };
         if self.suggest_setting(editor, "editor.inlineSuggest.suppressInSnippetMode") != json!(false) && editor.snippet_session.is_some() {
-            return None;
+            return Default::default();
         }
-        let item = self.selected_item()?;
+        let Some(item) = self.selected_item() else { return Default::default() };
         let mode = match self.suggest_setting(editor, "editor.inlineSuggest.mode").as_str() {
             Some("prefix") => GhostTextMode::Prefix,
             Some("subword") => GhostTextMode::Subword,
             _ => GhostTextMode::SubwordSmart,
         };
-        compute_ghost_text(&item.edit, &editor.document().lines, mode, Some(editor.selection().head), 0).filter(|ghost| !ghost.parts.is_empty())
+        let lines = &editor.document().lines;
+        let positions: Vec<Position> = editor.selections.iter().map(|selection| selection.end()).collect();
+        let mut all_edits = vec![item.edit.clone()];
+        all_edits.extend(secondary_edits(lines, &positions, &item.edit));
+        let (mut edits, mut ghosts) = (Vec::new(), Vec::new());
+        // Upstream pairs the filtered secondary edits with `positions[idx]` too.
+        for (edit, position) in all_edits.into_iter().zip(&positions) {
+            if let Some(ghost) = compute_ghost_text(&edit, lines, mode, Some(*position), 0) {
+                edits.push(edit);
+                ghosts.push(ghost);
+            }
+        }
+        if ghosts.first().is_none_or(|ghost| ghost.parts.is_empty()) {
+            return Default::default();
+        }
+        (edits, ghosts)
     }
 
     /// `stop`: the ghost text goes; an explicit cancel tells the provider the item was rejected.
     fn stop_inline_completions(&mut self, explicit: bool, cx: &mut Context<Self>) {
-        if explicit && let Some(item) = self.selected_item().filter(|_| self.inline_completions.ghost.is_some()) {
+        if explicit && let Some(item) = self.selected_item().filter(|_| !self.inline_completions.ghosts.is_empty()) {
             self.end_of_lifetime(&item, REJECTED);
-        } else if let Some(item) = self.selected_item().filter(|_| self.inline_completions.ghost.is_some()) {
+        } else if let Some(item) = self.selected_item().filter(|_| !self.inline_completions.ghosts.is_empty()) {
             self.end_of_lifetime(&item, IGNORED);
         }
         self.inline_completions.active = false;
@@ -453,10 +470,17 @@ impl Workbench {
         self.update_ghost_text(cx);
     }
 
-    /// `accept`: the item's edit (through the snippet controller for a snippet) and its command; then a new request
-    /// without delay.
+    /// `accept`: the item's edit at every cursor it shows at (through the snippet controller for a snippet) and its
+    /// command; then a new request without delay.
     fn accept_inline_completion(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let Some(item) = self.selected_item().filter(|_| self.inline_completions.ghost.is_some()) else { return };
+        let Some(item) = self.selected_item().filter(|_| !self.inline_completions.ghosts.is_empty()) else { return };
+        let state_edits = self.inline_completions.edits.clone();
+        let additional_edits = item.additional_edits.iter().map(|(start, end, text)| Replacement { start: *start, end: *end, text: text.clone() });
+        let all_edits: Vec<Replacement> = state_edits.iter().cloned().chain(additional_edits).collect();
+        // `TextEdit.fromParallelReplacementsUnsorted` throws on overlapping edits, before anything is accepted.
+        if item.snippet.is_none() && end_positions_after_applying(&all_edits).is_none() {
+            return;
+        }
         self.end_of_lifetime(&item, ACCEPTED);
         self.inline_completions.shown = None;
         self.inline_completions.items.clear();
@@ -476,10 +500,12 @@ impl Workbench {
             None => {
                 let Some(editor) = self.editors.active_mut() else { return };
                 editor.push_undo_stop();
-                let end = crate::editor::end_of(item.edit.start, &item.edit.text);
-                let mut edits = vec![(item.edit.start, item.edit.end, item.edit.text.clone(), false)];
+                // The cursors go to the ends of the edits less their common suffix with the text they replace.
+                let minimal_edits: Vec<Replacement> = state_edits.iter().map(|edit| remove_common_prefix_and_suffix(edit, &editor.document().lines)).collect();
+                let selections = end_positions_after_applying(&minimal_edits).expect("parts of edits that do not overlap").into_iter().map(crate::editor::Selection::caret).collect();
+                let mut edits: Vec<_> = state_edits.into_iter().map(|edit| (edit.start, edit.end, edit.text, false)).collect();
                 edits.extend(item.additional_edits.iter().map(|(start, end, text)| (*start, *end, text.clone(), false)));
-                let change = editor.execute_edits(edits, Some(vec![crate::editor::Selection::caret(end)]), EditReason::Unknown("inlineSuggestion.accept"));
+                let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown("inlineSuggestion.accept"));
                 editor.push_undo_stop();
                 self.editor_edited(change, true, "inlineSuggestion.accept", cx);
             }
@@ -491,28 +517,42 @@ impl Workbench {
         self.trigger_inline_completions(false, false, None, cx);
     }
 
-    /// `acceptNextWord`/`acceptNextLine`: the ghost text's first word (or line) is inserted and the session goes on.
-    fn accept_inline_completion_part(&mut self, kind: PartialKind, _window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let (Some(item), Some(ghost)) = (self.selected_item(), self.inline_completions.ghost.clone()) else { return };
-        let Some(part) = ghost.parts.first() else { return };
+    /// `acceptNextWord`/`acceptNextLine` (`_acceptNext`): the primary ghost text's first word (or line) goes in at
+    /// every cursor `getSecondaryEdits` repeats it at, and the session goes on; all of a one-part ghost text accepts.
+    fn accept_inline_completion_part(&mut self, kind: PartialKind, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let (Some(item), Some(ghost)) = (self.selected_item(), self.inline_completions.ghosts.first().cloned()) else { return };
+        if ghost.is_empty() {
+            return;
+        }
+        let part = &ghost.parts[0];
         let text = match kind {
             PartialKind::Word => next_word(&part.text),
-            PartialKind::Line => part.text.split_inclusive('\n').next().unwrap_or_default().trim_end_matches('\n').to_owned(),
+            PartialKind::Line => part.text.split_inclusive('\n').next().unwrap_or_default().to_owned(),
         };
-        let text = if text.is_empty() { part.text.chars().take(1).collect() } else { text };
-        let position = Position::new(ghost.line, part.column);
+        // A snippet's partial commit might change it, so it is accepted whole.
+        if item.snippet.is_some() || (text == part.text && ghost.parts.len() == 1) {
+            self.accept_inline_completion(window, cx);
+            return;
+        }
+        let ghost_position = Position::new(ghost.line, part.column);
         let Some(editor) = self.editors.active_mut() else { return };
+        let positions: Vec<Position> = editor.selections.iter().map(|selection| selection.end()).collect();
+        let (start, end) = (positions[0].min(ghost_position), positions[0].max(ghost_position));
+        let primary = Replacement { start, end, text: crate::editor::text_between(&editor.document().lines, start, end) + &text };
+        let mut replacements = vec![primary.clone()];
+        replacements.extend(secondary_edits(&editor.document().lines, &positions, &primary));
+        let Some(ends) = end_positions_after_applying(&replacements) else { return };
+        let selections = ends.into_iter().map(crate::editor::Selection::caret).collect();
         editor.push_undo_stop();
-        let end = crate::editor::end_of(position, &text);
-        let change = editor.execute_edits(vec![(position, position, text.clone(), false)], Some(vec![crate::editor::Selection::caret(end)]), EditReason::Unknown("inlineSuggestion.accept"));
+        let edits = replacements.into_iter().map(|edit| (edit.start, edit.end, edit.text, false)).collect();
+        let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown("inlineSuggestion.accept"));
         self.host.send("ExtHostLanguageFeatures", "$handleInlineCompletionPartialAccept", vec![json!(item.handle), json!(item.pid), json!(item.idx), json!(text.encode_utf16().count()), json!({ "kind": if kind == PartialKind::Word { 0 } else { 1 }, "acceptedLength": text.encode_utf16().count() })]);
         self.editor_edited(change, true, "inlineSuggestion.accept", cx);
     }
 
     /// ghostTextView.ts: a ghost text part drawn in the gap of its injected text, italic in `editorGhostText.foreground`.
     pub(super) fn ghost_text_element(&self, id: usize, left: f32, line_height: f32) -> Option<AnyElement> {
-        let ghost = self.inline_completions.ghost.as_ref()?;
-        let part = ghost.parts.get(id)?;
+        let part = self.inline_completions.ghosts.iter().flat_map(|ghost| &ghost.parts).nth(id)?;
         let text: String = part.text.split('\n').next().unwrap_or_default().to_owned();
         Some(self.ghost_text_row(text).absolute().left(px(left)).top_0().h(px(line_height)).into_any_element())
     }
@@ -528,16 +568,19 @@ impl Workbench {
         row.child(text)
     }
 
-    /// `AdditionalLinesWidget`: the ghost text's other lines in the view zone below its line.
-    pub(super) fn ghost_text_lines(&self, editor: &OpenEditor, content_left: f32) -> Option<AnyElement> {
-        let (zone, lines) = self.inline_completions.zone.as_ref()?;
-        let top = editor.view_zone_top(*zone, self.editors.viewport)?;
+    /// `AdditionalLinesWidget`: each ghost text's other lines in the view zone below its line.
+    pub(super) fn ghost_text_lines(&self, editor: &OpenEditor, content_left: f32) -> Vec<AnyElement> {
         let line_height = self.editors.viewport.line_height;
-        let mut column = div().absolute().left(px(content_left - editor.scroll.left)).top(px(top - editor.scroll.top)).flex().flex_col();
-        for line in lines {
-            column = column.child(self.ghost_text_row(crate::editor::expand_tabs(line, editor.document().indentation.tab_size)).h(px(line_height)));
+        let mut elements = Vec::new();
+        for (zone, lines) in &self.inline_completions.zones {
+            let Some(top) = editor.view_zone_top(*zone, self.editors.viewport) else { continue };
+            let mut column = div().absolute().left(px(content_left - editor.scroll.left)).top(px(top - editor.scroll.top)).flex().flex_col();
+            for line in lines {
+                column = column.child(self.ghost_text_row(crate::editor::expand_tabs(line, editor.document().indentation.tab_size)).h(px(line_height)));
+            }
+            elements.push(column.into_any_element());
         }
-        Some(column.into_any_element())
+        elements
     }
 }
 
@@ -570,13 +613,20 @@ fn can_be_reused(item: &Item, lines: &[String], head: Position) -> bool {
     item.edit.start <= head && head <= item.edit.end && inline_completion_is_visible(&item.edit, Some(item.original.0), lines, head) && length(item.edit.start, item.edit.end) >= length(item.original.0, item.original.1)
 }
 
-/// `acceptNextWord`'s word: leading whitespace, then a word or one other char.
+/// `acceptNextWord`'s text: the first word when the text starts with one, else what comes before it; cut after the
+/// first whitespace run when that ends earlier.
 fn next_word(text: &str) -> String {
-    let whitespace = text.len() - text.trim_start_matches([' ', '\t']).len();
-    let rest = &text[whitespace..];
-    let word = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
-    let word = if word == 0 { rest.chars().next().map_or(0, char::len_utf8) } else { word };
-    text[..whitespace + word].to_owned()
+    let word_start = text.find(crate::editor::is_word_char);
+    let mut until = match word_start {
+        Some(0) => text.find(|c: char| !crate::editor::is_word_char(c)).unwrap_or(text.len()),
+        Some(start) => start,
+        None => text.len(),
+    };
+    if let Some(start) = text.find(char::is_whitespace) {
+        let end = text[start..].find(|c: char| !c.is_whitespace()).map_or(text.len(), |length| start + length);
+        until = until.min(end);
+    }
+    text[..until].to_owned()
 }
 
 /// One `InlineCompletion` DTO: its range (or the word before the cursor, `getDefaultRange`) and insert text.

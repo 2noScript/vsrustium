@@ -80,6 +80,79 @@ pub fn remove_common_prefix(edit: &Replacement, lines: &[String]) -> Replacement
     Replacement { start, end: edit.end, text: text.chars().skip(common.chars().count()).collect() }
 }
 
+/// `TextReplacement.removeCommonPrefixAndSuffix`.
+pub fn remove_common_prefix_and_suffix(edit: &Replacement, lines: &[String]) -> Replacement {
+    let edit = remove_common_prefix(edit, lines);
+    let replaced: Vec<char> = text_in(lines, edit.start, edit.end).chars().collect();
+    let text: Vec<char> = edit.text.chars().collect();
+    let common = replaced.iter().rev().zip(text.iter().rev()).take_while(|(a, b)| a == b).count();
+    let end = position_after(edit.start, &replaced[..replaced.len() - common].iter().collect::<String>());
+    Replacement { start: edit.start, end, text: text[..text.len() - common].iter().collect() }
+}
+
+fn offset_of(lines: &[String], position: Position) -> usize {
+    lines[..position.line].iter().map(|line| line.chars().count() + 1).sum::<usize>() + position.column
+}
+
+fn position_of(lines: &[String], mut offset: usize) -> Position {
+    for (line, text) in lines.iter().enumerate() {
+        let length = text.chars().count();
+        if offset <= length {
+            return Position::new(line, offset);
+        }
+        offset -= length + 1;
+    }
+    Position::new(lines.len() - 1, lines[lines.len() - 1].chars().count())
+}
+
+/// `getSecondaryEdits`: the primary edit, less its common prefix and suffix, repeated at each other cursor whose
+/// text around it is the same as around the primary cursor.
+pub fn secondary_edits(lines: &[String], positions: &[Position], primary: &Replacement) -> Vec<Replacement> {
+    if positions.len() == 1 {
+        return Vec::new();
+    }
+    let primary_offset = offset_of(lines, positions[0]);
+    let primary = remove_common_prefix_and_suffix(primary, lines);
+    let (start, end) = (offset_of(lines, primary.start), offset_of(lines, primary.end));
+    let text_of = |from: usize, to: usize| text_in(lines, position_of(lines, from), position_of(lines, to));
+    let primary_context = text_of(start.min(primary_offset), end.max(primary_offset));
+    let mut edits = Vec::new();
+    for &position in &positions[1..] {
+        let secondary_offset = offset_of(lines, position);
+        let Some(new_start) = (secondary_offset + start).checked_sub(primary_offset) else { continue };
+        let new_end = new_start + end - start;
+        if text_of(new_start.min(secondary_offset), new_end.max(secondary_offset)) != primary_context {
+            continue;
+        }
+        edits.push(Replacement { start: position_of(lines, new_start), end: position_of(lines, new_end), text: primary.text.clone() });
+    }
+    edits
+}
+
+/// `getEndPositionsAfterApplying`: where each of the parallel `edits` ends once all are applied, in their order;
+/// none for overlapping edits, which `TextEdit` rejects.
+pub fn end_positions_after_applying(edits: &[Replacement]) -> Option<Vec<Position>> {
+    let mut order: Vec<usize> = (0..edits.len()).collect();
+    order.sort_by_key(|&index| edits[index].start);
+    let mut ends = vec![Position::new(0, 0); edits.len()];
+    let mut previous: Option<(Position, Position)> = None;
+    for index in order {
+        let edit = &edits[index];
+        if previous.is_some_and(|(old_end, _)| edit.start < old_end) {
+            return None;
+        }
+        let start = match previous {
+            Some((old_end, new_end)) if old_end.line == edit.start.line => Position::new(new_end.line, new_end.column + edit.start.column - old_end.column),
+            Some((old_end, new_end)) => Position::new(edit.start.line + new_end.line - old_end.line, edit.start.column),
+            None => edit.start,
+        };
+        let new_end = crate::editor::end_of(start, &edit.text);
+        ends[index] = new_end;
+        previous = Some((edit.end, new_end));
+    }
+    Some(ends)
+}
+
 fn leading_whitespace(text: &str) -> &str {
     &text[..text.len() - text.trim_start_matches([' ', '\t']).len()]
 }

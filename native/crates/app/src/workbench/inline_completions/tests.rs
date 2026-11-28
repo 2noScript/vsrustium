@@ -1,10 +1,13 @@
 use super::*;
 
 #[test]
-fn next_word_takes_the_whitespace_and_one_word() {
-    assert_eq!(next_word("  foo bar"), "  foo");
+fn next_word_takes_a_word_or_what_comes_before_it() {
+    assert_eq!(next_word("  foo bar"), "  ");
+    assert_eq!(next_word("foo bar"), "foo");
     assert_eq!(next_word("(x)"), "(");
+    assert_eq!(next_word("\" + \"world\""), "\" ");
     assert_eq!(next_word("bar"), "bar");
+    assert_eq!(next_word(");"), ");");
 }
 
 #[test]
@@ -79,11 +82,11 @@ fn asked(calls: &[(Value, Value)]) -> Vec<(u64, u64, u64)> {
     calls.iter().map(|(position, context)| (position["lineNumber"].as_u64().unwrap(), position["column"].as_u64().unwrap(), context["triggerKind"].as_u64().unwrap())).collect()
 }
 
-/// `getAndClearViewStates`' view: the text with each ghost text part in brackets where it shows.
+/// `getAndClearViewStates`' view: the text with each ghost text's parts in brackets where they show.
 fn view(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> String {
     workbench.read_with(cx, |workbench, _| {
         let mut lines = workbench.editors.active().unwrap().document().lines.clone();
-        if let Some(ghost) = &workbench.inline_completions.ghost {
+        for ghost in &workbench.inline_completions.ghosts {
             let mut line: Vec<char> = lines[ghost.line].chars().collect();
             for part in ghost.parts.iter().rev() {
                 line.splice(part.column..part.column, format!("[{}]", part.text).chars());
@@ -108,7 +111,7 @@ fn text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Stri
 }
 
 fn ghost_text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Option<String> {
-    workbench.read_with(cx, |workbench, _| workbench.inline_completions.ghost.as_ref().map(|ghost| ghost.parts[0].text.clone()))
+    workbench.read_with(cx, |workbench, _| workbench.inline_completions.ghosts.first().map(|ghost| ghost.parts[0].text.clone()))
 }
 
 /// inlineCompletions.test.ts "Additional Text Edits".
@@ -256,4 +259,67 @@ fn typing_keeps_only_a_forward_stable_providers_item_first(cx: &mut TestAppConte
         assert_eq!(asked(&provide_list(&receiver, json!({ "enableForwardStability": stable, "items": answer }), cx)), [(1, 5, 0)]);
         assert_eq!(view(&workbench, cx), expected);
     }
+}
+
+/// `editor.setSelections` with a caret at each (line, column), the first one primary.
+fn set_carets(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, carets: &[(usize, usize)]) {
+    let selections = carets.iter().map(|&(line, column)| crate::editor::Selection::caret(Position::new(line, column))).collect();
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(selections));
+}
+
+/// "Multi Cursor Support" `acceptNextWord`: an explicit request answered with `items`, then the next word, `times` times.
+fn accept_next_word(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, receiver: &Receiver<HostMessage>, items: &Value, times: usize) {
+    for _ in 0..times {
+        run(workbench, cx, "editor.action.inlineSuggest.trigger");
+        provide(receiver, items.clone(), cx);
+        run(workbench, cx, "editor.action.inlineSuggest.acceptNextWord");
+    }
+}
+
+/// inlineCompletions.test.ts "Multi Cursor Support": "Basic", "Multi Part" and "Multi Part and Different Cursor
+/// Columns": the edit repeats at a cursor only where the text around it is the same as around the primary one.
+#[gpui::test]
+fn accepting_repeats_the_edit_at_the_other_cursors(cx: &mut TestAppContext) {
+    let cases = [
+        ("console\nconsole\n", [(0, 7), (1, 7)], "console[.log(\"hello\");]\nconsole[.log(\"hello\");]\n", "console.log(\"hello\");\nconsole.log(\"hello\");\n"),
+        ("console.log()\nconsole.log\n", [(0, 11), (1, 11)], "console.log([\"hello\"])[;]\nconsole.log\n", "console.log(\"hello\");\nconsole.log\n"),
+        ("console.log()\nconsole.warn\n", [(0, 11), (1, 12)], "console.log([\"hello\"])[;]\nconsole.warn\n", "console.log(\"hello\");\nconsole.warn\n"),
+    ];
+    for (index, (document, carets, shown, accepted)) in cases.into_iter().enumerate() {
+        let (workbench, cx, receiver) = open_with_provider(cx, &format!("inline-multi-cursor-{index}"), document);
+        set_carets(&workbench, cx, &carets);
+        run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+        provide(&receiver, json!([{ "insertText": "console.log(\"hello\");", "range": range(1, 1, 1, 1000), "idx": 0 }]), cx);
+        assert_eq!(view(&workbench, cx), shown);
+        run(&workbench, cx, "editor.action.inlineSuggest.commit");
+        assert_eq!(text(&workbench, cx), accepted);
+    }
+}
+
+/// "Basic Partial Completion", "Partial Multi-Part Completion" and "Partial Mutli-Part and Different Cursor Columns
+/// Completion": each accepted word repeats at the cursors whose text around them matches.
+#[gpui::test]
+fn accepting_a_word_repeats_it_at_the_other_cursors(cx: &mut TestAppContext) {
+    let cases = [
+        ("let\nlet\n", [(0, 3), (1, 3)], "let a = 'some word'; ", 2, "let a\nlet a\n"),
+        ("for ()\nfor \n", [(0, 4), (1, 4)], "for (let i = 0; i < 10; i++) {", 3, "for (let i)\nfor \n"),
+        ("console.log()\nconsole.warnnnn\n", [(0, 11), (1, 15)], "console.log(\"hello\" + \" \" + \"world\");", 4, "console.log(\"hello\" + )\nconsole.warnnnn\n"),
+    ];
+    for (index, (document, carets, insert_text, times, accepted)) in cases.into_iter().enumerate() {
+        let (workbench, cx, receiver) = open_with_provider(cx, &format!("inline-multi-cursor-word-{index}"), document);
+        set_carets(&workbench, cx, &carets);
+        let items = json!([{ "insertText": insert_text, "range": range(1, 1, 1, 1000), "idx": 0 }]);
+        accept_next_word(&workbench, cx, &receiver, &items, times);
+        assert_eq!(text(&workbench, cx), accepted);
+    }
+}
+
+/// `acceptNextLine` takes the line break with the line.
+#[gpui::test]
+fn accepting_a_line_takes_its_line_break(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-accept-line", "foo");
+    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+    provide(&receiver, json!([{ "insertText": "foobar\nbaz", "range": range(1, 1, 1, 4), "idx": 0 }]), cx);
+    run(&workbench, cx, "editor.action.inlineSuggest.acceptNextLine");
+    assert_eq!(view(&workbench, cx), "foobar\n[baz]");
 }
