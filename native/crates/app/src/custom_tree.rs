@@ -73,7 +73,8 @@ pub struct CustomTree {
     pub expanded: HashSet<String>,
     pub selection: Vec<String>,
     pub focus: Option<String>,
-    pub message: Option<String>,
+    /// `TreeView.message`: a string, or an `IMarkdownString`.
+    pub message: Option<Value>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub badge: Option<Value>,

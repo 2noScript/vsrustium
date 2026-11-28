@@ -124,3 +124,26 @@ fn reveal_opens_the_view_expands_the_parents_and_selects_the_item(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(reply.try_recv().unwrap(), Some(Ok(Value::Null)), "a view whose when is false has no tree to reveal in");
 }
+
+#[test]
+fn a_markdown_message_turns_lone_links_into_buttons() {
+    use super::MessageLine::*;
+    let lines = super::message_lines("Intro [docs](https://e.com)\n[$(github) Publish](command:a.b \"Tip\")\n[Other](command:c)\n\n[Last](command:d)");
+    let button = |label: &str, href: &str, title: Option<&str>, secondary| Button { label: label.into(), href: href.into(), title: title.map(str::to_owned), secondary };
+    assert_eq!(lines, vec![Markdown("Intro [docs](https://e.com)"), button("$(github) Publish", "command:a.b", Some("Tip"), false), button("Other", "command:c", None, true), Markdown(""), button("Last", "command:d", None, false)]);
+}
+
+#[gpui::test]
+fn a_markdown_message_draws_its_button_icons_and_a_string_one_stays_text(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver) = workbench_with("message", cx);
+    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
+    request(&workbench, cx, "$setMessage", json!([VIEW, "$(github) plain"]));
+    draw(cx);
+    assert!(cx.debug_bounds("codicon-github").is_none(), "treeView.ts sets a string message as textContent");
+    request(&workbench, cx, "$setMessage", json!([VIEW, { "value": "Publish it.\n[$(github) Publish](command:github.publish)", "supportThemeIcons": false }]));
+    draw(cx);
+    assert!(cx.debug_bounds("codicon-github").is_some());
+    request(&workbench, cx, "$setMessage", json!([VIEW, { "value": "$(info) Read the docs.", "supportThemeIcons": true }]));
+    draw(cx);
+    assert!(cx.debug_bounds("codicon-info").is_some(), "markdownRenderer.ts renders a paragraph's theme icons");
+}

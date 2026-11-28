@@ -12,6 +12,7 @@ use super::outline_pane::Status;
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::menus::{Entry, MenuAction, MenuId, MenuItem, Toggled, menu_actions};
+use crate::outline_model::OutlineChildren;
 
 /// outlineViewState.ts `persist`: `outline/state` in workspace storage.
 const STATE_KEY: &str = "outline/state";
@@ -102,7 +103,7 @@ impl Workbench {
     }
 
     /// outlineViewState.ts `persist` on every change.
-    fn outline_view_state_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn outline_view_state_changed(&mut self, cx: &mut Context<Self>) {
         let state = &self.outline_pane.view_state;
         let stored = json!({ "followCursor": state.follow_cursor, "sortBy": state.sort_by as u8, "filterOnType": state.filter_on_type });
         self.workspace_storage.lock().unwrap().set(STATE_KEY, stored.to_string());
@@ -110,7 +111,14 @@ impl Workbench {
     }
 
     /// `tree.collapseAll` and `tree.expandAll` over every row with children, the hidden ones included.
-    fn set_outline_all_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_outline_all_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if let Some((tab, parents)) = self.notebook_outline_parents() {
+            for id in parents {
+                self.set_outline_row_expanded(tab, &id, expanded);
+            }
+            cx.notify();
+            return;
+        }
         let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return };
         let model_id = *model_id;
         let mut ids: Vec<String> = outline.groups.iter().map(|group| group.id.clone()).collect();
@@ -127,10 +135,17 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `outlineAllCollapsed`: every top-level row that can collapse is collapsed.
+    /// outlinePane.ts `updateAllCollapsedCtx`: every top node, the ones the filters hide too, is a leaf or collapsed.
     pub(super) fn outline_all_collapsed(&self) -> bool {
+        if let Some(all_collapsed) = self.notebook_outline_all_collapsed() {
+            return all_collapsed;
+        }
         let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return false };
-        self.outline_rows(*model_id, outline).iter().filter(|row| row.depth == 0 && row.has_children).all(|row| !self.outline_row_expanded(*model_id, row.id))
+        let collapsed = |id: &str| !self.outline_row_expanded(*model_id, id);
+        match outline.children {
+            OutlineChildren::Elements => outline.groups[0].children.iter().all(|element| element.children.is_empty() || collapsed(&element.id)),
+            OutlineChildren::Groups => outline.groups.iter().all(|group| collapsed(&group.id)),
+        }
     }
 
     /// The `view/title` items of outlineActions.ts.

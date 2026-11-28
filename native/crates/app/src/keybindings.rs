@@ -694,7 +694,7 @@ fn extension_keybindings(extension: &ScannedExtension, enablements: &HashMap<&st
 }
 
 /// The `enablement` of every contributed command, the precondition `MenuRegistry.getCommand` gives.
-fn command_enablements(extensions: &[ScannedExtension]) -> HashMap<&str, Expr> {
+pub(crate) fn command_enablements(extensions: &[ScannedExtension]) -> HashMap<&str, Expr> {
     let mut enablements = HashMap::new();
     for extension in extensions {
         let commands = match &extension.description["contributes"]["commands"] {

@@ -77,9 +77,12 @@ fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppCo
     let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!((&context["activeEditor"], &context["multiDiffEditorAllCollapsed"]), (&json!("multiDiffEditor"), &json!(false)));
 
-    // Next Change walks b.txt's changes, then the added file's, and wraps.
-    let mut cursors = Vec::new();
-    for _ in 0..4 {
+    // Opening selected the first change ("Initialize first change"); Next Change walks on to b.txt's second change,
+    // then the added file's, and wraps.
+    let mut cursors = vec![workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().cursor)];
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().scroll_top), 0.);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+    for _ in 0..3 {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.goToNextChange", Vec::new(), window, cx)));
         cursors.push(workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().cursor));
     }
@@ -122,7 +125,7 @@ fn a_file_that_does_not_load_shows_the_binary_placeholder_and_reveal_scrolls_to_
     });
     assert_eq!(unloadable, [true, false]);
     assert_eq!(cursor, Some((1, 150)));
-    // Line 150 sits below the binary file (header 40, placeholder 100), so the list scrolls past it.
+    // Line 150 sits below the binary file (header 32, placeholder 100, padding 8), so the list scrolls past it.
     assert!(scroll_top > 140., "scrolled to {scroll_top}");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -159,5 +162,71 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     let line = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[0].clone());
     let state: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(state["items"][0]["collapsed"], false);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each side of each file is a code editor with its own comments controller: every side's commenting ranges are
+/// asked for, so the original side reserves its comment lane too.
+#[gpui::test]
+fn every_file_side_asks_for_its_commenting_ranges(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-commenting", cx);
+    let (a, b, c) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")), file_uri(&dir.join("c.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }, { "modifiedUri": c }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.handle_comments_request("$registerCommentController", &[json!(1), json!("review"), json!("Review"), json!("test.ext")], window, cx);
+        workbench.handle_comments_request("$updateCommentingRanges", &[json!(1)], window, cx);
+    });
+    cx.run_until_parked();
+    let asked: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$provideCommentingRanges").map(|message| message.args[1]["path"].clone()).collect();
+    for side in [a, b, c] {
+        assert!(asked.contains(&side["path"]), "{asked:?} has {side}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// diffEditorItemTemplate.ts gives each file a diff editor with its 35px gutter: Revert Block shows where the modified
+/// side is writable and reverts that file's change in its model, with no editor open on it.
+#[gpui::test]
+fn revert_block_in_a_file_reverts_its_change(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-revert", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let (width, context) = workbench.read_with(cx, |workbench, _| {
+        let file = &workbench.editors.active_multi_diff().unwrap().files[0];
+        let width = workbench.multi_diff_split(file, true).1;
+        let change = &file.diff.as_ref().unwrap().diff.changes[0];
+        (width, super::super::diff_gutter::hunk_context(workbench, file.original.as_ref(), file.modified.as_ref().unwrap(), change))
+    });
+    assert_eq!(width, 35.);
+    // Extensions pass the arguments: ranges past the model and resources no diff editor shows change nothing.
+    let mut past_end = context.clone();
+    past_end["mapping"]["modified"]["endLineNumberExclusive"] = json!(40);
+    let mut not_shown = context.clone();
+    not_shown["originalUri"] = file_uri(&dir.join("c.txt"));
+    for args in [past_end, not_shown] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.revert", vec![args], window, cx)));
+    }
+    let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().document().lines.clone());
+    assert_eq!(lines, ["one", "TWO", "three", "inserted", "four"]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.revert", vec![context], window, cx)));
+    cx.run_until_parked();
+    let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().document().lines.clone());
+    assert_eq!(lines, ["one", "two", "three", "inserted", "four"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A read-only modified side has no Revert Block, so no gutter, and the original keeps half the width.
+#[gpui::test]
+fn a_read_only_file_has_no_gutter(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-readonly-gutter", cx);
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": file_uri(&dir.join("a.txt")) }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let width = workbench.read_with(cx, |workbench, _| workbench.multi_diff_split(&workbench.editors.active_multi_diff().unwrap().files[0], true).1);
+    assert_eq!(width, 0.);
     std::fs::remove_dir_all(dir).unwrap();
 }

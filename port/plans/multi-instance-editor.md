@@ -1,0 +1,61 @@
+# Multi-instance code editor
+
+Roadmap task: port/roadmap.md "Task: a multi-instance code editor". Upstream every diff side, multi diff file side,
+notebook cell and walkthrough snippet is its own `CodeEditorWidget`; commands run in
+`ICodeEditorService.getFocusedCodeEditor() || getActiveCodeEditor()` (codeEditorService.ts: a diff editor's modified
+editor, a composite editor's `activeCodeEditor`).
+
+## The seam
+
+The port already draws other editor groups by swapping their state into the active group's fields
+(`with_group`, `swapped_group_body`, `drawing_inactive`). A code editor instance gets the same treatment one level down.
+
+- Per-instance state stays where it is: an `OpenEditor` (selections, scroll, view zones, folding, word wrap, snippet
+  session, decorations). A diff side, a notebook cell, a snippet and a multi diff file side each are one `OpenEditor`,
+  named by its `model_id` (unique in the part).
+- `EditorGroup::focused_code_editors: HashMap<tab, instance>` (replaces `stacked_editors`): the code editor of a tab that
+  has the focus, `activeCodeEditor`. `active()` and `active_mut()` resolve it first, then the old defaults (a diff's
+  modified editor, a merge's result, the tab). So every command, the cursor, find, suggest and IME keep using
+  `editors.active()` unchanged, as upstream's commands use the focused code editor.
+- The group's viewport is the focused instance's. The others' sizes wait in `EditorGroup::unfocused_viewports` by
+  instance; `editors.viewport()` reads the focused one, or the drawn one while an unfocused instance draws.
+- Focus moves with `Workbench::focus_code_editor(instance)`: the old instance blurs as `editor_widget_blurred` does
+  (word highlights, suggest, parameter hints, code actions, rename end; no auto save, the editor pane keeps the focus),
+  the viewports and the text area bounds swap, the pointer moves, the new instance refreshes its highlights, and the
+  one `editor_focus` handle takes the keyboard. Notebook cells and snippets keep their own focus paths
+  (`focus_notebook_cell`, `focus_snippet`), which set the pointer.
+- Drawing: `text_area` draws any instance. An unfocused one draws inside `EditorGroup::drawing(instance, ..)` (a
+  `Cell`, as render is `&self`): `active()` and `viewport()` answer for it, and `text_area` treats it like an inactive
+  group's editor: no focus tracking, no input handler, no overlay widgets, the inactive selection color. Its layout
+  goes through `with_code_editor` (a real swap, `&mut`) so `editor_laid_out` measures it. Its listeners: a press
+  focuses it first (capture phase, as an inactive group's guard does), pointer moves do not reach the focused editor,
+  the wheel scrolls it.
+
+No registry and no events: the pointer is a map entry, focus moves by a direct call, drawing is a scoped override.
+
+## Consumers
+
+1. Notebook cells and Editor Playground snippets: unfocused models draw through `text_area` instead of their lines
+   only (selections, view zones, decorations), their own wheel.
+2. Diff editor original pane, side by side: `original_editor` draws through `text_area` with its own view zones (the
+   diff's original alignment zones, as the modified editor gets them), the deleted line and char decorations, scroll
+   synced with the modified editor both ways, read-only (`originalEditable` false). A press focuses it; selection,
+   copy and find run in it. Inline the original stays the line number strip it is upstream.
+3. Multi diff editor: each file gets an original and a modified `OpenEditor` drawn through `text_area` at the part
+   of the file the list shows (diffEditorItemTemplate.ts `render`: editor height and scroll top from the list), the
+   modified side editable; edits recompute the file's diff.
+
+## Status
+
+- Done: the focus pointer for the diff editor's original side (`DiffInput.original_focused`, `EditorGroup::focus_diff_side`,
+  `active_diff_modified_mut`); the pane stays hand drawn, with plain selection and cursor (port/notes.md, Diff editor).
+- Open: the drawing seam above. The render chain below `editor_group_body` is `&self` (`notebook_editor_body`,
+  `cell_editor`, `snippet_editor`, `multi_diff_list`), so drawing an unfocused instance through `text_area` needs either
+  those functions on `&mut self` (clone the cell and file data they borrow) or the instance's viewport and bounds
+  readable through a `Cell` while it draws. Multi diff files also need their own `OpenEditor`s per side, attached as
+  `EditorGroup::attach_side_editors` does for a diff, before typing can reach them.
+
+## Gaps kept named
+
+- Find: one find widget per group, drawn in the focused instance; upstream each editor keeps its own open widget.
+- Content hover only in the focused instance (upstream hovers any editor under the pointer).

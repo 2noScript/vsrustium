@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::comment_node::{REACTIONS_ROW, comment_text};
-use super::comment_thread_floating::Floating;
+use super::comment_thread_floating::{Floating, FloatingHost};
 use super::comments::Thread;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
@@ -291,7 +291,7 @@ impl Workbench {
             let Some(top) = editor.view_zone_top(zone_id, viewport) else { continue };
             elements.extend(self.comment_thread_zone(widget, editor, top - editor.scroll.top, width, content_left, char_width, window, cx));
         }
-        elements.extend(self.floating_comment_widgets(editor, content_left, window, cx));
+        elements.extend(self.floating_comment_widgets(&FloatingHost::of(editor, viewport), content_left, window, cx));
         elements
     }
 

@@ -721,7 +721,7 @@ impl Workbench {
             false => self.search_file_description(file_match),
         };
         // iconlabel.css: .label-description is 0.9em at 0.7 opacity, 0.5em after the name.
-        let description = description.map(|description| div().ml(px(6.5)).text_size(px(11.7)).opacity(0.7).child(description));
+        let description = description.map(|description| super::icon_label::label_description().opacity(0.7).child(description));
         let label = div()
             .flex_1()
             .min_w_0()

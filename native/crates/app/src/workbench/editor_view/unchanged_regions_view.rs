@@ -127,7 +127,7 @@ impl Workbench {
             cx,
         );
         let viewport = self.editors.viewport;
-        if let Some(editor) = self.editors.active_mut() {
+        if let Some(editor) = self.editors.active_diff_modified_mut() {
             let (top, left) = (editor.scroll.top + added * viewport.line_height, editor.scroll.left);
             editor.set_scroll(top, left, viewport);
         }

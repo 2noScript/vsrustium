@@ -84,7 +84,7 @@ impl Workbench {
                 if workbench.shows_webview(editor) {
                     return div().flex_1().min_h_0().flex().flex_col().child(workbench.webview_editor_body(editor));
                 }
-                let breadcrumbs = (workbench.setting("breadcrumbs.enabled") != json!(false)).then(|| workbench.breadcrumbs(editor, cx));
+                let breadcrumbs = (workbench.setting("breadcrumbs.enabled") != json!(false)).then(|| workbench.breadcrumbs(editor, window, cx));
                 let part = div().flex_1().min_h_0().flex().flex_col().children(breadcrumbs);
                 match secondary {
                     Some(secondary) => part.child(workbench.side_by_side_body(secondary, editor, window, cx)),
@@ -139,7 +139,7 @@ impl Workbench {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .children(self.document_icon(editor, 22., foreground).map(|icon| icon.mr(px(6.))))
             .child(self.editor_name(editor))
-            .children(folder.map(|folder| div().ml(px(6.)).text_size(px(10.8)).opacity(opacity).truncate().child(folder)))
+            .children(folder.map(|folder| div().ml(px(5.4)).text_size(px(10.8)).opacity(opacity).truncate().child(folder)))
             .into_any_element()
     }
 }

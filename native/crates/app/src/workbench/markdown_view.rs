@@ -89,9 +89,41 @@ impl Workbench {
         self.languages.sorted_names().into_iter().find(|(name, _)| name.to_lowercase() == alias).map(|(_, id)| id.to_owned())
     }
 
+    /// A paragraph's text with its `$(icon)`s (`supportThemeIcons`) drawn as 16px codicons; the text goes word by word
+    /// so the row wraps between words as the browser's inline flow does.
+    fn markdown_inline(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if inline.icons.is_empty() {
+            return self.markdown_text(id, inline, style, cx).into_any_element();
+        }
+        let mut row = div().flex().flex_wrap().items_center();
+        let mut icons = inline.icons.iter().peekable();
+        let mut start = 0;
+        for (index, char) in inline.text.char_indices() {
+            let icon_here = icons.peek().is_some_and(|(at, _)| *at == index);
+            if icon_here && index > start {
+                row = row.child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..index), style, cx));
+                start = index;
+            }
+            while let Some((_, icon)) = icons.next_if(|(at, _)| *at == index) {
+                row = row.child(self.icon(icon, 16., 16., style.foreground));
+            }
+            if char == ' ' {
+                row = row.child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..index + 1), style, cx));
+                start = index + 1;
+            }
+        }
+        if inline.text.len() > start {
+            row = row.child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..inline.text.len()), style, cx));
+        }
+        for (_, icon) in icons {
+            row = row.child(self.icon(icon, 16., 16., style.foreground));
+        }
+        row.into_any_element()
+    }
+
     /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font on `textCodeBlock.background`,
     /// links in `textLink.foreground` that open on click.
-    fn markdown_inline(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let link_color = self.color("textLink.foreground");
         let code_background = self.color("textCodeBlock.background");
         let mut runs = Vec::new();
@@ -164,4 +196,17 @@ impl Workbench {
         }
         cx.open_url(target);
     }
+}
+
+/// The text and spans of `inline` within `range`, shifted to start at 0.
+fn inline_slice(inline: &Inline, range: std::ops::Range<usize>) -> Inline {
+    let mut spans = Vec::new();
+    for span in &inline.spans {
+        let start = span.range.start.max(range.start);
+        let end = span.range.end.min(range.end);
+        if start < end {
+            spans.push(crate::markdown::Span { range: start - range.start..end - range.start, ..span.clone() });
+        }
+    }
+    Inline { text: inline.text[range].to_owned(), spans, icons: Vec::new() }
 }

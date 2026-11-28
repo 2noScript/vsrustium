@@ -59,6 +59,8 @@ pub struct DiffInput {
     pub modified_editor: Option<OpenEditor>,
     /// The original side's code editor, attached with the modified one: its own cursor, not a text editor's.
     pub original_editor: Option<OpenEditor>,
+    /// The original editor has the focus (`getFocusedCodeEditor`): editor commands, find and the cursor act in it.
+    pub original_focused: bool,
 }
 
 /// The diff of the models' versions it was computed for.
@@ -70,7 +72,7 @@ pub struct ComputedDiff {
 
 impl DiffInput {
     pub fn new(original: Side, modified: Side, label: Option<String>) -> Self {
-        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None }
+        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false }
     }
 
     /// `computeLabels` name: the preferred label, else `original ↔ modified`.

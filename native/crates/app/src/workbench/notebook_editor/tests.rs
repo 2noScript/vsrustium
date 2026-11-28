@@ -316,7 +316,23 @@ fn the_cell_list_takes_the_keyboard_and_enter_and_escape_move_into_and_out_of_a_
     cx.simulate_keystrokes("cmd-down");
     assert_eq!(state(cx), (1, true, false));
     let crumbs = workbench.read_with(cx, |workbench, _| workbench.notebook_breadcrumbs(gpui::rgba(0xffffffff), 22.).unwrap().1.into_iter().map(|(_, label)| label).collect::<Vec<_>>());
-    assert_eq!(crumbs, ["Title", "a = 1"], "the breadcrumbs name the header and the code cell below it");
+    // notebookOutline.ts renders `' ' + label` right after a margin-less codicon.
+    assert_eq!(crumbs, [" Title", " a = 1"], "the breadcrumbs name the header and the code cell below it");
+}
+
+#[gpui::test]
+fn the_outline_header_collapses_and_expands_the_notebook_s_headers(cx: &mut TestAppContext) {
+    let cells = json!([
+        { "cellKind": 1, "language": "markdown", "source": "# Title\n## Part", "outputs": [], "metadata": {} },
+        { "cellKind": 1, "language": "markdown", "source": "# Other", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    let all_collapsed = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.outline_all_collapsed());
+    assert!(!all_collapsed(cx), "`# Title` has `## Part` below it and starts expanded");
+    workbench.update(cx, |workbench, cx| workbench.set_outline_all_expanded(false, cx));
+    assert!(all_collapsed(cx), "Collapse All folds `# Title`; `# Other` is a leaf");
+    workbench.update(cx, |workbench, cx| workbench.set_outline_all_expanded(true, cx));
+    assert!(!all_collapsed(cx));
 }
 
 #[gpui::test]

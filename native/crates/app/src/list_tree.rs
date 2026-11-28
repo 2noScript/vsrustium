@@ -17,6 +17,60 @@ pub fn last_descendant(depths: &[usize], index: usize) -> usize {
     index + depths[index + 1..].iter().take_while(|child| **child > depth).count()
 }
 
+/// The rows' scroll position as listView.ts sees it: `count` rows of `row_height`, `viewport` tall, `scroll_top` in.
+#[derive(Clone, Copy)]
+pub struct ListScroll {
+    pub count: usize,
+    pub row_height: f32,
+    pub viewport: f32,
+    pub scroll_top: f32,
+}
+
+impl ListScroll {
+    fn max_scroll_top(&self) -> f32 {
+        (self.row_height * self.count as f32 - self.viewport).max(0.)
+    }
+}
+
+/// listView.ts `reveal`: the scroll top that shows `index`, at the nearest edge or with `relativeTop` 0.5 when
+/// `center`; none when the row is in view.
+pub fn reveal_scroll_top(list: ListScroll, index: usize, center: bool) -> Option<f32> {
+    let ListScroll { row_height, viewport, scroll_top, .. } = list;
+    let top = row_height * index as f32;
+    let scroll_top = match (top < scroll_top, top + row_height > scroll_top + viewport) {
+        (false, false) => return None,
+        _ if center => top - (viewport - row_height) * 0.5,
+        (true, _) => top,
+        (false, true) => top + row_height - viewport,
+    };
+    Some(scroll_top.clamp(0., list.max_scroll_top()))
+}
+
+/// listWidget.ts `focusNextPage` and `focusPreviousPage`: the last (first) row of the page, else one page on. Gives
+/// the row to focus and the new scroll top, none when the list cannot move.
+pub fn page_focus(list: ListScroll, down: bool, focus: Option<usize>) -> Option<(usize, f32)> {
+    let ListScroll { count, row_height, viewport, scroll_top } = list;
+    let edge_row = |scroll_top: f32| -> usize {
+        let index = |y: f32| ((y / row_height).floor() as usize).min(count - 1);
+        match down {
+            true => index(scroll_top + viewport).saturating_sub(1),
+            false if scroll_top <= 0. => 0,
+            false => (index(scroll_top - 1.) + 1).min(count - 1),
+        }
+    };
+    let edge = edge_row(scroll_top);
+    let on_page = match down {
+        true => focus.is_none_or(|focus| edge > focus),
+        false => focus.is_none_or(|focus| focus >= edge),
+    };
+    if focus != Some(edge) && on_page {
+        return Some((edge, scroll_top));
+    }
+    let step = if down && focus.is_some_and(|focus| edge > focus) { viewport - row_height } else { viewport };
+    let next_scroll_top = if down { scroll_top + step } else { scroll_top - step }.clamp(0., list.max_scroll_top());
+    (next_scroll_top != scroll_top).then(|| (edge_row(next_scroll_top), next_scroll_top))
+}
+
 /// `_onDidChangeActiveNodes`: the rows whose guides draw active. An active row (focused or selected) that shows
 /// children makes its own guides active, any other its parent's.
 pub fn active_guide_parents(depths: &[usize], active: &[usize]) -> Vec<usize> {

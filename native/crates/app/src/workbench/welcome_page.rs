@@ -1134,6 +1134,7 @@ impl Workbench {
             };
             let href_owned = href.to_owned();
             let hover = self.color("button.hoverBackground");
+            let foreground = self.color("button.foreground");
             container = container.child(
                 div().when(index + 1 < count, |button| button.mb(px(6.))).child(
                     div()
@@ -1147,13 +1148,14 @@ impl Workbench {
                         .py(px(6.))
                         .rounded(px(2.))
                         .bg(self.color("button.background"))
-                        .text_color(self.color("button.foreground"))
+                        .text_color(foreground)
                         .border_1()
                         .border_color(self.color("button.border"))
                         .hover(move |button| button.bg(hover))
                         .line_height(px(18.))
                         .whitespace_nowrap()
-                        .child(label.to_owned())
+                        // gettingStarted.ts gives the step's Button `supportIcons`.
+                        .child(self.button_label(label, foreground))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             workbench.keep_welcome_page(window, cx);
@@ -1612,5 +1614,22 @@ mod tests {
         assert_eq!(checked_on_expressions(&rendered), ["config.workbench.colorTheme == 'Dark 2026'", "config.workbench.colorTheme == 'Light 2026'", "config.workbench.colorTheme == 'Default High Contrast'", "config.workbench.colorTheme == 'Default High Contrast Light'", "false"]);
         assert_eq!(command_args("a.b?%5B1%2C%22x%22%5D"), ("a.b".into(), vec![json!(1), json!("x")]));
         assert_eq!(command_args("notebook.setProfile?%7B%22profile%22%3A%22jupyter%22%7D"), ("notebook.setProfile".into(), vec![json!({ "profile": "jupyter" })]));
+    }
+
+    #[gpui::test]
+    fn a_step_button_draws_its_label_icons(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "D", "steps": [
+            { "id": "publish", "title": "Publish", "description": "[$(github) Publish](command:github.publish)", "media": { "image": "x.png", "altText": "x" } },
+        ] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("codicon-github").is_some());
     }
 }
