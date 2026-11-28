@@ -290,6 +290,7 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
         for window in restored {
             let workspace = window.workspace.clone().or(window.folder.clone()).map(Workspace::open);
@@ -382,8 +383,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    let profile = user_data_profile::ProfileState::resolve(&user_data, &app.user_extensions_folder, workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
-    let user_extensions = UserExtensions { extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profile.profiles.profiles_home.clone()), ..UserExtensions::new(app.user_extensions_folder.clone(), &VERSION) };
+    let user_extensions_folder = app.user_extensions_folder.clone();
+    let (profile, default_profile, profiles_home) = cx.update_global(|service: &mut user_data_profile::UserDataProfilesService, _| {
+        let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
+        (profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone())
+    });
+    let user_extensions = UserExtensions { extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profiles_home), ..UserExtensions::new(user_extensions_folder, &VERSION) };
     let mut extensions = builtins.clone();
     add_user_extensions(&mut extensions, user_extensions.scan()?);
     if let Some(development) = &development {
@@ -408,7 +413,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let application_storage = match extension_tests || profile.current.is_default {
         true => storage.profile.clone(),
         false => {
-            let home = &profile.profiles.default_profile().global_storage_home;
+            let home = &default_profile.global_storage_home;
             std::fs::create_dir_all(home)?;
             Arc::new(Mutex::new(storage::Storage::open(&home.join("state.vscdb"))))
         }
@@ -426,7 +431,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     extensions.retain(|extension| !disabled.contains(&extension.id));
     let load_settings = |extensions: &[ScannedExtension]| {
         let described: Vec<(&str, &serde_json::Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
-        let mut settings = Settings::load_with_profile(Registry::with_extensions(&described), user_data.join("User"), profile.user_files(), workspace.clone());
+        let mut settings = Settings::load_with_profile(Registry::with_extensions(&described), user_data.join("User"), user_data_profile::user_files(&profile.current, &default_profile), workspace.clone());
         settings.set_policy_values(policy::read_native_policies(&settings.registry, policy::BUNDLE_IDENTIFIER));
         settings
     };
