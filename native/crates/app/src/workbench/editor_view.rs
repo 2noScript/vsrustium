@@ -1996,6 +1996,7 @@ impl Workbench {
             self.output_cursor_moved();
             self.find_editor_edited(None);
             self.host.send_selection(self.editors.active().expect("still open"), source);
+            self.suggest_editor_changed(false, source, cx);
         }
         if scrolled {
             self.editor_scrolled(cx);

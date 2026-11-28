@@ -73,6 +73,15 @@ fn text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Stri
     workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"))
 }
 
+/// suggestModel.ts `_onCursorChange` sees every cursor change: typing over a line the gutter selected suggests.
+#[gpui::test]
+fn typing_over_a_line_the_gutter_selected_suggests(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "foo fob bar\nbaz\nqux\n");
+    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(1, gpui::Modifiers::none(), cx));
+    type_text(&workbench, cx, "f");
+    assert_eq!(shown(&workbench, cx), ["fob", "foo"]);
+}
+
 /// Typing a word start shows the other words of the document (the word based provider) and filters as it goes.
 #[gpui::test]
 fn typing_shows_the_document_words_and_filters_them(cx: &mut TestAppContext) {
