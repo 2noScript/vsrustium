@@ -234,6 +234,7 @@ mod webview_views;
 mod media_preview;
 mod editor_insets;
 mod image_carousel;
+mod release_notes;
 pub(crate) mod webview_panels;
 mod custom_documents;
 mod url_actions;
@@ -817,6 +818,7 @@ impl Workbench {
         workbench.register_large_file_commands();
         workbench.register_media_preview_commands();
         workbench.register_image_carousel_commands();
+        workbench.register_release_notes_commands();
         workbench.register_inspect_tokens_commands();
         workbench.register_word_wrap_commands();
         workbench.register_editor_commands();

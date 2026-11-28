@@ -534,6 +534,10 @@ impl Workbench {
         if document.scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME {
             return Some(self.icon("extensions", 16., 16., foreground).h(px(line_height)));
         }
+        // releaseNotesEditor.ts opens its webview with `Codicon.vscode`.
+        if self.is_release_notes(&document.path) {
+            return Some(self.icon("vscode", 16., 16., foreground).h(px(line_height)));
+        }
         if let Some(icon) = self.webview_icon(&document.path) {
             return Some(div().flex().items_center().h(px(line_height)).child(gpui::img(icon.to_path_buf()).size(px(16.))));
         }

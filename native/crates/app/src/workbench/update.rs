@@ -85,15 +85,16 @@ impl Workbench {
         }
     }
 
-    /// `ProductContribution`: after an update to a new major or minor version, with `update.showReleaseNotes` on and
-    /// `update.showPostInstallInfo` off, the release notes. The port has no release notes editor
-    /// (releaseNotesEditor.ts), so this is the editor's fallback: a prompt that opens product.json `releaseNotesUrl`.
-    pub(crate) fn show_release_notes_after_update(&mut self, cx: &mut Context<Self>) {
+    /// `ProductContribution`: after an update to a new major or minor version, with `update.showReleaseNotes` on,
+    /// `update.showPostInstallInfo` off and no `--skip-release-notes`, the release notes editor; notes that cannot be
+    /// shown become a prompt that opens product.json `releaseNotesUrl`.
+    pub(crate) fn show_release_notes_after_update(&mut self, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
         let current = crate::product::get("version").as_str().unwrap_or_default();
-        self.offer_release_notes(current, crate::product::get("releaseNotesUrl").as_str(), cx);
+        let url = crate::product::get("releaseNotesUrl").as_str().filter(|_| !skip);
+        self.offer_release_notes(current, url, window, cx);
     }
 
-    fn offer_release_notes(&mut self, current: &str, url: Option<&str>, cx: &mut Context<Self>) {
+    fn offer_release_notes(&mut self, current: &str, url: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         const KEY: &str = "releaseNotes/lastVersion";
         let last = self.application_storage.lock().unwrap().get(KEY).map(str::to_owned);
         self.application_storage.lock().unwrap().set(KEY, current.to_owned());
@@ -102,10 +103,20 @@ impl Workbench {
         if !wanted || !is_major_minor_update(&last, &current) {
             return;
         }
-        let message = format!("Welcome to {} v{current}! Would you like to read the Release Notes?", crate::product::name_long());
-        let reply = self.prompt_notification(Severity::Info, message, &["Release Notes"]);
-        let url = url.to_owned();
-        cx.spawn(async move |_, cx| {
+        let shown = self.show_release_notes(url, current.to_owned(), window, cx);
+        let (current, url) = (current.to_owned(), url.to_owned());
+        cx.spawn(async move |workbench, cx| {
+            if shown.await.is_ok() {
+                return;
+            }
+            let Ok(reply) = workbench.update(cx, |workbench, cx| {
+                let message = format!("Welcome to {} v{current}! Would you like to read the Release Notes?", crate::product::name_long());
+                let reply = workbench.prompt_notification(Severity::Info, message, &["Release Notes"]);
+                cx.notify();
+                reply
+            }) else {
+                return;
+            };
             if let Ok(Ok(choice)) = reply.await
                 && choice == 0
             {
@@ -199,7 +210,7 @@ mod tests {
                 (State::Idle { error: None, not_available: false }, "Check for Updates...", None),
                 (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((Badge::Progress, format!("Checking for {name} updates...")))),
                 (State::AvailableForDownload { update: update.clone() }, "Download Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
-                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2) }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
+                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2), started_at: std::time::Instant::now() }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
                 (State::Ready { update: update.clone(), app: "/tmp/VSRustium.app".into() }, "Restart to Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
             ];
             for (state, title, badge) in steps {
@@ -231,17 +242,22 @@ mod tests {
     #[gpui::test]
     fn release_notes_are_offered_once_after_a_minor_update(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
-        workbench.update(cx, |workbench, cx| {
-            let url = Some("https://github.com/rokartur/vsrustium/releases");
-            workbench.offer_release_notes("1.147.0", url, cx);
+        // Nothing listens on port 9: the notes cannot be fetched, so the prompt stands in for the editor.
+        let url = Some("http://127.0.0.1:9/releases");
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.offer_release_notes("1.147.0", url, window, cx);
             assert!(workbench.notifications.model.items.is_empty(), "the first start only stores its version");
-            workbench.offer_release_notes("1.148.0", url, cx);
-            workbench.offer_release_notes("1.148.0", url, cx);
+            workbench.offer_release_notes("1.148.0", url, window, cx);
+            workbench.offer_release_notes("1.148.0", url, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
             let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
             assert_eq!(messages, [format!("Welcome to {} v1.148.0! Would you like to read the Release Notes?", crate::product::name_long())]);
-            workbench.offer_release_notes("1.148.1", url, cx);
-            assert_eq!(workbench.notifications.model.items.len(), 1, "a patch update shows nothing");
+            workbench.offer_release_notes("1.148.1", url, window, cx);
         });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.model.items.len(), 1, "a patch update shows nothing"));
     }
 
     #[test]

@@ -567,7 +567,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                     workbench.restore_auxiliary_windows(cx);
                 }
                 workbench.run_startup_page(args.iter().any(|arg| arg == "--skip-welcome"), window, cx);
-                workbench.show_release_notes_after_update(cx);
+                workbench.show_release_notes_after_update(args.iter().any(|arg| arg == "--skip-release-notes"), window, cx);
                 perf::set_startup_editors(workbench.visible_editor_ids());
                 perf::mark("code/didRestoreEditors");
                 if let Some(url) = &open_url {
