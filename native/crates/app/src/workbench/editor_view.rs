@@ -59,6 +59,8 @@ const DECORATIONS_WIDTH: f32 = 26.;
 const LINE_NUMBERS_MIN_CHARS: usize = 3;
 const OVERVIEW_RULER_WIDTH: f32 = 14.;
 const TAB_STRIP_HEIGHT: f32 = 32.;
+/// editorTabsControl.ts `EDITOR_TAB_HEIGHT.normal`: the single tab's title, which has no modern UI tab row.
+const SINGLE_TAB_TITLE_HEIGHT: f32 = 35.;
 /// The sticky tabs' own bar above the strip (`pinnedTabsOnSeparateRow`), measured in the reference.
 const UPPER_TAB_BAR_HEIGHT: f32 = 30.;
 
@@ -85,7 +87,9 @@ impl Workbench {
         if !self.editor_groups.drawing_inactive {
             self.schedule_unusual_line_terminators_check(editor, window, cx);
         }
-        let compact = self.drawing_compact_part();
+        // A compact part has NoEditorTabsControl as `showTabs: none` has.
+        let show_tabs = if self.drawing_compact_part() { "none" } else { self.editor_show_tabs() };
+        let breadcrumbs = self.setting("breadcrumbs.enabled") != json!(false) && self.editor_has_breadcrumbs(editor);
         div()
             .flex_1()
             .min_w_0()
@@ -93,7 +97,11 @@ impl Workbench {
             .relative()
             .flex()
             .flex_col()
-            .when(!compact, |part| part.child(self.tab_strip(window, cx)))
+            .map(|part| match show_tabs {
+                "multiple" => part.child(self.tab_strip(window, cx)),
+                "single" => part.child(self.single_editor_tab_title(self.active_text_editor_control().unwrap_or(editor), breadcrumbs, window, cx)),
+                _ => part,
+            })
             .map(|part| match editor.document().scheme.as_str() {
                 // The playground's focused snippet is the active editor; the page draws it with the others.
                 _ if self.playground_active() => part.child(self.playground_body(window, cx)),
@@ -106,11 +114,8 @@ impl Workbench {
                 SEARCH_EDITOR_SCHEME => part.child(self.search_editor_query(window, cx)),
                 crate::output::OUTPUT_SCHEME => part.child(self.output_title_actions(window, cx)),
                 _ if self.editors.active_multi_diff().is_some() => part.child(self.multi_diff_editor_body(window, cx)),
-                // breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider.
-                "untitled" | TERMINAL_EDITOR_SCHEME => part,
-                // mergeEditor.ts: the merge editor has no breadcrumbs.
-                _ if self.editors.active_merge().is_some() => part,
-                _ if compact || self.setting("breadcrumbs.enabled") == json!(false) => part,
+                // The single tab draws them in its title; a compact part has none.
+                _ if !breadcrumbs || show_tabs == "single" || self.drawing_compact_part() => part,
                 _ => part.child(self.breadcrumbs(self.active_text_editor_control().unwrap_or(editor), cx).opacity(self.unfocused_editor_opacity(window))),
             })
             .map(|part| match self.editors.active_diff() {
@@ -132,6 +137,19 @@ impl Workbench {
             })
     }
 
+    /// breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider (untitled, a
+    /// terminal), nor for the merge editor, nor where another editor draws its own row (search editor, output).
+    fn editor_has_breadcrumbs(&self, editor: &OpenEditor) -> bool {
+        let document = editor.document();
+        let scheme = document.scheme.as_str();
+        !self.playground_active()
+            && !(scheme == WEBVIEW_PANEL_SCHEME && self.webview_resource(&document.path).is_none())
+            && !self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled")
+            && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
+            && self.editors.active_multi_diff().is_none()
+            && self.editors.active_merge().is_none()
+    }
+
     /// The active tab reaches into the part's top border, which Chrome still draws over it. A compact editor paints
     /// its right and bottom strokes, and its left one at the window's left edge (editorBorder.css).
     pub(super) fn part_top_border(&self) -> Div {
@@ -145,31 +163,9 @@ impl Workbench {
     /// One strip behind every tab; the active tab is an editor-colored fill whose bottom shoulders curve
     /// into the strip, so the active tab and the editor below read as one surface.
     fn tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let icon_color = self.color("icon.foreground");
         // multieditortabscontrol.css: .editor-actions is cursor default, its action items pointer (actionbar.css).
-        let actions = div()
-            .flex_none()
-            .cursor_default()
-            // Centered above the strip's bottom border, as the tabs are.
-            .h(px(TAB_STRIP_HEIGHT - 1.))
-            .px(px(4.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            // searchEditor.contribution.ts: Rerun Search sits in the editor title of a search editor.
-            .when(self.active_search_editor().is_some(), |actions| {
-                actions.child(self.icon("refresh", 22., 16., icon_color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
-                    workbench.execute_command("rerunSearchEditorSearch", Vec::new(), window, cx);
-                })))
-            })
-            // A group that is not active shows only the overflow menu.
-            .when(!self.editor_groups.drawing_inactive, |actions| {
-                actions.children(self.editor_title_actions(window, cx)).child(self.icon("split-horizontal", 22., 16., icon_color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
-                    workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
-                })))
-                .children(self.lock_group_action(self.editors.id, cx))
-            })
-            .child(self.editor_title_more_button(icon_color, cx));
+        // Centered above the strip's bottom border, as the tabs are.
+        let actions = self.editor_title_toolbar(window, cx).cursor_default().h(px(TAB_STRIP_HEIGHT - 1.)).px(px(4.)).gap(px(4.));
         // The line under the strip (tabs-border-bottom) runs below the shoulders; the active fill covers it.
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_tab_border());
         // multiRowEditorTabsControl.ts: with `workbench.editor.pinnedTabsOnSeparateRow` the sticky tabs get a bar of
@@ -180,6 +176,7 @@ impl Workbench {
         let lower_tabs = if two_bars { sticky_count..count } else { 0..count };
         // editortabscontrol.css: the whole title, tabs and their close buttons included, is cursor pointer.
         let lower = div()
+            .debug_selector(|| "editor-tab-strip".into())
             .relative()
             .h(px(TAB_STRIP_HEIGHT))
             .flex_none()
@@ -204,6 +201,130 @@ impl Workbench {
             .bg(self.tab_strip_background())
             .child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., cx));
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
+    }
+
+    /// The editor actions toolbar of a group title (`MenuId.EditorTitle`, Split Editor, lock, more).
+    fn editor_title_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let icon_color = self.color("icon.foreground");
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            // searchEditor.contribution.ts: Rerun Search sits in the editor title of a search editor.
+            .when(self.active_search_editor().is_some(), |actions| {
+                actions.child(self.icon("refresh", 22., 16., icon_color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+                    workbench.execute_command("rerunSearchEditorSearch", Vec::new(), window, cx);
+                })))
+            })
+            // A group that is not active shows only the overflow menu.
+            .when(!self.editor_groups.drawing_inactive, |actions| {
+                actions.children(self.editor_title_actions(window, cx)).child(self.icon("split-horizontal", 22., 16., icon_color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+                    workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
+                })))
+                .children(self.lock_group_action(self.editors.id, cx))
+                .children(self.editor_title_close_action(icon_color, cx))
+            })
+            .child(self.editor_title_more_button(icon_color, cx))
+    }
+
+    /// editor.contribution.ts: without tabs (`!editorTabsVisible`) the title closes the active editor, `close-dirty`
+    /// while it is dirty, and unpins a sticky one (`pinned`, `pinned-dirty`).
+    fn editor_title_close_action(&self, icon_color: gpui::Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        if self.editor_show_tabs() == "multiple" || self.drawing_compact_part() {
+            return None;
+        }
+        let index = self.editors.active_index()?;
+        let sticky = index < self.editors.sticky_count();
+        let (codicon, command) = match (sticky, self.tab_shows_dirty(index)) {
+            (false, false) => ("close", "workbench.action.closeActiveEditor"),
+            (false, true) => ("close-dirty", "workbench.action.closeActiveEditor"),
+            (true, false) => ("pinned", "workbench.action.unpinEditor"),
+            (true, true) => ("pinned-dirty", "workbench.action.unpinEditor"),
+        };
+        Some(self.icon(codicon, 22., 16., icon_color).id("close-editor-title").debug_selector(move || format!("editor-title-{codicon}")).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| {
+            workbench.execute_command(command, Vec::new(), window, cx);
+        })))
+    }
+
+    /// singleEditorTabsControl.ts with `workbench.editor.showTabs: single`: the active editor's label, its breadcrumbs
+    /// inline while the group is active (else its description), and the actions at half opacity in an inactive group.
+    fn single_editor_tab_title(&self, editor: &OpenEditor, breadcrumbs: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let active_group = !self.editor_groups.drawing_inactive;
+        let title = div().id("single-tab-title").debug_selector(|| "single-tab-title".into()).h(px(SINGLE_TAB_TITLE_HEIGHT)).flex_none().flex().bg(self.color("editorGroupHeader.noTabsBackground"));
+        let Some(index) = self.editors.active_index() else { return title };
+        let tab = &self.editors.editors[index];
+        let foreground = match active_group {
+            true => self.foreground_or("tab.activeForeground"),
+            false => self.foreground_or("tab.unfocusedActiveForeground"),
+        };
+        let breadcrumbs = (breadcrumbs && active_group).then(|| self.inline_breadcrumbs(editor));
+        let description = breadcrumbs.is_none().then(|| self.single_tab_description(tab)).flatten();
+        let icon = match matches!(tab.document().scheme.as_str(), crate::notebook::NOTEBOOK_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) {
+            true => self.document_icon(tab, SINGLE_TAB_TITLE_HEIGHT, foreground),
+            false => self.document_icon(self.editors.tab_model(index), SINGLE_TAB_TITLE_HEIGHT, foreground),
+        };
+        let opacity = if self.theme.kind == ThemeKind::Light { 0.95 } else { 0.7 };
+        // singleeditortabscontrol.css: the label starts 20px in.
+        let label = div()
+            .id("single-tab-label")
+            .flex_none()
+            .max_w_full()
+            .pl(px(20.))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .text_color(foreground)
+            .children(icon)
+            .child(div().ml(px(6.)).when(tab.preview, |name| name.italic()).child(self.editor_name(tab)))
+            .children(description.map(|description| super::icon_label::label_description().opacity(opacity).child(description)))
+            .child(self.tab_hover(index))
+            .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.click_count() == 1 {
+                    workbench.execute_command("workbench.action.quickOpen", Vec::new(), window, cx);
+                }
+            }));
+        title
+            .cursor_pointer()
+            .child(div().flex_1().min_w_0().h_full().flex().items_center().overflow_hidden().child(label).children(breadcrumbs))
+            .child(self.editor_title_toolbar(window, cx).cursor_default().pr(px(8.)).gap(px(4.)).when(!active_group, |actions| actions.opacity(0.5)))
+            .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    workbench.execute_command("workbench.action.keepEditor", Vec::new(), window, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tab_context_menu(index, event.position, window, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {
+                if !workbench.prevents_mouse_close(&workbench.editors.editors[index]) {
+                    drop(workbench.close_editors(vec![index], window, cx));
+                }
+            }))
+    }
+
+    /// singleEditorTabsControl.ts `getVerbosity` over `workbench.editor.labelFormat`: the folder of a file, short as
+    /// its name, medium as the workspace relative path, long as the whole path; an untitled editor's path.
+    fn single_tab_description(&self, tab: &OpenEditor) -> Option<String> {
+        if tab.document().scheme != "file" || self.editors.diffs.contains_key(&tab.model_id) {
+            return self.untitled_description(tab);
+        }
+        let document = tab.document();
+        let parent = document.path.parent()?;
+        let folders = self.workspace_folders();
+        let description = match self.setting("workbench.editor.labelFormat").as_str() {
+            Some("short") => parent.file_name()?.to_string_lossy().into_owned(),
+            Some("long") => self.tildify(parent),
+            _ => match folders.iter().find(|folder| parent.starts_with(folder)) {
+                Some(folder) => {
+                    let relative = parent.strip_prefix(folder).ok()?.to_string_lossy().into_owned();
+                    match (folders.len() > 1, relative.is_empty()) {
+                        (true, true) => folder.file_name()?.to_string_lossy().into_owned(),
+                        (true, false) => format!("{} \u{2022} {relative}", folder.file_name()?.to_string_lossy()),
+                        (false, _) => relative,
+                    }
+                }
+                None => self.tildify(parent),
+            },
+        };
+        Some(description).filter(|description| !description.is_empty())
     }
 
     /// floatingPanels.css: the floating part's `.content` clips the strip to its 8px corners (overflow hidden). GPUI
@@ -572,9 +693,33 @@ impl Workbench {
     /// folder's name in a workspace (`BreadcrumbsModel._initFilePathInfo`).
     pub(super) fn breadcrumbs(&self, editor: &OpenEditor, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("breadcrumb.foreground");
+        // editorGroupView.ts: the title's bottom border, drawn over the breadcrumbs' last row.
+        let title_border = ["editorGroupHeader.border", "contrastBorder"].into_iter().find_map(|key| self.theme.color(key));
+        div()
+            .relative()
+            .h(px(BREADCRUMBS_HEIGHT))
+            .flex_none()
+            .overflow_hidden()
+            .flex()
+            .bg(self.color("breadcrumb.background"))
+            .text_color(foreground)
+            .child(self.breadcrumbs_widget(editor, false))
+            .children(self.editor_type_picker(cx))
+            .when_some(title_border, |crumbs, color| crumbs.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
+    }
+
+    /// singleeditortabscontrol.css `.title.breadcrumbs`: the breadcrumbs after the single tab's label, .45em after it,
+    /// `/` between the items in place of the chevrons, ` • ` after a workspace folder, and no file icon.
+    fn inline_breadcrumbs(&self, editor: &OpenEditor) -> Div {
+        self.breadcrumbs_widget(editor, true).ml(px(13. * 0.45)).h_full().text_color(self.color("breadcrumb.foreground")).when(editor.preview, |crumbs| crumbs.italic())
+    }
+
+    fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool) -> Div {
+        let foreground = self.color("breadcrumb.foreground");
+        let line_height = if inline { SINGLE_TAB_TITLE_HEIGHT } else { BREADCRUMBS_HEIGHT };
         // A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
         let is_notebook = matches!(editor.document().scheme.as_str(), crate::notebook::CELL_SCHEME | crate::notebook::NOTEBOOK_EDITOR_SCHEME);
-        let (notebook_path, notebook_items) = self.notebook_breadcrumbs(foreground, BREADCRUMBS_HEIGHT).filter(|_| is_notebook).unzip();
+        let (notebook_path, notebook_items) = self.notebook_breadcrumbs(foreground, line_height).filter(|_| is_notebook).unzip();
         let document = editor.document();
         // A custom editor's breadcrumbs are its resource's (`EditorResourceAccessor.getOriginalUri`).
         let custom_resource = self.webview_resource(&document.path);
@@ -584,15 +729,18 @@ impl Workbench {
         let home = std::env::home_dir().filter(|home| folder.is_none() && path.starts_with(home));
         // breadcrumbsModel.ts `_initFilePathInfo`: the path below the workspace folder, else below the user home as
         // `~` (`getUriHome`), else below the root, which has no item.
-        let (relative, root): (PathBuf, Option<String>) = match (folder, home) {
+        let (relative, root): (PathBuf, Option<String>) = match (folder, &home) {
             (Some(folder), _) => (path.iter().skip(folder.path.iter().count()).collect(), None),
             (None, Some(home)) => (path.iter().skip(home.iter().count()).collect(), Some("~".into())),
             (None, None) => (path.iter().skip(1).collect(), None),
         };
+        let is_relative = root.is_some() || folder.is_some();
         let mut segments: Vec<String> = root.into_iter().chain(relative.iter().map(|segment| segment.to_string_lossy().into_owned())).collect();
         if let Some(folder) = folder.filter(|_| workspace.is_some_and(|workspace| workspace.file.is_some())) {
             segments.insert(0, folder.name.clone());
         }
+        // The `~` and a workspace's folder are FileKind.ROOT_FOLDER items.
+        let has_root_folder = home.is_some() || folder.is_some_and(|_| workspace.is_some_and(|workspace| workspace.file.is_some()));
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
             Some(items) => items,
@@ -602,8 +750,9 @@ impl Workbench {
                 .map(|(kind, name)| {
                     let codicon = kind.map(crate::symbol_icons::codicon);
                     let color = codicon.and_then(crate::symbol_icons::color_key).and_then(|key| self.theme.color(key)).unwrap_or(foreground);
-                    // `.outline-element-icon`: 3px after the symbol icon, where a file icon's `::before` has 6px.
-                    let icon = codicon.filter(|_| self.setting("breadcrumbs.icons") != false).map(|codicon| self.icon(codicon, 16., 16., color).mr(px(3.)));
+                    // `.outline-element-icon`: 3px after the symbol icon, where a file icon's `::before` has 6px; none
+                    // inline, measured against the reference with ui-pair.
+                    let icon = codicon.filter(|_| self.setting("breadcrumbs.icons") != false).map(|codicon| self.icon(codicon, 16., 16., color).when(!inline, |icon| icon.mr(px(3.))));
                     (icon, name)
                 })
                 .collect(),
@@ -611,29 +760,35 @@ impl Workbench {
         let last = file + symbol_items.len();
         let file_items = segments.into_iter().enumerate().map(|(index, segment)| {
             // The 16px before each item is the item's own ::before; folders have no icon in Seti, the file does.
-            let file_icon = match (index == file, &notebook_path) {
+            let file_icon = match (index == file && !inline, &notebook_path) {
                 (false, _) => None,
-                (true, Some(path)) => self.file_icons.as_ref().and_then(|icons| icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., BREADCRUMBS_HEIGHT, foreground)),
-                (true, None) => self.document_icon(editor, BREADCRUMBS_HEIGHT, foreground),
+                (true, Some(path)) => self.file_icons.as_ref().and_then(|icons| icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., line_height, foreground)),
+                (true, None) => self.document_icon(editor, line_height, foreground),
             };
             (file_icon.map(|icon| icon.mr(px(6.))), segment)
         });
         // breadcrumbsWidget.css: an item is its icon, its label and the 16px separator codicon, without gaps; the
         // first one starts 16px in, measured against the reference with ui-pair.
         let items = file_items.chain(symbol_items).enumerate().map(|(index, (icon, segment))| {
+            let root_folder = has_root_folder && index == 0;
+            let slash = !root_folder && !(index == 0 && is_relative) && !(index == 1 && has_root_folder);
             div()
                 .debug_selector(move || format!("breadcrumb-item-{index}"))
                 .flex()
                 .items_center()
-                .when(index == 0, |item| item.pl(px(16.)))
                 .whitespace_nowrap()
+                .map(|item| match inline {
+                    true => item.when(slash, |item| item.child(div().text_size(px(13. * 0.9)).child("/"))),
+                    false => item.when(index == 0, |item| item.pl(px(16.))),
+                })
                 .when_some(icon, |item, icon| item.child(icon))
                 .child(segment)
-                .when(index < last, |item| item.child(self.icon("chevron-right", 16., 16., foreground)))
+                .map(|item| match inline {
+                    true => item.when(root_folder, |item| item.child(div().text_size(px(13. * 0.9)).child("\u{a0}\u{2022}\u{a0}"))).when(index == last, |item| item.pr(px(4.))),
+                    false => item.when(index < last, |item| item.child(self.icon("chevron-right", 16., 16., foreground))),
+                })
         });
-        // editorGroupView.ts: the title's bottom border, drawn over the breadcrumbs' last row.
-        let title_border = ["editorGroupHeader.border", "contrastBorder"].into_iter().find_map(|key| self.theme.color(key));
-        let widget = div()
+        div()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -644,18 +799,7 @@ impl Workbench {
             // breadcrumbsWidget.ts `revealLast`: a path wider than the widget shows its end; the row is at least as
             // wide as the widget, so a short one starts at the left.
             .justify_end()
-            .child(div().flex_none().min_w_full().flex().children(items));
-        div()
-            .relative()
-            .h(px(BREADCRUMBS_HEIGHT))
-            .flex_none()
-            .overflow_hidden()
-            .flex()
-            .bg(self.color("breadcrumb.background"))
-            .text_color(foreground)
-            .child(widget)
-            .children(self.editor_type_picker(cx))
-            .when_some(title_border, |crumbs, color| crumbs.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
+            .child(div().flex_none().min_w_full().flex().children(items))
     }
 
     pub(super) fn editor_metrics(&self, editor: &OpenEditor, window: &mut Window) -> EditorMetrics {
@@ -2932,6 +3076,49 @@ mod tests {
         let (dir, cx, model_id, wrapped, _) = wrapped_file("wrapped-indent-guides-none", "none", cx);
         assert!(indent_guide(model_id, wrapped, 0, cx).is_some());
         assert!(indent_guide(model_id, wrapped + 1, 0, cx).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// editorTitleControl.ts `createEditorTabsControl` per `workbench.editor.showTabs`: `single` draws one title with
+    /// the breadcrumbs inline and a close action, `none` only the breadcrumbs row; layout.ts `toggleZenMode` enforces
+    /// `zenMode.showTabs` on the main part until zen mode ends.
+    #[gpui::test]
+    fn show_tabs_picks_the_title_control_and_zen_mode_enforces_its_own(cx: &mut TestAppContext) {
+        let settings = json!({ "workbench.editor.showTabs": "single", "zenMode.showTabs": "none", "zenMode.fullScreen": false }).to_string();
+        let (dir, workbench, cx) = workbench_in("show-tabs", &settings, cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        let title = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let tabs_visible = workbench.update_in(cx, |workbench, window, _| (workbench.key_context(window)["editorTabsVisible"].clone(), workbench.key_context(window)["breadcrumbsVisible"].clone()));
+            let close = cx.debug_bounds("editor-title-close").is_some();
+            (cx.debug_bounds("editor-tab-strip"), cx.debug_bounds("single-tab-title"), cx.debug_bounds("breadcrumb-item-0"), (tabs_visible.0, tabs_visible.1, close))
+        };
+
+        let (strip, single, crumb, keys) = title(cx);
+        let (single, crumb) = (single.expect("the single tab title"), crumb.expect("the breadcrumbs"));
+        assert!(strip.is_none(), "single draws no tabs");
+        assert!(crumb.top() >= single.top() && crumb.bottom() <= single.bottom(), "the breadcrumbs sit in the title: {crumb:?} in {single:?}");
+        assert_eq!(keys, (json!(false), json!(true), true));
+        let single_top = single.top();
+
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.toggleZenMode", Vec::new(), window, cx));
+        let (strip, single, crumb, keys) = title(cx);
+        assert_eq!((strip, single), (None, None), "zenMode.showTabs none: no title");
+        assert!(crumb.expect("the breadcrumbs row stays").top() < single_top + gpui::px(super::TAB_STRIP_HEIGHT), "the breadcrumbs move up into the title's place");
+        assert_eq!(keys, (json!(false), json!(true), false), "none has its editor actions in the title bar");
+
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.toggleZenMode", Vec::new(), window, cx));
+        assert!(title(cx).1.is_some(), "leaving zen mode brings back the single tab");
+
+        workbench.update_in(cx, |workbench, _, _| workbench.update_setting("workbench.editor.showTabs", json!("multiple")));
+        let (strip, single, crumb, keys) = title(cx);
+        let (strip, crumb) = (strip.expect("the tab strip"), crumb.expect("the breadcrumbs"));
+        assert!(single.is_none());
+        assert!(crumb.top() >= strip.bottom(), "the breadcrumbs sit below the tabs");
+        assert_eq!(keys, (json!(true), json!(true), false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -368,6 +368,8 @@ impl Workbench {
         self.history_context(&mut context);
         self.list_scroll_context(window, &mut context);
         context.insert("editorIsOpen".into(), json!(self.editors.active().is_some()));
+        // editorPart.ts: `editorTabsVisible` is `showTabs === 'multiple'`.
+        context.insert("editorTabsVisible".into(), json!(self.editor_show_tabs() == "multiple"));
         // viewDescriptorService.ts `<view id>.active`: the Changes view has no `when`, so it is always active.
         context.insert("workbench.scm.active".into(), json!(true));
         context.insert("scm.providerCount".into(), json!(self.scm.model.providers.len()));

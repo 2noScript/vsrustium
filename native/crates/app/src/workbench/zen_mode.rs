@@ -48,6 +48,22 @@ impl Workbench {
         self.setting("workbench.statusBar.visible") != json!(false)
     }
 
+    /// The drawn group's `showTabs` (editor.ts `getEditorPartOptions`: `true` is `multiple`, `false` is `single`), which
+    /// zen mode's `enforcePartOptions` sets to `zenMode.showTabs` on the main part. Modal and panel groups keep tabs.
+    pub(super) fn editor_show_tabs(&self) -> &'static str {
+        let Some(part) = self.part_of_group(self.editors.id) else { return "multiple" };
+        let value = match self.zen_mode.active && part == super::editor_groups::MAIN_PART {
+            true => self.setting("zenMode.showTabs"),
+            false => self.setting("workbench.editor.showTabs"),
+        };
+        match value.as_str() {
+            Some("single") => "single",
+            Some("none") => "none",
+            _ if value == json!(false) => "single",
+            _ => "multiple",
+        }
+    }
+
     /// Zen mode with `zenMode.hideActivityBar` hides the activity bar without changing its setting.
     pub(super) fn zen_mode_hides_activity_bar(&self) -> bool {
         self.zen_mode.active && self.setting("zenMode.hideActivityBar") != json!(false)
