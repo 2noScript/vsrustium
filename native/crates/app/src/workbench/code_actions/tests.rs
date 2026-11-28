@@ -216,3 +216,35 @@ fn an_explicit_save_applies_the_code_actions_on_save(cx: &mut TestAppContext) {
         assert_eq!((editor.document().lines[0].as_str(), editor.is_dirty()), ("import a;ylet x", false));
     });
 }
+
+/// saveParticipants.ts `triggerCodeActionsCommand`: a window focus change runs the `always` source kinds once
+/// `editor.codeActions.triggerOnFocusChange` is on and `files.autoSave` is `afterDelay`.
+#[gpui::test]
+fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    answer(&receiver, json!([]), cx);
+    let set = |workbench: &mut Workbench, key: &str, value: Value| {
+        workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+    };
+    workbench.update(cx, |workbench, _| {
+        set(workbench, "editor.codeActionsOnSave", json!({ "source.organizeImports": "always", "source.fixAll": "explicit", "quickfix": "always" }));
+        set(workbench, "files.autoSave", json!("afterDelay"));
+    });
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(answer(&receiver, json!([]), cx).is_empty(), "off without editor.codeActions.triggerOnFocusChange");
+    workbench.update(cx, |workbench, _| set(workbench, "editor.codeActions.triggerOnFocusChange", json!(true)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let mut action = edit_action("Organize Imports", "import a;");
+    action["kind"] = json!("source.organizeImports");
+    let contexts = answer(&receiver, json!([action]), cx);
+    assert_eq!(contexts, [json!({ "only": "source.organizeImports", "trigger": AUTO })]);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "import a;let x"));
+    let other = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("b.ts");
+    std::fs::write(&other, "").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(other, true, window, cx));
+    cx.run_until_parked();
+    let contexts = answer(&receiver, json!([]), cx);
+    assert!(contexts.contains(&json!({ "only": "source.organizeImports", "trigger": AUTO })), "an active editor change runs them too: {contexts:?}");
+}

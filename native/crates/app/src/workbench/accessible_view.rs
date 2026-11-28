@@ -29,6 +29,8 @@ const TITLE_HEIGHT: f32 = 24.;
 /// `layoutService.activeContainerOffset.quickPickTop` with the command center.
 const TOP: f32 = 6.;
 const READ_MORE_URL: &str = "https://go.microsoft.com/fwlink/?linkid=851010";
+/// accessibility.ts `ACCESSIBLE_VIEW_SHOWN_STORAGE_PREFIX`.
+const SHOWN_STORAGE_PREFIX: &str = "ACCESSIBLE_VIEW_SHOWN_";
 
 pub struct AccessibleViewState {
     shown: Option<Shown>,
@@ -62,6 +64,8 @@ enum Provider {
     Terminal(u32),
     /// terminalAccessibilityHelp.ts.
     TerminalHelp(u32),
+    /// extensionAccesibilityHelp.contribution.ts: a contributed view's `accessibilityHelpContent`.
+    ExtensionHelp(&'static str),
 }
 
 impl Provider {
@@ -74,16 +78,19 @@ impl Provider {
             Provider::Comments => "comments",
             Provider::Terminal(_) => "terminal",
             Provider::TerminalHelp(_) => "terminal-help",
+            Provider::ExtensionHelp(view) => view,
         }
     }
 
-    fn verbosity_key(self) -> &'static str {
+    /// None for an `ExtensionContentProvider`, which has no verbosity setting.
+    fn verbosity_key(self) -> Option<&'static str> {
         match self {
-            Provider::Editor => "accessibility.verbosity.editor",
-            Provider::Hover => "accessibility.verbosity.hover",
-            Provider::Notification(_) => "accessibility.verbosity.notification",
-            Provider::Comments => "accessibility.verbosity.comments",
-            Provider::Terminal(_) | Provider::TerminalHelp(_) => "accessibility.verbosity.terminal",
+            Provider::Editor => Some("accessibility.verbosity.editor"),
+            Provider::Hover => Some("accessibility.verbosity.hover"),
+            Provider::Notification(_) => Some("accessibility.verbosity.notification"),
+            Provider::Comments => Some("accessibility.verbosity.comments"),
+            Provider::Terminal(_) | Provider::TerminalHelp(_) => Some("accessibility.verbosity.terminal"),
+            Provider::ExtensionHelp(_) => None,
         }
     }
 }
@@ -132,6 +139,8 @@ impl Workbench {
                 if let Some(id) = workbench.terminal_view.active_instance_id() {
                     workbench.show_accessible_view(Provider::TerminalHelp(id), true, window, cx);
                 }
+            } else if let Some(view) = workbench.focused_movable_view(window).filter(|&view| workbench.view_accessibility_help_content(view).is_some()) {
+                workbench.show_accessible_view(Provider::ExtensionHelp(view), true, window, cx);
             } else {
                 if workbench.editors.active().is_none() {
                     let outcome = workbench.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx);
@@ -177,9 +186,12 @@ impl Workbench {
         });
         self.commands.register("editor.action.accessibleViewDisableHint", |workbench, _, _, cx| {
             let Some(shown) = &workbench.accessibility.view.shown else { return Outcome::done() };
+            // An extension view's help has no setting key, which upstream announces as `undefined`.
             let key = shown.provider.verbosity_key();
-            workbench.update_user_setting(key, json!(false));
-            workbench.aria_alert(&format!("{key} accessibility verbosity is now disabled"));
+            if let Some(key) = key {
+                workbench.update_user_setting(key, json!(false));
+            }
+            workbench.aria_alert(&format!("{} accessibility verbosity is now disabled", key.unwrap_or("undefined")));
             cx.notify();
             Outcome::done()
         });
@@ -213,11 +225,24 @@ impl Workbench {
         context.insert("accessibleViewIsShown".into(), json!(!shown.help));
         context.insert("accessibilityHelpIsShown".into(), json!(shown.help));
         context.insert("accessibleViewCurrentProviderId".into(), json!(shown.provider.id()));
-        context.insert("accessibleViewVerbosityEnabled".into(), json!(self.setting(shown.provider.verbosity_key()) == json!(true)));
+        context.insert("accessibleViewVerbosityEnabled".into(), json!(self.accessible_view_verbose(shown.provider)));
         context.insert("accessibleViewSupportsNavigation".into(), json!(!shown.help && matches!(shown.provider, Provider::Notification(_))));
         context.insert("accessibleViewHasUnassignedKeybindings".into(), json!(!shown.unassigned.is_empty()));
         context.insert("accessibleViewHasAssignedKeybindings".into(), json!(!shown.assigned.is_empty()));
         context.insert("accessibleViewOnLastLine".into(), json!(shown.selection.head.line + 1 == shown.lines.len()));
+    }
+
+    /// `_verbosityEnabled`: the provider's verbosity setting, or for an extension view's help whether it was shown
+    /// before.
+    fn accessible_view_verbose(&self, provider: Provider) -> bool {
+        match provider.verbosity_key() {
+            Some(key) => self.setting(key) == json!(true),
+            None => self.application_storage.lock().unwrap().get(&format!("{SHOWN_STORAGE_PREFIX}{}", provider.id())) == Some("true"),
+        }
+    }
+
+    fn view_accessibility_help_content(&self, view: &str) -> Option<&str> {
+        self.tree_views.views.iter().find(|contributed| contributed.id == view)?.accessibility_help_content.as_deref()
     }
 
     fn notification_focused(&self, window: &Window) -> Option<u64> {
@@ -244,6 +269,9 @@ impl Workbench {
             self.accessibility.view.previous_focus = window.focused(cx);
         }
         self.accessibility.view.shown = Some(Shown { provider, help, view_help, lines, selection: Selection::caret(position), leftover: 0, top_line: 0, left_column: 0, unassigned, assigned, toolbar_index: 0 });
+        if let Provider::ExtensionHelp(view) = provider {
+            self.application_storage.lock().unwrap().set(&format!("{SHOWN_STORAGE_PREFIX}{view}"), "true".into());
+        }
         self.reveal_accessible_view_cursor(window);
         window.focus(&self.accessibility.view.focus, cx);
         cx.notify();
@@ -262,11 +290,12 @@ impl Workbench {
             (Provider::Hover, _) => self.hover_accessible_content()?,
             (Provider::Comments, _) => super::commenting_ranges::COMMENTS_ACCESSIBILITY_HELP.join("\n"),
             (Provider::Notification(key), _) => self.notification_accessible_content(key)?,
+            (Provider::ExtensionHelp(view), _) => self.view_accessibility_help_content(view)?.to_owned(),
         };
         if !help {
             return Some((content, Vec::new(), Vec::new()));
         }
-        let verbose = self.setting(provider.verbosity_key()) == json!(true);
+        let verbose = self.accessible_view_verbose(provider);
         let mut text = self.screen_reader_mode_hint(provider) + &content;
         if provider == Provider::Editor && !view_help {
             text += "\nOpen a browser window with more information related to accessibility<keybinding:editor.action.accessibilityHelpOpenHelpLink>.";
@@ -533,6 +562,7 @@ impl Workbench {
                 None => window.focus(&self.editor_focus, cx),
             },
             Provider::Terminal(_) | Provider::TerminalHelp(_) => window.focus(&self.terminal_view.focus, cx),
+            Provider::ExtensionHelp(view) => self.open_tree_view(view, true, window, cx),
         }
         self.accessibility.view.previous_focus = None;
     }
@@ -771,7 +801,7 @@ impl Workbench {
 
     /// The view's `aria-label` (`_render`): its kind, with the actions hint while verbosity is on.
     fn accessible_view_aria_label(&self, shown: &Shown) -> String {
-        let verbose = self.setting(shown.provider.verbosity_key()) == json!(true);
+        let verbose = self.accessible_view_verbose(shown.provider);
         let has_actions = !shown.help && matches!(shown.provider, Provider::Notification(_)) || verbose;
         let actions_hint = (verbose && has_actions).then_some("Explore actions such as disabling this hint (Shift+Tab).");
         match (shown.help, actions_hint) {
@@ -1033,6 +1063,56 @@ mod tests {
     fn selected_text_spans_lines() {
         let lines = vec!["one".to_owned(), "two".to_owned()];
         assert_eq!(selected_text(&lines, Selection { anchor: Position::new(0, 1), head: Position::new(1, 2) }), "ne\ntw");
+    }
+
+    /// A focused contributed view with `accessibilityHelpContent` shows it on Alt+F1, with the verbose hints from its
+    /// second showing on, and Escape focuses the view again.
+    #[gpui::test]
+    fn alt_f1_in_a_contributed_view_shows_its_accessibility_help_content(cx: &mut gpui::TestAppContext) {
+        use std::path::Path;
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let view = json!({ "id": "test.help", "name": "Help", "accessibilityHelpContent": "Refresh the tree<keybinding:test.refresh>." });
+        let extension = |proposals: Value| exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "views": { "explorer": [view] } } }) };
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("vsrustium-no-keybindings.json"), cx);
+            workbench.set_tree_views(&[extension(json!(["contribAccessibilityHelpContent"]))]);
+            workbench
+        });
+        cx.update(|window, _| window.activate_window());
+        let focus_view = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("test.help.focus", Vec::new(), window, cx)));
+            cx.update(|window, cx| drop(window.draw(cx)));
+            cx.run_until_parked();
+            workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.tree_views.focus["test.help"].clone(), cx));
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, _| {
+                let shown = workbench.accessibility.view.shown.as_ref().map(|shown| (shown.provider, shown.lines.clone()));
+                (shown, workbench.tree_views.focus["test.help"].is_focused(window))
+            })
+        };
+
+        focus_view(cx);
+        cx.simulate_keystrokes("alt-f1");
+        let (provider, lines) = state(cx).0.unwrap();
+        assert_eq!(provider, Provider::ExtensionHelp("test.help"));
+        assert_eq!(lines[2], "Refresh the tree (unassigned keybinding).");
+        assert!(!lines.iter().any(|line| line == "Exit this dialog (Escape)."), "{lines:#?}");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (None, true));
+        cx.simulate_keystrokes("alt-f1");
+        let lines = state(cx).0.unwrap().1;
+        assert!(lines.iter().any(|line| line == "Exit this dialog (Escape)."), "{lines:#?}");
+        cx.simulate_keystrokes("escape");
+
+        // Without the proposal the content is not read, and Alt+F1 falls through to the editor's help.
+        workbench.update(cx, |workbench, _| workbench.set_tree_views(&[extension(json!([]))]));
+        focus_view(cx);
+        cx.simulate_keystrokes("alt-f1");
+        assert_eq!(state(cx).0.unwrap().0, Provider::Editor);
     }
 
     /// The terminal's accessible view: its buffer with the cursor on the last line, command navigation, the

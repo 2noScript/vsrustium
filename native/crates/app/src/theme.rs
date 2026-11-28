@@ -447,6 +447,7 @@ pub(crate) enum ColorValue {
 }
 
 const MINIMAP_FIND_MATCH: ColorValue = ColorValue::Opacity(&ColorValue::Key("editorOverviewRuler.findMatchForeground"), 0.8);
+const SUGGEST_STATUS_FOREGROUND: ColorValue = ColorValue::Transparent(&ColorValue::Key("editorSuggestWidget.foreground"), 0.5);
 const MINIMAP_SLIDER: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.background"), 0.5);
 const MINIMAP_SLIDER_HOVER: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.hoverBackground"), 0.5);
 const MINIMAP_SLIDER_ACTIVE: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.activeBackground"), 0.5);
@@ -1232,6 +1233,7 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "editorSuggestWidget.selectedBackground" => (Key("quickInputList.focusBackground"), Key("quickInputList.focusBackground"), Key("editorSuggestWidget.foreground")),
         "editorSuggestWidget.highlightForeground" => (Key("list.highlightForeground"), Key("list.highlightForeground"), Key("list.highlightForeground")),
         "editorSuggestWidget.focusHighlightForeground" => (Key("list.focusHighlightForeground"), Key("list.focusHighlightForeground"), Key("editorSuggestWidget.selectedForeground")),
+        "editorSuggestWidgetStatus.foreground" => (SUGGEST_STATUS_FOREGROUND, SUGGEST_STATUS_FOREGROUND, SUGGEST_STATUS_FOREGROUND),
         _ => (None, None, None),
     }
 }
@@ -1348,6 +1350,7 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "editorSuggestWidget.selectedBackground" => Key("editorSuggestWidget.foreground"),
         "editorSuggestWidget.highlightForeground" => Key("list.highlightForeground"),
         "editorSuggestWidget.focusHighlightForeground" => Key("editorSuggestWidget.selectedForeground"),
+        "editorSuggestWidgetStatus.foreground" => SUGGEST_STATUS_FOREGROUND,
         "settings.focusedRowBorder" => Key("focusBorder"),
         "settings.checkboxBackground" => Key("checkbox.background"),
         "settings.checkboxForeground" => Key("checkbox.foreground"),

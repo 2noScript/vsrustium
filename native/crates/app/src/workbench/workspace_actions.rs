@@ -45,7 +45,7 @@ impl Workbench {
         self.commands.register("workbench.action.files.openFolder", |workbench, _, window, cx| workbench.pick_and_open(Pick::Folder, window, cx));
         self.commands.register("workbench.action.openWorkspace", |workbench, _, window, cx| workbench.pick_and_open(Pick::Workspace, window, cx));
         self.commands.register("workbench.action.closeFolder", |workbench, _, window, cx| match workbench.workspace() {
-            Some(_) => workbench.relaunch(ShutdownReason::Load, None, window, cx),
+            Some(_) => workbench.relaunch(ShutdownReason::Load, None, Default::default(), window, cx),
             None => Outcome::done(),
         });
         self.commands.register("workbench.action.openRecent", |workbench, _, window, cx| {
@@ -144,7 +144,7 @@ impl Workbench {
             }
             if reuse_window {
                 reuse_window = false;
-                self.relaunch(ShutdownReason::Load, Some(path), window, cx);
+                self.relaunch(ShutdownReason::Load, Some(path), Default::default(), window, cx);
             } else {
                 super::host::open_new_window(Some(path), cx);
             }

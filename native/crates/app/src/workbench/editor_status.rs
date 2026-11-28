@@ -111,7 +111,7 @@ impl Workbench {
             workbench.show_eol_picker(window, cx);
             Outcome::done()
         });
-        self.commands.register("workbench.action.editor.changeLanguageMode", |workbench, args, window, cx| {
+        self.commands.register_with_constraints("workbench.action.editor.changeLanguageMode", &[Value::is_string], |workbench, args, window, cx| {
             // A string argument is picked as `{ label }` without an id, which `createById` turns into plain text.
             match args.first() {
                 Some(Value::String(_)) => workbench.accept_status_pick(StatusPick::Language(crate::languages::PLAINTEXT.into()), window, cx),
@@ -267,7 +267,7 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let document = editor.document();
         let settings = self.settings.lock().unwrap();
-        let resource = (document.scheme == "file").then_some(document.path.as_path());
+        let resource = crate::editor::on_disk(&document.scheme).then_some(document.path.as_path());
         let configured = encoding::configured(&settings, resource);
         // `readStream` with `autoGuessEncoding`.
         let guessed = resource.and_then(|path| std::fs::read(path).ok()).map(|bytes| encoding::read_encoding(&settings, resource, None, crate::encoding_guess::detect(&bytes, &settings, resource, true).as_deref()));

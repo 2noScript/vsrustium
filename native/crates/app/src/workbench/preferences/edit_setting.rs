@@ -79,11 +79,8 @@ impl Workbench {
     /// enum, and in a folder's settings of a workspace only resource or language overridable ones.
     fn editable_settings(&self, editor: &OpenEditor, line: usize) -> Vec<EditableSetting> {
         let document = editor.document();
-        if document.scheme != "file" {
-            return Vec::new();
-        }
         let settings = self.settings.lock().unwrap();
-        let Some((target, in_workspace_file)) = settings_file_target(&settings, &document.path) else { return Vec::new() };
+        let Some((target, in_workspace_file)) = settings_file_target(&settings, &document.scheme, &document.path) else { return Vec::new() };
         let parsed = parse_settings(&document.lines.join("\n"), in_workspace_file);
         let mut editable = settings_at_line(&parsed, line);
         editable.retain(|setting| {
@@ -100,7 +97,7 @@ impl Workbench {
     /// Whether `editor` edits a settings file, whose lines track the pointer for the pencil.
     pub(in crate::workbench) fn edits_settings_file(&self, editor: &OpenEditor) -> bool {
         let document = editor.document();
-        document.scheme == "file" && settings_file_target(&self.settings.lock().unwrap(), &document.path).is_some()
+        settings_file_target(&self.settings.lock().unwrap(), &document.scheme, &document.path).is_some()
     }
 
     /// The line (1-based) of `editor`'s pencil, if one shows: the pointer's, else the cursor's unless the pointer's
@@ -269,7 +266,7 @@ impl Workbench {
         let (setting, value) = self.edit_setting.menu[index].clone();
         let Some(editor) = self.editors.active() else { return Outcome::done() };
         let document = editor.document();
-        let in_workspace_file = settings_file_target(&self.settings.lock().unwrap(), &document.path).is_some_and(|(_, in_workspace_file)| in_workspace_file);
+        let in_workspace_file = settings_file_target(&self.settings.lock().unwrap(), &document.scheme, &document.path).is_some_and(|(_, in_workspace_file)| in_workspace_file);
         let mut path: Vec<Segment> = setting.override_of.iter().chain([&setting.key]).map(|key| Segment::Key(key.clone())).collect();
         if in_workspace_file {
             path.insert(0, Segment::Key("settings".into()));

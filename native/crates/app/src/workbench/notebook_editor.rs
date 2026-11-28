@@ -16,12 +16,14 @@ use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::host_requests::uri_parts;
 use super::list_scroll::{ListId, ListScroller};
+use crate::editor::edit_stack::UndoElement;
 use crate::editor::{LINE_HEIGHT, OpenEditor};
 use crate::notebook::kernels::ExecutionState;
 use crate::notebook::layout::{self, CellInput, CellLayout};
 use crate::notebook::outline;
 use crate::notebook::renderers::{self, Renderer};
 use crate::notebook::{self, CODE, MARKUP, NOTEBOOK_EDITOR_SCHEME, NotebookModel};
+use crate::undo_redo::Direction;
 use crate::webview::{ClipView, Webview};
 
 /// The webview ids of notebook editors, followed by the tab's model id.
@@ -1481,7 +1483,7 @@ impl Workbench {
         let data = self.cell_data(&model.cells[index]);
         let delete = json!({ "editType": 1, "index": index, "count": 1, "cells": [] });
         if self.apply_notebook_edits(&notebook, std::slice::from_ref(&delete), cx).is_ok() {
-            self.push_cells_undo(&notebook, vec![json!({ "editType": 1, "index": index, "count": 0, "cells": [data] })], vec![delete]);
+            self.push_cells_undo(&notebook, vec![json!({ "editType": 1, "index": index, "count": 0, "cells": [data] })], vec![delete], 0);
         }
         self.editors_changed(cx);
     }
@@ -1499,61 +1501,114 @@ impl Workbench {
         })
     }
 
-    /// A cell edit of notebook `key` goes on its undo stack and clears what was undone.
-    pub(super) fn push_cells_undo(&mut self, key: &str, undo: Vec<Value>, redo: Vec<Value>) {
-        let Some(model) = self.host.notebooks.model_mut(key) else { return };
-        model.undo.push(notebook::CellsUndo { stamp: crate::editor::next_undo_stamp(), undo, redo });
-        model.redo.clear();
+    /// notebookTextModel.ts `pushStackElement`: a cell edit of notebook `key` goes on its undo stack, in `group`
+    /// (0: none).
+    pub(super) fn push_cells_undo(&mut self, key: &str, undo: Vec<Value>, redo: Vec<Value>, group: u64) {
+        let Some(model) = self.host.notebooks.model(key) else { return };
+        let label = cells_undo_label(&undo).to_owned();
+        let element = UndoElement::Cells { notebook: model.uri.clone(), undo, redo };
+        self.editors.undo_redo.borrow_mut().push(label, element.resources(), group, 0, false, element);
     }
 
-    /// Undo or redo in the active notebook editor (notebookEditor.ts `UndoCommand` over the notebook's undo
-    /// group): the latest of its cell edits and its cells' text edits, or for redo the one undone last.
-    /// None outside a notebook editor.
-    pub(super) fn notebook_undo(&mut self, redo: bool, cx: &mut Context<Self>) -> Option<crate::commands::Outcome> {
+    /// `StackOperation.undo` / `redo`: inverse edits were computed one after another, so they apply one after
+    /// another; a redo is the original batch.
+    pub(super) fn run_cells_element(&mut self, notebook: &str, undo: &[Value], redo: &[Value], direction: Direction, cx: &mut Context<Self>) -> Result<(), String> {
+        let applied = match direction {
+            Direction::Redo => self.apply_notebook_edits(notebook, redo, cx).map(drop),
+            Direction::Undo => undo.iter().try_for_each(|edit| self.apply_notebook_edits(notebook, std::slice::from_ref(edit), cx).map(drop)),
+        };
+        applied.map_err(|error| error["message"].as_str().unwrap_or("Error").to_owned())
+    }
+
+    /// notebookUndoRedo.ts over `NotebookViewModel.undo` / `redo`: with the notebook editor focused, the
+    /// notebook's stack runs; a text element's cells get the focus, its markup cells their editors. None outside a
+    /// focused notebook editor.
+    pub(super) fn notebook_undo(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<crate::commands::Outcome> {
+        let direction = match id {
+            "undo" => Direction::Undo,
+            "redo" => Direction::Redo,
+            _ => return None,
+        };
+        if !self.notebook_views.list_focus.is_focused(window) {
+            return None;
+        }
         let (tab, notebook) = self.active_notebook_tab()?;
         let model = self.host.notebooks.model(&notebook)?;
-        let pick = |stamps: &mut Vec<(u64, Option<u64>)>| match redo {
-            true => stamps.iter().min_by_key(|(stamp, _)| *stamp).copied(),
-            false => stamps.iter().max_by_key(|(stamp, _)| *stamp).copied(),
+        let key = model.uri_string();
+        let service = self.editors.undo_redo.clone();
+        let cell_uris = {
+            let service = service.borrow();
+            let (past, future) = service.elements(&key);
+            let element = match direction {
+                Direction::Undo => past.last().copied(),
+                Direction::Redo => future.first().copied(),
+            };
+            match element {
+                Some(UndoElement::Model(element)) => vec![element.uri.clone()],
+                Some(UndoElement::MultiModel(multi)) => multi.elements.iter().map(|element| element.uri.clone()).collect(),
+                _ => Vec::new(),
+            }
         };
-        // (stamp, Some(cell handle)) for a cell's text edit, (stamp, None) for a cell edit.
-        let mut stamps = Vec::new();
-        let structural = if redo { model.redo.last() } else { model.undo.last() };
-        stamps.extend(structural.map(|entry| (entry.stamp, None)));
-        for cell in &model.cells {
-            let (undo, redone) = self.cell_model(&cell.uri).map(OpenEditor::undo_stamps).unwrap_or_default();
-            stamps.extend(if redo { redone } else { undo }.map(|stamp| (stamp, Some(cell.handle))));
+        let cells: Vec<(usize, u64, bool)> = model
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| self.cell_model(&cell.uri).is_some_and(|editor| cell_uris.contains(&editor.document().uri_string())))
+            .map(|(index, cell)| (index, cell.handle, cell.kind == MARKUP))
+            .collect();
+        let next = match direction {
+            Direction::Undo => service.borrow_mut().undo(&key),
+            Direction::Redo => service.borrow_mut().redo(&key),
+        };
+        self.run_undo_steps(service, next, window, cx);
+        let Some(&(first, _, _)) = cells.first() else { return Some(crate::commands::Outcome::done()) };
+        let view = self.notebook_views.views.entry(tab).or_default();
+        view.editing.extend(cells.iter().filter(|(_, _, markup)| *markup).map(|(_, handle, _)| *handle));
+        if let Some(editor) = self.host.notebooks.editors.iter_mut().find(|editor| editor.tab_model_id == tab) {
+            editor.focus = first;
+            editor.selections = vec![(first, first + 1)];
         }
-        let Some((_, target)) = pick(&mut stamps) else { return Some(crate::commands::Outcome::done()) };
-        match target {
-            Some(handle) => {
-                let index = model.index_of_handle(handle).expect("listed from the model");
-                if let Some(editor) = self.host.notebooks.editors.iter_mut().find(|editor| editor.tab_model_id == tab) {
-                    editor.focus = index;
-                    editor.selections = vec![(index, index + 1)];
-                }
-                self.editors_changed(cx);
-                Some(self.run_on_active_editor(if redo { OpenEditor::redo } else { OpenEditor::undo }, cx))
-            }
-            None => {
-                let model = self.host.notebooks.model_mut(&notebook).expect("found above");
-                let entry = if redo { model.redo.pop() } else { model.undo.pop() }.expect("picked from the stack");
-                let edits = if redo { &entry.redo } else { &entry.undo };
-                // Inverse edits were computed one after another, so they apply one after another; a redo is the
-                // original batch.
-                let applied = match redo {
-                    true => self.apply_notebook_edits(&notebook, edits, cx).map(|_| ()),
-                    false => edits.iter().try_for_each(|edit| self.apply_notebook_edits(&notebook, std::slice::from_ref(edit), cx).map(|_| ())),
-                };
-                let model = self.host.notebooks.model_mut(&notebook).expect("found above");
-                match redo {
-                    true => model.undo.push(entry),
-                    false => model.redo.push(entry),
-                }
-                self.editors_changed(cx);
-                Some(crate::commands::Outcome::Ready(applied.map(|_| Value::Null)))
-            }
+        self.editors_changed(cx);
+        Some(crate::commands::Outcome::done())
+    }
+
+    /// notebook.contribution.ts `updateCellUndoRedoComparisonKey`: without `notebook.undoRedoPerCell` a cell's text
+    /// edits go on its notebook's stack.
+    pub(super) fn update_cell_undo_redo_comparison_key(&mut self) {
+        let mut service = self.editors.undo_redo.borrow_mut();
+        if self.setting("notebook.undoRedoPerCell") == false {
+            service.register_uri_comparison_key_computer(notebook::CELL_SCHEME, cell_undo_redo_comparison_key);
+        } else {
+            service.unregister_uri_comparison_key_computer(notebook::CELL_SCHEME);
         }
+    }
+}
+
+/// notebook.contribution.ts `_getCellUndoRedoComparisonKey`: the notebook's URI of a cell model's path.
+fn cell_undo_redo_comparison_key(path: &std::path::Path) -> String {
+    let cell = crate::editor::uri_value(notebook::CELL_SCHEME, path);
+    match notebook::parse_cell_uri(&cell) {
+        Some((notebook, _)) => notebook::uri_string(&notebook),
+        None => crate::editor::uri_string(notebook::CELL_SCHEME, path),
+    }
+}
+
+/// `StackOperation.label`: its one operation's label (cellEdit.ts, notebookTextModel.ts), "edit" for more. `undo`
+/// holds one inverse per pushed operation, so no-op and output edits count for none, as upstream.
+fn cells_undo_label(undo: &[Value]) -> &'static str {
+    let [inverse] = undo else { return "edit" };
+    let inserted = inverse["count"].as_u64().unwrap_or_default();
+    let deleted = inverse["cells"].as_array().map_or(0, Vec::len);
+    match inverse["editType"].as_u64() {
+        Some(1) if deleted == 0 && inserted > 1 => "Insert Cells",
+        Some(1) if deleted == 0 => "Insert Cell",
+        Some(1) if inserted == 0 && deleted > 1 => "Delete Cells",
+        Some(1) if inserted == 0 => "Delete Cell",
+        Some(1) => "Insert Cell",
+        Some(4) => "Update Cell Language",
+        Some(6) if inverse["length"] == 1 => "Move Cell",
+        Some(6) => "Move Cells",
+        _ => "Update Cell Metadata",
     }
 }
 

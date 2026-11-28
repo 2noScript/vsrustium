@@ -5,10 +5,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{Context, Window};
+use gpui::{App, BorrowAppContext, Context, Window};
 use serde_json::{Value, json};
 use storage::Storage;
-use storage::profiles::Profile;
+use storage::profiles::{Profile, Profiles};
+use storage::state::FileStorage;
 
 use super::Workbench;
 use crate::command_palette::{MenuItem as PaletteItem, locale_compare};
@@ -16,7 +17,8 @@ use crate::commands::{Outcome, Registration};
 use crate::contextkey::Expr;
 use crate::menus::{Entry, MenuId, MenuItem, Toggled};
 use crate::quick_input::{Entry as PickEntry, Item, Kind, QuickInput};
-use crate::user_data_profile::{ProfileState, user_files};
+use crate::user_data_profile::{ProfileState, UserDataProfilesService, user_files};
+use crate::{CliProfile, WindowRequest};
 
 /// userDataProfile.ts `registerHelpAction`.
 const PROFILES_HELP_URL: &str = "https://aka.ms/vscode-profiles-help";
@@ -27,8 +29,8 @@ pub struct UserDataProfiles {
     /// `registerProfilesActions`: the `profileEntry` and `openProfile` command of each profile, by command id.
     registrations: Vec<(String, Registration)>,
     pub editor: super::profiles_editor_view::ProfilesEditor,
-    /// The gallery extensions of an applied template by profile id, installed once the window runs that profile.
-    pub pending_installs: std::collections::HashMap<String, Vec<String>>,
+    /// A reload keeps the window's transient profile for the window that replaces it.
+    pub(super) reloading: bool,
 }
 
 impl Workbench {
@@ -36,17 +38,20 @@ impl Workbench {
         self.commands.register("workbench.profiles.actions.switchProfile", |workbench, _, window, cx| workbench.show_switch_profile(window, cx));
         self.commands.register("workbench.profiles.actions.deleteProfile", |workbench, _, window, cx| workbench.show_delete_profiles(window, cx));
         self.commands.register("workbench.profiles.actions.newWindowWithProfile", |workbench, _, window, cx| workbench.show_new_window_with_profile(window, cx));
-        self.commands.register("workbench.profiles.actions.createTemporaryProfile", |workbench, _, _, _| workbench.open_window_with_profile_flags(vec!["--profile-temp".into()]));
+        self.commands.register("workbench.profiles.actions.createTemporaryProfile", |_, _, _, cx| {
+            open_profile_window(CliProfile { name: None, temp: true }, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.profiles.actions.cleanupProfiles", |workbench, _, _, cx| {
-            let Some(state) = workbench.user_data_profiles.state.as_mut() else { return Outcome::done() };
-            state.edit(|profiles, storage| profiles.clean_up(storage));
-            workbench.profiles_changed(cx);
+            if workbench.user_data_profiles.state.is_some() {
+                workbench.edit_profiles(cx, |profiles, storage| profiles.clean_up(storage));
+            }
             Outcome::done()
         });
         self.commands.register("workbench.profiles.actions.resetWorkspaces", |workbench, _, _, cx| {
-            let Some(state) = workbench.user_data_profiles.state.as_mut() else { return Outcome::done() };
-            state.edit(|profiles, storage| profiles.reset_workspaces(storage));
-            workbench.profiles_changed(cx);
+            if workbench.user_data_profiles.state.is_some() {
+                workbench.edit_profiles(cx, |profiles, storage| profiles.reset_workspaces(storage));
+            }
             Outcome::done()
         });
         self.commands.register("workbench.profiles.actions.help", |workbench, _, window, cx| {
@@ -56,10 +61,52 @@ impl Workbench {
         });
     }
 
-    /// Takes the profiles main.rs resolved and publishes them to the context keys, menus and commands.
+    /// Takes the profile main.rs resolved for the window and publishes the app's profiles to the context keys, menus
+    /// and commands.
     pub fn set_user_data_profiles(&mut self, state: ProfileState, cx: &mut Context<Self>) {
+        let window = cx.entity_id();
+        let profile_id = state.current.id.clone();
+        cx.update_global(|service: &mut UserDataProfilesService, _| service.set_window_profile(window, Some(&state.current)));
+        // userDataProfilesHandler.ts `unsetProfileForWorkspace` on close: a transient profile no other window runs goes.
+        cx.on_release(move |workbench, cx| {
+            let reloading = workbench.user_data_profiles.reloading;
+            let removed = cx.update_global(|service: &mut UserDataProfilesService, _| {
+                service.set_window_profile(window, None);
+                !reloading && service.clean_up_transient_profiles()
+            });
+            if removed {
+                cx.defer(did_change_profiles);
+            }
+        })
+        .detach();
         self.user_data_profiles.state = Some(state);
         self.user_data_profiles.editor.name_focus = Some(cx.focus_handle());
+        self.profiles_changed(cx);
+        self.install_template_extensions(&profile_id, cx);
+    }
+
+    /// A change of the app's profiles, then `onDidChangeProfiles` in every window.
+    pub(crate) fn edit_profiles<T>(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Profiles, &mut FileStorage) -> T) -> T {
+        let result = cx.update_global(|service: &mut UserDataProfilesService, _| service.edit(change));
+        cx.defer(did_change_profiles);
+        result
+    }
+
+    /// userDataProfileManagement.ts `onDidChangeProfiles`: a window whose profile another window removed changes to
+    /// its workspace's or the default one, an updated profile replaces the current one.
+    pub(super) fn on_did_change_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = &self.user_data_profiles.state else { return };
+        let profiles = &cx.global::<UserDataProfilesService>().profiles;
+        let updated = profiles.profiles().into_iter().find(|profile| profile.id == state.current.id);
+        match updated {
+            Some(profile) if profile.use_default_flags != state.current.use_default_flags => self.change_current_profile(profile, window, cx),
+            Some(profile) => self.user_data_profiles.state.as_mut().expect("checked above").current = profile,
+            None => {
+                let next = state.workspace.as_ref().and_then(|workspace| profiles.profile_for_workspace(workspace)).unwrap_or_else(|| profiles.default_profile()).clone();
+                self.change_current_profile(next, window, cx);
+            }
+        }
+        self.forget_removed_preview_profile(cx);
         self.profiles_changed(cx);
     }
 
@@ -117,7 +164,7 @@ impl Workbench {
     /// `onDidChangeProfiles`: the context keys, the Profiles menus and the commands of each profile.
     pub(super) fn profiles_changed(&mut self, cx: &mut Context<Self>) {
         let Some(state) = &self.user_data_profiles.state else { return };
-        let profiles: Vec<Profile> = state.profiles.profiles();
+        let profiles: Vec<Profile> = cx.global::<UserDataProfilesService>().profiles.profiles();
         let current = state.current.clone();
         self.context_keys.insert("currentProfile".into(), json!(current.id));
         self.context_keys.insert("hasProfiles".into(), json!(profiles.len() > 1));
@@ -135,7 +182,10 @@ impl Workbench {
             registrations.push((entry_id, registration));
             let open_id = open_profile_command(&profile.name);
             let name = profile.name.clone();
-            let registration = self.commands.register(open_id.clone(), move |workbench, _, _, _| workbench.open_window_with_profile_flags(vec!["--profile".into(), name.clone()]));
+            let registration = self.commands.register(open_id.clone(), move |_, _, _, cx| {
+                open_profile_window(CliProfile { name: Some(name.clone()), temp: false }, cx);
+                Outcome::done()
+            });
             registrations.push((open_id, registration));
         }
         self.user_data_profiles.registrations = registrations;
@@ -154,7 +204,7 @@ impl Workbench {
     /// `SwitchProfileAction`: the profiles by name, the current one checked.
     fn show_switch_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(state) = &self.user_data_profiles.state else { return Outcome::done() };
-        let mut profiles = state.profiles.profiles();
+        let mut profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         profiles.sort_by(|a, b| locale_compare(&a.name, &b.name));
         let current = state.current.id.clone();
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -177,7 +227,7 @@ impl Workbench {
     /// `DeleteProfileAction`: the profiles but the default, the current one described as such.
     fn show_delete_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(state) = &self.user_data_profiles.state else { return Outcome::done() };
-        let profiles: Vec<Profile> = state.profiles.profiles().into_iter().filter(|profile| !profile.is_default).collect();
+        let profiles: Vec<Profile> = cx.global::<UserDataProfilesService>().profiles.profiles().into_iter().filter(|profile| !profile.is_default).collect();
         if profiles.is_empty() {
             return Outcome::done();
         }
@@ -207,8 +257,10 @@ impl Workbench {
 
     /// `NewWindowWithProfileAction`: the profiles, each opening a window with it.
     fn show_new_window_with_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some(state) = &self.user_data_profiles.state else { return Outcome::done() };
-        let profiles = state.profiles.profiles();
+        if self.user_data_profiles.state.is_none() {
+            return Outcome::done();
+        }
+        let profiles = cx.global::<UserDataProfilesService>().profiles.profiles();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some("New Window with Profile".into());
         input.placeholder = Some("Select Profile".into());
@@ -218,39 +270,21 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(handle))) = picked.await else { return };
             let name = profiles[handle.as_u64().expect("a handle") as usize].name.clone();
-            let _ = workbench.update(cx, |workbench, _| workbench.open_window_with_profile_flags(vec!["--profile".into(), name]));
+            let _ = workbench.update(cx, |_, cx| open_profile_window(CliProfile { name: Some(name), temp: false }, cx));
         })
         .detach();
-        Outcome::done()
-    }
-
-    /// `hostService.openWindow({ forceProfile })`: another app process on no folder with the profile flags.
-    pub(super) fn open_window_with_profile_flags(&mut self, flags: Vec<String>) -> Outcome {
-        let mut args: Vec<String> = std::env::args().collect();
-        for index in crate::positional_indexes(&args).into_iter().rev() {
-            args.remove(index);
-        }
-        if let Some(index) = args.iter().position(|arg| arg == "--profile") {
-            args.drain(index..(index + 2).min(args.len()));
-        }
-        args.retain(|arg| arg != "--profile-temp");
-        args.extend(flags);
-        let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&args[1..]).spawn());
-        if let Err(error) = spawned {
-            self.notify_error(format!("Failed to open a new window: {error}"));
-        }
         Outcome::done()
     }
 
     /// userDataProfileManagement.ts `switchProfile`: the workspace is associated with the profile, then the window
     /// changes to it.
     pub(crate) fn switch_profile(&mut self, profile: &Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.user_data_profiles.state.as_mut() else { return };
+        let Some(state) = &self.user_data_profiles.state else { return };
         if state.current.id == profile.id {
             return;
         }
         if let Some(workspace) = state.workspace.clone() {
-            if let Err(error) = state.edit(|profiles, storage| profiles.set_profile_for_workspace(&workspace, &profile.id, storage)) {
+            if let Err(error) = self.edit_profiles(cx, |profiles, storage| profiles.set_profile_for_workspace(&workspace, &profile.id, storage)) {
                 self.notify_error(error);
                 return;
             }
@@ -261,17 +295,14 @@ impl Workbench {
 
     /// `removeProfile`; removing the current profile changes the window to the workspace's or the default one.
     pub(crate) fn remove_profile(&mut self, profile: &Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.user_data_profiles.state.as_mut() else { return };
-        if let Err(error) = state.edit(|profiles, storage| profiles.remove_profile(&profile.id, storage)) {
+        if self.user_data_profiles.state.is_none() {
+            return;
+        }
+        if let Err(error) = self.edit_profiles(cx, |profiles, storage| profiles.remove_profile(&profile.id, storage)) {
             self.notify_error(error);
             return;
         }
-        if state.current.id == profile.id {
-            let workspace = state.workspace.clone();
-            let next = workspace.and_then(|workspace| state.profiles.profile_for_workspace(&workspace).cloned()).unwrap_or_else(|| state.profiles.default_profile().clone());
-            self.change_current_profile(next, window, cx);
-        }
-        self.profiles_changed(cx);
+        self.on_did_change_profiles(window, cx);
     }
 
     /// `changeCurrentProfile`: the configuration, keybindings, storage and user extensions move to the profile's
@@ -280,10 +311,15 @@ impl Workbench {
         let Some(state) = self.user_data_profiles.state.as_mut() else { return };
         let previous = std::mem::replace(&mut state.current, profile.clone());
         let restart = previous.id != profile.id || previous.use_default_flags != profile.use_default_flags;
-        if previous.is_transient {
-            state.edit(|profiles, storage| profiles.clean_up_transient_profiles(storage));
+        let window_id = cx.entity_id();
+        let removed = cx.update_global(|service: &mut UserDataProfilesService, _| {
+            service.set_window_profile(window_id, Some(&profile));
+            previous.is_transient && service.clean_up_transient_profiles()
+        });
+        if removed {
+            cx.defer(did_change_profiles);
         }
-        let files = user_files(&profile, state.profiles.default_profile());
+        let files = user_files(&profile, cx.global::<UserDataProfilesService>().profiles.default_profile());
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_profile(files);
         self.keybindings.user_file = Some(profile.keybindings_resource.clone());
@@ -305,13 +341,37 @@ impl Workbench {
         if restart {
             self.restart_extension_host(window, cx);
         }
-        // `ExtensionsResource.apply`: the template's extensions the profile does not have yet.
+        self.install_template_extensions(&profile.id, cx);
+    }
+
+    /// `ExtensionsResource.apply`: the template's extensions the profile does not have yet.
+    fn install_template_extensions(&mut self, profile_id: &str, cx: &mut Context<Self>) {
+        let pending = cx.update_global(|service: &mut UserDataProfilesService, _| service.pending_installs.remove(profile_id)).unwrap_or_default();
         let installed: Vec<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
-        for id in self.user_data_profiles.pending_installs.remove(&profile.id).unwrap_or_default() {
+        for id in pending {
             if !installed.contains(&id) {
                 drop(self.install_from_gallery(id, None, false, cx));
             }
         }
+    }
+}
+
+/// `hostService.openWindow({ forceProfile, forceTempProfile })`: an empty window of this process on the profile.
+pub(super) fn open_profile_window(profile: CliProfile, cx: &mut App) {
+    let request = WindowRequest { profile, ..WindowRequest::default() };
+    #[cfg(not(test))]
+    cx.defer(move |cx| crate::open_window_or_log(request, cx));
+    // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
+    #[cfg(test)]
+    cx.defer(move |cx| {
+        tests::open_window(request, cx);
+    });
+}
+
+/// `onDidChangeProfiles` in every window.
+fn did_change_profiles(cx: &mut App) {
+    for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+        let _ = handle.update(cx, |workbench, window, cx| workbench.on_did_change_profiles(window, cx));
     }
 }
 
@@ -373,3 +433,6 @@ fn open_profile_palette_items(profiles: &[Profile]) -> Vec<PaletteItem> {
     };
     profiles.iter().map(item).collect()
 }
+
+#[cfg(test)]
+pub(super) mod tests;

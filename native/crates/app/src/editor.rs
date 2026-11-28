@@ -32,7 +32,7 @@ mod comment;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;
-pub use edit::next_undo_stamp;
+pub mod edit_stack;
 pub mod find;
 pub mod folding;
 pub mod injected_text;
@@ -135,7 +135,7 @@ impl TextDocument {
     /// A document of any scheme from its bytes, decoded as `TextFileService.readStream` does: in the `requested`
     /// encoding, else the one its BOM or zero bytes show, else `files.encoding`.
     pub fn from_bytes(scheme: &str, path: &Path, bytes: &[u8], requested: Option<&str>, languages: &Languages, settings: &Settings) -> Self {
-        let resource = (scheme == "file").then_some(path);
+        let resource = on_disk(scheme).then_some(path);
         let detected = crate::encoding_guess::detect(bytes, settings, resource, false);
         let encoding = encoding::read_encoding(settings, resource, requested, detected.as_deref());
         let text = encoding::decode(bytes, &encoding);
@@ -178,13 +178,19 @@ impl TextDocument {
     }
 
     /// uriIdentityService.ts `extUri.isEqual` for the disk, which has no PathCaseSensitive: a path in any case.
-    pub fn is_file(&self, path: &Path) -> bool {
-        self.scheme == "file" && self.path.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+    pub fn is_on_disk(&self, scheme: &str, path: &Path) -> bool {
+        self.scheme == scheme && on_disk(scheme) && self.path.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
     }
 
     pub fn name(&self) -> String {
         split_query(&self.scheme, &self.path).0.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
+}
+
+/// fileService.ts `hasProvider` for the providers the workbench reads itself: the disk (`file`) and
+/// fileUserDataProvider.ts over it (`vscode-userdata`). A model of either reads and writes its path on disk.
+pub fn on_disk(scheme: &str) -> bool {
+    matches!(scheme, "file" | files::user_data::SCHEME)
 }
 
 /// The `UriComponents` of a model's scheme and path, as the extension host revives them.
@@ -591,6 +597,10 @@ pub struct TextModel {
     /// `getVersionId`: 1 when opened, one more per content change.
     pub version_id: u32,
     pub(crate) history: History,
+    /// The workbench's undo/redo service the model pushes its edit stack elements into (`EditStack`).
+    pub undo_redo: edit_stack::UndoService,
+    /// `_initialUndoRedoSnapshot`: the model's stack before its first edit, restored when its elements are not kept.
+    pub initial_undo_redo_snapshot: Option<crate::undo_redo::ResourceEditStackSnapshot>,
     /// The indent guide level of each line.
     pub guides: Vec<usize>,
     /// When the extension host last opened this model (`$tryOpenDocument`): it stays open without an editor
@@ -679,10 +689,10 @@ pub struct Scroll {
 pub const HOST_REFERENCE_AGE: Duration = Duration::from_secs(3 * 60);
 
 impl OpenEditor {
-    fn new(document: TextDocument, preview: bool, model_id: u32) -> Self {
+    fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), guides, host_reference: None, associated_file: false, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false };
+        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, associated_file: false, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -776,8 +786,8 @@ pub struct EditorGroup {
     pub columns: Vec<u32>,
     /// The panel's code editor shows (the Output view is visible): the host sees it as a visible text editor.
     pub panel_editor_shown: bool,
-    /// Closed file editors as (group, path, tab index), for the workbench's Reopen Closed Editor.
-    pub closed: Vec<(u32, PathBuf, usize)>,
+    /// Closed file editors as (group, scheme, path, tab index), for the workbench's Reopen Closed Editor.
+    pub closed: Vec<(u32, String, PathBuf, usize)>,
     /// The active group's last editor closed (`closeEmptyGroups` closes the group then).
     pub closed_last_editor: bool,
     pub editors: Vec<OpenEditor>,
@@ -815,6 +825,8 @@ pub struct EditorGroup {
     /// `$registerTextEditorDecorationType` render options by decoration type key.
     pub decoration_types: HashMap<String, serde_json::Value>,
     pub disposed: model_service::DisposedModels,
+    /// The workbench's `IUndoRedoService`, shared by its text models and its file edits.
+    pub undo_redo: edit_stack::UndoService,
     pub view_states: view_state::ViewStates,
     /// The locked groups (editorGroupModel.ts `locked`).
     pub locked: HashSet<u32>,
@@ -932,7 +944,7 @@ impl EditorGroup {
     pub fn open_merge(&mut self, entry: TextDocument, input: crate::merge_editor::MergeInput, preview: bool) {
         self.next_model_id += 1;
         self.merges.insert(self.next_model_id, input);
-        let editor = OpenEditor::new(entry, preview, self.next_model_id);
+        let editor = OpenEditor::new(entry, preview, self.next_model_id, self.undo_redo.clone());
         self.insert(editor, preview);
     }
 
@@ -960,7 +972,7 @@ impl EditorGroup {
         self.attach_side_editors(&mut input);
         self.next_model_id += 1;
         self.diffs.insert(self.next_model_id, input);
-        let editor = OpenEditor::new(entry, preview, self.next_model_id);
+        let editor = OpenEditor::new(entry, preview, self.next_model_id, self.undo_redo.clone());
         self.insert(editor, preview);
     }
 
@@ -1025,7 +1037,7 @@ impl EditorGroup {
     pub fn open_multi_diff(&mut self, entry: TextDocument, input: MultiDiffInput, preview: bool) {
         self.next_model_id += 1;
         self.multi_diffs.insert(self.next_model_id, input);
-        let editor = OpenEditor::new(entry, preview, self.next_model_id);
+        let editor = OpenEditor::new(entry, preview, self.next_model_id, self.undo_redo.clone());
         self.insert(editor, preview);
     }
 
@@ -1034,9 +1046,9 @@ impl EditorGroup {
         self.editors.iter().position(|editor| editor.model_id == id)
     }
 
-    /// The open editor of `path`, if any.
-    pub fn find(&self, path: &Path) -> Option<usize> {
-        self.editors.iter().position(|editor| editor.document().is_file(path))
+    /// The open editor of the resource, if any.
+    pub fn find(&self, scheme: &str, path: &Path) -> Option<usize> {
+        self.editors.iter().position(|editor| editor.document().is_on_disk(scheme, path))
     }
 
     /// Opens a document right of the active editor, or in place of the preview editor when this open is a preview too.
@@ -1061,7 +1073,7 @@ impl EditorGroup {
     /// editor placeholder resolving its file again), and activates it.
     pub fn reload(&mut self, index: usize, document: TextDocument) {
         self.next_model_id += 1;
-        let mut editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id);
+        let mut editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
         editor.sticky = self.editors[index].sticky;
         self.restore_view_state(&mut editor);
         let replaced = std::mem::replace(&mut self.editors[index], editor);
@@ -1085,7 +1097,7 @@ impl EditorGroup {
         if let Some(open) = self.all_editors().find(|editor| editor.document().is(&document.scheme, &document.path)) {
             return OpenEditor::of_model(open.model.clone(), preview, self.next_model_id);
         }
-        let mut model = OpenEditor::new(document, preview, self.next_model_id);
+        let mut model = OpenEditor::new(document, preview, self.next_model_id, self.undo_redo.clone());
         self.disposed.restore(&mut model);
         model
     }
@@ -1442,14 +1454,14 @@ impl EditorGroup {
 
     /// `updateEditorViewState` of a file editor (`tracksEditorViewState`: `FileEditorInput` only).
     pub fn save_view_state(&mut self, editor: &OpenEditor) {
-        if editor.document().scheme == "file" {
+        if on_disk(&editor.document().scheme) {
             self.view_states.save(&editor.document().uri_string(), editor.view_state(self.viewport));
         }
     }
 
     /// `loadEditorViewState` for an editor new in the group: not with `workbench.editor.restoreViewState` off.
     fn restore_view_state(&mut self, editor: &mut OpenEditor) {
-        if editor.document().scheme != "file" || !self.disposed.setting_enabled("workbench.editor.restoreViewState", &editor.document().path) {
+        if !on_disk(&editor.document().scheme) || !self.disposed.setting_enabled("workbench.editor.restoreViewState", &editor.document().path) {
             return;
         }
         let uri = editor.document().uri_string();
@@ -1518,8 +1530,8 @@ impl EditorGroup {
 
     pub fn close(&mut self, index: usize) {
         let closed = self.editors.remove(index);
-        if closed.document().scheme == "file" && !self.diffs.contains_key(&closed.model_id) {
-            self.closed.push((self.id, closed.document().path.clone(), index));
+        if on_disk(&closed.document().scheme) && !self.diffs.contains_key(&closed.model_id) {
+            self.closed.push((self.id, closed.document().scheme.clone(), closed.document().path.clone(), index));
         }
         self.remove_input(&closed.model_id);
         let shown = self.recent.first().copied();

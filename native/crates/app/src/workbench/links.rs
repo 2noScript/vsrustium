@@ -325,7 +325,7 @@ impl Workbench {
             let start = Position::new(link.start.0 - 1, char_column(&editor.document().lines[link.start.0 - 1], link.start.1 - 1));
             let end = Position::new(link.end.0 - 1, char_column(&editor.document().lines[link.end.0 - 1], link.end.1 - 1));
             let content = hover_message(&link.dto, kb);
-            parts.push(Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![content]) });
+            parts.push(Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![content]), source: None });
         }
         parts
     }

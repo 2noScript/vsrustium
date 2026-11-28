@@ -57,7 +57,7 @@ impl Workbench {
     /// encoding and language, and follows the file while it is open.
     pub(super) fn read_conflict_resolution_model(&mut self, path: &Path) -> Result<(), String> {
         let bytes = std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?;
-        let model = self.editors.model("file", path);
+        let model = self.editors.model("file", path).or_else(|| self.editors.model(files::user_data::SCHEME, path));
         let encoding = model.map_or_else(|| "utf8".to_string(), |model| model.document().encoding.clone());
         let language_id = model.map(|model| model.document().language_id.clone());
         let text = encoding::decode(&bytes, &encoding);
@@ -100,13 +100,13 @@ impl Workbench {
             if let Err(error) = self.revert_text_file(&scheme, &path, cx) {
                 self.notify_error(error);
             }
-            self.reopen_after_conflict(path, conflict_editor, window, cx);
+            self.reopen_after_conflict(&scheme, path, conflict_editor, window, cx);
             return Outcome::done();
         }
-        let saved = self.save_model_with(scheme, path.clone(), SaveReason::Explicit, SaveOptions { force: true, ignore_modified_since: true, ..SaveOptions::default() }, cx);
+        let saved = self.save_model_with(scheme.clone(), path.clone(), SaveReason::Explicit, SaveOptions { force: true, ignore_modified_since: true, ..SaveOptions::default() }, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let _ = saved.await;
-            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.reopen_after_conflict(path, conflict_editor, window, cx));
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.reopen_after_conflict(&scheme, path, conflict_editor, window, cx));
         })
         .detach();
         Outcome::done()
@@ -118,8 +118,8 @@ impl Workbench {
         self.editors.active_diff().filter(|diff| diff.original.scheme == CONFLICT_RESOLUTION_SCHEME).map(|diff| diff.modified.path.as_path())
     }
 
-    fn reopen_after_conflict(&mut self, path: PathBuf, conflict_editor: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_file(path, true, window, cx);
+    fn reopen_after_conflict(&mut self, scheme: &str, path: PathBuf, conflict_editor: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_disk_resource(scheme, path, true, window, cx);
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.model_id == conflict_editor) {
             drop(self.close_editors(vec![index], window, cx));
         }

@@ -189,6 +189,7 @@ impl Workbench {
             if let Some(previous) = std::mem::replace(&mut self.auto_save.active, active) {
                 self.maybe_trigger_auto_save(SaveReason::FocusChange, Some(previous), cx);
             }
+            self.trigger_code_actions_on_focus_change(cx);
         }
         let dirty: Vec<(Key, u32)> = self
             .editors

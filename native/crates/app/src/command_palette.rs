@@ -199,8 +199,13 @@ pub struct MenuItem {
 
 /// The reference's command titles and `MenuId.CommandPalette` items without the extensions' ones, dumped from
 /// 1.147.0 by port/tools/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
-/// The dump's `productService.nameShort` (the update commands' category) becomes the port's.
-static REFERENCE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(&include_str!("command_palette/reference-commands.json").replace("Code - OSS Dev", crate::product::name_short())).expect("valid JSON"));
+/// The dump's `productService.nameShort` (the update commands' category) and `applicationName` (the Shell Command
+/// titles) become the port's.
+static REFERENCE: LazyLock<Value> = LazyLock::new(|| {
+    let application_name = format!("'{}'", crate::product::get("applicationName").as_str().expect("product.json has applicationName"));
+    let reference = include_str!("command_palette/reference-commands.json").replace("Code - OSS Dev", crate::product::name_short()).replace("'code-oss'", &application_name);
+    serde_json::from_str(&reference).expect("valid JSON")
+});
 
 impl MenuItem {
     /// "Category: Title"; upstream tests the category for truthiness, so emmet's `"category": ""` shows the title alone.
@@ -341,6 +346,7 @@ pub const EDITOR_ACTIONS: &[(&str, &str, Option<&str>)] = &[
     ("editor.action.moveSelectionToNextFindMatch", "Move Last Selection to Next Find Match", None),
     ("editor.action.moveSelectionToPreviousFindMatch", "Move Last Selection to Previous Find Match", None),
     ("editor.action.selectHighlights", "Select All Occurrences of Find Match", None),
+    ("editor.action.resetSuggestSize", "Reset Suggest Widget Size", None),
     ("editor.action.changeAll", "Change All Occurrences", Some("!editorReadonly && editorTextFocus")),
     ("editor.action.rename", "Rename Symbol", Some("!editorReadonly && editorHasRenameProvider")),
     ("editor.action.linkedEditing", "Start Linked Editing", Some("!editorReadonly && editorHasRenameProvider")),

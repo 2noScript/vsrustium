@@ -12,6 +12,8 @@ use crate::workbench::Workbench;
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatusEntry {
     pub entry_id: String,
+    /// statusbarActions.ts `ManageExtensionAction` target.
+    pub extension_id: Option<String>,
     pub id: String,
     pub name: String,
     pub text: String,
@@ -72,6 +74,7 @@ fn entry_from_args(args: &[Value]) -> StatusEntry {
     };
     StatusEntry {
         entry_id: args[0].as_str().unwrap_or_default().to_owned(),
+        extension_id: extension_id.map(str::to_owned),
         id: args[1].as_str().unwrap_or_default().to_owned(),
         name: args[3].as_str().unwrap_or_default().to_owned(),
         text: args[4].as_str().unwrap_or_default().to_owned(),
@@ -116,6 +119,7 @@ pub fn static_entries(extensions: &[ScannedExtension]) -> Vec<StatusEntry> {
             let entry_id = format!("{key}.{}", item["id"].as_str().unwrap_or_default());
             let entry = StatusEntry {
                 entry_id: entry_id.clone(),
+                extension_id: Some(extension.id.clone()),
                 id: entry_id,
                 name: item["name"].as_str().unwrap_or_default().to_owned(),
                 text: item["text"].as_str().unwrap_or_default().to_owned(),

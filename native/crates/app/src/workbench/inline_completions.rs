@@ -53,6 +53,7 @@ struct Item {
     command: Value,
     /// `insertText.snippet`: the template the snippet controller inserts; `edit.text` is its plain text.
     snippet: Option<String>,
+    additional_edits: Vec<(Position, Position, String)>,
 }
 
 impl Workbench {
@@ -77,7 +78,7 @@ impl Workbench {
 
     pub(super) fn register_inline_completions(&mut self) {
         self.commands.register("editor.action.inlineSuggest.trigger", |workbench, _, _, cx| {
-            workbench.trigger_inline_completions(true, cx);
+            workbench.trigger_inline_completions(true, None, cx);
             Outcome::done()
         });
         self.commands.register("editor.action.inlineSuggest.commit", |workbench, _, window, cx| {
@@ -144,7 +145,20 @@ impl Workbench {
         if self.suggest_setting(editor, "editor.inlineSuggest.enabled") == json!(false) {
             return;
         }
-        self.trigger_inline_completions(false, cx);
+        self.trigger_inline_completions(false, None, cx);
+    }
+
+    /// `onDidChangeInlineCompletions` of a provider (`$emitInlineCompletionsChange`): it alone is asked again with its
+    /// change hint, unless the ghost text shows another provider's completion.
+    pub(crate) fn inline_completions_provider_changed(&mut self, handle: u64, change_hint: Value, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active() else { return };
+        if self.suggest_setting(editor, "editor.inlineSuggest.enabled") == json!(false) {
+            return;
+        }
+        if self.inline_completions.ghost.is_some() && self.selected_item().is_some_and(|item| item.handle != handle) {
+            return;
+        }
+        self.trigger_inline_completions(false, Some((handle, change_hint)), cx);
     }
 
     /// `onDidChangeCursorPosition` by the user or the API: a shown ghost text stops; any edit asks again while
@@ -154,7 +168,7 @@ impl Workbench {
             return;
         }
         if edited {
-            self.trigger_inline_completions(false, cx);
+            self.trigger_inline_completions(false, None, cx);
             return;
         }
         if self.inline_completions.ghost.is_some() {
@@ -174,10 +188,15 @@ impl Workbench {
     }
 
     /// `trigger` and `_fetchInlineCompletionsPromise`: after the debounce (none for an explicit request) every
-    /// provider is asked at the cursor.
-    fn trigger_inline_completions(&mut self, explicit: bool, cx: &mut Context<Self>) {
+    /// provider is asked at the cursor, or only the `provider` that changed, with its change hint.
+    fn trigger_inline_completions(&mut self, explicit: bool, provider: Option<(u64, Value)>, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
-        let providers = self.inline_completion_handles(editor);
+        let mut providers = self.inline_completion_handles(editor);
+        let mut change_hint = Value::Null;
+        if let Some((handle, hint)) = provider {
+            providers.retain(|(provider, _)| *provider == handle);
+            change_hint = hint;
+        }
         self.inline_completions.active = true;
         self.inline_completions.model_id = Some(editor.model_id);
         if providers.is_empty() {
@@ -192,7 +211,7 @@ impl Workbench {
         };
         self.inline_completions.request = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(calls) = workbench.update(cx, |workbench, _| workbench.request_inline_completions(model_id, explicit, &providers)) else { return };
+            let Ok(calls) = workbench.update(cx, |workbench, _| workbench.request_inline_completions(model_id, explicit, &change_hint, &providers)) else { return };
             let mut lists = Vec::new();
             for (handle, call) in calls {
                 if let Ok(Ok(list)) = call.await
@@ -215,14 +234,14 @@ impl Workbench {
         }));
     }
 
-    fn request_inline_completions(&self, model_id: u32, explicit: bool, providers: &[(u64, Vec<Value>)]) -> Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)> {
+    fn request_inline_completions(&self, model_id: u32, explicit: bool, change_hint: &Value, providers: &[(u64, Vec<Value>)]) -> Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)> {
         let Some(editor) = self.editors.active().filter(|editor| editor.model_id == model_id) else { return Vec::new() };
         let uri = editor.document().uri();
         let head = editor.selection().head;
         let position = json!({ "lineNumber": head.line + 1, "column": utf16_column(&editor.document().lines[head.line], head.column) + 1 });
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
         let min_show_delay = self.suggest_setting(editor, "editor.inlineSuggest.minShowDelay").as_u64().unwrap_or(0);
-        let context = json!({
+        let mut context = json!({
             "triggerKind": if explicit { 1 } else { 0 },
             "includeInlineCompletions": true,
             "includeInlineEdits": false,
@@ -230,6 +249,9 @@ impl Workbench {
             "earliestShownDateTime": now + if explicit { 0 } else { min_show_delay },
             "requestUuid": format!("icr-{now}"),
         });
+        if !change_hint.is_null() {
+            context["changeHint"] = change_hint.clone();
+        }
         providers.iter().map(|(handle, _)| (*handle, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideInlineCompletions", vec![json!(handle), uri.clone(), position.clone(), context.clone()]))).collect()
     }
 
@@ -385,15 +407,24 @@ impl Workbench {
         self.inline_completions.items.clear();
         self.update_ghost_text(cx);
         match &item.snippet {
+            // The edit's range is deleted with the additional edits, then the snippet goes in at its start.
             Some(template) => {
-                let snippets = [(item.edit.start, item.edit.end, template.as_str(), false)];
-                self.insert_snippets(super::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: true, undo_stop_after: true, reason: "inlineSuggestion.accept" }, cx);
+                let Some(editor) = self.editors.active_mut() else { return };
+                editor.push_undo_stop();
+                let mut edits = vec![(item.edit.start, item.edit.end, String::new(), false)];
+                edits.extend(item.additional_edits.iter().map(|(start, end, text)| (*start, *end, text.clone(), false)));
+                let change = editor.execute_edits(edits, Some(vec![crate::editor::Selection::caret(item.edit.start)]), EditReason::Unknown("inlineSuggestion.accept"));
+                self.editor_edited(change, true, "inlineSuggestion.accept", cx);
+                let snippets = [(item.edit.start, item.edit.start, template.as_str(), false)];
+                self.insert_snippets(super::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: false, undo_stop_after: true, reason: "inlineSuggestion.accept" }, cx);
             }
             None => {
                 let Some(editor) = self.editors.active_mut() else { return };
                 editor.push_undo_stop();
                 let end = crate::editor::end_of(item.edit.start, &item.edit.text);
-                let change = editor.execute_edits(vec![(item.edit.start, item.edit.end, item.edit.text.clone(), false)], Some(vec![crate::editor::Selection::caret(end)]), EditReason::Unknown("inlineSuggestion.accept"));
+                let mut edits = vec![(item.edit.start, item.edit.end, item.edit.text.clone(), false)];
+                edits.extend(item.additional_edits.iter().map(|(start, end, text)| (*start, *end, text.clone(), false)));
+                let change = editor.execute_edits(edits, Some(vec![crate::editor::Selection::caret(end)]), EditReason::Unknown("inlineSuggestion.accept"));
                 editor.push_undo_stop();
                 self.editor_edited(change, true, "inlineSuggestion.accept", cx);
             }
@@ -402,7 +433,7 @@ impl Workbench {
             let args = item.command["arguments"].as_array().cloned().unwrap_or_default();
             self.execute_command(id, args, window, cx);
         }
-        self.trigger_inline_completions(false, cx);
+        self.trigger_inline_completions(false, None, cx);
     }
 
     /// `acceptNextWord`/`acceptNextLine`: the ghost text's first word (or line) is inserted and the session goes on.
@@ -480,22 +511,26 @@ fn completion_item(lines: &[String], head: Position, indentation: crate::editor:
         }
         _ => return None,
     };
+    let position = |line: &Value, column: &Value| {
+        let line = (line.as_u64().unwrap_or(1).max(1) as usize - 1).min(lines.len() - 1);
+        Position::new(line, char_column(&lines[line], column.as_u64().unwrap_or(1).max(1) as usize - 1))
+    };
+    let positions = |range: &Value| (position(&range["startLineNumber"], &range["startColumn"]), position(&range["endLineNumber"], &range["endColumn"]));
     let range = &completion["range"];
     let (start, end) = match range.is_object() {
-        true => {
-            let position = |line: &Value, column: &Value| {
-                let line = (line.as_u64().unwrap_or(1).max(1) as usize - 1).min(lines.len() - 1);
-                Position::new(line, char_column(&lines[line], column.as_u64().unwrap_or(1).max(1) as usize - 1))
-            };
-            (position(&range["startLineNumber"], &range["startColumn"]), position(&range["endLineNumber"], &range["endColumn"]))
-        }
+        true => positions(range),
         // `getDefaultRange`: the word part before the cursor.
         false => {
             let start = crate::editor::word_at(&lines[head.line], head.column).filter(|word| word.start < head.column).map_or(head.column, |word| word.start);
             (Position::new(head.line, start), head)
         }
     };
-    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, command: completion["command"].clone(), snippet })
+    let mut additional_edits = Vec::new();
+    for edit in completion["additionalTextEdits"].as_array().into_iter().flatten() {
+        let (start, end) = positions(&edit["range"]);
+        additional_edits.push((start, end, edit["text"].as_str().unwrap_or_default().to_owned()));
+    }
+    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, command: completion["command"].clone(), snippet, additional_edits })
 }
 
 #[cfg(test)]

@@ -355,7 +355,7 @@ impl Workbench {
             let Some(handle) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_u64()) else { return };
             let pick = picks.swap_remove(handle as usize);
             let _ = workbench.update_in(cx, |workbench, window, cx| match pick {
-                ConfigurePick::Open(path) => workbench.open_file(path, true, window, cx),
+                ConfigurePick::Open(path) => workbench.open_snippets_file(path, window, cx),
                 ConfigurePick::CreateLanguage(path, label) => {
                     if !path.exists() {
                         let _ = std::fs::create_dir_all(path.parent().expect("in the snippets folder"));
@@ -363,12 +363,19 @@ impl Workbench {
                             return workbench.notify_error(format!("Unable to write '{}': {error}", path.display()));
                         }
                     }
-                    workbench.open_file(path, true, window, cx);
+                    workbench.open_snippets_file(path, window, cx);
                 }
                 ConfigurePick::New(folder, scope) => workbench.ask_snippet_file_name(folder, scope, window, cx),
             });
         })
         .detach();
+    }
+
+    /// The profile's snippets home is a `vscode-userdata` folder (`snippetsHome`), a workspace's `.vscode` a `file` one.
+    fn open_snippets_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let user_folder = self.settings.lock().unwrap().user_home().join("snippets");
+        let scheme = if path.starts_with(user_folder) { files::user_data::SCHEME } else { "file" };
+        self.open_disk_resource(scheme, path, true, window, cx);
     }
 
     /// `createSnippetFile`: the folder is created, then the name is asked and checked as typed.
@@ -399,7 +406,7 @@ impl Workbench {
                 if let Err(error) = std::fs::write(&path, global_snippets_template(&scope)) {
                     return self.notify_error(format!("Unable to write '{}': {error}", path.display()));
                 }
-                self.open_file(path, true, window, cx);
+                self.open_snippets_file(path, window, cx);
             }
             Event::Hide => self.quick_inputs.remove(id),
             _ => {}
@@ -661,6 +668,22 @@ mod tests {
         assert_eq!(suggestions["b"][0]["j"]["startColumn"], json!(1));
         run(&workbench, cx, "insertSnippet", vec![]);
         assert_eq!(text(&workbench, cx), "[]");
+    }
+
+    /// configureSnippets.ts: the profile's `snippetsHome` holds user data resources, a folder's `.vscode` file ones.
+    #[gpui::test]
+    fn user_snippet_files_open_as_user_data(cx: &mut TestAppContext) {
+        let (workbench, cx) = open(cx);
+        let schemes = workbench.update_in(cx, |workbench, window, cx| {
+            let home = workbench.settings.lock().unwrap().user_home().to_path_buf();
+            let mut schemes = Vec::new();
+            for path in [home.join("snippets/plaintext.json"), home.parent().unwrap().join("a.txt")] {
+                workbench.open_snippets_file(path, window, cx);
+                schemes.push(workbench.editors.active().unwrap().document().scheme.clone());
+            }
+            schemes
+        });
+        assert_eq!(schemes, ["vscode-userdata", "file"]);
     }
 
     #[test]

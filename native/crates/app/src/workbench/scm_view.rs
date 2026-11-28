@@ -273,6 +273,7 @@ impl Workbench {
                 };
                 StatusEntry {
                     entry_id: format!("status.scm.{index}"),
+                    extension_id: None,
                     id: format!("status.scm.{index}"),
                     name: "Source Control".into(),
                     text: command["title"].as_str().unwrap_or_default().to_string(),

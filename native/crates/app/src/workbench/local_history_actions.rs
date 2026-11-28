@@ -13,9 +13,9 @@ use super::Workbench;
 use super::host_requests::uri_parts;
 use crate::commands::Outcome;
 use crate::dialog;
-use crate::editor::{TextDocument, uri_string};
+use crate::editor::{TextDocument, on_disk, uri_string};
 use crate::editor_history;
-use crate::local_history::{self, Entry as HistoryEntry};
+use crate::local_history::{self, Entry as HistoryEntry, Resource};
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput, path_label};
 use crate::timeline::{LOCAL_HISTORY_SOURCE, TimelineProvider, TimelineResult};
@@ -84,14 +84,14 @@ impl Workbench {
             };
             let Some((location, file)) = path.as_deref().and_then(entry_parts) else { return Outcome::done() };
             let handle = location.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let item = json!({ "handle": handle, "uri": crate::editor::uri_value("file", &file) });
+            let item = json!({ "handle": handle, "uri": crate::editor::uri_value(&file.0, &file.1) });
             workbench.restore_local_history_entry(Some(&item), window, cx);
             Outcome::done()
         });
         // electron-browser/localHistoryCommands.ts: the entry's file in Finder.
         self.commands.register("workbench.action.localHistory.revealInOS", |workbench, args, _, cx| {
             if let Some((file, entry, _)) = workbench.find_local_history_entry(args.first()) {
-                cx.reveal_path(&local_history::entries_folder(&workbench.history_home(), &uri_string("file", &file)).join(&entry.id));
+                cx.reveal_path(&local_history::entries_folder(&workbench.history_home(), &uri_string(&file.0, &file.1)).join(&entry.id));
             }
             Outcome::done()
         });
@@ -128,7 +128,7 @@ impl Workbench {
     /// entry belongs to.
     pub(super) fn local_history_timeline(&self, uri: &Value) -> TimelineResult {
         let file = match uri_parts(uri) {
-            Ok(("file", path)) => Some(path),
+            Ok((scheme, path)) if on_disk(scheme) => Some((scheme.to_string(), path)),
             Ok((LOCAL_HISTORY_SCHEME, path)) => entry_parts(&path).map(|(_, file)| file),
             // shortcut: resources of extension file system providers show no entries; upstream maps them to `file`.
             _ => None,
@@ -138,7 +138,7 @@ impl Workbench {
     }
 
     /// `toTimelineItem`.
-    fn local_history_timeline_item(&self, file: &Path, entry: &HistoryEntry) -> Value {
+    fn local_history_timeline_item(&self, file: &Resource, entry: &HistoryEntry) -> Value {
         let label = local_history::source_label(entry.source.as_deref());
         let description = entry.source_description.as_ref().map(|description| format!(" ({description})")).unwrap_or_default();
         json!({
@@ -155,20 +155,20 @@ impl Workbench {
     }
 
     /// `getEntries`: the file's entries, oldest first.
-    fn local_history_entries(&self, file: &Path) -> Vec<HistoryEntry> {
-        let folder = local_history::entries_folder(&self.history_home(), &uri_string("file", file));
-        local_history::read_entries(&folder, file).unwrap_or_else(|error| {
-            eprintln!("local history of {}: {error}", file.display());
+    fn local_history_entries(&self, file: &Resource) -> Vec<HistoryEntry> {
+        let folder = local_history::entries_folder(&self.history_home(), &uri_string(&file.0, &file.1));
+        local_history::read_entries(&folder, &file.1).unwrap_or_else(|error| {
+            eprintln!("local history of {}: {error}", file.1.display());
             Vec::new()
         })
     }
 
     /// `findLocalHistoryEntry`: the file, the entry the timeline item's `handle` names and the one before it.
-    fn find_local_history_entry(&self, item: Option<&Value>) -> Option<(PathBuf, HistoryEntry, Option<HistoryEntry>)> {
+    fn find_local_history_entry(&self, item: Option<&Value>) -> Option<(Resource, HistoryEntry, Option<HistoryEntry>)> {
         let item = item?;
         let file = match uri_parts(&item["uri"]).ok()? {
             (LOCAL_HISTORY_SCHEME, path) => entry_parts(&path)?.1,
-            (_, path) => path,
+            (scheme, path) => (scheme.to_string(), path),
         };
         let entries = self.local_history_entries(&file);
         let index = entries.iter().position(|entry| item["handle"].as_str() == Some(&entry.id))?;
@@ -178,24 +178,25 @@ impl Workbench {
 
     /// `LocalHistoryFileSystemProvider.toLocalHistoryFileSystem`: the file's URI with the local history scheme and
     /// the entry's location and file in the query.
-    fn local_history_entry_uri(&self, file: &Path, entry: &HistoryEntry) -> Value {
-        let location = local_history::entries_folder(&self.history_home(), &uri_string("file", file)).join(&entry.id);
+    fn local_history_entry_uri(&self, file: &Resource, entry: &HistoryEntry) -> Value {
+        let resource = uri_string(&file.0, &file.1);
+        let location = local_history::entries_folder(&self.history_home(), &resource).join(&entry.id);
         // Written by hand: JSON.stringify keeps `location` first, serde_json's map sorts its keys.
-        let query = format!("{{\"location\":{},\"associatedResource\":{}}}", json!(uri_string("file", &location)), json!(uri_string("file", file)));
-        json!({ "$mid": 1, "scheme": LOCAL_HISTORY_SCHEME, "path": file.to_string_lossy(), "query": query })
+        let query = format!("{{\"location\":{},\"associatedResource\":{}}}", json!(uri_string("file", &location)), json!(resource));
+        json!({ "$mid": 1, "scheme": LOCAL_HISTORY_SCHEME, "path": file.1.to_string_lossy(), "query": query })
     }
 
     /// `toDiffEditorArguments(entry, resource)`.
-    fn diff_with_file_arguments(&self, file: &Path, entry: &HistoryEntry, options: Value) -> Vec<Value> {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
+    fn diff_with_file_arguments(&self, file: &Resource, entry: &HistoryEntry, options: Value) -> Vec<Value> {
+        let name = file.1.file_name().unwrap_or_default().to_string_lossy();
         let label = format!("{name} ({} \u{2022} {}) \u{2194} {name}", local_history::source_label(entry.source.as_deref()), local_history::date_label(entry.timestamp));
         let options = if options.is_null() { Value::Null } else { json!([null, options]) };
-        vec![self.local_history_entry_uri(file, entry), crate::editor::uri_value("file", file), json!(label), options]
+        vec![self.local_history_entry_uri(file, entry), crate::editor::uri_value(&file.0, &file.1), json!(label), options]
     }
 
     /// `toDiffEditorArguments(previousEntry, entry)`.
-    fn diff_entries_arguments(&self, file: &Path, previous: &HistoryEntry, entry: &HistoryEntry) -> Vec<Value> {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
+    fn diff_entries_arguments(&self, file: &Resource, previous: &HistoryEntry, entry: &HistoryEntry) -> Vec<Value> {
+        let name = file.1.file_name().unwrap_or_default().to_string_lossy();
         let describe = |entry: &HistoryEntry| format!("{name} ({} \u{2022} {})", local_history::source_label(entry.source.as_deref()), local_history::date_label(entry.timestamp));
         let label = format!("{} \u{2194} {}", describe(previous), describe(entry));
         vec![self.local_history_entry_uri(file, previous), self.local_history_entry_uri(file, entry), json!(label), Value::Null]
@@ -219,28 +220,29 @@ impl Workbench {
     /// the file opens, a "File Restored" entry is added and the entry's editors close.
     fn restore_local_history_entry(&mut self, item: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((file, entry, _)) = self.find_local_history_entry(item) else { return };
-        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = file.1.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let message = format!("Do you want to restore the contents of '{name}'?");
         let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some("Restoring will discard any unsaved changes."), &["Restore", "Cancel"], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
-                let location = local_history::entries_folder(&workbench.history_home(), &uri_string("file", &file)).join(&entry.id);
-                if let Err(error) = std::fs::copy(&location, &file) {
+                let (scheme, path) = (&file.0, &file.1);
+                let location = local_history::entries_folder(&workbench.history_home(), &uri_string(scheme, path)).join(&entry.id);
+                if let Err(error) = std::fs::copy(&location, path) {
                     drop(dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &format!("Unable to restore '{name}'."), Some(&error.to_string()), &["OK"], None, cx));
                     return;
                 }
-                if let Ok(bytes) = std::fs::read(&file) {
-                    workbench.revert_model("file", &file, &bytes);
+                if let Ok(bytes) = std::fs::read(path) {
+                    workbench.revert_model(scheme, path, &bytes);
                 }
-                workbench.open_file(file.clone(), false, window, cx);
+                workbench.open_disk_resource(scheme, path.clone(), false, window, cx);
                 let settings = workbench.settings.lock().unwrap();
-                let limits = local_history::limits(&settings, &file);
+                let limits = local_history::limits(&settings, path);
                 drop(settings);
                 if let Some(limits) = limits {
                     let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
-                    if let Err(error) = local_history::add_entry(&workbench.history_home(), &uri_string("file", &file), &file, Some(RESTORE_SOURCE), None, timestamp, &limits) {
-                        eprintln!("local history of {}: {error}", file.display());
+                    if let Err(error) = local_history::add_entry(&workbench.history_home(), &uri_string(scheme, path), path, Some(RESTORE_SOURCE), None, timestamp, &limits) {
+                        eprintln!("local history of {}: {error}", path.display());
                     }
                 }
                 workbench.close_local_history_entry(&file, &entry, window, cx);
@@ -251,7 +253,7 @@ impl Workbench {
     }
 
     /// `closeEntry`: the editors of the entry.
-    fn close_local_history_entry(&mut self, file: &Path, entry: &HistoryEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_local_history_entry(&mut self, file: &Resource, entry: &HistoryEntry, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((_, path)) = uri_parts(&self.local_history_entry_uri(file, entry)) else { return };
         let indices: Vec<usize> = self.editors.editors.iter().enumerate().filter(|(_, editor)| editor.document().is(LOCAL_HISTORY_SCHEME, &path)).map(|(index, _)| index).collect();
         if !indices.is_empty() {
@@ -282,8 +284,8 @@ impl Workbench {
                 if name.is_empty() {
                     return;
                 }
-                if let Err(error) = local_history::rename_entry(&self.history_home(), &uri_string("file", &file), &file, &entry_id, &name) {
-                    eprintln!("local history of {}: {error}", file.display());
+                if let Err(error) = local_history::rename_entry(&self.history_home(), &uri_string(&file.0, &file.1), &file.1, &entry_id, &name) {
+                    eprintln!("local history of {}: {error}", file.1.display());
                 }
                 self.local_history_changed(cx);
             }
@@ -298,10 +300,10 @@ impl Workbench {
             Some(Value::Array(selection)) => selection.clone(),
             _ => args.first().cloned().into_iter().collect(),
         };
-        let entries: Vec<(PathBuf, HistoryEntry)> = items.iter().filter_map(|item| self.find_local_history_entry(Some(item))).map(|(file, entry, _)| (file, entry)).collect();
+        let entries: Vec<(Resource, HistoryEntry)> = items.iter().filter_map(|item| self.find_local_history_entry(Some(item))).map(|(file, entry, _)| (file, entry)).collect();
         let Some((first_file, first_entry)) = entries.first() else { return };
         let message = match entries.len() {
-            1 => format!("Do you want to delete the local history entry of '{}' from {}?", first_file.file_name().unwrap_or_default().to_string_lossy(), local_history::date_label(first_entry.timestamp)),
+            1 => format!("Do you want to delete the local history entry of '{}' from {}?", first_file.1.file_name().unwrap_or_default().to_string_lossy(), local_history::date_label(first_entry.timestamp)),
             count => format!("Do you want to delete {count} local history entries?"),
         };
         let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some("This action is irreversible!"), &["Delete", "Cancel"], None, cx);
@@ -309,8 +311,8 @@ impl Workbench {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 for (file, entry) in &entries {
-                    if let Err(error) = local_history::remove_entry(&workbench.history_home(), &uri_string("file", file), file, &entry.id) {
-                        eprintln!("local history of {}: {error}", file.display());
+                    if let Err(error) = local_history::remove_entry(&workbench.history_home(), &uri_string(&file.0, &file.1), &file.1, &entry.id) {
+                        eprintln!("local history of {}: {error}", file.1.display());
                     }
                     workbench.close_local_history_entry(file, entry, window, cx);
                 }
@@ -329,14 +331,14 @@ impl Workbench {
         let mut rest = local_history::all_files(&self.history_home());
         let mut files = Vec::new();
         for recent in &self.quick_access.editor_history.entries {
-            if let Some(index) = rest.iter().position(|file| file == recent) {
+            if let Some(index) = rest.iter().position(|(scheme, file)| scheme == "file" && file == recent) {
                 files.push(rest.remove(index));
             }
         }
         rest.sort();
         files.extend(rest);
         let workspace = self.workspace();
-        let items = files.iter().enumerate().map(|(handle, file)| {
+        let items = files.iter().enumerate().map(|(handle, (_, file))| {
             Entry::Item(Item {
                 handle: handle as i64,
                 label: file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
@@ -371,12 +373,8 @@ impl Workbench {
     }
 
     /// `restoreViaPicker` second step: the file's entries, newest first.
-    fn show_local_history_entries(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = local_history::entries_folder(&self.history_home(), &uri_string("file", &file));
-        let mut entries = local_history::read_entries(&folder, &file).unwrap_or_else(|error| {
-            eprintln!("local history of {}: {error}", file.display());
-            Vec::new()
-        });
+    fn show_local_history_entries(&mut self, file: Resource, window: &mut Window, cx: &mut Context<Self>) {
+        let mut entries = self.local_history_entries(&file);
         entries.reverse();
         let items = entries.iter().enumerate().map(|(handle, entry)| {
             Entry::Item(Item {
@@ -407,7 +405,7 @@ impl Workbench {
                 if !in_background {
                     self.hide_quick_input_by_id(id, window, cx);
                 }
-                if file.exists() {
+                if file.1.exists() {
                     let args = self.diff_with_file_arguments(&file, &entry, json!({ "preserveFocus": in_background }));
                     drop(self.execute_command("_workbench.diff", args, window, cx));
                     return;
@@ -420,9 +418,9 @@ impl Workbench {
     }
 
     /// `openEntry`: the entry's contents in a read-only editor titled with the file name, source and date.
-    fn open_local_history_entry(&mut self, file: &Path, entry: &HistoryEntry, in_background: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_local_history_entry(&mut self, file: &Resource, entry: &HistoryEntry, in_background: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Ok((_, path)) = uri_parts(&self.local_history_entry_uri(file, entry)) else { return };
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let name = file.1.file_name().unwrap_or_default().to_string_lossy();
         let label = format!("{name} ({} \u{2022} {})", local_history::source_label(entry.source.as_deref()), local_history::date_label(entry.timestamp));
         self.leave_locked_group(LOCAL_HISTORY_SCHEME, &path);
         match self.editors.editors.iter().position(|editor| editor.document().is(LOCAL_HISTORY_SCHEME, &path)) {
@@ -464,11 +462,11 @@ impl Workbench {
 
     /// `Create Entry`: an input box for the new entry's source, for the active editor's file.
     fn show_create_local_history_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone()) else { return };
+        let Some(file) = self.editors.active().map(|editor| editor.document()).filter(|document| on_disk(&document.scheme)).map(|document| (document.scheme.clone(), document.path.clone())) else { return };
         let mut input = QuickInput::new(0, Kind::InputBox);
         input.title = Some("Create Local History Entry".into());
         input.ignore_focus_out = true;
-        input.placeholder = Some(format!("Enter the new name of the local history entry for '{}'", file.file_name().unwrap_or_default().to_string_lossy()));
+        input.placeholder = Some(format!("Enter the new name of the local history entry for '{}'", file.1.file_name().unwrap_or_default().to_string_lossy()));
         let id = self.quick_inputs.add(input, Owner::LocalHistoryCreate(file));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -485,11 +483,11 @@ impl Workbench {
                     return;
                 }
                 let settings = self.settings.lock().unwrap();
-                let Some(limits) = local_history::limits(&settings, &file) else { return };
+                let Some(limits) = local_history::limits(&settings, &file.1) else { return };
                 drop(settings);
                 let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
-                if let Err(error) = local_history::add_entry(&self.history_home(), &uri_string("file", &file), &file, Some(&source), None, timestamp, &limits) {
-                    self.notify_error(format!("Unable to create a local history entry for '{}' ({error})", file.display()));
+                if let Err(error) = local_history::add_entry(&self.history_home(), &uri_string(&file.0, &file.1), &file.1, Some(&source), None, timestamp, &limits) {
+                    self.notify_error(format!("Unable to create a local history entry for '{}' ({error})", file.1.display()));
                 }
                 self.local_history_changed(cx);
             }
@@ -501,9 +499,9 @@ impl Workbench {
 
 /// `fromLocalHistoryFileSystem`: the entry's location and its file, from the path of an entry's model, the file's
 /// path followed by `?` and the query.
-fn entry_parts(path: &Path) -> Option<(PathBuf, PathBuf)> {
+fn entry_parts(path: &Path) -> Option<(PathBuf, Resource)> {
     let path = path.to_string_lossy();
     let (_, query) = path.split_once("?{")?;
     let query: Value = serde_json::from_str(&format!("{{{query}")).ok()?;
-    Some((editor_history::file_path(query["location"].as_str()?)?, editor_history::file_path(query["associatedResource"].as_str()?)?))
+    Some((editor_history::file_path(query["location"].as_str()?)?, local_history::parse_resource(query["associatedResource"].as_str()?)?))
 }

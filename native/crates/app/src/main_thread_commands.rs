@@ -44,7 +44,7 @@ impl Workbench {
             }
             ("MainThreadStatusBar", "$disposeEntry") => self.dispose_extension_status_entry(&request.args, cx),
             ("MainThreadOutputService" | "MainThreadLogger", _) => self.handle_output_request(request, window, cx),
-            ("MainThreadConsole" | "MainThreadErrors" | "MainThreadExtensionService", _) => self.handle_observed_request(&request),
+            ("MainThreadConsole" | "MainThreadErrors" | "MainThreadExtensionService", _) => self.handle_observed_request(&request, cx),
             ("MainThreadDebugService", _) => self.handle_debug_request(request, window, cx),
             ("MainThreadTesting", _) => self.handle_testing_request(request, cx),
             ("MainThreadTerminalService" | "MainThreadTerminalShellIntegration", _) => self.handle_terminal_request(request, window, cx),
@@ -121,7 +121,7 @@ impl Workbench {
             ("MainThreadWorkspace", "$lookupAuthorization") => self.lookup_authorization(&arg(0)),
             ("workbench", "previewWorkspaceEdit") => self.preview_workspace_edit(&arg(0), window, cx),
             ("workbench", "applyTextEdits") => Outcome::Ready(self.apply_workspace_text_edits(&arg(0), &arg(1), arg(2).as_u64().unwrap_or_else(files::operations::new_undo_group), cx)),
-            ("workbench", "applyCellEdits") => Outcome::Ready(self.apply_workspace_cell_edits(arg(0).as_array().map_or(&[], Vec::as_slice), cx)),
+            ("workbench", "applyCellEdits") => Outcome::Ready(self.apply_workspace_cell_edits(arg(0).as_array().map_or(&[], Vec::as_slice), arg(1).as_u64().unwrap_or_else(files::operations::new_undo_group), cx)),
             ("workbench", "pushFileUndo") => {
                 self.push_file_undo(serde_json::from_value(arg(0)).expect("main_thread_bulk_edits.rs sends a FileUndo"));
                 Outcome::done()
@@ -159,6 +159,10 @@ impl Workbench {
             }
             ("MainThreadLanguageFeatures", "$emitCodeLensEvent") => {
                 self.code_lens_provider_changed(arg(0).as_u64().unwrap_or_default(), cx);
+                Outcome::done()
+            }
+            ("MainThreadLanguageFeatures", "$emitInlineCompletionsChange") => {
+                self.inline_completions_provider_changed(arg(0).as_u64().unwrap_or_default(), arg(1), cx);
                 Outcome::done()
             }
             ("MainThreadLanguageFeatures", method) if method.starts_with("$register") => {

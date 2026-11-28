@@ -1,13 +1,16 @@
 //! Extension status bar entries (statusbarItem.ts): `$(icon)` labels, colors, tooltip and command.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
-use gpui::{Animation, AnimationExt, Context, Div, Stateful, InteractiveElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Transformation, div, percentage, px, svg};
-use serde_json::Value;
+use gpui::{Animation, AnimationExt, AnyElement, Bounds, Context, Div, Stateful, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Rgba, StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px, svg};
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
+use crate::commands::Outcome;
+use crate::menus::MenuAction;
 use crate::main_thread_status_bar::StatusEntry;
 use crate::theme::parse_hex;
 
@@ -16,13 +19,27 @@ pub(super) const PROBLEMS_PRIORITY: f64 = 50.;
 /// editorStatus.ts: the editor entries sit at 100.1 (language) to 100.8 on the right; extension entries in between
 /// go before all of them.
 pub(super) const EDITOR_STATUS_PRIORITY: f64 = 100.1;
+/// statusbarModel.ts `HIDDEN_ENTRIES_KEY`, in profile storage.
+const HIDDEN_ENTRIES_KEY: &str = "workbench.statusbar.hidden";
+const TOGGLE_ENTRY_PREFIX: &str = "workbench.statusBar.toggleEntry.";
+const HIDE_ENTRY_PREFIX: &str = "workbench.statusBar.hideEntry.";
+/// statusbarActions.ts `ManageExtensionAction`, one command per extension.
+const MANAGE_EXTENSION_PREFIX: &str = "statusbar.manage.extension.";
+
+/// An entry the status bar drew or hid: statusbarModel.ts's `id`, `name` and `extensionId`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DrawnStatusEntry {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) extension_id: Option<String>,
+}
 
 impl Workbench {
     /// The entries of one side whose priority `keep` accepts, in statusbarModel.ts order.
     pub(super) fn extension_status_items(&self, left: bool, keep: impl Fn(f64) -> bool, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let mut items = div().h_full().flex();
         for entry in self.status_entries.iter().filter(|entry| entry.align_left == left && keep(entry.priority)) {
-            items = items.child(self.extension_status_item(entry, foreground, cx));
+            items = items.children(self.status_bar_extension_entry(entry, foreground, cx));
         }
         items
     }
@@ -77,11 +94,211 @@ impl Workbench {
         item
     }
 
+    pub(super) fn status_bar_extension_entry(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.status_bar_entry(&entry.id, &entry.name, entry.extension_id.as_deref(), self.extension_status_item(entry, foreground, cx), cx)
+    }
+
+    /// statusbarModel.ts: the entry is listed in the context menu, not drawn while hidden, and its right click shows the
+    /// menu with Hide.
+    pub(super) fn status_bar_entry(&self, id: &str, name: &str, extension_id: Option<&str>, element: impl IntoElement, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let entry = DrawnStatusEntry { id: id.to_owned(), name: name.to_owned(), extension_id: extension_id.map(str::to_owned) };
+        self.drawn_status_entries.borrow_mut().push(entry.clone());
+        if self.hidden_status_entries().iter().any(|hidden| hidden == id) {
+            return None;
+        }
+        let selector = format!("status-bar-entry-{id}");
+        let item = div()
+            .debug_selector(move || selector)
+            .h_full()
+            .flex_none()
+            .flex()
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_status_bar_context_menu(Some(&entry), event.position, window, cx);
+            }))
+            .child(element);
+        Some(item.into_any_element())
+    }
+
+    /// statusbarPart.ts `getContextMenuActions`: Hide Status Bar, one toggle per entry id, then for the entry under the
+    /// mouse Manage Extension and Hide.
+    pub(super) fn show_status_bar_context_menu(&mut self, under_mouse: Option<&DrawnStatusEntry>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let command = |id: String, title: String, checked: bool| MenuAction::Command { id, title, enabled: true, checked, alt: None };
+        let mut actions = vec![command("workbench.action.toggleStatusbarVisibility".into(), "Hide Status Bar".into(), false), MenuAction::Separator];
+        let hidden = self.hidden_status_entries();
+        let drawn = self.drawn_status_entries.borrow().clone();
+        let mut handled = HashSet::new();
+        for entry in drawn {
+            if !handled.insert(entry.id.clone()) {
+                continue;
+            }
+            let toggle = format!("{TOGGLE_ENTRY_PREFIX}{}", entry.id);
+            let id = entry.id.clone();
+            self.register_status_entry_command(&toggle, move |workbench, cx| {
+                let hidden = workbench.hidden_status_entries().contains(&id);
+                workbench.set_status_entry_hidden(&id, !hidden, cx);
+            });
+            actions.push(command(toggle, entry.name, !hidden.contains(&entry.id)));
+        }
+        if let Some(entry) = under_mouse {
+            actions.push(MenuAction::Separator);
+            if let Some(extension_id) = entry.extension_id.clone() {
+                let manage = format!("{MANAGE_EXTENSION_PREFIX}{extension_id}");
+                if self.commands.get(&manage).is_none() {
+                    self.commands.register(manage.clone(), move |workbench, _, window, cx| workbench.execute_command("_extensions.manage", vec![json!(extension_id)], window, cx));
+                }
+                actions.push(command(manage, "Manage Extension".into(), false));
+            }
+            let hide = format!("{HIDE_ENTRY_PREFIX}{}", entry.id);
+            let id = entry.id.clone();
+            self.register_status_entry_command(&hide, move |workbench, cx| workbench.set_status_entry_hidden(&id, true, cx));
+            actions.push(command(hide, format!("Hide '{}'", entry.name), false));
+        }
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
+    }
+
+    fn register_status_entry_command(&mut self, command: &str, run: impl Fn(&mut Self, &mut Context<Self>) + 'static) {
+        if self.commands.get(command).is_none() {
+            self.commands.register(command.to_owned(), move |workbench, _, _, cx| {
+                run(workbench, cx);
+                Outcome::done()
+            });
+        }
+    }
+
+    pub(super) fn hidden_status_entries(&self) -> Vec<String> {
+        let storage = self.profile_storage.lock().unwrap();
+        storage.get(HIDDEN_ENTRIES_KEY).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or_default()
+    }
+
+    /// statusbarModel.ts `hide` and `show`; with no entry hidden the key is removed.
+    fn set_status_entry_hidden(&mut self, id: &str, hidden: bool, cx: &mut Context<Self>) {
+        let mut entries = self.hidden_status_entries();
+        entries.retain(|entry| entry != id);
+        if hidden {
+            entries.push(id.to_owned());
+        }
+        let mut storage = self.profile_storage.lock().unwrap();
+        match entries.is_empty() {
+            true => storage.delete(HIDDEN_ENTRIES_KEY),
+            false => storage.set(HIDDEN_ENTRIES_KEY, json!(entries).to_string()),
+        }
+        drop(storage);
+        cx.notify();
+    }
+
     /// A string `#rrggbb` color or a `ThemeColor` `{ id }`.
     fn entry_color(&self, color: &Value) -> Option<Rgba> {
         match color {
             Value::String(hex) => parse_hex(hex),
             color => self.theme.color(color["id"].as_str()?),
         }
+    }
+}
+
+/// The name of an editor status entry (editorStatus.ts, editorStatusBar.ts, mediaPreviewStatusBar.ts).
+pub(super) fn editor_status_entry_name(id: &str) -> &'static str {
+    match id {
+        "status.editor.columnSelectionMode" => "Column Selection Mode",
+        "status.editor.tabFocusMode" => "Accessibility Mode",
+        "status.editor.inputMode" => "Enable Insert Mode",
+        "status.editor.selection" => "Editor Selection",
+        "status.editor.indentation" => "Editor Indentation",
+        "status.editor.encoding" => "Editor Encoding",
+        "status.editor.eol" => "Editor End of Line",
+        "status.editor.mode" => "Editor Language",
+        "status.editor.info" => "File Information",
+        "notebook.status.indentation" => "Notebook Indentation",
+        "notebook.activeCellStatus" => "Notebook Editor Selections",
+        "status.imagePreview.zoom" => "Image Zoom",
+        "status.imagePreview.dimensions" => "Image Dimensions",
+        "status.mediaPreview.fileSize" => "Media File Size",
+        id => panic!("no editor status entry {id}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use exthost::scan::scan_extension;
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    use crate::host_sync::HostSync;
+    use crate::languages::Languages;
+    use crate::main_thread_status_bar::StatusEntry;
+    use crate::menus::MenuAction;
+    use crate::theme::load_theme;
+    use crate::workbench::Workbench;
+
+    fn right_click(workbench: &gpui::Entity<Workbench>, selector: &'static str, cx: &mut VisualTestContext) -> Vec<(String, String, bool)> {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let position = cx.debug_bounds(selector).expect("the clicked element").center();
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let items = workbench.read_with(cx, |workbench, _| {
+            let menu = workbench.context_menu.as_ref().expect("a context menu shows");
+            menu.levels[0].actions.iter().map(|action| match action {
+                MenuAction::Command { id, title, checked, .. } => (id.clone(), title.clone(), *checked),
+                _ => (String::new(), "---".into(), false),
+            }).collect()
+        });
+        cx.simulate_keystrokes("escape");
+        items
+    }
+
+    fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.update(|window, cx| drop(window.draw(cx)));
+    }
+
+    /// statusbarPart.ts `getContextMenuActions` on an extension entry, its Hide, and the toggle that shows it again
+    /// (statusbarModel.ts `workbench.statusbar.hidden`).
+    #[gpui::test]
+    fn the_status_bar_context_menu_hides_an_entry_and_shows_it_again(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.status_entries.push(StatusEntry {
+                entry_id: "1".into(),
+                extension_id: Some("pub.ext".into()),
+                id: "pub.ext.entry".into(),
+                name: "My Entry".into(),
+                text: "Mine".into(),
+                tooltip: None,
+                command: None,
+                color: None,
+                background_color: None,
+                kind: None,
+                align_left: true,
+                priority: 10.,
+                secondary: 0,
+                show_progress: false,
+            });
+            workbench
+        });
+        cx.run_until_parked();
+        let item = |id: &str, title: &str, checked: bool| (id.to_owned(), title.to_owned(), checked);
+        let separator = item("", "---", false);
+        let toggles = |shown: bool| vec![item("workbench.statusBar.toggleEntry.status.problems", "Problems", true), item("workbench.statusBar.toggleEntry.pub.ext.entry", "My Entry", shown), item("workbench.statusBar.toggleEntry.status.notifications", "Notifications", true)];
+        let menu = right_click(&workbench, "status-bar-entry-pub.ext.entry", cx);
+        let on_entry = [item("workbench.action.toggleStatusbarVisibility", "Hide Status Bar", false), separator.clone()].into_iter().chain(toggles(true)).chain([separator.clone(), item("statusbar.manage.extension.pub.ext", "Manage Extension", false), item("workbench.statusBar.hideEntry.pub.ext.entry", "Hide 'My Entry'", false)]);
+        assert_eq!(menu, on_entry.collect::<Vec<_>>());
+
+        run(&workbench, "workbench.statusBar.hideEntry.pub.ext.entry", cx);
+        assert!(cx.debug_bounds("status-bar-entry-pub.ext.entry").is_none(), "a hidden entry is not drawn");
+        let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("workbench.statusbar.hidden").map(str::to_owned));
+        assert_eq!(stored.as_deref(), Some(r#"["pub.ext.entry"]"#));
+        let on_problems = [item("workbench.action.toggleStatusbarVisibility", "Hide Status Bar", false), separator.clone()].into_iter().chain(toggles(false)).chain([separator, item("workbench.statusBar.hideEntry.status.problems", "Hide 'Problems'", false)]);
+        assert_eq!(right_click(&workbench, "status-bar-entry-status.problems", cx), on_problems.collect::<Vec<_>>());
+
+        run(&workbench, "workbench.statusBar.toggleEntry.pub.ext.entry", cx);
+        assert!(cx.debug_bounds("status-bar-entry-pub.ext.entry").is_some());
+        let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("workbench.statusbar.hidden").map(str::to_owned));
+        assert_eq!(stored, None, "showing the last hidden entry removes the key");
     }
 }

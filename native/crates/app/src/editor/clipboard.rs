@@ -175,6 +175,37 @@ pub fn tokenize_line_to_html(text: &str, tokens: &[HtmlToken], color_map: &[Stri
     result
 }
 
+/// `_tokenizeToString`: each line's tokens as `mtk*` class spans (`getClassNameFromMetadata`), lines joined by
+/// `<br/>` in a `monaco-tokenized-source` div.
+pub fn tokenize_to_string(text: &str, line_tokens: impl Fn(&[String], usize) -> Vec<HtmlToken>) -> String {
+    let mut lines = Vec::new();
+    for line in text.split("\r\n") {
+        lines.extend(line.split(['\r', '\n']).map(str::to_owned));
+    }
+    let mut result = String::from("<div class=\"monaco-tokenized-source\">");
+    for index in 0..lines.len() {
+        if index > 0 {
+            result.push_str("<br/>");
+        }
+        let chars: Vec<char> = lines[index].chars().collect();
+        let mut start = 0;
+        for token in line_tokens(&lines, index) {
+            let mut class = format!("mtk{}", token.foreground);
+            for (bit, name) in [(textmate::ITALIC, " mtki"), (textmate::BOLD, " mtkb"), (textmate::UNDERLINE, " mtku"), (textmate::STRIKETHROUGH, " mtks")] {
+                if token.font_style & bit != 0 {
+                    class.push_str(name);
+                }
+            }
+            let part: String = chars[start..token.end].iter().collect();
+            let escaped = part.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            result.push_str(&format!("<span class=\"{class}\">{escaped}</span>"));
+            start = token.end;
+        }
+    }
+    result.push_str("</div>");
+    result
+}
+
 /// `TokenMetadata.getInlineStyleFromMetadata`.
 fn inline_style(token: &HtmlToken, color_map: &[String]) -> String {
     let mut style = format!("color: {};", color_map[token.foreground]);

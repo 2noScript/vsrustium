@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
-use gpui::{ClipboardEntry, ClipboardItem, Context, Window};
+use gpui::{ClipboardItem, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -105,22 +105,23 @@ impl Workbench {
             let edit = id != "editor.action.selectAll";
             self.commands.register(id, move |workbench, _, window, cx| match workbench.editor_focus.is_focused(window) {
                 true if edit && workbench.edit_blocked(false, cx) => Outcome::done(),
-                true => match edit.then(|| workbench.notebook_undo(id == "redo", cx)).flatten() {
-                    Some(outcome) => outcome,
-                    None => {
-                        let direction = match id {
-                            "undo" => Some(crate::undo_redo::Direction::Undo),
-                            "redo" => Some(crate::undo_redo::Direction::Redo),
-                            _ => None,
-                        };
-                        direction.and_then(|direction| workbench.workspace_undo(direction, window, cx)).unwrap_or_else(|| workbench.run_on_active_editor(command, cx))
+                true => {
+                    let direction = match id {
+                        "undo" => Some(crate::undo_redo::Direction::Undo),
+                        "redo" => Some(crate::undo_redo::Direction::Redo),
+                        _ => None,
+                    };
+                    match direction {
+                        Some(direction) => workbench.text_undo(direction, window, cx),
+                        None => workbench.run_on_active_editor(command, cx),
                     }
-                },
-                // The implementations' priorities: DOM input 1000, explorer 110, custom editor 105.
+                }
+                // The implementations' priorities: DOM input 1000, explorer 110, custom editor and notebook 105.
                 false => workbench
                     .input_text_command(id, window, cx)
                     .or_else(|| workbench.explorer_undo(id, window, cx))
-                    .or_else(|| workbench.custom_text_editor_undo(id, command, cx))
+                    .or_else(|| workbench.custom_text_editor_undo(id, command, window, cx))
+                    .or_else(|| workbench.notebook_undo(id, window, cx))
                     .unwrap_or(Outcome::done()),
             });
         }
@@ -140,7 +141,8 @@ impl Workbench {
         for &id in commands::IDS {
             // multicursor.ts FocusNextCursor/FocusPreviousCursor do nothing in a read-only editor.
             let writes = matches!(id, "editor.action.focusNextCursor" | "editor.action.focusPreviousCursor");
-            self.commands.register(id, move |workbench, _, _, cx| {
+            let constraints: &[crate::commands::Constraint] = if matches!(id, "editor.unfold" | "editor.fold") { &[folding_arguments] } else { &[] };
+            self.commands.register_with_constraints(id, constraints, move |workbench, _, _, cx| {
                 if workbench.editors.active().is_some() && !(writes && workbench.active_editor_readonly().is_some()) {
                     workbench.run_editor_command(id, "keyboard", cx);
                 }
@@ -361,12 +363,11 @@ impl Workbench {
             if workbench.edit_blocked(true, cx) {
                 return Outcome::done();
             }
-            let Some(ClipboardEntry::String(clipboard)) = cx.read_from_clipboard().and_then(|item| item.entries().first().cloned()) else { return Outcome::done() };
-            let metadata = clipboard.metadata_json::<Value>().unwrap_or_default();
-            if workbench.try_paste_with_providers(&clipboard.text(), &metadata, window, cx) {
+            let Some((text, metadata, files)) = super::paste_edits::clipboard_contents(cx) else { return Outcome::done() };
+            if workbench.try_paste_with_providers(&text, &metadata, &files, window, cx) {
                 return Outcome::done();
             }
-            workbench.default_paste(&clipboard.text(), &metadata, cx)
+            workbench.default_paste(&text, &metadata, cx)
         });
     }
 
@@ -654,6 +655,13 @@ impl Workbench {
         };
         self.editor_command_ran(change, selections_before, cx)
     }
+}
+
+/// folding.ts `foldingArgumentsConstraint`: an object whose `levels`, `direction` and `selectionLines` have their types.
+fn folding_arguments(args: &Value) -> bool {
+    let Some(args) = args.as_object() else { return false };
+    let wrong = |key: &str, right: fn(&Value) -> bool| args.get(key).is_some_and(|value| !right(value));
+    !wrong("levels", Value::is_number) && !wrong("direction", Value::is_string) && !wrong("selectionLines", |lines| lines.as_array().is_some_and(|lines| lines.iter().all(Value::is_number)))
 }
 
 #[cfg(test)]

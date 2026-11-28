@@ -50,7 +50,8 @@ pub type ExtensionsReply = oneshot::Sender<Result<Vec<ScannedExtension>, String>
 /// Explorer file edits (`IExplorerService.applyBulkEdit`), the undo or redo of earlier ones, or the write of a
 /// saved model of an extension's file system provider.
 pub enum FileJob {
-    Apply(Vec<FileEdit>),
+    /// The edits in the given undo group, else a new one.
+    Apply(Vec<FileEdit>, Option<u64>),
     Reverse(FileUndo),
     Write(files::Resource, Vec<u8>),
 }
@@ -70,7 +71,7 @@ impl FileWork {
     /// Runs the job and answers with what reverses it.
     pub fn run(self, fs: &mut impl WorkingCopyFiles) {
         let result = match self.job {
-            FileJob::Apply(edits) => operations::apply(fs, edits, None),
+            FileJob::Apply(edits, undo_group) => operations::apply(fs, edits, undo_group),
             FileJob::Reverse(mut undo) => undo.reverse(fs).map(|()| undo),
             FileJob::Write(resource, bytes) => files::write_file(fs, &resource, &bytes).map(|()| FileUndo::default()),
         };
@@ -764,9 +765,10 @@ mod tests {
     fn a_file_in_another_case_finds_the_editor_opened_first() {
         let mut group = EditorGroup::default();
         group.open(document("/w/Readme.md", "markdown"), false);
-        assert_eq!(group.find(std::path::Path::new("/w/README.md")), Some(0));
-        assert_eq!(group.find(std::path::Path::new("/w/Readme.md")), Some(0));
-        assert_eq!(group.find(std::path::Path::new("/W2/readme.md")), None);
+        assert_eq!(group.find("file", std::path::Path::new("/w/README.md")), Some(0));
+        assert_eq!(group.find("file", std::path::Path::new("/w/Readme.md")), Some(0));
+        assert_eq!(group.find("file", std::path::Path::new("/W2/readme.md")), None);
+        assert_eq!(group.find(files::user_data::SCHEME, std::path::Path::new("/w/Readme.md")), None);
     }
 
     #[test]

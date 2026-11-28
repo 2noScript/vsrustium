@@ -51,6 +51,7 @@ mod editor_message;
 pub mod editor_status;
 mod editor_view;
 mod explorer_actions;
+pub(crate) mod extension_bisect;
 mod extension_management;
 pub(crate) mod extension_host_restart;
 mod user_data_profile;
@@ -69,6 +70,7 @@ pub(crate) mod extensions_view;
 mod bulk_undo;
 mod file_compare;
 mod file_dialogs;
+pub mod simple_file_dialog;
 mod file_participants;
 mod find_options_widget;
 mod find_widget;
@@ -76,6 +78,8 @@ mod folding_providers;
 mod auto_save;
 pub(crate) mod host;
 mod power;
+pub(crate) mod command_line;
+mod shell_command;
 mod relauncher;
 mod update;
 mod update_title_bar;
@@ -307,6 +311,10 @@ pub struct Workbench {
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
+    /// `--wait` of command lines that opened files here, until their editors close.
+    wait_files: Vec<command_line::WaitFiles>,
+    /// `--wait` markers of command lines without files: deleted when this window closes.
+    wait_markers: Vec<PathBuf>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
@@ -343,6 +351,7 @@ pub struct Workbench {
     scrollbars: editor_view::Scrollbars,
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
+    empty_editor_hint: empty_editor_hint::EmptyEditorHint,
     minimap: minimap_view::Minimap,
     code_editors: code_editors::CodeEditors,
     cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
@@ -463,6 +472,8 @@ pub struct Workbench {
     pub(crate) notifications: notifications_view::NotificationsUi,
     /// Extension status bar entries, in statusbarModel.ts order.
     pub(crate) status_entries: Vec<crate::main_thread_status_bar::StatusEntry>,
+    /// The status bar's entries as last drawn, hidden ones included, for its context menu (statusbarModel.ts `entries`).
+    drawn_status_entries: std::cell::RefCell<Vec<status_entries::DrawnStatusEntry>>,
     pub hovers: hover::Hovers,
     /// What the application menu shows now.
     installed_menubar: Option<menubar::Menubar>,
@@ -496,8 +507,6 @@ pub struct Workbench {
     resource_to_compare: Option<crate::diff_editor::Side>,
     /// fileActions.ts `CompareWithClipboardAction.SCHEME_COUNTER`.
     clipboard_compare_count: u32,
-    /// The multi-file text edits of `workspace.applyEdit`, the newest last.
-    workspace_text_edits: Vec<bulk_undo::WorkspaceTextEdit>,
     /// The APPLICATION_SHARED storage: trust and the recently opened list.
     pub shared_storage: Arc<Mutex<Storage>>,
     /// The recently opened list as last read, which the menu bar shows.
@@ -619,9 +628,13 @@ impl Render for Workbench {
             .children(action_widget)
             .children(hover)
             .child(self.cross_window_drag(cx))
-            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, _, cx| {
+            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
+                if let Some(input) = workbench.quick_inputs.current_mut() {
+                    input.modifiers_changed(event.modifiers);
+                    workbench.flush_quick_input_events(window, cx);
+                }
             }))
             .child(self.aria_live_region())
             .capture_any_mouse_down(cx.listener(|workbench, _, _, cx| workbench.user_activity(cx)))
@@ -650,6 +663,8 @@ impl Workbench {
             skip_dialogs: false,
             host_colors: themes::host_color_scheme(),
             app_icon: None,
+            wait_files: Vec::new(),
+            wait_markers: Vec::new(),
             extension_development: false,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
@@ -679,6 +694,7 @@ impl Workbench {
             scrollbars: Default::default(),
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
+            empty_editor_hint: empty_editor_hint::EmptyEditorHint::default(),
             minimap: Default::default(),
             code_editors: Default::default(),
             cursor_blink: Default::default(),
@@ -776,6 +792,7 @@ impl Workbench {
             context_menus_shown: 0,
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
+            drawn_status_entries: Default::default(),
             hovers: hover::Hovers::default(),
             installed_menubar: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -801,7 +818,6 @@ impl Workbench {
             workspace_trust: Default::default(),
             resource_to_compare: None,
             clipboard_compare_count: 0,
-            workspace_text_edits: Vec::new(),
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
             recently_opened: Default::default(),
             dialogs: Vec::new(),
@@ -823,6 +839,7 @@ impl Workbench {
         workbench.editors.disposed.settings = Some(workbench.settings.clone());
         workbench.register_workbench_actions();
         workbench.register_notebook_commands();
+        workbench.update_cell_undo_redo_comparison_key();
         workbench.register_interactive_commands();
         workbench.register_repl_commands();
         workbench.register_diff_editor_commands();
@@ -832,6 +849,7 @@ impl Workbench {
         workbench.register_scroll_locking_commands();
         workbench.register_scm_view_mode_commands();
         workbench.register_merge_editor_commands();
+        workbench.register_empty_editor_hint_commands();
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
         workbench.register_scm_commands();
@@ -941,9 +959,12 @@ impl Workbench {
         workbench.register_workspace_trust_commands();
         workbench.register_workspace_trust_editor_commands();
         workbench.register_host_commands();
+        workbench.register_activation_error_commands();
+        workbench.register_extension_bisect_commands();
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();
+        workbench.register_shell_command_commands();
         workbench.register_lifecycle_commands();
         workbench.register_banner_commands();
         workbench.register_url_commands();
@@ -1013,32 +1034,37 @@ impl Workbench {
     /// A single click opens a preview editor and keeps the focus in the Explorer, a double click opens a pinned
     /// one and focuses it (`workbench.editor.enablePreview`).
     pub fn open_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_disk_resource("file", path, pinned, window, cx);
+    }
+
+    /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file.
+    pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         // editorGroupFinder.ts `handleModalEditorPart`: an editor opened without preserveFocus closes the modal.
         if pinned {
             self.close_modal_editor(window, cx);
         }
         self.leave_side_group();
-        self.leave_locked_group("file", &path);
-        self.open_file_in_active_group(path, pinned, window, cx);
+        self.leave_locked_group(scheme, &path);
+        self.open_file_in_active_group(scheme, path, pinned, window, cx);
     }
 
-    pub(super) fn open_file_in_active_group(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_file_in_active_group(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         // The group of a side by side editor opens the file, not its secondary side's.
         self.leave_side_group();
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
             return self.open_search_editor_file(path, pinned, window, cx);
         }
-        if let Some(view_type) = self.custom_editor_for("file", &path) {
+        if let Some(view_type) = self.custom_editor_for(scheme, &path) {
             let options = serde_json::json!({ "pinned": pinned, "preserveFocus": !pinned });
-            drop(self.open_with_resolver(&exthost::scan::file_uri(&path), Some(&view_type), options, window, cx));
+            drop(self.open_with_resolver(&crate::editor::uri_value(scheme, &path), Some(&view_type), options, window, cx));
             return;
         }
-        self.open_text_file(path, pinned, window, cx);
+        self.open_text_file(scheme, path, pinned, window, cx);
     }
 
     /// Opens or activates the file in the text editor, whatever editor its resource resolves to.
-    pub(super) fn open_text_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.editors.find(&path) {
+    pub(super) fn open_text_file(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.editors.find(scheme, &path) {
             Some(index) => {
                 self.editors.activate(index);
                 if pinned {
@@ -1046,10 +1072,10 @@ impl Workbench {
                 }
             }
             // A model without an editor, as a search replace leaves it, keeps its text.
-            None => match self.editors.models.iter().position(|model| model.document().is_file(&path)) {
+            None => match self.editors.models.iter().position(|model| model.document().is_on_disk(scheme, &path)) {
                 Some(index) => self.editors.show_model(index, !pinned),
                 None => {
-                    let document = self.read_file_editor_document(&path, false, false);
+                    let document = self.read_file_editor_document(scheme, &path, false, false);
                     self.editors.open(document, !pinned);
                 }
             },
@@ -1068,9 +1094,10 @@ impl Workbench {
             self.close_group_if_empty(self.editors.id);
         }
         self.editors.columns = if self.editors.has_several_groups() { self.groups_in_grid_order() } else { Vec::new() };
-        for (group, path, index) in std::mem::take(&mut self.editors.closed) {
-            self.remember_closed_editor(group, path, index);
+        for (group, scheme, path, index) in std::mem::take(&mut self.editors.closed) {
+            self.remember_closed_editor(group, scheme, path, index);
         }
+        self.release_closed_wait_files(cx);
         self.record_navigation(None);
         self.editors.panel_editor_shown = self.output_view_visible() && self.output_editor().is_some();
         self.open_editors_focused_row = None;
@@ -1725,7 +1752,11 @@ impl Workbench {
     }
 
     fn side_bar_title_text(&self, name: String) -> Div {
+        // part.css: the side bar's composite progress bar runs along the title's bottom 2px.
+        let container = if self.side_bar_view == SideBarView::Extensions { Some(extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
         div()
+            .relative()
+            .children(container.and_then(|container| self.scoped_progress_bar(container)).map(|bar| bar.bottom_0()))
             .h(px(32.))
             .flex_none()
             .flex()
@@ -1756,17 +1787,21 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
+        self.drawn_status_entries.borrow_mut().clear();
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let restricted_mode = self.restricted_mode_status_item(foreground, cx);
-        let left_bell = self.notifications_status_item(true, foreground, cx);
-        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY);
+        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, item, cx));
+        let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, item, cx));
+        let hidden_entries = self.hidden_status_entries();
+        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
+        let problems = self.status_bar_entry("status.problems", "Problems", None, problems, cx);
         let height = self.status_bar_height();
         div()
             .relative()
             .h(px(height))
             .flex_none()
             .track_focus(&self.status_bar_focus)
+            .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_status_bar_context_menu(None, event.position, window, cx)))
             .flex()
             .justify_between()
             .items_center()
@@ -1781,8 +1816,8 @@ impl Workbench {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(div().h(px(height - 4.)).flex().children(restricted_mode).children(left_bell).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).child(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message()).children(self.window_progress_entry(cx.background_executor().now()).map(|entry| self.extension_status_item(&entry, foreground, cx))).children(self.terminal_recording_status_entry().map(|entry| self.extension_status_item(&entry, foreground, cx))))
-            .child(div().h(px(height - 4.)).flex().child(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx)).child(self.editor_status_items(foreground, window, cx)).child(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx)).children(self.notifications_status_item(false, foreground, cx)))
+            .child(div().h(px(height - 4.)).flex().children(restricted_mode).children(left_bell).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).children(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, message, cx))).children(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx))).children(self.terminal_recording_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx))))
+            .child(div().h(px(height - 4.)).flex().child(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx)).child(self.editor_status_items(foreground, window, cx)).child(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx)).children(self.notifications_status_item(false, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, item, cx))))
     }
 
     /// The `status.message` entry: multi-chord mode, else the latest status message (notificationsStatus.ts).

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use futures::channel::oneshot;
-use gpui::Context;
+use files::operations::new_undo_group;
+use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -15,6 +16,8 @@ use super::host_requests::uri_parts;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
 use crate::backups;
 use crate::commands::Outcome;
+use crate::editor::edit_stack::UndoElement;
+use crate::undo_redo::Direction;
 use crate::uri::Uri;
 
 /// `Schemas.vscodeCustomEditor`, the scheme of a custom document's working copy.
@@ -85,6 +88,7 @@ impl Workbench {
 
     /// `$disposeCustomDocument`: the document's edits go with it (`undoService.removeElements`).
     pub(super) fn custom_document_disposed(&mut self, resource: &Value, view_type: &str) {
+        self.editors.undo_redo.borrow_mut().remove_elements(&crate::notebook::uri_string(resource));
         self.webview_panels.custom_editors.documents.retain(|document| !(document.resource == *resource && document.view_type == view_type));
     }
 
@@ -128,7 +132,7 @@ impl Workbench {
     }
 
     /// `$onDidEdit`: `pushEdit`, the edit an undo element of the resource.
-    pub(super) fn push_custom_document_edit(&mut self, resource: &Value, view_type: &str, edit_id: i64, cx: &mut Context<Self>) {
+    pub(super) fn push_custom_document_edit(&mut self, resource: &Value, view_type: &str, edit_id: i64, label: Option<&str>, cx: &mut Context<Self>) {
         let Some(index) = self.custom_document_index(resource, view_type).filter(|index| self.webview_panels.custom_editors.documents[*index].editable) else { return };
         let mut removed = Vec::new();
         self.change_custom_document(
@@ -140,6 +144,9 @@ impl Workbench {
             cx,
         );
         self.dispose_custom_document_edits(index, removed);
+        let document = &self.webview_panels.custom_editors.documents[index];
+        let element = UndoElement::CustomEdit { resource: document.resource.clone(), view_type: document.view_type.clone() };
+        self.editors.undo_redo.borrow_mut().push(label.unwrap_or("Edit").to_owned(), element.resources(), new_undo_group(), 0, false, element);
     }
 
     /// `$onContentChange`: dirty without an undo element.
@@ -156,22 +163,36 @@ impl Workbench {
         self.host.send("ExtHostCustomEditors", "$disposeEdits", vec![document.resource.clone(), json!(document.view_type), json!(removed)]);
     }
 
-    /// The `undo` and `redo` of the document's current edit, answered once the extension applied it.
-    pub(super) fn undo_custom_document(&mut self, path: &Path, redo: bool, cx: &mut Context<Self>) -> Outcome {
+    /// `CustomEditorInput.undo` / `redo`: `undoRedoService.undo(resource)` / `redo(resource)`.
+    pub(super) fn undo_custom_document(&mut self, path: &Path, direction: Direction, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(index) = self.custom_document_of(path) else { return Outcome::done() };
+        let key = crate::notebook::uri_string(&self.webview_panels.custom_editors.documents[index].resource);
+        let service = self.editors.undo_redo.clone();
+        let next = match direction {
+            Direction::Undo => service.borrow_mut().undo(&key),
+            Direction::Redo => service.borrow_mut().redo(&key),
+        };
+        self.run_undo_steps(service, next, window, cx);
+        Outcome::done()
+    }
+
+    /// The `undo` and `redo` of the document's current edit, answered once the extension applied it; `None` when
+    /// there is nothing to send.
+    pub(super) fn run_custom_document_edit(&mut self, resource: &Value, view_type: &str, redo: bool, cx: &mut Context<Self>) -> Option<oneshot::Receiver<Result<Value, Value>>> {
+        let index = self.custom_document_index(resource, view_type)?;
         let document = &self.webview_panels.custom_editors.documents[index];
         let edit = match redo {
             false if document.current_edit_index >= 0 => document.edits[document.current_edit_index as usize],
             true if document.current_edit_index < document.edits.len() as isize - 1 => document.edits[(document.current_edit_index + 1) as usize],
-            _ => return Outcome::done(),
+            _ => return None,
         };
         if !document.editable {
-            return Outcome::done();
+            return None;
         }
         self.change_custom_document(index, |document| document.current_edit_index += if redo { 1 } else { -1 }, cx);
         let document = &self.webview_panels.custom_editors.documents[index];
         let method = if redo { "$redo" } else { "$undo" };
-        Outcome::Pending(self.host.call("ExtHostCustomEditors", method, vec![document.resource.clone(), json!(document.view_type), json!(edit), json!(document.is_dirty())]))
+        Some(self.host.call("ExtHostCustomEditors", method, vec![document.resource.clone(), json!(document.view_type), json!(edit), json!(document.is_dirty())]))
     }
 
     /// `saveCustomEditor` from the editor's placeholder model: `$onSave`, then the save point; an untitled

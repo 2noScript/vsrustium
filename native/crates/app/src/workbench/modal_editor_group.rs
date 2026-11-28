@@ -18,9 +18,9 @@ mod tests;
 
 impl Workbench {
     /// `getEditorGroupFromOptions`: the modal group unless `workbench.editor.useModal` is `off` or extension tests run.
-    pub(super) fn open_preferences_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_preferences_file(&mut self, scheme: &str, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.setting("workbench.editor.useModal") == json!("off") || self.skip_dialogs {
-            return self.open_file(path, true, window, cx);
+            return self.open_disk_resource(scheme, path, true, window, cx);
         }
         // shortcut: the Settings and Keyboard Shortcuts editors are not editors of the modal group, so the file
         // replaces them where upstream keeps them as the group's other editors; upgrade with the editor pane registry.
@@ -29,7 +29,7 @@ impl Workbench {
         self.close_profiles_editor(cx);
         self.editors.ensure_detached_group(MODAL_GROUP);
         self.activate_group(MODAL_GROUP);
-        self.open_file_in_active_group(path, true, window, cx);
+        self.open_file_in_active_group(scheme, path, true, window, cx);
     }
 
     pub(super) fn modal_group_open(&self) -> bool {

@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use exthost::gallery::{Gallery, GalleryExtension};
 use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, Window, canvas, div, prelude::*, px};
-use super::markdown_document::{Sanitizer, render_markdown_document};
+use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdown_document};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -150,6 +150,7 @@ impl Workbench {
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
         let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
         let styles = self.extension_markdown_styles();
+        let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
         let events = self.webview_events(window, cx);
         let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
@@ -177,7 +178,7 @@ impl Workbench {
             let id = format!("extension-editor-{}", editor.id.to_lowercase());
             let mut webview = Webview::new(window, &id, &webview_origin(&editor.id), "", pre.clone(), Vec::new(), events.clone());
             webview.send("styles", theme_styles.clone());
-            webview.send("content", json!({ "contents": render_body(&styles, &render_markdown_document(text, &README_SANITIZER)), "title": if editor.tab == Tab::Details { "Readme" } else { "Changelog" }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": false, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
+            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, &README_SANITIZER, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { "Readme" } else { "Changelog" }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": false, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
             editor.webview = Some((editor.tab, webview));
         }
     }
@@ -593,8 +594,8 @@ fn local_markdown(folder: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(local_markdown_path(folder, name)?).ok()
 }
 
-/// extensionEditor.ts `renderBody`: the document styles under a CSP without scripts.
-fn render_body(styles: &str, body: &str) -> String {
+/// extensionEditor.ts `renderBody`: the document styles and the token colors under a CSP without scripts.
+fn render_body(styles: &str, tokens_css: &str, body: &str) -> String {
     static NONCE: LazyLock<String> = LazyLock::new(|| format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos())));
     let nonce = &*NONCE;
     format!(
@@ -608,6 +609,7 @@ fn render_body(styles: &str, body: &str) -> String {
 			body {{
 				padding-bottom: 75px;
 			}}
+			{tokens_css}
 		</style>
 	</head>
 	<body>

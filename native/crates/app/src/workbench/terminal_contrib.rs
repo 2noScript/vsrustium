@@ -113,6 +113,7 @@ impl Workbench {
         let text = "Recording terminal session...".to_owned();
         Some(StatusEntry {
             entry_id: "recordSession".into(),
+            extension_id: None,
             id: "recordSession".into(),
             name: text.clone(),
             text,

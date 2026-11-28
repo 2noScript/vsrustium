@@ -69,20 +69,20 @@ pub(crate) fn apply(fs: &mut Providers, dto: &Value, undo_redo_group_id: Option<
                 _ = fs.session.ask_workbench("workbench", "pushFileUndo", vec![undo]);
             }
             EditKind::Text => text_edits(fs, group, undo_group)?,
-            EditKind::Cell => cell_edits(fs, group)?,
+            EditKind::Cell => cell_edits(fs, group, undo_group)?,
         }
     }
     Ok(())
 }
 
 #[derive(PartialEq)]
-enum EditKind {
+pub enum EditKind {
     File,
     Text,
     Cell,
 }
 
-fn kind(edit: &Value) -> EditKind {
+pub fn kind(edit: &Value) -> EditKind {
     if edit.get("oldResource").is_some() || edit.get("newResource").is_some() {
         EditKind::File
     } else if edit.get("textEdit").is_some() {
@@ -113,8 +113,8 @@ fn text_edits(fs: &mut Providers, group: &[Value], undo_group: u64) -> files::Re
 }
 
 /// bulkCellEdits.ts `BulkCellEdits.apply` runs in the workbench, which has the notebook models.
-fn cell_edits(fs: &mut Providers, group: &[Value]) -> files::Result<()> {
-    match fs.session.ask_workbench("workbench", "applyCellEdits", vec![json!(group)]) {
+fn cell_edits(fs: &mut Providers, group: &[Value], undo_group: u64) -> files::Result<()> {
+    match fs.session.ask_workbench("workbench", "applyCellEdits", vec![json!(group), json!(undo_group)]) {
         Some(Ok(_)) => Ok(()),
         Some(Err(error)) => Err(files::plain_error(error["message"].as_str().unwrap_or_default())),
         None => Err(files::plain_error("Canceled")),
@@ -122,7 +122,7 @@ fn cell_edits(fs: &mut Providers, group: &[Value]) -> files::Result<()> {
 }
 
 /// `reviveWorkspaceEditDto` and `BulkFileEdits.apply` of one `IWorkspaceFileEditDto`.
-fn file_edit(edit: &Value) -> files::Result<FileEdit> {
+pub fn file_edit(edit: &Value) -> files::Result<FileEdit> {
     let raw = &edit["options"];
     let flag = |key: &str| raw[key].as_bool();
     let options = FileEditOptions {

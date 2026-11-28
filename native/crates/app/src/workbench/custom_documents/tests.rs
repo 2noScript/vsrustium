@@ -112,9 +112,13 @@ fn edits_undo_redo_save_and_revert_through_the_host(cx: &mut TestAppContext) {
     let undo = next(&receiver, "$undo");
     assert_eq!(undo.args[2..], [json!(1), json!(false)]);
     assert!(!active_dirty(&workbench, cx));
+    // The element runs until the extension answers; a redo before that cannot take its lock.
+    answer(undo, Value::Null, cx);
 
     run(&workbench, "redo", cx);
-    assert_eq!(next(&receiver, "$redo").args[2..], [json!(1), json!(true)]);
+    let redo = next(&receiver, "$redo");
+    assert_eq!(redo.args[2..], [json!(1), json!(true)]);
+    answer(redo, Value::Null, cx);
     assert!(active_dirty(&workbench, cx));
 
     run(&workbench, "workbench.action.files.save", cx);
@@ -123,6 +127,7 @@ fn edits_undo_redo_save_and_revert_through_the_host(cx: &mut TestAppContext) {
 
     host_event(&workbench, "$onDidEdit", vec![resource.clone(), json!(VIEW_TYPE), json!(2), json!("Edit")], cx);
     run(&workbench, "undo", cx);
+    answer(next(&receiver, "$undo"), Value::Null, cx);
     // A new edit drops the undone one.
     host_event(&workbench, "$onDidEdit", vec![resource.clone(), json!(VIEW_TYPE), json!(3), json!("Edit")], cx);
     assert_eq!(next(&receiver, "$disposeEdits").args[2], json!([2]));
@@ -135,6 +140,27 @@ fn edits_undo_redo_save_and_revert_through_the_host(cx: &mut TestAppContext) {
 
     host_event(&workbench, "$onContentChange", vec![resource, json!(VIEW_TYPE)], cx);
     assert!(active_dirty(&workbench, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// mainThreadCustomEditors.ts `MainThreadCustomEditorModel.dispose`: `removeElements(this.resource)`.
+#[gpui::test]
+fn a_disposed_document_drops_its_undo_stack(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    open_document(&workbench, &receiver, &dir, cx);
+    let resource = resource(&dir);
+    host_event(&workbench, "$onDidEdit", vec![resource.clone(), json!(VIEW_TYPE), json!(1), json!("Edit")], cx);
+    run(&workbench, "workbench.action.files.save", cx);
+    answer(next(&receiver, "$onSave"), Value::Null, cx);
+    let key = crate::notebook::uri_string(&resource);
+    let has_elements = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.undo_redo.borrow().has_elements(&key));
+    assert!(has_elements(cx));
+
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    next(&receiver, "$disposeCustomDocument");
+    assert!(!has_elements(cx));
     let _ = std::fs::remove_dir_all(dir);
 }
 

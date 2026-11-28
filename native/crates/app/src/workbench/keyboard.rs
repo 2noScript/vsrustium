@@ -89,7 +89,7 @@ impl Workbench {
 
     /// The default rules with the reference profile's `resource ==` clauses naming the port's keybindings.json.
     pub(super) fn with_user_keybindings_resource(&self, defaults: Vec<Item>) -> Vec<Item> {
-        let resource = self.keybindings.user_file.as_ref().map(|file| crate::editor::uri_string("file", file)).unwrap_or_default();
+        let resource = self.keybindings.user_file.as_ref().map(|file| crate::editor::uri_string(files::user_data::SCHEME, file)).unwrap_or_default();
         defaults
             .into_iter()
             .map(|item| {
@@ -107,7 +107,7 @@ impl Workbench {
             self.quick_access.menu = menu;
             return;
         };
-        let resource = crate::editor::uri_string("file", file);
+        let resource = crate::editor::uri_string(files::user_data::SCHEME, file);
         let map = |when| keybindings::with_keybindings_resource(when, &resource);
         self.quick_access.menu = menu.into_iter().map(|item| MenuItem { when: map(item.when), precondition: map(item.precondition), ..item }).collect();
     }
@@ -459,6 +459,7 @@ impl Workbench {
             context.insert("editorHasSelection".into(), json!(editor.selections.iter().any(|selection| !selection.is_empty())));
             context.insert("editorHasMultipleSelections".into(), json!(editor.selections.len() > 1));
             context.insert("selectionAnchorSet".into(), json!(editor.selection_anchor.is_some()));
+            context.insert("emptyEditorHintActionsVisible".into(), json!(self.empty_editor_hint_actions_visible()));
             context.insert("editorTabMovesFocus".into(), json!(self.tab_focus_mode()));
             context.insert("editorColumnSelection".into(), self.setting("editor.columnSelection"));
             context.insert("foldingEnabled".into(), self.setting("editor.folding"));
@@ -479,7 +480,7 @@ impl Workbench {
                 context.insert("historyNavigationForwardsEnabled".into(), json!(true));
                 context.insert("historyNavigationBackwardsEnabled".into(), json!(true));
             }
-            context.insert("isFileSystemResource".into(), json!(resource.scheme == "file"));
+            context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(&resource.scheme)));
             let path = &resource.path;
             context.insert("resource".into(), json!(crate::editor::uri_string(&resource.scheme, path)));
             context.insert("resourceScheme".into(), json!(resource.scheme));
@@ -487,7 +488,7 @@ impl Workbench {
             context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
             // A notebook editor's resource keys are its notebook's (ResourceContextKey of the editor input), not a cell's.
             if let Some((scheme, path)) = self.active_notebook_resource() {
-                context.insert("isFileSystemResource".into(), json!(scheme == "file"));
+                context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(&scheme)));
                 context.insert("resource".into(), json!(crate::editor::uri_string(&scheme, &path)));
                 context.insert("resourceScheme".into(), json!(scheme));
                 context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
@@ -545,10 +546,10 @@ impl Workbench {
             let side = self.add_group_beside(crate::editor_grid::Direction::Right);
             self.open_default_keybindings(window, cx);
             self.activate_group(side);
-            self.open_file_in_active_group(file, true, window, cx);
+            self.open_file_in_active_group(files::user_data::SCHEME, file, true, window, cx);
             return Outcome::done();
         }
-        self.open_preferences_file(file, window, cx);
+        self.open_preferences_file(files::user_data::SCHEME, file, window, cx);
         Outcome::done()
     }
 
@@ -567,7 +568,7 @@ impl Workbench {
         self.commands.register("workbench.action.openGlobalKeybindingsFile", |workbench, _, window, cx| workbench.open_keybindings_file(window, cx));
         self.commands.register("workbench.action.inspectKeyMappings", |workbench, _, window, cx| {
             let resolved = keybindings::dump_resolve_keybinding_debug_info(&workbench.keybindings.defaults, &workbench.keybindings.overrides);
-            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(&resolved), window, cx);
+            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(crate::keyboard_mapper::current().as_deref(), &resolved), window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.inspectKeyMappingsJSON", |workbench, _, window, cx| {

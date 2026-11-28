@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::format::more_minimal_edits;
 use super::host_requests::{range, snippet_edits, uri_parts};
+use crate::editor::edit_stack::{MultiModelEditStackElement, SingleModelEditStackElement, UndoElement};
 use crate::editor::{ContentChanged, EditReason, Position, TextDocument, expand_snippet, uri_string};
 use crate::local_history;
 
@@ -42,14 +43,11 @@ impl Workbench {
                 return Err(serialized_error(&format!("{} has changed in the meantime", uri_string(scheme, path))));
             }
         }
-        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        let mut versions = Vec::new();
-        for (scheme, ref path, group) in resources {
-            let before = self.editors.model(scheme, path).expect("resolved above").alternative_version_id();
-            let in_active_editor = self.editors.active().is_some_and(|editor| editor.document().is(scheme, path));
-            let model = self.editors.model_mut(scheme, path).expect("resolved above");
+        // `ModelEditTask.addEdit`: (start, end, text, insertAsSnippet, keepWhitespace, has metadata), and the EOL.
+        let mut tasks = Vec::new();
+        for (scheme, path, group) in resources {
+            let model = self.editors.model(scheme, &path).expect("resolved above");
             let mut eol = None;
-            // `ModelEditTask.addEdit`: (start, end, text, insertAsSnippet, keepWhitespace).
             let mut replaces = Vec::new();
             for edit in group {
                 let text_edit = &edit["textEdit"];
@@ -64,7 +62,31 @@ impl Workbench {
                 }
                 replaces.push((start, end, text, text_edit["insertAsSnippet"] == json!(true), text_edit["keepWhitespace"] == json!(true), !edit["metadata"].is_null()));
             }
-            model.push_undo_stop();
+            tasks.push((scheme, path, replaces, eol));
+        }
+        // bulkEditService.ts: a workspace edit without a label is "Workspace Edit".
+        let mut elements = Vec::new();
+        for (scheme, path, replaces, eol) in &tasks {
+            let model = self.editors.model(scheme, path).expect("resolved above");
+            let is_no_op = replaces.is_empty() && eol.is_none_or(|sequence| model.document().eol == if sequence == 1 { "\r\n" } else { "\n" });
+            if tasks.len() == 1 && is_no_op {
+                return Ok(Value::Null);
+            }
+            elements.push(SingleModelEditStackElement::new(model.undo_key(), scheme, path.clone(), model.alternative_version_id(), model.selections.clone()));
+        }
+        let Some(first) = elements.first() else { return Ok(Value::Null) };
+        let first_key = first.key.clone();
+        let element = match elements.len() {
+            1 => UndoElement::Model(elements.pop().expect("one element")),
+            _ => UndoElement::MultiModel(MultiModelEditStackElement::new(elements)),
+        };
+        let undo_redo = self.editors.undo_redo.clone();
+        undo_redo.borrow_mut().push("Workspace Edit".into(), element.resources(), undo_group, 0, false, element);
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        let mut eols = Vec::new();
+        for (scheme, ref path, replaces, eol) in tasks {
+            let in_active_editor = self.editors.active().is_some_and(|editor| editor.document().is(scheme, path));
+            let model = self.editors.model_mut(scheme, path).expect("resolved above");
             // `EditorEditTask`: the snippet controller takes every edit when one is a snippet; without the editor a snippet is its text.
             let change = if in_active_editor && replaces.iter().any(|replace| replace.3) {
                 let templates: Vec<String> = replaces.iter().map(|&(_, _, text, is_snippet, _, _)| if is_snippet { text.to_string() } else { escape_snippet(text) }).collect();
@@ -96,25 +118,27 @@ impl Workbench {
                     .collect();
                 model.execute_edits(edits, None, EditReason::ApplyEdits)
             };
-            let eol_change = eol.and_then(|sequence| model.push_eol(sequence));
-            model.push_undo_stop();
-            for change in [change, eol_change].iter().flatten() {
-                self.send_model_edit(scheme, path, change);
+            if let Some(change) = change {
+                self.send_model_edit(scheme, path, &change);
             }
-            let after = self.editors.model(scheme, path).expect("resolved above").alternative_version_id();
-            if after != before {
-                versions.push((scheme.to_owned(), path.clone(), before, after));
+            eols.extend(eol.map(|sequence| (scheme, path.clone(), sequence)));
+        }
+        // `push_eol` ends the model's element, so the EOL changes come after every model's edits joined it.
+        for (scheme, path, sequence) in eols {
+            if let Some(change) = self.editors.model_mut(scheme, &path).expect("resolved above").push_eol(sequence) {
+                self.send_model_edit(scheme, &path, &change);
             }
         }
-        // bulkEditService.ts: a workspace edit without a label is "Workspace Edit".
-        self.push_workspace_text_edit("Workspace Edit".into(), versions, undo_group);
+        if let Some(element) = undo_redo.borrow_mut().last_element_mut(&first_key) {
+            element.close();
+        }
         self.host.send_visible_ranges(&self.editors);
         cx.notify();
         Ok(Value::Null)
     }
 
     /// `ITextModelService.createModelReference`: a file from disk, or what the session read from an extension's provider.
-    fn resolve_document(&self, scheme: &str, path: &Path, provider_files: &Value) -> Result<TextDocument, Value> {
+    pub(super) fn resolve_document(&self, scheme: &str, path: &Path, provider_files: &Value) -> Result<TextDocument, Value> {
         let settings = self.settings.lock().unwrap();
         if scheme == "untitled" {
             return Ok(TextDocument::untitled(path, "", None, &self.languages, &settings));

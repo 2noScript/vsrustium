@@ -18,7 +18,7 @@ use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
 use crate::editor::{
     CursorEdit, EditReason, OpenEditor, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
-    selections_after, text_between, uri_string, word_at,
+    on_disk, selections_after, text_between, uri_string, word_at,
 };
 use crate::commands::Outcome;
 use crate::host_sync::snapshot_id;
@@ -53,6 +53,8 @@ pub const HOST_REQUESTS: &[(&str, &str)] = &[
     ("MainThreadPower", "$startPowerSaveBlocker"),
     ("MainThreadPower", "$stopPowerSaveBlocker"),
     ("MainThreadPower", "$isPowerSaveBlockerStarted"),
+    ("MainThreadLanguageFeatures", "$resolvePasteFileData"),
+    ("MainThreadLanguageFeatures", "$resolveDocumentOnDropFileData"),
 ];
 
 #[cfg(test)]
@@ -67,6 +69,7 @@ impl Workbench {
         let arg = |index: usize| args.get(index).unwrap_or(&null);
         self.release_host_models(cx);
         match (proxy, method) {
+            ("MainThreadLanguageFeatures", _) => self.transfer_file_path(arg(1).as_u64().unwrap_or_default(), arg(2).as_str().unwrap_or_default()),
             ("MainThreadClipboard", "$readText") => Ok(json!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default())),
             ("MainThreadClipboard", "$writeText") => {
                 cx.write_to_clipboard(ClipboardItem::new_string(arg(0).as_str().unwrap_or_default().to_string()));
@@ -180,9 +183,9 @@ impl Workbench {
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             (_, Value::String(text)) => TextDocument::from_text(scheme, path, text, encoding::UTF8.into(), None, &self.languages, &self.settings.lock().unwrap()),
-            ("file", _) => {
+            (scheme, _) if on_disk(scheme) => {
                 let bytes = std::fs::read(path)
-                    .map_err(|error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string("file", path), path.display())))?;
+                    .map_err(|error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string(scheme, path), path.display())))?;
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             // mainThreadDocuments.ts `_handleUntitledScheme`: an untitled model for the path, never over an existing file.
@@ -238,12 +241,12 @@ impl Workbench {
             return Err("Cannot re-open a dirty text document with different encoding. Save it first.".into());
         }
         // shortcut: a model of an extension's file system provider keeps its text, as the GPUI thread cannot read through the provider; it takes the encoding.
-        let bytes = match scheme {
-            "file" => Some(std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
-            _ => None,
+        let bytes = match on_disk(scheme) {
+            true => Some(std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
+            false => None,
         };
         let settings = self.settings.lock().unwrap();
-        let resource = (scheme == "file").then_some(path);
+        let resource = on_disk(scheme).then_some(path);
         let detected = bytes.as_deref().and_then(|bytes| crate::encoding_guess::detect(bytes, &settings, resource, false));
         let resolved = encoding::read_encoding(&settings, resource, Some(requested), detected.as_deref());
         drop(settings);
@@ -435,8 +438,8 @@ impl Workbench {
             // editorGroupView.ts pins a dirty editor when it opens.
             let preview = !pinned && !self.editors.models[index].is_dirty();
             self.editors.show_model(index, preview);
-        } else if scheme == "file" {
-            let document = TextDocument::read(path, &self.languages, &self.settings.lock().unwrap()).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
+        } else if on_disk(scheme) {
+            let document = self.read_document(scheme, path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
             self.editors.open(document, !pinned);
         } else {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));

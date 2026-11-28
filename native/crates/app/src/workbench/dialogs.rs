@@ -25,7 +25,7 @@ impl Workbench {
 
     /// The browser dialog handler's `prompt` for a message box: the severity's codicon, the message, the detail, the
     /// buttons with the last as cancel when there is more than one.
-    pub(crate) fn show_custom_message_box(&mut self, level: PromptLevel, message: String, detail: Option<String>, buttons: Vec<String>, checkbox: Option<String>, cx: &mut Context<Self>) -> oneshot::Receiver<(usize, bool)> {
+    pub(crate) fn show_custom_message_box(&mut self, level: PromptLevel, message: String, detail: Option<String>, buttons: Vec<String>, checkbox: Option<(String, bool)>, cx: &mut Context<Self>) -> oneshot::Receiver<(usize, bool)> {
         let icon = match level {
             PromptLevel::Info => "info",
             PromptLevel::Warning => "warning",
@@ -33,7 +33,7 @@ impl Workbench {
         };
         let cancel = buttons.len().checked_sub(1);
         let buttons = buttons.into_iter().map(|label| DialogButton { label, detail: None }).collect();
-        let answer = self.show_custom_dialog(CustomDialog { icon, message, detail, details: Vec::new(), checkbox, buttons, cancel }, cx);
+        let answer = self.show_custom_dialog(CustomDialog { icon, message, detail, details: Vec::new(), checkbox_checked: checkbox.as_ref().is_some_and(|(_, checked)| *checked), checkbox: checkbox.map(|(label, _)| label), buttons, cancel }, cx);
         let (sender, receiver) = oneshot::channel();
         cx.background_executor()
             .spawn(async move {

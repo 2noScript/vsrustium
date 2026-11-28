@@ -510,7 +510,8 @@ impl Workbench {
             // shortcut: a view with its own actions keeps only its "..." (panecomposite.ts puts the Views submenu before
             // the view's secondary actions); merge the menus when a merged view's Views submenu has an enabled toggle.
             let more = pane.actions.is_none().then(|| self.view_container_more_actions(container.key(), cx));
-            let title = self.side_bar_title_text(title).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions).children(more);
+            // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
+            let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions).children(more);
             return frame.child(title).child(div().flex_1().min_h_0().flex().flex_col().child(pane.body));
         }
         frame.child(self.side_bar_title_text(title.to_string()).child(self.view_container_more_actions(container.key(), cx))).child(self.pane_view_element(container, ordered, window, cx))
@@ -695,6 +696,8 @@ impl Workbench {
                 .hover(|header| header.bg(self.color("list.hoverBackground")))
                 .text_color(foreground)
                 .when_some(border, |header, border| header.child(div().absolute().top_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(border)))
+                // paneviewlet.css: the view's progress bar 20px into its pane, over the header's bottom.
+                .children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0()))
                 .child(self.icon(chevron, 16., 16., foreground).mx(px(2.)))
                 // paneviewlet.css: the title ellipsizes to make room for the actions ("Gr..." beside Graph's).
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))

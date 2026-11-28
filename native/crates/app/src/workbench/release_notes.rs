@@ -12,7 +12,7 @@ use gpui::{Context, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::markdown_document::{Sanitizer, render_markdown_document};
+use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdown_document};
 use super::webview_panels::{WEBVIEW_PANEL_SCHEME, WebviewPanel};
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
@@ -74,7 +74,7 @@ impl Workbench {
     /// `showContent`: one release notes editor, opened in the active group or revealed there with the new notes.
     fn open_release_notes(&mut self, version: &str, text: &str, base: &str, roots: Value, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Release Notes: {version}");
-        let html = release_notes_page(text, base, self.setting("update.showReleaseNotes") == true);
+        let html = release_notes_page(text, base, self.setting("update.showReleaseNotes") == true, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang), &self.tokens_css());
         let options = json!({ "enableScripts": true, "localResourceRoots": roots, "enableCommandUris": ["workbench.action.openSettings"] });
         if let Some(panel) = self.webview_panel_mut(HANDLE) {
             (panel.title, panel.html, panel.content_options) = (title, html, options);
@@ -152,10 +152,10 @@ fn fetch_release_notes(releases_url: &str, version: &str) -> anyhow::Result<Stri
 }
 
 /// `renderBody`: upstream's page, its styles read from the shipped source, and the checkbox after the `h1`.
-fn release_notes_page(markdown: &str, base: &str, show_release_notes: bool) -> String {
+fn release_notes_page(markdown: &str, base: &str, show_release_notes: bool, highlight: impl Fn(&str, &str) -> String, tokens_css: &str) -> String {
     let nonce = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos()));
     let styles = release_notes_styles();
-    let body = render_markdown_document(markdown, &SANITIZER);
+    let body = render_markdown_document(markdown, &SANITIZER, highlight);
     let label = json!("Show release notes after an update").to_string().replace('<', "\\u003c");
     format!(
         r#"<!DOCTYPE html>
@@ -165,6 +165,7 @@ fn release_notes_page(markdown: &str, base: &str, show_release_notes: bool) -> S
 				<meta http-equiv="Content-type" content="text/html;charset=UTF-8">
 				<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; media-src https:; style-src 'nonce-{nonce}' https://code.visualstudio.com; script-src 'nonce-{nonce}';">
 				<style nonce="{nonce}">{styles}</style>
+				<style id="release-notes-tokenization" nonce="{nonce}">{tokens_css}</style>
 			</head>
 			<body>
 				{body}
@@ -225,7 +226,7 @@ mod tests {
 
     #[test]
     fn the_page_has_upstreams_styles_the_notes_and_the_checkbox() {
-        let page = release_notes_page("# VSRustium 1.148.0\n\n## Fixes\n\n![shot](images/a.png)", "https://github.com/rokartur/vsrustium/releases/", true);
+        let page = release_notes_page("# VSRustium 1.148.0\n\n## Fixes\n\n![shot](images/a.png)", "https://github.com/rokartur/vsrustium/releases/", true, |code, _| code.to_owned(), "");
         assert!(page.contains("<base href=\"https://github.com/rokartur/vsrustium/releases/\" >"));
         assert!(page.contains("max-width: 980px;") && page.contains("padding: 10px 20px;"), "renderBody's and DEFAULT_MARKDOWN_STYLES' rules");
         assert!(!page.contains("${"), "no template placeholder left");

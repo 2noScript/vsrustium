@@ -140,6 +140,8 @@ fn go_to_line_previews_the_line_and_restores_the_view_on_escape(cx: &mut TestApp
     cx.simulate_keystrokes("enter");
     assert_eq!(editor(cx), (149, 2, true, None));
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+    let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message));
+    assert_eq!(status.as_deref(), Some("Line 150, column 3: line 150"), "editorNavigationQuickAccess.ts `gotoLocation` status");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -180,6 +182,7 @@ fn help_lists_the_providers_and_shows_the_picked_one(cx: &mut TestAppContext) {
         "edt active |Show Editors in Active Group by Most Recently Used|[]",
         "edt mru |Show All Opened Editors By Most Recently Used|[]",
         "term |Show All Opened Terminals|[]",
+        "view |Open View|[]",
     ]);
     cx.simulate_keystrokes("down enter");
     assert_eq!(picker(cx).0, ":", "accept shows the picked provider");
@@ -219,6 +222,66 @@ fn go_to_line_shows_relative_line_numbers_as_on_while_open(cx: &mut TestAppConte
     cx.simulate_keystrokes("escape");
     assert_eq!(line_numbers(cx), LineNumbers::Relative);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// viewQuickAccess.ts: Ctrl+Q lists the containers by location, then each container's views under `Parent / Child`,
+/// then the output channels; a filter matches the label or the container's label, a pick opens its view.
+#[gpui::test]
+fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-view-picker-{}", std::process::id()));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+        workbench
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("ctrl-q");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().placeholder.clone()).as_deref(), Some("Type the name of a view, output channel or terminal to open."));
+    assert_eq!(workbench.read_with(cx, labels), [
+        "--Side Bar--Explorer",
+        "Search",
+        "Source Control",
+        "Run and Debug",
+        "Extensions",
+        "--Panel--Problems",
+        "Output",
+        "Debug Console",
+        "Terminal",
+        "--Side Bar / Explorer--Open Editors",
+        "No Folder Opened",
+        "Outline",
+        "Timeline",
+        "--Side Bar / Search--Search",
+        "--Side Bar / Source Control--Changes",
+        "--Side Bar / Run and Debug--Run",
+        "--Panel / Problems--Problems",
+        "--Panel / Output--Output",
+        "--Panel / Debug Console--Debug Console",
+        "--Panel / Terminal--Terminal",
+    ]);
+    cx.simulate_input("explorer");
+    assert_eq!(workbench.read_with(cx, labels), ["--Side Bar--Explorer", "--Side Bar / Explorer--Open Editors", "No Folder Opened", "Outline", "Timeline"], "the container's label matches its views");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("view zzzz");
+    assert_eq!(workbench.read_with(cx, labels), ["No matching views"]);
+
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("view proble");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.is_view_visible("workbench.panel.markers.view"))), (true, true), "the pick opens its view");
+
+    // `quickNavigateConfiguration`: Ctrl+Q again moves to the next pick, releasing Ctrl opens it.
+    cx.simulate_modifiers_change(gpui::Modifiers::control());
+    cx.simulate_keystrokes("ctrl-q ctrl-q");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.is_view_visible("workbench.view.search"))), (true, true), "the second pick, Search, opens");
 }
 
 #[test]

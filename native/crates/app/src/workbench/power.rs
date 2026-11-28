@@ -90,6 +90,7 @@ impl Workbench {
         if metered {
             self.status_entries.push(StatusEntry {
                 entry_id: METERED_STATUS_ID.into(),
+                extension_id: None,
                 id: METERED_STATUS_ID.into(),
                 name: "Metered Connection".into(),
                 text: "$(radio-tower)".into(),

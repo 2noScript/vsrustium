@@ -1324,7 +1324,7 @@ impl Workbench {
                         String::new()
                     }),
                 };
-                let body = super::markdown_document::render_markdown_document(&transform_uris(&text, base), &WALKTHROUGH_SANITIZER);
+                let body = super::markdown_document::render_markdown_document(&transform_uris(&text, base), &WALKTHROUGH_SANITIZER, |code, lang| super::markdown_document::highlight_markdown_code(&self.languages, &self.theme, code, lang));
                 let checked_on = checked_on_expressions(&body);
                 (render_markdown_document(&nonce, &styles, &body), vec![root.clone()], checked_on)
             }
@@ -1338,7 +1338,7 @@ impl Workbench {
     }
 
     /// `generateTokensCSSForColorMap` of the theme's token colors.
-    fn tokens_css(&self) -> String {
+    pub(super) fn tokens_css(&self) -> String {
         let mut css = String::new();
         for (index, color) in self.theme.tokens.color_map().iter().enumerate().skip(1) {
             css += &format!(".mtk{index} {{ color: {color}; }}\n");
@@ -1610,7 +1610,7 @@ mod tests {
     fn transforms_media_uris_and_reads_checked_on() {
         let html = transform_uris(r#"<img src="./dark.png"/> <img src="https://x/y.png"> ![a](img/b.png)"#, Path::new("/media"));
         assert_eq!(html, r#"<img src="https://file+.vscode-resource.vscode-cdn.net/media/dark.png"/> <img src="https://x/y.png"> ![a](https://file+.vscode-resource.vscode-cdn.net/media/img/b.png)"#);
-        let rendered = super::super::markdown_document::render_markdown_document(walkthroughs::module_content("theme_picker"), &super::WALKTHROUGH_SANITIZER);
+        let rendered = super::super::markdown_document::render_markdown_document(walkthroughs::module_content("theme_picker"), &super::WALKTHROUGH_SANITIZER, |code, _| code.to_owned());
         assert_eq!(checked_on_expressions(&rendered), ["config.workbench.colorTheme == 'Dark 2026'", "config.workbench.colorTheme == 'Light 2026'", "config.workbench.colorTheme == 'Default High Contrast'", "config.workbench.colorTheme == 'Default High Contrast Light'", "false"]);
         assert_eq!(command_args("a.b?%5B1%2C%22x%22%5D"), ("a.b".into(), vec![json!(1), json!("x")]));
         assert_eq!(command_args("notebook.setProfile?%7B%22profile%22%3A%22jupyter%22%7D"), ("notebook.setProfile".into(), vec![json!({ "profile": "jupyter" })]));

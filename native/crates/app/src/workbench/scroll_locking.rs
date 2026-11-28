@@ -38,6 +38,7 @@ impl Workbench {
         }
         let entry = StatusEntry {
             entry_id: ENTRY_ID.into(),
+            extension_id: None,
             id: ENTRY_ID.into(),
             name: "Scrolling Locked".into(),
             text: "Scrolling Locked".into(),

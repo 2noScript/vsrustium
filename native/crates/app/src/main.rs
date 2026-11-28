@@ -8,6 +8,8 @@ mod action_list;
 mod app_icon;
 mod accessibility_signals;
 mod anything_quick_access;
+mod argv;
+mod cli;
 mod backups;
 mod brackets;
 mod bulk_edit_preview;
@@ -158,14 +160,6 @@ use main_thread::{HostRequest, WorkbenchMainThread};
 use theme::load_theme;
 use workbench::Workbench;
 
-/// The flags followed by a value; the other arguments without `--` are the folder and the file.
-pub const VALUE_FLAGS: [&str; 12] = ["--enable-proposed-api", "--profile", "--user-data-dir", "--shared-data-dir", "--extensions-dir", "--locale", "--screenshot", "--screenshot-keys", "--screenshot-input", "--theme", "--open-url", "--export-default-keybindings"];
-
-/// The indexes of the folder and file arguments: those that are neither a flag nor a flag's value.
-pub(crate) fn positional_indexes(args: &[String]) -> Vec<usize> {
-    (1..args.len()).filter(|&index| !args[index].starts_with("--") && !VALUE_FLAGS.contains(&args[index - 1].as_str())).collect()
-}
-
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
@@ -182,18 +176,23 @@ fn main() -> anyhow::Result<()> {
     // Packaged as VSRustium.app (port/tools/package-app) the app files sit in Contents/Resources/app; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
     let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app")).filter(|app| app.join("product.json").is_file());
-    let working_dir = std::env::current_dir()?;
+    // process.ts `cwd()`: cli.rs passes its folder in `VSCODE_CWD`, `open` starts the app in `/`.
+    let working_dir = match std::env::var_os("VSCODE_CWD") {
+        Some(cwd) => PathBuf::from(cwd),
+        None => std::env::current_dir()?,
+    };
     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
     product::load(&app_root, app_root.ends_with("Contents/Resources/app"));
     if product::is_stable() {
         config::registry::use_stable_quality();
     }
     encoding_guess::set_app_root(&app_root);
-    // argv.ts `buildVersionMessage`: version, commit and process.arch; upstream prints no product name here.
+    // code.sh runs the binary with `ELECTRON_RUN_AS_NODE=1` for cli.js.
+    if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
+        std::process::exit(cli::main(args));
+    }
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
-        let product = |key: &str| product::get(key).as_str().map(str::to_owned);
-        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
-        println!("{}\n{}\n{arch}", product("version").unwrap_or_else(|| "Unknown version".into()), product("commit").unwrap_or_else(|| "Unknown commit".into()));
+        println!("{}", argv::build_version_message(product::get("version").as_str(), product::get("commit").as_str()));
         return Ok(());
     }
     let socket = launch::socket_path(&user_data);
@@ -209,14 +208,17 @@ fn main() -> anyhow::Result<()> {
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/ref-screenshot types KEYS into the reference.
     let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(Keystroke::parse).collect::<Result<_, _>>()?;
-    let positional: Vec<&String> = positional_indexes(&args).into_iter().map(|index| &args[index]).collect();
-    // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS.
-    let resolve = |path: &String| std::fs::metadata(path).and_then(|_| std::path::absolute(path)).with_context(|| format!("opening {path}"));
-    let mut paths = positional.iter().map(|path| resolve(path)).collect::<anyhow::Result<Vec<_>>>()?.into_iter().peekable();
-    // windowsMainService.ts: a file path alone opens an empty window with the file.
-    let opens_workspace = paths.peek().is_some_and(|path| path.is_dir() || path.extension().is_some_and(|extension| extension == config::workspace::WORKSPACE_EXTENSION));
-    let workspace = paths.next_if(|_| opens_workspace).map(Workspace::open);
-    let file = paths.next();
+    // argvHelper.ts `parseMainProcessArgv`: an invalid `--goto` ends the start.
+    let parsed = match argv::parse_and_validate(&args[1..]) {
+        Ok((parsed, _)) => parsed,
+        Err(error) => anyhow::bail!(error),
+    };
+    let positional = &parsed.positional;
+    // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
+    // opens an empty window with the file.
+    let command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
+    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open);
+    let files = command_line.files;
     let development = ExtensionDevelopment::from_args(&args)?;
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
@@ -270,7 +272,7 @@ fn main() -> anyhow::Result<()> {
         }
     };
     let app = AppState { args: args.clone(), runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
-    let startup = (!positional.is_empty() || restored.is_empty()).then(|| WindowRequest { workspace, file, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() });
+    let startup = (!positional.is_empty() || restored.is_empty()).then(|| WindowRequest { workspace, files, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() });
     let application = application();
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
     application.on_reopen(|cx| {
@@ -290,6 +292,7 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .detach();
+        cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
         for window in restored {
             let workspace = window.workspace.clone().or(window.folder.clone()).map(Workspace::open);
@@ -335,7 +338,7 @@ impl gpui::Global for AppState {}
 #[derive(Default)]
 pub(crate) struct WindowRequest {
     pub workspace: Option<Workspace>,
-    pub file: Option<PathBuf>,
+    pub files: workbench::command_line::FilesToOpen,
     development: Option<ExtensionDevelopment>,
     open_url: Option<String>,
     screenshot: Option<PathBuf>,
@@ -378,12 +381,16 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let WindowRequest { workspace, file, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile } = request;
+    let WindowRequest { workspace, files, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    let profile = user_data_profile::ProfileState::resolve(&user_data, &app.user_extensions_folder, workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
-    let user_extensions = UserExtensions { extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profile.profiles.profiles_home.clone()), ..UserExtensions::new(app.user_extensions_folder.clone(), &VERSION) };
+    let user_extensions_folder = app.user_extensions_folder.clone();
+    let (profile, default_profile, profiles_home) = cx.update_global(|service: &mut user_data_profile::UserDataProfilesService, _| {
+        let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
+        (profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone())
+    });
+    let user_extensions = UserExtensions { extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profiles_home), ..UserExtensions::new(user_extensions_folder, &VERSION) };
     let mut extensions = builtins.clone();
     add_user_extensions(&mut extensions, user_extensions.scan()?);
     if let Some(development) = &development {
@@ -408,7 +415,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let application_storage = match extension_tests || profile.current.is_default {
         true => storage.profile.clone(),
         false => {
-            let home = &profile.profiles.default_profile().global_storage_home;
+            let home = &default_profile.global_storage_home;
             std::fs::create_dir_all(home)?;
             Arc::new(Mutex::new(storage::Storage::open(&home.join("state.vscdb"))))
         }
@@ -417,15 +424,17 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // The extensions the user disabled stay out of the host and the registries (extensionEnablementService.ts).
     let developed: Vec<String> = extensions.iter().filter(|extension| extension.description["isUnderDevelopment"] == true).map(|extension| extension.id.clone()).collect();
     let installed = extensions.clone();
+    // Read before locking storage.profile: for the default profile application_storage is the same mutex.
+    let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed)
+        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref())
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
     let load_settings = |extensions: &[ScannedExtension]| {
         let described: Vec<(&str, &serde_json::Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
-        let mut settings = Settings::load_with_profile(Registry::with_extensions(&described), user_data.join("User"), profile.user_files(), workspace.clone());
+        let mut settings = Settings::load_with_profile(Registry::with_extensions(&described), user_data.join("User"), user_data_profile::user_files(&profile.current, &default_profile), workspace.clone());
         settings.set_policy_values(policy::read_native_policies(&settings.registry, policy::BUNDLE_IDENTIFIER));
         settings
     };
@@ -434,7 +443,10 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
     let new_window_dimensions = setting("window.newWindowDimensions").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
-    add_recently_opened(&mut shared_storage.lock().unwrap(), workspace.as_ref(), file.as_deref());
+    // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) keeps them out.
+    if !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
+        add_recently_opened(&mut shared_storage.lock().unwrap(), workspace.as_ref(), files.open.iter().map(|file| file.path.as_path()));
+    }
     let workspace_trust = workspace_trust::WorkspaceTrust::new(shared_storage.clone(), workspace_trust::Startup {
         // workspaceTrust.ts isWorkspaceTrustEnabled: only an explicit false turns the setting off.
         enabled: !args.iter().any(|arg| arg == "--disable-workspace-trust") && setting("security.workspace.trust.enabled") != Some(json!(false)),
@@ -574,10 +586,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 if !editors_known {
                     workbench.set_restored_editor_type_controls();
                 }
-                let restores_parts = file.is_none();
-                if let Some(file) = file {
-                    workbench.open_startup_file(file, &resolver_cache, editors_known, window, cx);
-                } else if workbench.editors.active().is_some() && window.focused(cx).is_none() {
+                let restores_parts = files.is_empty();
+                workbench.open_command_line_files(files, Some((&resolver_cache, editors_known)), window, cx);
+                if restores_parts && workbench.editors.active().is_some() && window.focused(cx).is_none() {
                     // editorGroupView.ts `restoreEditors`: the active group's restored editor takes the focus unless
                     // something else took it meanwhile.
                     window.focus(&workbench.editor_focus, cx);
@@ -847,7 +858,7 @@ fn icon_theme_follows_workbench_icon_theme() {
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.
-fn add_recently_opened(shared: &mut storage::Storage, workspace: Option<&Workspace>, file: Option<&Path>) {
+fn add_recently_opened<'a>(shared: &mut storage::Storage, workspace: Option<&Workspace>, files: impl Iterator<Item = &'a Path>) {
     let mut opened = Vec::new();
     // workspacesHistoryMainService.ts: untitled workspaces are not remembered.
     if let Some(workspace) = workspace.filter(|workspace| !workspace.file.as_deref().is_some_and(config::workspace::is_untitled_workspace)) {
@@ -856,7 +867,7 @@ fn add_recently_opened(shared: &mut storage::Storage, workspace: Option<&Workspa
             None => recently_opened::entry(recently_opened::Kind::Folder, &workspace.folders[0].path, None),
         });
     }
-    opened.extend(file.map(|file| recently_opened::entry(recently_opened::Kind::File, file, None)));
+    opened.extend(files.map(|file| recently_opened::entry(recently_opened::Kind::File, file, None)));
     if !opened.is_empty() {
         recently_opened::add(shared, opened);
     }

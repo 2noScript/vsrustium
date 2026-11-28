@@ -1,8 +1,9 @@
 //! rename.ts and renameWidget.ts: F2 asks the providers where the symbol at the cursor is (`prepareRename`), shows the
 //! rename input over it, and applies the providers' workspace edit for the typed name.
 
+use exthost::main_thread_bulk_edits::{EditKind, file_edit, kind};
 use futures::channel::oneshot;
-use gpui::{AnyElement, BoxShadow, Context, FocusHandle, Task, Window, deferred, div, point, prelude::*, px};
+use gpui::{AnyElement, AsyncWindowContext, BoxShadow, Context, FocusHandle, Task, WeakEntity, Window, deferred, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -10,6 +11,7 @@ use super::editor_message::{MessagePart, horizontal_in_page};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::{Outcome, error_value};
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position, VerticalReveal, char_column, utf16_column, word_at};
+use crate::host_sync::FileJob;
 use crate::input_box::InputBox;
 use crate::language_features::Candidate;
 use crate::notifications::{Notification, Severity};
@@ -63,11 +65,9 @@ impl Workbench {
             workbench.run_rename(window, cx);
             Outcome::done()
         });
-        // shortcut: no Refactor Preview (the bulk edit preview handler of workbench/contrib/bulkEdit), so
-        // `supportPreview` is false and Cmd+Enter renames as Enter does; show the preview once that row has it.
-        for id in ["acceptRenameInput", "acceptRenameInputWithPreview"] {
-            self.commands.register(id, |workbench, _, window, cx| {
-                workbench.accept_rename_input(window, cx);
+        for (id, wants_preview) in [("acceptRenameInput", false), ("acceptRenameInputWithPreview", true)] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                workbench.accept_rename_input(wants_preview, window, cx);
                 Outcome::done()
             });
         }
@@ -249,8 +249,9 @@ impl Workbench {
     }
 
     /// `_currentAcceptInput` and the rest of `run`: an unchanged or blank name cancels; otherwise the edits are asked
-    /// for, a reject reason is an info notification, and the edit applies with the selection collapsed.
-    fn accept_rename_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// for, a reject reason is an info notification, and the edit applies with the selection collapsed, through the
+    /// Refactor Preview when asked for and `editor.rename.enablePreview` is on (`supportPreview`).
+    fn accept_rename_input(&mut self, wants_preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(widget) = self.rename.widget.take() else { return };
         window.focus(&self.editor_focus, cx);
         cx.notify();
@@ -262,6 +263,7 @@ impl Workbench {
         if (editor.model_id, editor.text_model().version_id) != (widget.model_id, widget.version_id) {
             return;
         }
+        let show_preview = wants_preview && self.rename_supports_preview();
         let uri = editor.document().uri();
         let position = position_value(&editor.document().lines, widget.position);
         let calls: Vec<_> = widget.handles[widget.provider_index..]
@@ -269,7 +271,7 @@ impl Workbench {
             .map(|handle| (*handle, vec![json!(handle), uri.clone(), position.clone(), json!(new_name)]))
             .collect();
         let call = self.host.caller();
-        self.rename.request = Some(cx.spawn(async move |workbench, cx| {
+        self.rename.request = Some(cx.spawn_in(window, async move |workbench, cx| {
             let mut rejects = Vec::new();
             let mut result = None;
             for (_, args) in calls {
@@ -287,30 +289,49 @@ impl Workbench {
                     Err(_) => return,
                 }
             }
-            let _ = workbench.update(cx, |workbench, cx| {
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
                 workbench.rename.request = None;
                 match result {
                     None => {
                         workbench.notify(Notification::new(Severity::Info, rejects.join("\n")));
                     }
                     Some(Err(())) => workbench.notify_error("Rename failed to compute edits"),
-                    Some(Ok(edit)) => workbench.apply_rename_edit(&edit, widget.model_id, cx),
+                    Some(Ok(edit)) => workbench.apply_rename_edit(edit, show_preview, widget.model_id, window, cx),
                 }
                 cx.notify();
             });
         }));
     }
 
-    fn apply_rename_edit(&mut self, edit: &Value, model_id: u32, cx: &mut Context<Self>) {
+    /// `bulkEditService.apply(renameResult, { showPreview })`: an edit that needs confirmation shows the preview too;
+    /// the preview answers the checked edits, none on Discard.
+    fn apply_rename_edit(&mut self, edit: Value, show_preview: bool, model_id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active_mut().filter(|editor| editor.model_id == model_id) else { return };
         let head = editor.selection().head;
         editor.set_selections(vec![crate::editor::Selection::caret(head)]);
-        // shortcut: only the text edits of the workspace edit apply, as for code actions; file edits need the bulk
-        // edit service on the workbench side.
-        let text_edits: Vec<Value> = edit["edits"].as_array().into_iter().flatten().filter(|edit| edit.get("textEdit").is_some()).cloned().collect();
-        if self.apply_workspace_text_edits(&Value::Array(text_edits), &Value::Null, files::operations::new_undo_group(), cx).is_err() {
-            self.notify_error("Rename failed to apply edits");
-        }
+        let needs_confirmation = edit["edits"].as_array().into_iter().flatten().any(|edit| edit["metadata"]["needsConfirmation"] == true);
+        let preview = (show_preview || needs_confirmation).then(|| self.preview_workspace_edit(&edit, window, cx));
+        cx.spawn_in(window, async move |workbench, cx| {
+            let edit = match preview {
+                None => edit,
+                Some(Outcome::Ready(Ok(checked))) => checked,
+                Some(Outcome::Pending(receiver)) => match receiver.await {
+                    Ok(Ok(checked)) => checked,
+                    _ => return,
+                },
+                Some(Outcome::Ready(Err(_))) => return,
+            };
+            if let Err(error) = apply_workspace_edit(&workbench, cx, &edit).await {
+                eprintln!("rename: {error}");
+                let _ = workbench.update(cx, |workbench, _| workbench.notify_error("Rename failed to apply edits"));
+            }
+        })
+        .detach();
+    }
+
+    /// `supportPreview`: the Refactor Preview handles bulk edits, so the setting decides.
+    fn rename_supports_preview(&self) -> bool {
+        self.setting("editor.rename.enablePreview") == json!(true)
     }
 
     /// `rename` for `vscode.executeDocumentRenameProvider`: the edit of the first provider that answers.
@@ -386,8 +407,13 @@ impl Workbench {
         let editor_bounds = self.text_area_bounds.get();
         let window_size = window.viewport_size().map(f32::from);
         let zoom = viewport.line_height / LINE_HEIGHT;
-        // .rename-box: a 1px border around the 26px input row, at least 200px wide.
-        let (width, height) = (202., 28.);
+        // .rename-box: a 1px border around the 26px input row, at least 200px wide; `.preview` adds 4px padding
+        // (none below) and the 18.2px label.
+        let preview_label = self.rename_supports_preview().then(|| {
+            let label = |command: &str| self.keybindings.resolver.lookup_keybindings(command).first().map(|item| crate::keybindings::label(&item.keybinding)).unwrap_or_default();
+            format!("{} to Rename, {} to Preview", label("acceptRenameInput"), label("acceptRenameInputWithPreview"))
+        });
+        let (width, height) = if preview_label.is_some() { (210., 50.2) } else { (202., 28.) };
         let below_available = window_size.height - (editor_bounds.origin.y + line_top);
         let candidate_height = viewport.line_height + 2. * CANDIDATE_PADDING;
         let fits_below = editor_bounds.origin.y + line_top + viewport.line_height + height <= window_size.height;
@@ -438,9 +464,32 @@ impl Workbench {
             .cursor_default()
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(row);
+            .when(preview_label.is_some(), |element| element.pt(px(4.)).px(px(4.)))
+            .child(row)
+            .children(preview_label.map(|label| div().w(px(200.)).h(px(18.2)).font_family(".SystemUIFont").line_height(px(18.2)).text_size(px(EDITOR_FONT_SIZE * zoom * 0.8)).opacity(0.8).child(label)));
         Some(deferred(element).with_priority(1).into_any_element())
     }
+}
+
+/// `BulkEdit.perform` for an edit the workbench holds: consecutive edits of one kind run together in the workspace
+/// edit's order, all in one undo group; the file edits run on the host thread with the extension host's participants.
+async fn apply_workspace_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dto: &Value) -> Result<(), String> {
+    let undo_group = files::operations::new_undo_group();
+    let edits = dto["edits"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let message = |error: Value| error["message"].as_str().unwrap_or_default().to_owned();
+    for group in edits.chunk_by(|a, b| kind(a) == kind(b)) {
+        match kind(&group[0]) {
+            EditKind::Text => workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&json!(group), &Value::Null, undo_group, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
+            EditKind::Cell => workbench.update(cx, |workbench, cx| workbench.apply_workspace_cell_edits(group, undo_group, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
+            EditKind::File => {
+                let file_edits = group.iter().map(file_edit).collect::<files::Result<Vec<_>>>().map_err(|error| error.message)?;
+                let receiver = workbench.update(cx, |workbench, _| workbench.host.run_files(FileJob::Apply(file_edits, Some(undo_group)))).map_err(|error| error.to_string())?;
+                let undo = receiver.await.map_err(|_| "Canceled".to_owned())?.map_err(|error| error.message)?;
+                workbench.update(cx, |workbench, _| workbench.push_file_undo(undo)).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `IPosition` with a 1-based UTF-16 column.

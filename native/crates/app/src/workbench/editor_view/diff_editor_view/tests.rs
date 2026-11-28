@@ -324,6 +324,14 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
     assert_eq!(selection, (crate::editor::Position::new(1, 0), crate::editor::Position::new(1, 3)), "the word at the original cursor is selected there");
     let status = workbench.read_with(cx, |workbench, _| workbench.active_text_editor_control().unwrap().document().name());
     assert_eq!(status, "b.txt", "the status bar and breadcrumbs follow `getCodeEditor(diffEditor)`, the modified side");
+    assert!(cx.debug_bounds("status-bar-entry-status.editor.selection").is_some(), "the modified side's selection entry shows");
+    let entry = cx.debug_bounds("status-bar-entry-status.editor.selection").unwrap().center();
+    cx.simulate_mouse_down(entry, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(entry, gpui::MouseButton::Right, Modifiers::none());
+    run("workbench.statusBar.hideEntry.status.editor.selection", cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("status-bar-entry-status.editor.selection").is_none(), "a hidden entry stays hidden on a diff editor");
+    run("workbench.statusBar.toggleEntry.status.editor.selection", cx);
     run("actions.find", cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.find.find_input.value.clone()), "two", "find seeds from the original editor's selection, not the modified's TWO");
     cx.run_until_parked();
