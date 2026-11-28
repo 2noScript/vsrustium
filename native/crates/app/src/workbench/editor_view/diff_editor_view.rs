@@ -242,9 +242,19 @@ impl Workbench {
                 input.inline_now = !side_by_side;
                 let computed = input.diff.as_ref().expect("just computed");
                 let line_height = self.editors.viewport.line_height;
-                let modified_zones = additional_heights(self.editors.diff_modified(&input).expect("found above").view_zones_after_lines());
+                let modified_editor = self.editors.diff_modified(&input).expect("found above");
                 let original_editor = input.original_editor.as_ref().unwrap_or(original);
-                let original_zones = if side_by_side { additional_heights(original_editor.view_zones_after_lines()) } else { Vec::new() };
+                // findWidget.ts `_showViewZone`: a side's find widget space is a view zone above its line 1; inline the
+                // original lanes follow the modified editor's lines, so only side by side aligns it.
+                let find_space = |editor: &OpenEditor, focused: bool| {
+                    let space = if focused { self.editors.viewport.top_whitespace } else { self.code_editor_viewport(editor.model_id).top_whitespace };
+                    (side_by_side && space > 0.).then_some((0, space))
+                };
+                let modified_zones = additional_heights(modified_editor.view_zones_after_lines().chain(find_space(modified_editor, !input.original_focused)));
+                let original_zones = match side_by_side {
+                    true => additional_heights(original_editor.view_zones_after_lines().chain(find_space(original_editor, input.original_focused))),
+                    false => Vec::new(),
+                };
                 let alignments = range_alignment(&computed.diff, &original.document().lines, side_by_side, &original_zones, &modified_zones, line_height);
                 input.zones = view_zones(&computed.diff, &alignments, side_by_side, line_height);
                 let modified = self.editors.diff_modified_mut(&mut input.modified_editor, &input.modified).expect("found above");
