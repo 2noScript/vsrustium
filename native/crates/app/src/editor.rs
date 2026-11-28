@@ -459,7 +459,7 @@ fn indent_level(line: &str, tab_size: usize) -> Option<usize> {
 /// `USUAL_WORD_SEPARATORS` (wordHelper.ts); whitespace separates words too.
 const WORD_SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
 
-fn is_word_char(c: char) -> bool {
+pub(crate) fn is_word_char(c: char) -> bool {
     !c.is_whitespace() && !WORD_SEPARATORS.contains(c)
 }
 

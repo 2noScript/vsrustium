@@ -84,3 +84,46 @@ fn a_completion_shows_while_the_typed_text_is_its_prefix() {
     assert!(!inline_completion_is_visible(&edit("console"), None, &lines, Position::new(1, 0)));
     assert!(!inline_completion_is_visible(&edit("con"), None, &lines, Position::new(0, 3)));
 }
+
+// getSecondaryEdits.test.ts
+
+fn lines_of(text: &str) -> Vec<String> {
+    text.split('\n').map(String::from).collect()
+}
+
+fn replacement(start: (usize, usize), end: (usize, usize), text: &str) -> Replacement {
+    Replacement { start: Position::new(start.0, start.1), end: Position::new(end.0, end.1), text: text.to_owned() }
+}
+
+#[test]
+fn secondary_edits_preserve_a_common_prefix_containing_a_surrogate_pair() {
+    let lines = lines_of("😀a\n😀a");
+    let edits = secondary_edits(&lines, &[Position::new(0, 2), Position::new(1, 2)], &replacement((0, 0), (0, 2), "😀ab"));
+    assert_eq!(edits, [replacement((1, 2), (1, 2), "b")]);
+}
+
+#[test]
+fn secondary_edits_basic() {
+    let lines = lines_of("function fib(\nfunction fib(");
+    let edits = secondary_edits(&lines, &[Position::new(0, 13), Position::new(1, 13)], &replacement((0, 0), (0, 13), "function fib() {"));
+    assert_eq!(edits, [replacement((1, 13), (1, 13), ") {")]);
+}
+
+#[test]
+fn secondary_edits_with_the_cursor_not_on_the_primary_edits_line() {
+    let lines = lines_of("function fib(\n\nfunction fib(\n");
+    let edits = secondary_edits(&lines, &[Position::new(1, 0), Position::new(3, 0)], &replacement((0, 0), (1, 0), "function fib() {\n\treturn 0;\n}"));
+    assert_eq!(edits, [replacement((2, 13), (3, 0), ") {\n\treturn 0;\n}")]);
+
+    let lines = lines_of("class A {\n\nclass B {\n\nfunction f() {}");
+    let text = "class A {\n\tpublic x: number = 0;\n   public y: number = 0;\n}";
+    let edits = secondary_edits(&lines, &[Position::new(1, 0), Position::new(3, 0)], &replacement((0, 0), (1, 0), text));
+    assert_eq!(edits, [replacement((3, 0), (3, 0), "\tpublic x: number = 0;\n   public y: number = 0;\n}")]);
+}
+
+#[test]
+fn end_positions_after_applying_keep_the_edits_order() {
+    let edits = [replacement((1, 2), (1, 2), "ab\nc"), replacement((0, 1), (0, 3), "x"), replacement((1, 0), (1, 1), "yy")];
+    assert_eq!(end_positions_after_applying(&edits), Some(vec![Position::new(2, 1), Position::new(0, 2), Position::new(1, 2)]));
+    assert_eq!(end_positions_after_applying(&[replacement((0, 1), (0, 3), "x"), replacement((0, 2), (0, 4), "y")]), None);
+}
