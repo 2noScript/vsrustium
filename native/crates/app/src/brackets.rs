@@ -399,7 +399,9 @@ pub struct BracketGuideOptions {
 }
 
 /// `IndentGuide` of a bracket pair: at `visible_column` (1-based), or with none right after char column `column`;
-/// `horizontal` is a line along the top (`true`) or bottom of the line up to char column `end`.
+/// `horizontal` is a line along the top (`true`) or bottom of the line up to char column `end`. On a wrapped
+/// line it shows only on the view lines after the one with char column `wrapped_after` and up to the one with
+/// `wrapped_before_or_at` (`forWrappedLinesAfterColumn`, `forWrappedLinesBeforeOrAtColumn`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BracketGuide {
     pub visible_column: Option<usize>,
@@ -407,6 +409,8 @@ pub struct BracketGuide {
     pub level: usize,
     pub active: bool,
     pub horizontal: Option<(bool, usize)>,
+    pub wrapped_after: Option<usize>,
+    pub wrapped_before_or_at: Option<usize>,
 }
 
 /// `getLinesBracketGuides` (guidesTextModelPart.ts): the guides of each line of `range` with the cursor at
@@ -431,7 +435,15 @@ pub fn bracket_guides(pairs: &[Pair], lines: &[String], tab_size: usize, range: 
         if !is_active && !options.include_inactive {
             continue;
         }
-        let guide = |visible_column, column, horizontal| BracketGuide { visible_column, column, level: pair.level, active: options.highlight_active && is_active, horizontal };
+        let guide = |visible_column, column, horizontal| BracketGuide {
+            visible_column,
+            column,
+            level: pair.level,
+            active: options.highlight_active && is_active,
+            horizontal,
+            wrapped_after: None,
+            wrapped_before_or_at: None,
+        };
         let (start_column, end_column) = (char_column(&pair.open), char_column(close));
         let horizontal = options.horizontal == HorizontalGuides::Enabled || (options.horizontal == HorizontalGuides::EnabledForActive && is_active);
         if start_line == end_line {
@@ -446,7 +458,9 @@ pub fn bracket_guides(pairs: &[Pair], lines: &[String], tab_size: usize, range: 
         // Text before the closing bracket: the guide runs through its line and ends below it.
         let bottom = lines[end_line].chars().position(|c| c != ' ' && c != '\t').is_some_and(|first| first < end_column);
         for line in start_line.max(range.start)..end_line.min(range.end - 1) + bottom as usize {
-            result[line - range.start].push(guide(Some(guide_column), 0, None));
+            let wrapped_after = (line == start_line).then_some(start_column);
+            let wrapped_before_or_at = (line == end_line).then_some(end_column);
+            result[line - range.start].push(BracketGuide { wrapped_after, wrapped_before_or_at, ..guide(Some(guide_column), 0, None) });
         }
         if horizontal {
             if start_line >= range.start && start_visible > guide_column {

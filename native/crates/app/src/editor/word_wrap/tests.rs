@@ -373,3 +373,45 @@ fn cursor_moves_go_by_view_lines() {
     editor.move_to_line_edge(false, false);
     assert_eq!(editor.selection().head, Position::new(0, 0));
 }
+
+/// viewModelLines.ts `getViewLinesBracketGuides`: a wrapped line shows a pair's vertical guide only on its view lines
+/// after the opening bracket's and up to the closing bracket's, and a horizontal line cut to each view line.
+#[test]
+fn bracket_pair_guides_skip_the_view_lines_past_a_wrap() {
+    use crate::brackets::{BracketGuideOptions, DocumentBrackets, HorizontalGuides, LanguageBrackets, Span, bracket_guides};
+    let text = "{aaa bbbb cccc\nx\naa}a bbbb cccc\n(aaa bbbb ccc)";
+    let mut group = editor(text, 6);
+    let editor = group.active_mut().unwrap();
+    let lines = editor.document().lines.clone();
+    let config = serde_json::json!({ "brackets": [["{", "}"], ["(", ")"]] });
+    let languages = std::collections::HashMap::from([("test".to_string(), LanguageBrackets::new("test", &config))]);
+    let style = textmate::Style { font_style: 0, foreground: 1, background: 2 };
+    let span = |line: &String| Span { end: line.len(), language: "test", token_type: textmate::StandardTokenType::Other, balanced_brackets: true, style };
+    let spans: Vec<_> = lines.iter().map(|line| (line.as_str(), vec![span(line)])).collect();
+    let pairs = DocumentBrackets::new(&spans, &languages).pairs;
+    let options = BracketGuideOptions { include_inactive: true, highlight_active: false, horizontal: HorizontalGuides::Enabled };
+    let guides = bracket_guides(&pairs, &lines, 4, 0..4, None, &options);
+    // "{aaa |bbbb |cccc", "x", "aa}a |bbbb |cccc", "(aaa |bbbb |ccc)".
+    assert_eq!(editor.view_line_count(), 10);
+    let mut shown = Vec::new();
+    for view_line in 0..10 {
+        let line_guides = editor.view_bracket_guides(view_line, &guides[editor.model_line(view_line)]);
+        shown.push(line_guides.into_iter().map(|guide| (guide.visible_column, guide.column, guide.horizontal)).collect::<Vec<_>>());
+    }
+    let vertical = (Some(1), 0, None);
+    assert_eq!(
+        shown,
+        [
+            vec![],
+            vec![vertical],
+            vec![vertical],
+            vec![vertical],
+            vec![vertical, (Some(1), 0, Some((false, 2)))],
+            vec![],
+            vec![],
+            vec![(None, 1, Some((false, 5)))],
+            vec![(None, 5, Some((false, 10)))],
+            vec![(None, 10, Some((false, 13)))],
+        ]
+    );
+}
