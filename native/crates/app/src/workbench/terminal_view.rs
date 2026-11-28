@@ -1618,7 +1618,7 @@ impl Workbench {
         let view = &self.terminal_view;
         let foreground = self.foreground_or("foreground");
         let active_id = view.group_active_instance_id();
-        let mut list = div().id("terminal-tabs").w(px(TABS_DEFAULT_WIDTH)).h_full().flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
+        let mut list = div().id("terminal-tabs").debug_selector(|| "terminal-tabs".into()).w(px(TABS_DEFAULT_WIDTH)).h_full().flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
         list = if at_left { list.border_r_1() } else { list.border_l_1() };
         for group in &view.groups {
             for (index, &id) in group.instances.iter().enumerate() {
@@ -1633,36 +1633,40 @@ impl Workbench {
                 let description = self.terminal_description(instance);
                 let row = div()
                     .id(("terminal-tab", id as usize))
+                    .debug_selector(|| "terminal-tab-row".into())
                     .group("terminal-tab")
                     .relative()
                     .h(px(TAB_HEIGHT))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .pl(px(8.))
-                    .pr(px(4.))
-                    .gap(px(6.))
+                    .mx(px(self.pane_row_inset()))
+                    .rounded(px(4.))
+                    // modernUI tabs.css: a .terminal-tabs-entry with text is padded 8px, not terminal.css's 10px.
+                    .px(px(8.))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .text_color(foreground)
                     .when(active, |row| row.bg(self.color("list.inactiveSelectionBackground")).text_color(self.foreground_or("list.inactiveSelectionForeground")))
                     .when(!active, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
-                    .when(active, |row| row.child(div().absolute().left_0().top_0().bottom_0().w(px(1.)).bg(self.color("terminal.tab.activeBorder"))))
-                    .when(!prefix.is_empty(), |row| row.child(prefix))
-                    .child(self.terminal_instance_icon(instance, foreground))
+                    // `.is-active::before`, cut by the row's rounded corners.
+                    .when(active, |row| row.child(div().absolute().inset_0().rounded(px(4.)).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
+                    // The label is one line of text: `┌ $(terminal) zsh`.
+                    .when(!prefix.is_empty(), |row| row.child(div().debug_selector(|| "terminal-tab-prefix".into()).flex_none().whitespace_nowrap().child(format!("{prefix} "))))
+                    .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
                     .child(
-                        // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
-                        div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(instance.title())).when(!description.is_empty(), |label| {
+                        div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", instance.title()))).when(!description.is_empty(), |label| {
                             label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
                         }),
                     )
                     // terminalTabsList.ts `getDecoration`: the primary status's icon at the row's end, in its severity's color.
-                    .children(instance.primary_status().and_then(|status| status.icon.map(|icon| self.terminal_status_icon(id, icon, self.terminal_status_color(status.severity).unwrap_or(foreground)))))
+                    .children(instance.primary_status().and_then(|status| status.icon.map(|icon| div().ml(px(5.)).child(self.terminal_status_icon(id, icon, self.terminal_status_color(status.severity).unwrap_or(foreground))))))
                     .when(TABS_DEFAULT_WIDTH >= TABS_ACTIONBAR_MINIMUM_WIDTH, |row| {
                         row.child(
                             // terminal.css: `.actions { display: none }`, shown on the hovered row.
                             div()
                                 .hidden()
+                                .ml(px(6.))
                                 .group_hover("terminal-tab", |actions| actions.flex())
                                 .child(self.terminal_tab_action("split-horizontal", id, false, cx))
                                 .child(self.terminal_tab_action("trash", id, true, cx)),
