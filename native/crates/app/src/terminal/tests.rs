@@ -166,6 +166,8 @@ fn clear_keeps_the_cursor_line_as_the_first_line() {
 fn exit_messages_follow_parse_exit_result() {
     let launch = ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into(), "-i".into()], cwd: std::env::temp_dir(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
+    // A loaded `cargo test` can take longer than ERROR_LAUNCH_THRESHOLD to spawn the login shell.
+    instance.launched = std::time::Instant::now();
     assert_eq!(instance.exit_message(0), None);
     assert_eq!(instance.exit_message(1).as_deref(), Some("The terminal process \"/bin/zsh '-l', '-i'\" failed to launch (exit code: 1)."));
     instance.kill();

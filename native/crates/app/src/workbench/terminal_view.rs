@@ -572,6 +572,10 @@ impl Workbench {
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.
     fn pump_terminal_events(&mut self, id: u32, mut receiver: UnboundedReceiver<PtyEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        // The pty-read thread would wake this task off the test scheduler's thread, which aborts `cargo test`.
+        if cfg!(test) {
+            return;
+        }
         cx.spawn_in(window, async move |workbench, cx| {
             while let Some(event) = receiver.next().await {
                 let mut events = vec![event];
