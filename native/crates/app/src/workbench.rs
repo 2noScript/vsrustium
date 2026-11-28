@@ -6,6 +6,7 @@ pub mod accessibility;
 pub mod accessible_view;
 pub mod new_file;
 mod actions;
+mod activity_bar_menu;
 mod breakpoint_widget;
 mod bulk_text_edits;
 mod configuration;
@@ -832,6 +833,7 @@ impl Workbench {
         workbench.register_sticky_scroll_commands();
         workbench.register_context_commands();
         workbench.register_run_commands();
+        workbench.register_activity_bar_context_menu_commands();
         workbench.register_quick_input_commands();
         workbench.register_quick_access_commands();
         workbench.register_theme_commands();
@@ -1297,7 +1299,8 @@ impl Workbench {
         let left = self.arrangement().side_bar == layout::Position::Left;
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
         let inactive = self.color("activityBar.inactiveForeground");
-        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command));
+        let unpinned = self.unpinned_containers();
+        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command));
         let items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let icon = if active { self.active_view_icon(icon) } else { self.icon(icon, 36., 24., inactive) };
@@ -1349,6 +1352,7 @@ impl Workbench {
             )
             // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
             .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .cursor_pointer()
@@ -1366,7 +1370,7 @@ impl Workbench {
 
     /// The Testing container shows once a controller registers (testing.contribution.ts `TestingContextKeys.providerCount`).
     fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        if self.testing.controllers.is_empty() {
+        if self.testing.controllers.is_empty() || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
