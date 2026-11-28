@@ -1288,7 +1288,7 @@ impl Workbench {
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
         let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some();
         let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
-        let cursor_shown = focused && self.focused_cursor_shown(editor, cx);
+        let cursor_look = if focused { self.focused_cursor_look(editor, window, cx) } else { None };
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
         let tab_size = editor.document().indentation.tab_size;
@@ -1604,7 +1604,10 @@ impl Workbench {
                     let end = layout.width() * char_width + 0.2 * metrics.font_size;
                     content = content.child(div().absolute().top_0().left(px(end)).text_color(fold_placeholder).cursor_pointer().child("\u{22EF}"));
                 }
-                for (cursor_index, selection) in selections.iter().enumerate().filter(|(cursor_index, _)| cursor_shown && editor.head_view_line(*cursor_index) == view_line) {
+                for (cursor_index, selection) in selections.iter().enumerate().filter(|(cursor_index, _)| cursor_look.is_some() && editor.head_view_line(*cursor_index) == view_line) {
+                    let look = cursor_look.expect("filtered above");
+                    // viewCursors.css `.cursor-expand`: scaleY about the line's middle.
+                    let (top, height) = (metrics.line_height * (1. - look.scale_y) / 2., metrics.line_height * look.scale_y);
                     let color = match (selections.len(), cursor_index) {
                         (1, _) => colors.cursor,
                         (_, 0) => colors.primary_cursor,
@@ -1620,12 +1623,12 @@ impl Workbench {
                         // else the caret color's opposite (viewCursors.ts).
                         let under = text.chars().nth(selection.head.column).filter(|ch| *ch != '\t').map(String::from).unwrap_or_default();
                         let text_color = cursor_background.unwrap_or(gpui::Rgba { r: 1. - color.r, g: 1. - color.g, b: 1. - color.b, a: color.a });
-                        content = content.child(div().absolute().top_0().left(px(x)).w(px(char_width)).h_full().bg(color).text_color(text_color).child(under));
+                        content = content.child(div().absolute().top(px(top)).left(px(x)).w(px(char_width)).h(px(height)).opacity(look.opacity).bg(color).text_color(text_color).child(under));
                         continue;
                     }
                     // viewCursor.ts: a 2px cursor sits 1px left, between the chars.
                     let left = if x >= 1. { x - 1. } else { x };
-                    content = content.child(div().absolute().top_0().left(px(left)).w(px(2.)).h_full().bg(color));
+                    content = content.child(div().absolute().top(px(top)).left(px(left)).w(px(2.)).h(px(height)).opacity(look.opacity).bg(color));
                 }
                 if let Some(target) = self.text_drag.as_ref().and_then(|drag| drag.target).or(self.drop_target()).filter(|target| target.line == index) {
                     content = content.child(self.drop_target_marker(layout.x(target.column) * char_width));
