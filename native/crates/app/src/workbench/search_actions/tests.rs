@@ -89,7 +89,7 @@ fn the_message_words_take_their_exact_width(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("search-message-width", cx);
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);
     let left = |selector: &'static str, cx: &mut VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
-    // NoopTextSystem: "4 results in 2 files - " is 23 chars of 7.8px; six words rounded up to whole points would end at 182.
+    // NoopTextSystem: "4 results in 2 files - " is 23 chars of 7.8px, 179.4, on the 0.5px device grid at 2x.
     assert_eq!(left("search-message-link-0", cx) - left("search-message", cx) - 22., 179.5);
     std::fs::remove_dir_all(dir).unwrap();
 }

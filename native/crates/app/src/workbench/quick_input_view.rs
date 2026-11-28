@@ -567,6 +567,7 @@ impl Workbench {
         let (left, right): (Vec<&Button>, Vec<&Button>) = input.buttons.iter().filter(|button| button.location.is_none_or(|location| location <= 1)).partition(|button| button.handle == -1);
         let title = input.title_text();
         div()
+            .debug_selector(|| "quick-input-title".into())
             .relative()
             .flex()
             .items_center()
@@ -1185,8 +1186,7 @@ fn label_parts(text: &str, highlights: &[Range<usize>]) -> Vec<LabelPart> {
     parts
 }
 
-/// The unrounded width of a `highlighted_label` in 13px text. GPUI rounds a text element's width up to a whole
-/// point; the browser places what follows the label (the description) at the exact width.
+/// The unrounded width of a `highlighted_label` in 13px text, so the description's margin joins it in one length.
 pub(super) fn highlighted_label_width(text: &str, highlights: &[Range<usize>], italic: bool, icon_size: f32, window: &Window) -> f32 {
     let mut base = window.text_style();
     if italic {
