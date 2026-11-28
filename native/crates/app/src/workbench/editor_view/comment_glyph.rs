@@ -9,8 +9,10 @@ use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
 
 /// commentsController.ts `getWithCommentsLineDecorationWidth`: `lineDecorationsWidth` 24px wider, less the 11px the
-/// folding controls had.
-pub(super) const RESERVED_WIDTH: f32 = 13.;
+/// folding controls had in an editor with folding (not a diff editor's sides).
+pub(super) fn reserved_width(folding: bool) -> f32 {
+    if folding { 13. } else { 24. }
+}
 
 impl Workbench {
     /// `tryUpdateReservedSpace`: the model has threads or commenting ranges.
@@ -62,7 +64,8 @@ impl Workbench {
         let range_color = self.color("editorGutter.commentRangeForeground");
         let left = metrics.glyph_margin_width() + metrics.line_numbers_width;
         let bar = div().absolute().top_0().left(px(10.)).w(px(3.)).h_full().bg(range_color);
-        let hovered = self.comments.commenting.hover_line == Some(index);
+        let model_id = editor.model_id;
+        let hovered = self.comments.commenting.hover_line == Some((model_id, index));
         let plus = hovered.then(|| self.icon("add", 18., 16., self.color("editorGutter.commentGlyphForeground")).absolute().top_0().left(px(2.)).h_full().rounded(px(3.)).bg(range_color));
         let glyph = div()
             .absolute()
@@ -73,14 +76,14 @@ impl Workbench {
             .cursor_pointer()
             .child(bar)
             .children(plus)
-            .on_mouse_move(cx.listener(move |workbench, _: &gpui::MouseMoveEvent, _, cx| workbench.commenting_hover_moved(Some(index), cx)))
+            .on_mouse_move(cx.listener(move |workbench, _: &gpui::MouseMoveEvent, _, cx| workbench.commenting_hover_moved(Some((model_id, index)), cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                workbench.commenting_glyph_mouse_down(index);
+                workbench.commenting_glyph_mouse_down(model_id, index);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &gpui::MouseUpEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.commenting_glyph_mouse_up(index, event.position, window, cx);
+                workbench.commenting_glyph_mouse_up(model_id, index, event.position, window, cx);
             }));
         Some(glyph)
     }

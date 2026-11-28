@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Div, Rgba, Window, div, prelude::*};
+use gpui::{Context, Div, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -182,7 +182,8 @@ impl Workbench {
         let foreground = self.color("icon.foreground");
         let new = self.search_action("add", "workbench.action.createTerminalEditorSameGroup", true, cx);
         let chevron = self.terminal_profile_chevron(foreground, vec![json!({ "location": { "viewColumn": -1 } })], cx);
-        Some(div().flex().child(new).child(chevron).into_any_element())
+        // The fixed width of terminal_view.rs's panel title pair: taffy sizes a row with a negative-margin child to 0.
+        Some(div().w(px(35.)).flex_none().flex().items_center().child(new).child(chevron).into_any_element())
     }
 
     /// terminalEditor.ts: the instance's pane fills the editor, on `terminal.background` over the editor's.

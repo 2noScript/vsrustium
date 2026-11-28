@@ -46,7 +46,7 @@ impl Workbench {
         }
         // `_getHintContent` has nothing to hint about without the suggest keybinding.
         let suggest_keys = self.terminal_suggest_key_caps()?;
-        let origin = grid::grid_origin(*pane, instance.term.screen_lines(), metrics) - pane.origin;
+        let origin = grid::grid_origin(*pane) - pane.origin;
         let width = (cols - cursor.column.0) as f32 * metrics.cell_width;
         Some(
             div()

@@ -76,14 +76,14 @@ impl Workbench {
                 let Some(range) = thread.range.as_ref() else { continue };
                 let reply = self.comments.reply.as_ref().filter(|reply| reply.controller == controller.handle && reply.thread == thread.handle);
                 let height = widget_height(thread, reply.map(|reply| reply.comment), controller.reaction_handler, line_height);
-                for editor in self.editors.editors.iter().filter(|editor| same_resource(&editor.document().uri(), &thread.resource)) {
+                for editor in self.editors.code_editors().filter(|editor| same_resource(&editor.document().uri(), &thread.resource)) {
                     wanted.push((controller.handle, thread.handle, editor.model_id, arrow_position(range), height));
                 }
             }
         }
         let mut kept = Vec::new();
         for widget in std::mem::take(&mut self.comments.widgets) {
-            let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.model_id == widget.model_id) else { continue };
+            let Some(editor) = self.editors.code_editor_mut(widget.model_id) else { continue };
             let want = wanted.iter().position(|(controller, thread, model_id, ..)| (*controller, *thread, *model_id) == (widget.controller, widget.thread, widget.model_id));
             let zone_id = match widget.place {
                 Place::Zone(zone_id) => Some(zone_id),
@@ -117,7 +117,7 @@ impl Workbench {
                 kept.push(ThreadWidget { controller, thread, model_id, place: Place::Floating(Box::new(Floating::new(reveal))) });
                 continue;
             }
-            let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.model_id == model_id) else { continue };
+            let Some(editor) = self.editors.code_editor_mut(model_id) else { continue };
             let zone_id = editor.add_view_zone(Some(anchor), height);
             kept.push(ThreadWidget { controller, thread, model_id, place: Place::Zone(zone_id) });
         }
@@ -186,7 +186,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn comment_thread_mut(&mut self, controller: u64, thread: u64) -> Option<&mut Thread> {
+    pub(super) fn comment_thread_mut(&mut self, controller: u64, thread: u64) -> Option<&mut Thread> {
         let controller = self.comments.controllers.iter_mut().find(|candidate| candidate.handle == controller)?;
         controller.threads.iter_mut().find(|candidate| candidate.handle == thread)
     }
@@ -283,21 +283,34 @@ impl Workbench {
 
     pub(super) fn comment_thread_widgets(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let widgets = self.comments.widgets.iter().filter(|widget| widget.model_id == editor.model_id);
-        let mut elements: Vec<AnyElement> = widgets.filter_map(|widget| self.comment_thread_widget(widget, editor, content_left, char_width, window, cx)).collect();
+        let viewport = self.editors.viewport;
+        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let mut elements = Vec::new();
+        for widget in widgets {
+            let Place::Zone(zone_id) = widget.place else { continue };
+            let Some(top) = editor.view_zone_top(zone_id, viewport) else { continue };
+            elements.extend(self.comment_thread_zone(widget, editor, top - editor.scroll.top, width, content_left, char_width, window, cx));
+        }
         elements.extend(self.floating_comment_widgets(editor, content_left, window, cx));
         elements
     }
 
-    fn comment_thread_widget(&self, widget: &ThreadWidget, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The zone widget of view zone `zone_id` of `editor`, for the diff views that draw an editor by hand.
+    pub(super) fn comment_zone_widget(&self, editor: &OpenEditor, zone_id: u32, top: f32, width: f32, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let widget = self.comments.widgets.iter().find(|widget| widget.model_id == editor.model_id && matches!(widget.place, Place::Zone(id) if id == zone_id))?;
+        self.comment_thread_zone(widget, editor, top, width, content_left, char_width, window, cx)
+    }
+
+    /// The zone widget of `widget` at `top` in its editor's view, `width` wide.
+    pub(super) fn comment_thread_zone(&self, widget: &ThreadWidget, editor: &OpenEditor, top: f32, width: f32, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Place::Zone(zone_id) = widget.place else { return None };
         let thread = self.comment_thread(widget.controller, widget.thread)?;
-        let viewport = self.editors.viewport;
         let zone = editor.view_zone(zone_id)?;
-        let top = editor.view_zone_top(zone_id, viewport)? - editor.scroll.top;
-        let line_height = viewport.line_height;
+        let line_height = self.editors.viewport.line_height;
         let arrow_height = (line_height / 3.).round();
         let frame_width = (line_height / 9.).round();
         let state_color = self.comment_thread_state_color(thread);
+        let state_styled = thread.state_styled_in.contains(&editor.model_id);
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
         // zoneWidget.ts `show`: the arrow is not pretty at column 1 and moves to column 2.
@@ -333,9 +346,8 @@ impl Workbench {
             .border_b(px(frame_width))
             .border_color(state_color)
             .bg(self.color("peekViewResult.background"))
-            .child(self.comment_thread_head(widget, thread, head_height, state_color, false, window, cx))
-            .child(div().border_t_1().border_color(state_color).child(body));
-        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+            .child(self.comment_thread_head(widget, thread, head_height, state_styled.then_some(state_color), false, window, cx))
+            .child(div().when(state_styled, |body| body.border_t_1().border_color(state_color)).child(body));
         let element = div()
             .id(gpui::SharedString::from(format!("comment-thread-{}-{}", widget.controller, widget.thread)))
             .absolute()
@@ -364,9 +376,9 @@ impl Workbench {
     }
 
     /// `CommentThreadHeader`: the label ("Start discussion" for a thread without comments), the title actions and
-    /// Collapse (Delete for a thread without comments; a floating widget's `collapseAction` is Close), on the state
-    /// color at 10%.
-    pub(super) fn comment_thread_head(&self, widget: &ThreadWidget, thread: &Thread, height: f32, state_color: Rgba, floating: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Collapse (Delete for a thread without comments; a floating widget's `collapseAction` is Close), on
+    /// `state_color` at 10% when given.
+    pub(super) fn comment_thread_head(&self, widget: &ThreadWidget, thread: &Thread, height: f32, state_color: Option<Rgba>, floating: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let label = match (&thread.label, thread.comments.is_empty()) {
             (Some(label), _) => label.clone(),
             (None, true) => "Start discussion".to_owned(),
@@ -401,13 +413,12 @@ impl Workbench {
                 false => workbench.toggle_comment_thread(controller, thread_handle, cx),
             }));
         actions.push(collapse.into_any_element());
-        let background = Rgba { a: state_color.a * 0.1, ..state_color };
         div()
             .h(px(height))
             .line_height(px(height))
             .flex()
             .items_center()
-            .bg(background)
+            .when_some(state_color, |head, color| head.bg(Rgba { a: color.a * 0.1, ..color }))
             .child(div().ml(px(20.)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
             // The actions take their own clicks: a floating widget's title drags from everywhere else.
             .child(div().flex_none().flex().items_center().pr(px(2.)).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))

@@ -5,7 +5,7 @@ use gpui::{Context, FocusHandle, Window};
 use serde_json::Value;
 
 use super::Workbench;
-use super::comment_thread_widget::{Reply, ThreadWidget};
+use super::comment_thread_widget::{Place, Reply, ThreadWidget};
 use super::input_box_view::InputView;
 use crate::commands::Outcome;
 
@@ -68,6 +68,9 @@ pub(super) struct Thread {
     /// `CommentThreadState`: 0 unresolved, 1 resolved.
     pub(super) state: Option<u64>,
     pub(super) is_template: bool,
+    /// The editors that showed the thread's resource, so had its zone widget, when its state changed:
+    /// commentThreadZoneWidget.ts sets the head's background and the body's top border only in `onDidChangeState`.
+    pub(super) state_styled_in: Vec<u32>,
 }
 
 impl Workbench {
@@ -91,7 +94,7 @@ impl Workbench {
                 let range = Some(arg(4)).filter(|range| !range.is_null());
                 let comments = arg(5).as_array().cloned().unwrap_or_default();
                 // `MainThreadCommentThread`: a new thread is collapsed and can be replied to.
-                let mut thread = Thread { handle: arg(1).as_u64().unwrap_or_default(), resource: arg(3), range, label: None, context_value: None, comments, collapse_state: 0, revealed: false, can_reply: Value::Bool(true), state: None, is_template: arg(7) == true };
+                let mut thread = Thread { handle: arg(1).as_u64().unwrap_or_default(), resource: arg(3), range, label: None, context_value: None, comments, collapse_state: 0, revealed: false, can_reply: Value::Bool(true), state: None, is_template: arg(7) == true, state_styled_in: Vec::new() };
                 // commentsController.ts `shouldReveal`: a new template without comments shows, its reply form focused,
                 // without touching its Collapsed state, so a later collapse changes nothing and the zone stays.
                 let reveal = thread.is_template && thread.comments.is_empty();
@@ -108,6 +111,11 @@ impl Workbench {
                 let Some(thread) = controller.threads.iter_mut().find(|thread| thread.handle == thread_handle) else { return Outcome::done() };
                 let before = thread.comments.clone();
                 thread.update(&arg(4));
+                if arg(4).get("state").is_some() {
+                    let zones = self.comments.widgets.iter().filter(|widget| (widget.controller, widget.thread) == (handle, thread_handle) && matches!(widget.place, Place::Zone(_)));
+                    let model_ids: Vec<u32> = zones.map(|widget| widget.model_id).collect();
+                    self.comment_thread_mut(handle, thread_handle).expect("found above").state_styled_in.extend(model_ids);
+                }
                 self.sync_comment_edits(handle, thread_handle, &before, window, cx);
             }
             "$deleteCommentThread" => {

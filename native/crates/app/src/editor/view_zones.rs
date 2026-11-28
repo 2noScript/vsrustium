@@ -32,6 +32,11 @@ impl OpenEditor {
         self.view_zones.retain(|zone| zone.id != id);
     }
 
+    /// The zones as (1-based model line they follow, 0 above the first line, height): `getWhitespaces` in model lines.
+    pub fn view_zones_after_lines(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        self.view_zones.iter().map(|zone| (zone.anchor.map_or(0, |anchor| anchor.line + usize::from(!zone.before)), zone.height))
+    }
+
     pub fn view_zone(&self, id: u32) -> Option<&ViewZone> {
         self.view_zones.iter().find(|zone| zone.id == id)
     }

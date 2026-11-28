@@ -301,6 +301,25 @@ impl TerminalInstance {
         self.spawn(self.term.columns() as u16, self.term.screen_lines() as u16)
     }
 
+    /// terminalEnvironment.ts `preparePathForShell` off Windows: the path as this terminal's shell reads it back.
+    pub fn prepare_path_for_shell(&self, path: &str) -> String {
+        let path: String = path.chars().filter(|char| !matches!(*char as u32, 0x00..=0x1F | 0x7F..=0x9F)).collect();
+        let executable = &self.launch.executable;
+        if executable.as_os_str().is_empty() {
+            return path;
+        }
+        let basename = executable.file_name().map(|name| name.to_string_lossy().trim_end_matches(".exe").to_owned()).unwrap_or_default();
+        let title = self.title();
+        let is_power_shell = ["pwsh", "powershell"].iter().any(|name| basename == *name || title == *name);
+        if is_power_shell && (path.contains(' ') || path.contains('\'')) {
+            return format!("& '{}'", path.replace('\'', "''"));
+        }
+        if is_power_shell && path.contains(['(', ')']) {
+            return format!("& '{path}'");
+        }
+        escape_non_windows_path(&path, self.shell_type)
+    }
+
     /// The tab title, terminal.integrated.tabs.title `${process}` unless a name was given.
     pub fn title(&self) -> String {
         if let Some(title) = &self.user_title {
@@ -753,6 +772,22 @@ pub fn task_initial_text(cwd: &std::path::Path, message: Option<&str>, command_l
 }
 
 /// terminalProcess.ts `posixShellTypeMap` and `generalShellTypeMap` (AI agent CLIs left out) over the process name.
+/// platform terminalEnvironment.ts `escapeNonWindowsPath`: the characters a shell would expand are dropped, then the
+/// path is quoted the way the shell type closes and reopens its quotes.
+pub fn escape_non_windows_path(path: &str, shell_type: Option<&str>) -> String {
+    let path: String = path.replace('\\', "\\\\").chars().filter(|char| !"`$|&>~#!^*;<".contains(*char)).collect();
+    let (single, double) = (path.contains('\''), path.contains('"'));
+    match shell_type {
+        Some("fish") if single && double => format!("\"{}\"", path.replace('"', "\\\"")),
+        Some("fish") if single => format!("'{}'", path.replace('\'', "\\'")),
+        Some("pwsh") if single && double => format!("\"{}\"", path.replace('"', "`\"")),
+        Some("pwsh") if single => format!("'{}'", path.replace('\'', "''")),
+        _ if single && double => format!("$'{}'", path.replace('\'', "\\'")),
+        _ if single => format!("'{}'", path.replace('\'', "'\\''")),
+        _ => format!("'{path}'"),
+    }
+}
+
 pub fn shell_type(process: &str) -> Option<&'static str> {
     // `_updateTitle` drops a leading `-` of a login shell and the path.
     let name = process.trim_start_matches('-').rsplit('/').next().unwrap_or_default();

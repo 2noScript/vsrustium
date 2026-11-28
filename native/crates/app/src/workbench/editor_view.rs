@@ -641,7 +641,7 @@ impl Workbench {
         let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.editors.active_diff().is_some() {
-            metrics.decorations_width = diff_editor_view::diff_decorations_width(metrics.char_width);
+            metrics.decorations_width = self.diff_side_decorations_width(editor, metrics.char_width);
         } else if self.is_interactive_input(editor) {
             // simpleEditorOptions.ts: lineDecorationsWidth 0 and no folding.
             metrics.decorations_width = 0.;
@@ -649,7 +649,7 @@ impl Workbench {
             // cellEditorOptions.ts: lineDecorationsWidth 0, only the folding controls.
             metrics.decorations_width = DECORATIONS_WIDTH - 10.;
         } else if self.editor_has_comment_threads(editor) {
-            metrics.decorations_width += comment_glyph::RESERVED_WIDTH;
+            metrics.decorations_width += comment_glyph::reserved_width(true);
         }
         // walkThroughPart.ts `getEditorOptions`: lineNumbersMinChars 1.
         if editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME && metrics.line_numbers != LineNumbers::Off {
@@ -1347,6 +1347,7 @@ impl Workbench {
             .map(|view_line| {
                 let segment = editor.segment(view_line);
                 let index = segment.line;
+                let model_id = editor.model_id;
                 let text = &editor.document().lines[index];
                 let layout = editor.line_layout(index);
                 // The x of the segment's first char in the model line's x, which the line's decorations use.
@@ -1683,7 +1684,7 @@ impl Workbench {
                     }))
                     .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
                         workbench.editor_message_mouse_moved(index, cx);
-                        workbench.commenting_hover_moved(Some(index), cx);
+                        workbench.commenting_hover_moved(Some((model_id, index)), cx);
                         workbench.content_hover.row_target = Some((index, visible_at(workbench, event.position.x)));
                         workbench.definition_link_mouse_moved(index, visible_at(workbench, event.position.x), event.modifiers, event.pressed_button.is_some(), cx);
                         match event.pressed_button {
@@ -1698,7 +1699,6 @@ impl Workbench {
                             _ => {}
                         }
                     }));
-                let model_id = editor.model_id;
                 div()
                     .w_full()
                     .h(px(metrics.line_height))
