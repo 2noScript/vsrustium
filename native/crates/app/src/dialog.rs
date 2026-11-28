@@ -2,7 +2,6 @@
 //! suppression button carries `checkboxLabel`. GPUI's `Window::prompt` has no suppression button.
 
 use std::cell::Cell;
-use std::rc::Rc;
 
 use block2::RcBlock;
 use futures::channel::oneshot;
@@ -14,12 +13,54 @@ use objc2_foundation::NSString;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 
+/// How a dialog answers while extension tests run (dialogService.ts `skipDialogs`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum InTests {
+    /// `confirm`: confirmed without showing, the first button.
+    Confirm,
+    /// `prompt`, `input`, `info`, `warn`, `error`: refused, the receiver is cancelled.
+    Refuse,
+    /// A main process dialog, which upstream's skipDialogs does not reach.
+    Show,
+}
+
 /// The pressed button's index (buttons in `massageMessageBoxOptions` order: primary first, cancel last) and
 /// whether the checkbox, if any, was checked.
 /// With `window.dialogStyle: custom` the workbench's custom dialog shows it instead (dialog.contribution.ts).
-pub fn show_message_box(window: &Window, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<&str>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
+#[allow(clippy::too_many_arguments)]
+pub fn show_message_box(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<&str>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     let (sender, receiver) = oneshot::channel();
-    let sender = Rc::new(Cell::new(Some(sender)));
+    let ns_window = app_kit_window(window);
+    let workbench = crate::workbench::auxiliary_windows::window_workbench(window, cx);
+    let (message, detail, checkbox) = (message.to_owned(), detail.map(str::to_owned), checkbox.map(str::to_owned));
+    let buttons: Vec<String> = buttons.iter().map(|button| button.to_string()).collect();
+    // Begun after this update returns: the sheet takes the key window and GPUI's handlers must not run re-entrantly,
+    // and the workbench the caller updates can be read for its dialog style only then.
+    cx.spawn(async move |cx| {
+        let style = workbench.as_ref().map(|workbench| workbench.read_with(cx, |workbench, _| (workbench.skip_dialogs, workbench.uses_custom_dialogs())));
+        let (skip_dialogs, custom) = style.unwrap_or_default();
+        if skip_dialogs && in_tests != InTests::Show {
+            if in_tests == InTests::Confirm {
+                let _ = sender.send((0, false));
+            }
+            return;
+        }
+        if let (true, Some(workbench)) = (custom, workbench) {
+            let answer = workbench.update(cx, |workbench, cx| workbench.show_custom_message_box(level, message, detail, buttons, checkbox, cx));
+            if let Ok(answer) = answer.await {
+                let _ = sender.send(answer);
+            }
+            return;
+        }
+        let Some(ns_window) = ns_window else { return };
+        begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox.as_deref(), sender);
+    })
+    .detach();
+    receiver
+}
+
+fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[String], checkbox: Option<&str>, sender: oneshot::Sender<(usize, bool)>) {
+    let sender = Cell::new(Some(sender));
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
     let alert = NSAlert::new(mtm);
     // Electron's message_box_mac.mm: warning and error types take the critical style, the caution icon with an app
@@ -46,8 +87,6 @@ pub fn show_message_box(window: &Window, level: PromptLevel, message: &str, deta
         suppression
     });
     let count = buttons.len();
-    let custom = (level, message.to_owned(), detail.map(str::to_owned), buttons.iter().map(|button| button.to_string()).collect::<Vec<_>>(), checkbox.map(str::to_owned));
-    let custom_sender = sender.clone();
     let handler = RcBlock::new(move |response: NSModalResponse| {
         let checked = suppression.as_ref().is_some_and(|suppression| suppression.state() == NSControlStateValueOn);
         // A negative response (NSModalResponseAbort) is a sheet closed without a button: cancel.
@@ -56,23 +95,7 @@ pub fn show_message_box(window: &Window, level: PromptLevel, message: &str, deta
             let _ = sender.send((index, checked));
         }
     });
-    let ns_window = ns_window(window);
-    let workbench = crate::workbench::auxiliary_windows::window_workbench(window, cx);
-    // Begun after this update returns: the sheet takes the key window and GPUI's handlers must not run re-entrantly,
-    // and the workbench the caller updates can be read for its dialog style only then.
-    cx.spawn(async move |cx| {
-        let workbench = workbench.filter(|workbench| workbench.read_with(cx, |workbench, _| workbench.uses_custom_dialogs()));
-        let Some(workbench) = workbench else {
-            return alert.beginSheetModalForWindow_completionHandler(&ns_window, Some(&handler));
-        };
-        let (level, message, detail, buttons, checkbox) = custom;
-        let answer = workbench.update(cx, |workbench, cx| workbench.show_custom_message_box(level, message, detail, buttons, checkbox, cx));
-        if let (Ok(answer), Some(sender)) = (answer.await, custom_sender.take()) {
-            let _ = sender.send(answer);
-        }
-    })
-    .detach();
-    receiver
+    alert.beginSheetModalForWindow_completionHandler(ns_window, Some(&handler));
 }
 
 pub(crate) fn ns_window(window: &Window) -> Retained<NSWindow> {

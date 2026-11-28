@@ -27,8 +27,7 @@ pub fn injection(executable: &Path, args: &[String], nonce: &str, scripts: &Path
         }
     };
     let scripts = scripts.to_string_lossy();
-    // product.json of the port has no `quality`, so it is not 'stable'.
-    let stable = ("VSCODE_STABLE".to_owned(), "0".to_owned());
+    let stable = ("VSCODE_STABLE".to_owned(), if crate::product::is_stable() { "1" } else { "0" }.to_owned());
     let mut files_to_copy = Vec::new();
     let new_args = match shell.as_str() {
         "bash" => {
@@ -140,5 +139,13 @@ mod tests {
         assert_eq!(login.files_to_copy[0], (PathBuf::from("/scripts/shellIntegration-rc.zsh"), PathBuf::from("/tmp/z/.zshrc")));
         assert_eq!(inject("/bin/zsh", &[]).unwrap().args, ["-i"]);
         assert_eq!(inject("/bin/zsh", &["-i"]), None, "upstream only keeps its own argument arrays, by identity");
+    }
+
+    #[test]
+    fn only_a_stable_build_tells_the_scripts_it_is_stable() {
+        for (quality, stable) in [(Some("stable"), "1"), (Some("insider"), "0"), (None, "0")] {
+            let _quality = crate::product::test_quality::set(quality);
+            assert_eq!(inject("/bin/bash", &[]).unwrap().env["VSCODE_STABLE"], stable, "{quality:?}");
+        }
     }
 }

@@ -63,13 +63,14 @@ fn show_modal_message(severity: Severity, message: &str, detail: Option<&str>, c
         Severity::Error => PromptLevel::Critical,
     };
     let labels: Vec<&str> = buttons.iter().map(|(label, _)| *label).collect();
-    let picked = dialog::show_message_box(window, level, message, detail, &labels, None, cx);
+    let picked = dialog::show_message_box(window, dialog::InTests::Refuse, level, message, detail, &labels, None, cx);
+    let refused = format!("DialogService: refused to show dialog in tests. Contents: {message}");
     let handles: Vec<Value> = buttons.into_iter().map(|(_, handle)| handle).collect();
     let (sender, receiver) = oneshot::channel();
     cx.background_executor()
         .spawn(async move {
-            let handle = picked.await.map(|(index, _)| handles[index].clone()).unwrap_or(Value::Null);
-            let _ = sender.send(Ok(handle));
+            let reply = picked.await.map(|(index, _)| handles[index].clone()).map_err(|_| exthost::main_thread::serialized_error(&refused));
+            let _ = sender.send(reply);
         })
         .detach();
     Outcome::Pending(receiver)

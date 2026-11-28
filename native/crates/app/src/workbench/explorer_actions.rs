@@ -1360,7 +1360,7 @@ async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
 async fn confirm_or_stop_asking(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, level: PromptLevel, message: String, detail: Option<String>, primary: &str, setting: &str) -> bool {
     let answer = workbench.update_in(cx, |workbench, window, cx| match workbench.skip_dialogs {
         true => None,
-        false => Some(dialog::show_message_box(window, level, &message, detail.as_deref(), &[primary, "Cancel"], Some("Do not ask me again"), cx)),
+        false => Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, level, &message, detail.as_deref(), &[primary, "Cancel"], Some("Do not ask me again"), cx)),
     });
     let checked = match answer {
         Ok(Some(answer)) => match answer.await {

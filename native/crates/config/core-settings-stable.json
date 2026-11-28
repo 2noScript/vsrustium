@@ -1,0 +1,273 @@
+{
+  "chat.agentHost.codexAgent.binaryArgs": null,
+  "chat.agentHost.codexAgent.codexHome": null,
+  "chat.agentHost.codexAgent.sdkRoot": null,
+  "chat.agentHost.experimental.titleGeneration": {
+    "agentHost": {
+      "derivedKeys": {},
+      "key": "titleGeneration"
+    },
+    "default": "utility",
+    "description": "Controls how new sessions and chats get an automatic title. Changes apply to new sessions; existing sessions and their chats retain their strategy.",
+    "enum": [
+      "utility",
+      "activeAgent",
+      "agentReview"
+    ],
+    "enumDescriptions": [
+      "A utility model generates titles immediately.",
+      "The active agent names new sessions and chats using rename tools.",
+      "Seed titles immediately and refine them in the background if the first response turn completes successfully. On later turns, remind the active agent that it may rename a chat when the generated title is inaccurate or no longer reflects the user's goal."
+    ],
+    "experiment": {
+      "mode": "auto"
+    },
+    "restricted": false,
+    "scope": 1,
+    "section": {
+      "id": "chatAgentHostStarter",
+      "title": "Chat Agent Host Starter"
+    },
+    "tags": [
+      "experimental",
+      "advanced",
+      "onExP"
+    ],
+    "type": "string"
+  },
+  "chat.agentHost.moveChats.enabled": {
+    "agentHost": {
+      "key": "chatMoves.enabled"
+    },
+    "default": false,
+    "description": "Enables moving chats between Agent Host sessions and into new sessions.",
+    "experiment": {
+      "mode": "startup"
+    },
+    "restricted": false,
+    "scope": 1,
+    "section": {
+      "id": "chatAgentHostStarter",
+      "title": "Chat Agent Host Starter"
+    },
+    "tags": [
+      "experimental",
+      "onExP"
+    ],
+    "type": "boolean"
+  },
+  "chat.agentMerge.enabled": {
+    "agentHost": {
+      "key": "agentMerge.enabled"
+    },
+    "default": false,
+    "experiment": {
+      "mode": "auto"
+    },
+    "markdownDescription": "Enables the experimental Agent Merge controller and its commands. Agent Merge can monitor an agent session's pull request, ask the agent to address selected blockers, and optionally merge the pull request when it is ready. It is paused while `#chat.artifactIntegrations.enabled#` is enabled; its saved choices are preserved.",
+    "restricted": false,
+    "scope": 1,
+    "section": {
+      "id": "chatAgentHostStarter",
+      "title": "Chat Agent Host Starter"
+    },
+    "tags": [
+      "experimental",
+      "agentMerge",
+      "onExP"
+    ],
+    "type": "boolean"
+  },
+  "chat.appWindowScreenshots.enabled": {
+    "default": false,
+    "experiment": {
+      "mode": "auto"
+    },
+    "markdownDescription": "Controls whether chat can attach a screenshot of the window of another app, such as the browser or simulator that runs the app that you are building. **Attach Screenshot of App Window** captures the window that you are using or just left, and you can mark up the screenshot before you send it. Its keybinding also works while the other app is in front.",
+    "restricted": false,
+    "scope": 4,
+    "section": {
+      "id": "chatSidebar",
+      "title": "Chat"
+    },
+    "tags": [
+      "experimental",
+      "onExP"
+    ],
+    "type": "boolean"
+  },
+  "chat.mcp.gallery.enabled": {
+    "default": false,
+    "description": "Enables the default Marketplace for Model Context Protocol (MCP) servers.",
+    "included": true,
+    "restricted": false,
+    "scope": 4,
+    "section": {
+      "id": "chatSidebar",
+      "title": "Chat"
+    },
+    "tags": [
+      "preview"
+    ],
+    "type": "boolean"
+  },
+  "chat.tools.eligibleForAutoApproval": {
+    "additionalProperties": {
+      "type": "boolean"
+    },
+    "default": {},
+    "examples": [
+      {
+        "fetch": false,
+        "runTask": false
+      }
+    ],
+    "markdownDescription": "Controls which tools are eligible for automatic approval. Tools set to 'false' will always present a confirmation and will never offer the option to auto-approve. The default behavior (or setting a tool to 'true') may result in the tool offering auto-approval options.",
+    "policy": {
+      "category": "InteractiveSession",
+      "localization": {
+        "description": {
+          "key": "chat.tools.eligibleForAutoApproval",
+          "value": "Controls which tools are eligible for automatic approval. Tools set to 'false' will always present a confirmation and will never offer the option to auto-approve. The default behavior (or setting a tool to 'true') may result in the tool offering auto-approval options."
+        }
+      },
+      "minimumVersion": "1.107",
+      "name": "ChatToolsEligibleForAutoApproval"
+    },
+    "propertyNames": {
+      "enum": [
+        "clickElement",
+        "createAndRunTask",
+        "dragElement",
+        "extensions",
+        "getTaskOutput",
+        "getTerminalOutput",
+        "handleDialog",
+        "hoverElement",
+        "killTerminal",
+        "navigatePage",
+        "openBrowserPage",
+        "readPage",
+        "rename",
+        "renderMermaidDiagram",
+        "report_customization_migration",
+        "requires_confirmation_tool",
+        "runInTerminal",
+        "runPlaywrightCode",
+        "runTask",
+        "screenshotPage",
+        "sendToTerminal",
+        "terminalLastCommand",
+        "terminalSelection",
+        "typeInPage",
+        "usages"
+      ],
+      "enumDescriptions": [
+        "clickElement - Click an element in a browser page",
+        "createAndRunTask - Create and run a task in the workspace",
+        "dragElement - Drag an element over another element",
+        "extensions - Search for VS Code extensions",
+        "getTaskOutput - Get Task Output",
+        "getTerminalOutput - Get Terminal Output",
+        "handleDialog - Respond to a dialog in a browser page",
+        "hoverElement - Hover over an element in a browser page",
+        "killTerminal - Kill Terminal",
+        "navigatePage - Navigate or reload a browser page",
+        "openBrowserPage - Open a URL in the integrated browser",
+        "readPage - Read the content of a browser page",
+        "rename - Rename a symbol across the workspace",
+        "renderMermaidDiagram - Render a Mermaid.js diagram from markup.",
+        "report_customization_migration - Report Customization Migration",
+        "requires_confirmation_tool - Requires Confirmation Tool",
+        "runInTerminal - Run commands in the terminal",
+        "runPlaywrightCode - Run a Playwright code snippet against a browser page",
+        "runTask - Run tasks in the workspace",
+        "screenshotPage - Capture a screenshot of a browser page",
+        "sendToTerminal - Send to Terminal",
+        "terminalLastCommand - Get Terminal Last Command",
+        "terminalSelection - Get Terminal Selection",
+        "typeInPage - Type text or press keys in a browser page",
+        "usages - Find references, definitions, and implementations of a symbol"
+      ]
+    },
+    "restricted": false,
+    "scope": 4,
+    "section": {
+      "id": "chatSidebar",
+      "title": "Chat"
+    },
+    "tags": [
+      "chatPermissions"
+    ],
+    "type": "object"
+  },
+  "extensions.autoRestart": null,
+  "terminal.integrated.shellIntegration.environmentReporting": {
+    "default": false,
+    "markdownDescription": "Controls whether to report the shell environment, enabling its use in features such as `#terminal.integrated.suggest.enabled#`. This may cause a slowdown when printing your shell's prompt.",
+    "restricted": false,
+    "scope": 4,
+    "section": {
+      "id": "terminal",
+      "order": 100,
+      "title": "Integrated Terminal"
+    },
+    "type": "boolean"
+  },
+  "window.menuStyle": {
+    "agentsWindow": {
+      "default": "custom"
+    },
+    "default": "native",
+    "enum": [
+      "custom",
+      "native",
+      "inherit"
+    ],
+    "markdownDescription": "Adjust the context menu appearances to either be native by the OS, custom, or inherited from the title bar style defined in `#window.titleBarStyle#`.",
+    "markdownEnumDescriptions": [
+      "Use the custom context menu.",
+      "Use the native context menu.",
+      "Matches the context menu style to the title bar style defined in `#window.titleBarStyle#`."
+    ],
+    "restricted": false,
+    "scope": 1,
+    "section": {
+      "id": "window",
+      "order": 8,
+      "title": "Window"
+    },
+    "type": "string"
+  },
+  "workbench.browser.enableRemoteProxy": {
+    "default": false,
+    "experiment": {
+      "mode": "startup"
+    },
+    "markdownDescription": "When enabled, browser requests in remote workspaces, and for agent sessions on remote agent hosts, are proxied through the remote connection. This allows web pages to access resources available on the remote host. Browsers using global storage always use the local network.",
+    "restricted": false,
+    "scope": 4,
+    "section": {
+      "id": "workbench",
+      "order": 7,
+      "title": "Workbench"
+    },
+    "tags": [
+      "experimental",
+      "onExP"
+    ],
+    "type": "boolean"
+  },
+  "workbench.settings.alwaysShowAdvancedSettings": {
+    "default": false,
+    "description": "Controls whether advanced settings are always shown in the settings editor without requiring the `@tag:advanced` filter.",
+    "restricted": false,
+    "scope": 4,
+    "section": {
+      "id": "workbench",
+      "order": 7,
+      "title": "Workbench"
+    },
+    "type": "boolean"
+  }
+}

@@ -467,8 +467,17 @@ impl Workbench {
                 }
             })
         };
+        let workbench = cx.entity().downgrade();
         div()
             .id(index)
+            // menu.ts: `role="menuitem"` labeled by its title; a screen reader's press runs it as a click does.
+            .role(gpui::Role::MenuItem)
+            .aria_label(mnemonic_menu_label(title))
+            .when(enabled, |item| {
+                item.on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+                    let _ = workbench.update(cx, |workbench, cx| workbench.run_context_menu_item(level, index, false, window, cx));
+                })
+            })
             .relative()
             .h(px(ITEM_HEIGHT))
             .mx(px(ITEM_MARGIN))

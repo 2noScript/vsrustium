@@ -280,7 +280,7 @@ async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri,
         Target::Uri(_) => formatted_link(uri),
     };
     let buttons = ["Open", "Copy", "Configure Trusted Domains", "Cancel"];
-    let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, PromptLevel::Info, &format!("Do you want {} to open the external website?", crate::product::name_long()), Some(&detail), &buttons, None, cx)) else {
+    let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &format!("Do you want {} to open the external website?", crate::product::name_long()), Some(&detail), &buttons, None, cx)) else {
         return false;
     };
     match answer.await {

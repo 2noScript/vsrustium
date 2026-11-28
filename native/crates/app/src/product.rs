@@ -30,6 +30,42 @@ pub fn get(key: &str) -> &'static Value {
     &PRODUCT.get().unwrap_or(&OVERLAY)[key]
 }
 
+/// `productService.quality`: `stable` on a latest build, `insider` on a pre-release, none on a dev build.
+pub fn quality() -> Option<&'static str> {
+    #[cfg(test)]
+    if let Some(quality) = test_quality::QUALITY.get() {
+        return quality;
+    }
+    get("quality").as_str()
+}
+
+pub fn is_stable() -> bool {
+    quality() == Some("stable")
+}
+
+#[cfg(test)]
+pub mod test_quality {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static QUALITY: Cell<Option<Option<&'static str>>> = const { Cell::new(None) };
+    }
+
+    /// Answers `quality()` with `quality` on this thread (gpui tests run on one) until the guard drops.
+    pub fn set(quality: Option<&'static str>) -> impl Drop {
+        QUALITY.set(Some(quality));
+        Reset
+    }
+
+    struct Reset;
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            QUALITY.set(None);
+        }
+    }
+}
+
 pub fn name_long() -> &'static str {
     get("nameLong").as_str().expect("port/product.json has nameLong")
 }

@@ -3,6 +3,7 @@
 //! schema, scope and default, and the defaults model built from them.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -87,16 +88,41 @@ pub struct Registry {
 
 /// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
 const CORE_SETTINGS: &str = include_str!("../core-settings.json");
+/// The core settings a `stable` build registers differently (`product.quality` gates their default or `included`),
+/// dumped with port/tools/dump-settings; null for one it does not register.
+const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
 /// VSRustium's own settings, in the same shape.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");
+
+static STABLE_QUALITY: AtomicBool = AtomicBool::new(false);
+
+/// The product is a `stable` build: every `Registry::core` after this registers the stable settings.
+pub fn use_stable_quality() {
+    STABLE_QUALITY.store(true, Ordering::Relaxed);
+}
 
 impl Registry {
     /// The core settings and the language defaults of editor/common/languages/modesRegistry.ts.
     pub fn core() -> Registry {
+        Registry::core_of_quality(STABLE_QUALITY.load(Ordering::Relaxed))
+    }
+
+    fn core_of_quality(stable: bool) -> Registry {
         let mut registry = Registry::default();
         let Value::Object(mut settings) = serde_json::from_str(CORE_SETTINGS).expect("core-settings.json is JSON") else {
             unreachable!("core-settings.json holds an object")
         };
+        if stable {
+            let Value::Object(stable_settings) = serde_json::from_str(STABLE_SETTINGS).expect("core-settings-stable.json is JSON") else {
+                unreachable!("core-settings-stable.json holds an object")
+            };
+            for (key, schema) in stable_settings {
+                match schema {
+                    Value::Null => settings.remove(&key),
+                    schema => settings.insert(key, schema),
+                };
+            }
+        }
         let Value::Object(port) = serde_json::from_str(PORT_SETTINGS).expect("port-settings.json is JSON") else {
             unreachable!("port-settings.json holds an object")
         };
@@ -469,6 +495,17 @@ mod tests {
         assert_eq!((editor["default"].as_str(), editor["enum"][0].as_str()), (Some("explicit"), Some("always")));
         assert_eq!(editor["description"], "Controls whether 'source.organizeImports' actions should be run on file save.");
         assert_eq!(registry.properties["notebook.codeActionsOnSave"].schema["properties"]["source.organizeImports"]["enum"], json!(["explicit", "never", true, false]));
+    }
+
+    #[test]
+    fn a_stable_build_registers_the_stable_settings() {
+        let (stable, oss) = (Registry::core_of_quality(true), Registry::core_of_quality(false));
+        let default = |registry: &Registry, key: &str| registry.properties[key].default_default.clone();
+        assert_eq!(default(&stable, "workbench.settings.alwaysShowAdvancedSettings"), Some(json!(false)));
+        assert_eq!(default(&oss, "workbench.settings.alwaysShowAdvancedSettings"), Some(json!(true)));
+        assert_eq!(default(&stable, "window.menuStyle"), Some(json!("native")));
+        assert!(oss.properties.contains_key("extensions.autoRestart"));
+        assert!(!stable.properties.contains_key("extensions.autoRestart"));
     }
 
     fn registry(properties: Value, defaults: &[Value]) -> Registry {

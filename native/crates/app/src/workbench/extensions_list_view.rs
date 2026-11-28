@@ -401,13 +401,8 @@ impl Workbench {
         let mut buttons = Vec::new();
         match extension.state {
             ExtensionState::Uninstalled => {
-                // InstallDropdownAction: with `preferPreReleases` (no `stable` quality) the pre-release install comes first.
                 let has_pre_release = extension.gallery.as_ref().is_some_and(|gallery| gallery.has_pre_release_version);
-                let mut install = button(if has_pre_release { "Install Pre-Release" } else { "Install" }, true, "extensions.install", vec![json!(id), json!(has_pre_release)]);
-                if has_pre_release {
-                    install.dropdown.push(MenuAction::Command { id: "extensions.install".into(), title: "Install Release Version".into(), enabled: true, checked: false, alt: None });
-                }
-                buttons.push(install);
+                buttons.push(install_dropdown(id, has_pre_release));
             }
             ExtensionState::Installing => buttons.push(button("Installing", false, "", Vec::new())),
             ExtensionState::Uninstalling => buttons.push(button("Uninstalling", false, "", Vec::new())),
@@ -602,6 +597,18 @@ impl Workbench {
     }
 }
 
+/// InstallDropdownAction: with `preferPreReleases` (a quality other than `stable`) the pre-release install comes first.
+fn install_dropdown(id: String, has_pre_release: bool) -> ButtonSpec {
+    let prefer_pre_release = !crate::product::is_stable();
+    let label = if has_pre_release && prefer_pre_release { "Install Pre-Release" } else { "Install" };
+    let mut dropdown = Vec::new();
+    if has_pre_release {
+        let (command, title) = if prefer_pre_release { ("extensions.install", "Install Release Version") } else { ("extensions.installPreRelease", "Install Pre-Release Version") };
+        dropdown.push(MenuAction::Command { id: command.into(), title: title.into(), enabled: true, checked: false, alt: None });
+    }
+    ButtonSpec { label: label.into(), prominent: true, command: "extensions.install", args: vec![json!(id), json!(has_pre_release && prefer_pre_release)], dropdown }
+}
+
 /// extensionsViewlet.ts `FilterExtensionsAction` submenu: the queries it types into the search box.
 fn extensions_filter_actions() -> Vec<MenuAction> {
     let command = |id: String, title: &str| MenuAction::Command { id, title: title.into(), enabled: true, checked: false, alt: None };
@@ -638,4 +645,25 @@ fn extension_local_icon(extension: &Extension) -> Option<std::path::PathBuf> {
 fn capitalize(name: &str) -> String {
     let mut chars = name.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::menus::MenuAction;
+
+    #[test]
+    fn only_a_stable_build_installs_the_release_version_first() {
+        let install = |quality| {
+            let _quality = crate::product::test_quality::set(quality);
+            let button = super::install_dropdown("pub.ext".into(), true);
+            let [MenuAction::Command { id, title, .. }] = button.dropdown.as_slice() else { panic!("one dropdown command") };
+            (button.label, button.args[1].clone(), id.clone(), title.clone())
+        };
+        assert_eq!(install(Some("stable")), ("Install".into(), json!(false), "extensions.installPreRelease".into(), "Install Pre-Release Version".into()));
+        for quality in [Some("insider"), None] {
+            assert_eq!(install(quality), ("Install Pre-Release".into(), json!(true), "extensions.install".into(), "Install Release Version".into()));
+        }
+    }
 }

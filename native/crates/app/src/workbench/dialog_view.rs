@@ -44,7 +44,7 @@ pub struct DialogResult {
 }
 
 pub(super) struct ShownDialog {
-    dialog: CustomDialog,
+    pub(super) dialog: CustomDialog,
     checked: bool,
     focused: usize,
     reply: oneshot::Sender<DialogResult>,
@@ -59,7 +59,7 @@ impl Workbench {
         receiver
     }
 
-    fn close_custom_dialog(&mut self, button: usize, cx: &mut Context<Self>) {
+    pub(super) fn close_custom_dialog(&mut self, button: usize, cx: &mut Context<Self>) {
         if self.dialogs.is_empty() {
             return;
         }

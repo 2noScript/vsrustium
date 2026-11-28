@@ -20,7 +20,7 @@ const RELAUNCH_SETTINGS: [&str; 9] = [
     "workbench.enableExperiments",
     "telemetry.feedback.enabled",
 ];
-/// Observed while the product's quality is not `stable` (the port's product.json has no quality).
+/// Observed while the product's quality is not `stable`.
 const PPE_SETTING: &str = "_extensionsGallery.enablePPE";
 
 /// `ChangeObserver` per setting: the last value seen, `None` before the first.
@@ -49,14 +49,7 @@ impl Workbench {
     /// shortcut: a changed default (an extension contributing one) also asks, where upstream skips DEFAULT-sourced
     /// changes; none of the observed settings has an extension default in the built-ins.
     pub(super) fn check_relaunch_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let mut values: Vec<Value> = RELAUNCH_SETTINGS
-            .iter()
-            .map(|key| match (*key, self.setting(key)) {
-                ("window.titleBarStyle", style) if style != "native" && style != "custom" => Value::Null,
-                (_, value) => value,
-            })
-            .collect();
-        values.push(self.setting(PPE_SETTING));
+        let values = observed_values(|key| self.setting(key));
         if !self.relauncher.handle_change(values) || !window.is_window_active() {
             return;
         }
@@ -70,6 +63,21 @@ impl Workbench {
         })
         .detach();
     }
+}
+
+/// The values `check_relaunch_settings` compares, in RELAUNCH_SETTINGS order, then the PPE gallery setting.
+fn observed_values(setting: impl Fn(&str) -> Value) -> Vec<Value> {
+    let mut values: Vec<Value> = RELAUNCH_SETTINGS
+        .iter()
+        .map(|key| match (*key, setting(key)) {
+            ("window.titleBarStyle", style) if style != "native" && style != "custom" => Value::Null,
+            (_, value) => value,
+        })
+        .collect();
+    if !crate::product::is_stable() {
+        values.push(setting(PPE_SETTING));
+    }
+    values
 }
 
 /// `INativeHostService.relaunch`: the same executable and arguments start again, then this process quits.
@@ -94,5 +102,14 @@ mod tests {
         assert!(!relauncher.handle_change(vec![json!(false), json!("custom")]));
         assert!(relauncher.handle_change(vec![json!(true), json!("custom")]));
         assert!(!relauncher.handle_change(vec![json!(true), json!("custom")]));
+    }
+
+    #[test]
+    fn a_stable_build_does_not_observe_the_ppe_gallery() {
+        for (quality, observed) in [(Some("stable"), false), (Some("insider"), true), (None, true)] {
+            let _quality = crate::product::test_quality::set(quality);
+            let values = super::observed_values(|key| json!(key == super::PPE_SETTING));
+            assert_eq!(values.contains(&json!(true)), observed, "{quality:?}");
+        }
     }
 }

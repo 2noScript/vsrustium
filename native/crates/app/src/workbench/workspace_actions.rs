@@ -75,7 +75,7 @@ impl Workbench {
         self.commands.register("workbench.action.files.showOpenedFileInNewWindow", |workbench, _, window, cx| {
             let file = workbench.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
             let Some(file) = file else {
-                let _ = dialog::show_message_box(window, PromptLevel::Critical, "The active editor must contain an openable resource.", None, &["OK"], None, cx);
+                let _ = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "The active editor must contain an openable resource.", None, &["OK"], None, cx);
                 return Outcome::done();
             };
             super::host::open_new_window(Some(file), cx);
@@ -117,7 +117,7 @@ impl Workbench {
         for openable in openables {
             if !openable.path().exists() {
                 let detail = format!("The path '{}' does not exist on this computer.", path_label(openable.path(), None));
-                let _ = dialog::show_message_box(window, PromptLevel::Info, "Path does not exist", Some(&detail), &["OK"], None, cx);
+                let _ = dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Info, "Path does not exist", Some(&detail), &["OK"], None, cx);
                 continue;
             }
             opened = true;
@@ -216,7 +216,7 @@ impl Workbench {
 
     /// `ClearRecentFilesAction`: after the confirmation, the global list and the editor history are cleared.
     fn clear_recently_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = dialog::show_message_box(window, PromptLevel::Warning, "Do you want to clear all recently opened files and workspaces?", Some("This action is irreversible!"), &["Clear", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, "Do you want to clear all recently opened files and workspaces?", Some("This action is irreversible!"), &["Clear", "Cancel"], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {

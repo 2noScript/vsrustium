@@ -435,7 +435,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.resetFocusedViewLocation", |workbench, _, window, cx| {
             let Some(view) = workbench.focused_movable_view(window).and_then(|id| workbench.movable_view(id)) else {
-                drop(window.prompt(PromptLevel::Critical, "There is no view currently focused.", None, &["OK"], cx));
+                drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "There is no view currently focused.", None, &["OK"], None, cx));
                 return Outcome::done();
             };
             if workbench.view_container(&view) != view.default_container {
@@ -532,11 +532,11 @@ impl Workbench {
     /// MoveFocusedViewAction: new entries in the locations the view is not alone in, then the other containers.
     fn move_focused_view(&mut self, view: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = view else {
-            drop(window.prompt(PromptLevel::Critical, "There is no view currently focused.", None, &["OK"], cx));
+            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "There is no view currently focused.", None, &["OK"], None, cx));
             return;
         };
         let Some(view) = self.movable_view(view) else {
-            drop(window.prompt(PromptLevel::Critical, "The currently focused view is not movable.", None, &["OK"], cx));
+            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "The currently focused view is not movable.", None, &["OK"], None, cx));
             return;
         };
         let current = self.view_container(&view);

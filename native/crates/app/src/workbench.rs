@@ -1367,17 +1367,28 @@ impl Workbench {
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
+                    .id("manage")
+                    .role(gpui::Role::Button)
+                    .aria_label(self.manage_activity_title())
                     .cursor_pointer()
                     .children(self.manage_activity_badge())
                     .child(output_view::bounds_tracker(self.manage_bounds.clone()))
                     .child(self.hover_target("manage", HoverContent::Text(self.manage_activity_title()), hover))
-                    // globalCompositeBar.ts: a left mouse down opens MenuId.GlobalActivity beside the button.
-                    .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
-                        let context = workbench.key_context(window);
-                        let actions = crate::menus::menu_actions(&workbench.menus, MenuId::GlobalActivity, &context);
-                        workbench.show_context_menu_beside(actions, &context, workbench.manage_bounds.get(), window, cx);
-                    })),
+                    // globalCompositeBar.ts: a left mouse down, or the button's press, opens MenuId.GlobalActivity beside it.
+                    .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| workbench.show_manage_menu(window, cx)))
+                    .on_a11y_action(gpui::accesskit::Action::Click, {
+                        let workbench = cx.entity().downgrade();
+                        move |_, window, cx| {
+                            let _ = workbench.update(cx, |workbench, cx| workbench.show_manage_menu(window, cx));
+                        }
+                    }),
             )
+    }
+
+    fn show_manage_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let context = self.key_context(window);
+        let actions = crate::menus::menu_actions(&self.menus, MenuId::GlobalActivity, &context);
+        self.show_context_menu_beside(actions, &context, self.manage_bounds.get(), window, cx);
     }
 
     /// The Testing container shows once a controller registers (testing.contribution.ts `TestingContextKeys.providerCount`).

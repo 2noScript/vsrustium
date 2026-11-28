@@ -28,7 +28,7 @@ const HISTORY_COUNTER_KEY: &str = "commandPalette.mru.counter";
 pub struct QuickAccess {
     /// `MenuId.CommandPalette` of the workbench and the extensions.
     pub menu: Vec<MenuItem>,
-    history: CommandsHistory,
+    pub(super) history: CommandsHistory,
     pub editor_history: EditorHistory,
     /// The state of the shown Quick Open picker.
     pub files: Option<FilePickState>,
@@ -530,15 +530,18 @@ impl Workbench {
 
     /// `ClearCommandHistoryAction`: asks first, then empties the history.
     fn clear_command_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let answer = window.prompt(
+        let answer = crate::dialog::show_message_box(
+            window,
+            crate::dialog::InTests::Confirm,
             PromptLevel::Warning,
             "Do you want to clear the history of recently used commands?",
             Some("This action is irreversible!"),
             &["Clear", "Cancel"],
+            None,
             cx,
         );
         cx.spawn_in(window, async move |workbench, cx| {
-            if answer.await == Ok(0) {
+            if matches!(answer.await, Ok((0, _))) {
                 let _ = workbench.update(cx, |workbench, _| {
                     workbench.quick_access.history.clear();
                     workbench.save_command_history();
@@ -585,7 +588,7 @@ fn show_command_error(label: &str, error: &Value, window: &mut Window, cx: &mut 
     let message = format!("Command '{label}' resulted in an error");
     let detail = error["message"].as_str().unwrap_or_default().to_owned();
     // The only button closes the dialog, so the answer is not needed.
-    drop(window.prompt(PromptLevel::Critical, &message, Some(&detail), &["OK"], cx));
+    drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &message, Some(&detail), &["OK"], None, cx));
 }
 
 mod goto_line;

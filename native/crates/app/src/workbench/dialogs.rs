@@ -47,12 +47,8 @@ impl Workbench {
 
     /// `dialogService.about`: the product name and its details with Copy and OK; Copy puts the details on the clipboard.
     fn show_about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // DialogService.about refuses while extension tests run.
-        if self.skip_dialogs {
-            return;
-        }
         let details = about_details(&os_properties());
-        let answer = dialog::show_message_box(window, PromptLevel::Info, crate::product::name_long(), Some(&format!("\n{details}")), &["Copy", "OK"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, crate::product::name_long(), Some(&format!("\n{details}")), &["Copy", "OK"], None, cx);
         cx.spawn(async move |_, cx| {
             if let Ok((0, _)) = answer.await {
                 let _ = cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(details)));
@@ -104,5 +100,29 @@ mod tests {
         let lines: Vec<&str> = details.lines().collect();
         assert!(lines[0].starts_with("Version: 1.147"));
         assert_eq!(&lines[1..], ["Commit: Unknown", "Date: Unknown", "OS: Test OS test-arch 1.0"]);
+    }
+
+    #[gpui::test]
+    fn extension_tests_confirm_confirmations_and_refuse_prompts(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-skip-dialogs-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
+        let modal = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.skip_dialogs = true;
+            workbench.quick_access.history.push("workbench.action.showCommands");
+            drop(workbench.execute_command("workbench.action.clearCommandHistory", Vec::new(), window, cx));
+            let args = [serde_json::json!(1), serde_json::json!("Sure?"), serde_json::json!({ "modal": true }), serde_json::json!([{ "title": "Yes", "handle": 0 }])];
+            workbench.show_extension_message(&args, window, cx)
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.quick_access.history.peek("workbench.action.showCommands"), None, "a confirmation is confirmed"));
+        let crate::commands::Outcome::Pending(mut reply) = modal else { panic!("a modal message waits for its dialog") };
+        let error = reply.try_recv().unwrap().expect("answered").expect_err("a prompt is refused");
+        assert_eq!(error["message"], "DialogService: refused to show dialog in tests. Contents: Sure?");
     }
 }

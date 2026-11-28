@@ -185,6 +185,9 @@ fn main() -> anyhow::Result<()> {
     let working_dir = std::env::current_dir()?;
     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
     product::load(&app_root, app_root.ends_with("Contents/Resources/app"));
+    if product::is_stable() {
+        config::registry::use_stable_quality();
+    }
     encoding_guess::set_app_root(&app_root);
     // argv.ts `buildVersionMessage`: version, commit and process.arch; upstream prints no product name here.
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
@@ -219,7 +222,8 @@ fn main() -> anyhow::Result<()> {
     let open_url = flag_value("--open-url");
     let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
     // main.ts: `--export-default-keybindings [folder]`, a folder relative to the working directory, else `<appRoot>/doc`.
-    let export_default_keybindings = args.iter().any(|arg| arg == "--export-default-keybindings").then(|| {
+    // keybindingsExport.contribution.ts ignores it on a stable build.
+    let export_default_keybindings = (args.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
         flag_value("--export-default-keybindings").filter(|folder| !folder.starts_with("--")).map_or_else(|| app_root.join("doc"), |folder| working_dir.join(folder))
     });
     // Before any scan: the display language decides the manifests' messages.
@@ -684,7 +688,9 @@ fn run_extension_host(
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     let mut init = init_data(&paths, &extensions, &VERSION);
-    init["quality"] = product::get("quality").clone();
+    init["quality"] = json!(product::quality());
+    // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
+    init["consoleForward"]["includeStack"] = json!(!(app_root.ends_with("Contents/Resources/app") && product::is_stable()));
     // StateService of main.ts: `storage.json` in the global storage folder.
     let global_storage = user_data.join("User/globalStorage");
     std::fs::create_dir_all(&global_storage)?;
@@ -752,7 +758,7 @@ fn run_extension_host(
 }
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
-static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match product::get("quality").as_str() {
+static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match product::quality() {
     Some(quality) if quality != "stable" => format!("1.147.0-{quality}"),
     _ => "1.147.0".to_owned(),
 });

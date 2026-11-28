@@ -646,6 +646,12 @@ pub fn workbench_menus() -> Vec<MenuItem> {
     // fileActions.contribution.ts: checked unless `files.autoSave` is `off`.
     let entry = Entry::Command { id: "workbench.action.toggleAutoSave".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("config.files.autoSave != 'off'")), alt: None };
     items.push(MenuItem { menu: MenuId::MenubarFileMenu, entry, title: "A&&uto Save".into(), group: "5_autosave".into(), order: 1., when: None });
+    // update.ts `UpdateContribution`: Show Update Release Notes on a stable build only.
+    if crate::product::is_stable() {
+        let entry = Entry::Command { id: "update.showUpdateReleaseNotes".into(), precondition: None, toggled: None, alt: None };
+        let when = Expr::deserialize("updateState == 'ready' && majorMinorUpdateAvailable");
+        items.push(MenuItem { menu: MenuId::GlobalActivity, entry, title: "Show Update Release Notes".into(), group: "7_update".into(), order: 1., when });
+    }
     // stickyScrollActions.ts and breadcrumbsControl.ts: the toggles' checked titles, the only ones the menu shows while it is open.
     for (id, setting, title) in [("breadcrumbs.toggle", "breadcrumbs.enabled", "Breadcrumbs"), ("editor.action.toggleStickyScroll", "editor.stickyScroll.enabled", "Sticky Scroll")] {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Expr::deserialize(&format!("config.{setting} == true"))), alt: None };

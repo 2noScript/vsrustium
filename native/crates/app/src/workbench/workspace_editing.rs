@@ -316,7 +316,7 @@ impl Workbench {
         if open_elsewhere {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let detail = "The workspace is already opened in another window. Please close that window first and then try again.";
-            let _ = dialog::show_message_box(window, PromptLevel::Info, &format!("Unable to save workspace '{name}'"), Some(detail), &["OK"], None, cx);
+            let _ = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &format!("Unable to save workspace '{name}'"), Some(detail), &["OK"], None, cx);
         }
         !open_elsewhere
     }
@@ -421,7 +421,7 @@ pub(super) async fn save_untitled_before_shutdown(workbench: &WeakEntity<Workben
             return None;
         }
         let message = "Do you want to save your workspace configuration as a file?";
-        let answer = dialog::show_message_box(window, PromptLevel::Warning, message, Some("Save your workspace if you plan to open it again."), &["Save", "Don't Save", "Cancel"], Some("Always discard untitled workspaces without asking"), cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, message, Some("Save your workspace if you plan to open it again."), &["Save", "Don't Save", "Cancel"], Some("Always discard untitled workspaces without asking"), cx);
         Some((untitled, user_data, answer))
     });
     let Ok(Some((untitled, user_data, answer))) = asked else { return false };

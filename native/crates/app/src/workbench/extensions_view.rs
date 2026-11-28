@@ -476,6 +476,10 @@ impl Workbench {
             let pre_release = args.get(1) == Some(&Value::Bool(true));
             workbench.execute_command("workbench.extensions.installExtension", vec![json!(id), json!({ "installPreReleaseVersion": pre_release })], window, cx)
         });
+        self.commands.register("extensions.installPreRelease", |workbench, args, window, cx| {
+            let id = args.first().and_then(Value::as_str).unwrap_or_default().to_owned();
+            workbench.execute_command("workbench.extensions.installExtension", vec![json!(id), json!({ "installPreReleaseVersion": true })], window, cx)
+        });
         self.commands.register("extensions.update", |workbench, args, _, cx| {
             let id = args.first().and_then(Value::as_str).unwrap_or_default();
             match workbench.find_extension(id) {
@@ -704,12 +708,13 @@ impl Workbench {
         }
         let ids: Vec<String> = text.split_whitespace().filter_map(|word| word.strip_prefix("@id:")).map(str::to_owned).collect();
         pane.loading = true;
-        let options = QueryOptions { text: text.trim().chars().take(350).collect(), page_size: Some(PAGE_SIZE), page_number: page, sort_by, sort_order: None, include_pre_release: true };
+        let options = QueryOptions { text: text.trim().chars().take(350).collect(), page_size: Some(PAGE_SIZE), page_number: page, sort_by, sort_order: None, include_pre_release: !crate::product::is_stable() };
+        let pre_release = options.include_pre_release;
         let pane_query = pane.query.clone();
         let fetch = cx.background_executor().spawn(async move {
             let gallery = Gallery::open_vsx(&crate::VERSION);
             if !ids.is_empty() {
-                let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release: true }).collect();
+                let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release }).collect();
                 return gallery.get_extensions(&infos, false).map(|found| {
                     let total = found.len();
                     (found, total)
@@ -809,8 +814,9 @@ impl Workbench {
         let pane = &mut self.extensions_viewlet.panes[index];
         pane.loading = true;
         let pane_query = pane.query.clone();
+        let pre_release = !crate::product::is_stable();
         let fetch = cx.background_executor().spawn(async move {
-            let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release: false }).collect();
+            let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release }).collect();
             let found = Gallery::open_vsx(&crate::VERSION).get_extensions(&infos, true)?;
             // The view lists them in the recommendations' order.
             Ok::<_, anyhow::Error>(ids.iter().filter_map(|id| found.iter().find(|extension| extension.id.eq_ignore_ascii_case(id)).cloned()).collect::<Vec<_>>())

@@ -325,6 +325,13 @@ impl Workbench {
         context.extend(self.context_keys.clone());
         // update.ts CONTEXT_UPDATE_STATE.
         context.insert("updateState".into(), json!(self.update_state.type_name()));
+        // update.ts MAJOR_MINOR_UPDATE_AVAILABLE, set while an update is ready.
+        if let crate::update::State::Ready { update, .. } = &self.update_state {
+            let current = crate::product::get("version").as_str().unwrap_or_default();
+            context.insert("majorMinorUpdateAvailable".into(), json!(super::update::is_major_minor_update(current, &update.product_version)));
+        }
+        // contextkeys.ts ProductQualityContext.
+        context.insert("productQualityType".into(), json!(crate::product::quality().unwrap_or_default()));
         // list.contribution.ts `ListContext`; listSupportsKeyboardNavigation is the deprecated name.
         for key in ["listSupportsTypeNavigation", "listSupportsKeyboardNavigation"] {
             context.entry(key.into()).or_insert(json!(true));
