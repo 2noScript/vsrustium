@@ -293,8 +293,8 @@ impl TaffyLayoutEngine {
     //  1. Pre-layout metric snapping. Before Taffy computes layout, all
     //     authored absolute lengths are rounded in `to_taffy`. This
     //     includes borders, padding, gaps, and explicit sizes.
-    //     Custom-measured leaf nodes have their measured sizes rounded up
-    //     to integer device-pixel lengths.
+    //     Custom-measured leaf nodes have their measured widths rounded up
+    //     to integer device-pixel lengths, and their heights to 1/64px.
     //
     //  2. Post-layout edge snapping. After Taffy resolves the tree, layout
     //     relationships such as flex shares, grid tracks, percentages, and
@@ -410,7 +410,12 @@ impl From<LayoutId> for NodeId {
 }
 
 fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+    Size {
+        width: ceil_to_device_pixel(size.width.0.max(0.0), scale_factor),
+        // Chromium keeps a line box's height in 1/64px LayoutUnits (line-height 1.4 at 13px is 18.2, not 18.5)
+        // and snaps only the edges, which post-layout snapping does here.
+        height: (size.height.0.max(0.0) * 64.0).ceil() / 64.0 * scale_factor,
+    }
 }
 
 fn border_widths_to_taffy(
