@@ -46,7 +46,7 @@ fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppCo
     let (names, rows, added) = workbench.read_with(cx, |workbench, _| {
         let names: Vec<String> = workbench.editors.editors.iter().map(|editor| workbench.editor_name(editor)).collect();
         let input = workbench.editors.active_multi_diff().unwrap();
-        let rows = input.files[0].rows(&workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().lines, 5, true);
+        let rows = input.files[0].rows(&workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().lines, 5, true, &[], &[]);
         (names, rows, input.files[1].status())
     });
     assert_eq!(names, ["Changes (2 files)"]);
