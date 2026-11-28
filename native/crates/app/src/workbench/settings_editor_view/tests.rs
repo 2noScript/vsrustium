@@ -41,6 +41,14 @@ fn the_rows_take_chromiums_heights(cx: &mut TestAppContext) {
     assert!(heights.iter().zip(chromium).all(|(height, chromium)| (f32::from(*height) - chromium).abs() < 0.5), "{heights:?}");
 }
 
+/// listView.ts measures a dynamic row with `offsetHeight`: the next row starts a whole pixel count below.
+#[gpui::test]
+fn rows_advance_by_their_rounded_heights(cx: &mut TestAppContext) {
+    let (_workbench, cx) = settings_editor_window(cx);
+    let [first, second] = ["setting-item-1", "setting-item-2"].map(|name| cx.debug_bounds(name).unwrap());
+    assert_eq!(second.origin.y - first.origin.y, first.size.height.round());
+}
+
 /// inputBox.css: Editor: Font Size's input is 25px tall, its text 7px in (a 1px border, 6px of padding).
 #[gpui::test]
 fn the_number_input_takes_input_box_css(cx: &mut TestAppContext) {

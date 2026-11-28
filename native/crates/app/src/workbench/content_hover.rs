@@ -32,6 +32,8 @@ pub(super) struct ContentHover {
     pub(super) widget_bounds: Rc<Cell<Option<Bounds<f32>>>>,
     /// The rows' height before `max_height` clips them, which `_findPositionPreference` compares to the space.
     pub(super) content_height: Rc<Cell<f32>>,
+    /// The widget's padding box width before contentHoverWidget.ts `handleContentsChanged` sets it, per shown result.
+    pub(super) natural_width: Rc<Cell<Option<f32>>>,
     serial: usize,
     /// Counts the shows from hidden, which replay the `fade-in` animation.
     pub(super) shows: usize,
@@ -574,6 +576,7 @@ impl Workbench {
             self.color_detector.picker = None;
         }
         self.content_hover.shown = result;
+        self.content_hover.natural_width.set(None);
         self.code_actions_hover_changed(cx);
         cx.notify();
     }
