@@ -1011,7 +1011,7 @@ impl Workbench {
     }
 
     /// A `.monaco-text-button` label with `supportIcons`. button.css: the button is a flex box, so the whitespace
-    /// around an icon collapses, and `.codicon` takes `margin: 0 0.2em` of the 13px font.
+    /// around an icon collapses, and `.codicon` takes `margin: 0 0.2em` of the button's 12px font.
     pub(super) fn button_label(&self, text: &str, color: Rgba) -> Div {
         let chars: Vec<char> = text.chars().collect();
         let mut line = div().flex().items_center().min_w_0();
@@ -1025,7 +1025,7 @@ impl Workbench {
             };
             line = line.when(!segment.trim().is_empty(), |line| line.child(segment.trim().to_owned()));
             segment.clear();
-            line = line.child(self.icon(&name, 16., 16., color).mx(px(2.6)));
+            line = line.child(self.icon(&name, 16., 16., color).mx(px(2.4)));
             index += length;
         }
         line.when(!segment.trim().is_empty(), |line| line.child(segment.trim().to_owned()))

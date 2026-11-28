@@ -12,10 +12,14 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
+use super::markdown_view::MarkdownStyle;
+use super::opener::{OpenOptions, Target};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::custom_tree::{Collapsible, CustomTree, TreeItem};
+use crate::markdown::MarkdownString;
 use crate::menus::MenuId;
+use crate::notifications::{Node, parse_linked_text};
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +52,33 @@ pub(super) struct TreeViews {
 }
 
 /// Pane ids are `&'static str`; a contributed view's id is interned once, so a reinstall does not leak again.
+/// A line of a markdown `TreeView.message` (treeView.ts `processMessage`): a lone link is a button, secondary right
+/// after another button; any other line renders as markdown.
+#[derive(Debug, PartialEq)]
+enum MessageLine<'a> {
+    Button { label: String, href: String, title: Option<String>, secondary: bool },
+    Markdown(&'a str),
+}
+
+fn message_lines(value: &str) -> Vec<MessageLine<'_>> {
+    let mut lines = Vec::new();
+    let mut after_button = false;
+    for line in value.split('\n') {
+        let mut nodes = parse_linked_text(line);
+        match nodes.as_mut_slice() {
+            [Node::Link { label, href, title }] => {
+                lines.push(MessageLine::Button { label: std::mem::take(label), href: std::mem::take(href), title: title.take(), secondary: after_button });
+                after_button = true;
+            }
+            _ => {
+                lines.push(MessageLine::Markdown(line));
+                after_button = false;
+            }
+        }
+    }
+    lines
+}
+
 pub(super) fn static_id(id: &str) -> &'static str {
     static IDS: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
     let mut ids = IDS.lock().unwrap();
@@ -143,7 +174,7 @@ impl Workbench {
                 cx.notify();
             }
             "$reveal" => return self.reveal_tree_item(id, arg(1).clone(), arg(2).clone(), window, cx),
-            "$setMessage" => self.update_tree(&id, |tree| tree.message = Some(arg(1).as_str().or(arg(1)["value"].as_str()).unwrap_or_default().to_owned()).filter(|message| !message.is_empty()), cx),
+            "$setMessage" => self.update_tree(&id, |tree| tree.message = Some(arg(1).clone()).filter(|message| message.as_str() != Some("")), cx),
             "$setTitle" => self.update_tree(&id, |tree| (tree.title, tree.description) = (arg(1).as_str().map(str::to_owned), arg(2).as_str().map(str::to_owned)), cx),
             "$setBadge" => self.update_tree(&id, |tree| tree.badge = Some(arg(1).clone()).filter(|badge| !badge.is_null()), cx),
             "$disposeTree" => self.update_tree(&id, |tree| *tree = CustomTree::default(), cx),
@@ -360,7 +391,7 @@ impl Workbench {
         let collapse_all = tree.show_collapse_all.then(|| self.search_action("collapse-all", static_id(&format!("workbench.actions.treeView.{id}.collapseAll")), true, cx));
         // paneCompositePart.css: 4px after each title action.
         let actions = div().flex().gap(px(4.)).child(self.inline_actions(MenuId::ViewTitle, &context, Vec::new(), foreground, cx).gap(px(4.))).children(collapse_all).into_any_element();
-        let message = tree.message.clone().map(|message| div().pt(px(4.)).pb(px(4.)).pl(px(18.)).pr(px(12.)).line_height(px(18.2)).child(message));
+        let message = tree.message.as_ref().map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
         let tree_rows = tree.rows();
         let depths: Vec<usize> = tree_rows.iter().map(|(_, depth)| depth + 1).collect();
@@ -381,6 +412,74 @@ impl Workbench {
             .children(rows)
             .into_any_element();
         super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), show_actions: focused, body }
+    }
+
+    /// treeView.ts `showMessage` in views.css `.message`: a string as text, a markdown string by `processMessage`.
+    fn tree_view_message(&self, id: &str, message: &Value, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
+        let container = div().flex().pt(px(4.)).pb(px(4.)).pl(px(18.)).pr(px(12.)).line_height(px(18.2));
+        if let Some(text) = message.as_str() {
+            return container.child(text.to_owned());
+        }
+        let markdown = MarkdownString::from_value(message);
+        let enablements = crate::keybindings::command_enablements(&self.extensions);
+        let style = MarkdownStyle { font_size: 13., line_height: 18.2, foreground: self.foreground_or("sideBar.foreground") };
+        let lines = message_lines(markdown.value);
+        let count = lines.len();
+        let mut rendered = div().w_full().flex().flex_col();
+        for (index, line) in lines.into_iter().enumerate() {
+            let element_id = format!("tree-message-{id}-{index}");
+            rendered = match line {
+                MessageLine::Button { label, href, title, secondary } => {
+                    let command = href.strip_prefix("command:").map(|command| command.split('?').next().unwrap_or(command));
+                    let enabled = command.and_then(|command| enablements.get(command)).is_none_or(|precondition| precondition.evaluate(context));
+                    // views.css: `.button-container` at most 300px wide, centered, 8px above the next line.
+                    let button = self.tree_message_button(element_id, &label, href, title, secondary, enabled, cx);
+                    rendered.child(div().w_full().max_w(px(300.)).mx_auto().when(index + 1 < count, |container| container.pb(px(8.))).child(button))
+                }
+                MessageLine::Markdown(line) => {
+                    let blocks = crate::markdown::parse(&MarkdownString { value: line, is_trusted: markdown.is_trusted, support_theme_icons: markdown.support_theme_icons });
+                    // views.css: `.message p` has 4px of bottom padding.
+                    rendered.when(!blocks.is_empty(), |rendered| rendered.child(self.markdown_blocks(&element_id, &blocks, style, "", cx).pb(px(4.))))
+                }
+            };
+        }
+        container.child(rendered)
+    }
+
+    /// A `monaco-text-button` with `supportIcons` (button.css: 4px 8px padding, 16px lines of 12px text), secondary
+    /// colors after another button; a disabled one is dimmed and takes no click.
+    #[allow(clippy::too_many_arguments)]
+    fn tree_message_button(&self, id: String, label: &str, href: String, title: Option<String>, secondary: bool, enabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let [background, foreground, hover] = match secondary {
+            true => ["button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"],
+            false => ["button.background", "button.foreground", "button.hoverBackground"],
+        }
+        .map(|key| self.color(key));
+        let border = self.theme.color(if secondary { "button.secondaryBorder" } else { "button.border" }).or_else(|| self.theme.color("button.border"));
+        div()
+            .id(gpui::SharedString::from(id.clone()))
+            .w_full()
+            .px(px(8.))
+            .py(px(4.))
+            .flex()
+            .justify_center()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(border.unwrap_or(gpui::transparent_black().into()))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .bg(background)
+            .text_color(foreground)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(self.button_label(label, foreground))
+            .when_some(title, |button, title| button.child(self.hover_target(gpui::SharedString::from(id), HoverContent::Text(title), HoverOptions::mouse())))
+            .when(!enabled, |button| button.opacity(0.4))
+            .when(enabled, |button| {
+                button.cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                    drop(workbench.open_link(Target::Text(href.clone()), OpenOptions { allow_commands: true, ..Default::default() }, window, cx));
+                }))
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
