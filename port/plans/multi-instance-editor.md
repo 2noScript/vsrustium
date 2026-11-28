@@ -57,6 +57,9 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
   with it); layout and wheel go through the same swap. Notebook cells and playground snippets draw this way (their
   press still goes through the cell's or snippet's cover, which focuses it first). Each text area's element id carries
   its model id: two text areas sharing one id shared one hover state and redrew forever.
+- Done: a notebook cell's editor takes a wheel it can scroll before the list (`cell_editor_wheel`, capture phase: GPUI
+  bubbles in reverse paint order, so the list layer painted after the cells would run first in either phase).
+- Done: the focused code editor's cursor blinks (`editor_view/cursor_blink.rs`).
 - Open: the diff original pane through `code_editor_area`; multi diff files as `OpenEditor`s per side.
 
 ## Gaps kept named

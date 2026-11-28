@@ -130,8 +130,8 @@ function portUserDataDir() {
 	mkdirSync(join(userData, 'User'), { recursive: true });
 	// Trust is off in referenceUserData; SETTINGS turns it on for both. cua-driver reads the accessibility tree, which
 	// the port takes for a screen reader as the reference does, so both run with accessibility support off. Reduced
-	// motion as in referenceUserData.
-	writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false, 'workbench.startupEditor': 'none', 'editor.accessibilitySupport': 'off', 'workbench.reduceMotion': 'on', ...settings }));
+	// motion and the solid cursor as in referenceUserData.
+	writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false, 'workbench.startupEditor': 'none', 'editor.accessibilitySupport': 'off', 'workbench.reduceMotion': 'on', 'editor.cursorBlinking': 'solid', ...settings }));
 	copyUserTasks(userData);
 	return userData;
 }

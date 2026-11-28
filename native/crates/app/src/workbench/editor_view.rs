@@ -24,6 +24,7 @@ pub(super) mod injected_text_view;
 pub(super) mod merge_editor_view;
 pub(super) mod multi_diff_editor_view;
 mod comment_glyph;
+pub(super) mod cursor_blink;
 pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;
 pub(super) mod sticky_scroll_view;
@@ -1287,6 +1288,7 @@ impl Workbench {
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
         let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some();
         let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
+        let cursor_shown = focused && self.focused_cursor_shown(editor, cx);
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
         let tab_size = editor.document().indentation.tab_size;
@@ -1602,8 +1604,7 @@ impl Workbench {
                     let end = layout.width() * char_width + 0.2 * metrics.font_size;
                     content = content.child(div().absolute().top_0().left(px(end)).text_color(fold_placeholder).cursor_pointer().child("\u{22EF}"));
                 }
-                for (cursor_index, selection) in selections.iter().enumerate().filter(|(cursor_index, _)| focused && editor.head_view_line(*cursor_index) == view_line) {
-                    // shortcut: the cursor does not blink (editor.cursorBlinking "blink" hides it every 500ms).
+                for (cursor_index, selection) in selections.iter().enumerate().filter(|(cursor_index, _)| cursor_shown && editor.head_view_line(*cursor_index) == view_line) {
                     let color = match (selections.len(), cursor_index) {
                         (1, _) => colors.cursor,
                         (_, 0) => colors.primary_cursor,

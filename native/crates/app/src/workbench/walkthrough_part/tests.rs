@@ -189,6 +189,25 @@ fn a_wheel_over_an_unfocused_snippet_scrolls_that_snippet(cx: &mut TestAppContex
     });
 }
 
+#[gpui::test]
+fn the_focused_snippet_cursor_blinks_and_shows_after_a_move(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench(cx);
+    let first = workbench.read_with(cx, |workbench, _| workbench.snippet_models()[0].document().path.clone());
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_snippet(first, window, cx));
+    cx.run_until_parked();
+    let hidden = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.cursor_blink.borrow().hidden);
+    assert!(!hidden(cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(hidden(cx), "the cursor hides after 500ms");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx)));
+    cx.run_until_parked();
+    assert!(!hidden(cx), "typing shows the cursor again");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(hidden(cx));
+}
+
 #[test]
 fn kb_macros_become_shortcuts_or_unbound() {
     let label = |command: &str| (command == "editor.action.rename").then(|| "F2".to_owned());
