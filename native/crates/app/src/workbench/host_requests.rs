@@ -421,7 +421,7 @@ impl Workbench {
             return shown;
         }
         let (scheme, ref path) = uri_parts(uri)?;
-        self.activate_column(&options["position"]);
+        self.activate_column(&options["position"], Some((scheme, path)));
         if !options["position"].as_i64().is_some_and(|column| column >= 0) {
             self.leave_locked_group(scheme, path);
         }

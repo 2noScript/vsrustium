@@ -136,6 +136,7 @@ mod terminal_contrib;
 mod terminal_find;
 mod terminal_links;
 mod terminal_suggest;
+mod editor_quick_access;
 mod terminal_quick_access;
 mod terminal_history;
 mod terminal_decorations;
@@ -216,6 +217,7 @@ mod smooth_scrolling;
 mod sticky_outline;
 mod save_conflict;
 mod editor_state;
+mod editor_group_watermark;
 mod empty_editor_hint;
 mod text_input;
 mod timeline_view;
@@ -840,6 +842,8 @@ impl Workbench {
         workbench.register_zen_mode_actions();
         workbench.register_centered_layout_actions();
         workbench.register_editor_group_actions();
+        workbench.register_editor_quick_access_commands();
+        workbench.register_editor_menu_commands();
         workbench.register_webview_actions();
         workbench.register_history_actions();
         workbench.register_search_editor_actions();
@@ -1171,7 +1175,20 @@ impl Workbench {
                     workbench.show_title_bar_context_menu(MenuId::TitleBarTitleContext, event.position, window, cx);
                 }
             }));
-        let center = div().absolute().top(px(6.5)).w_full().h(px(24.)).flex().justify_center().items_center().opacity(opacity).child(title);
+        // NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
+        let height = match (command_center_visible, is_tahoe_or_newer()) {
+            (true, _) => 35.,
+            (false, true) => 32.,
+            (false, false) => 28.,
+        };
+        // titlebarpart.css: the items center in the bar above its 1px border, 1.5px higher in a 32px bar than in a 35px one;
+        // the plain window title is a 22px line, 0.5px higher than the 24px command center's middle.
+        let lift = (35. - height) / 2.;
+        let (top, line) = match command_center_visible {
+            true => (6.5 - lift, 24.),
+            false => (6.5 - lift + 0.5, 22.),
+        };
+        let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().opacity(opacity).child(title);
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
         let layout_actions = [
             ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
@@ -1181,7 +1198,7 @@ impl Workbench {
         ];
         let right = div()
             .absolute()
-            .top(px(7.5))
+            .top(px(7.5 - lift))
             .right(px(12.))
             .opacity(opacity)
             .flex()
@@ -1208,12 +1225,6 @@ impl Workbench {
                         })),
                 )
             });
-        // NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
-        let height = match (command_center_visible, is_tahoe_or_newer()) {
-            (true, _) => 35.,
-            (false, true) => 32.,
-            (false, false) => 28.,
-        };
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         div()
@@ -1692,8 +1703,7 @@ impl Workbench {
             ThemeKind::HighContrastDark => rgb(0x3c3c3c).into(),
             ThemeKind::HighContrastLight => rgb(0xd9d9d9).into(),
         };
-        // .watermark-container is 280px tall and centered; the letterpress sits at its top.
-        div().h(px(size + 24.)).child(svg().external_path(letterpress_path()).size(px(size)).text_color(color))
+        div().child(svg().external_path(letterpress_path()).size(px(size)).text_color(color))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {

@@ -110,6 +110,24 @@ fn the_tab_menu_closes_around_the_right_clicked_editor(cx: &mut TestAppContext) 
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello world\nsecond line");
 }
 
+/// editor.contribution.ts: the editor title's `...` and the empty group's context menu.
+#[gpui::test]
+fn the_title_more_menu_and_the_empty_group_menu_show_their_items(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("title-more", &["a.txt"], cx);
+    let anchor = gpui::Bounds::new(point(px(900.), px(40.)), gpui::size(px(22.), px(22.)));
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(anchor, window, cx));
+    assert_eq!(menu_titles(&workbench, cx), ["Show Opened Editors", "---", "Close All", "Close Saved", "---", "Enable Preview Editors", "---", "Lock Group", "---", "Configure Editors"]);
+    let group = workbench.read_with(cx, |workbench, _| workbench.editor_group_id());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editor_groups.title_menu_group), Some(group));
+    cx.simulate_keystrokes("escape");
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeEditorsInGroup", vec![], window, cx)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_empty_group_context_menu(group, point(px(400.), px(300.)), window, cx));
+    assert_eq!(menu_titles(&workbench, cx), ["New Text File", "Open File...", "---", "Split Up", "Split Down", "Split Left", "Split Right", "---", "New Window", "---", "Lock Group"]);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editor_groups.title_menu_group), None);
+}
+
 /// editorCommands.ts: Pin Editor sticks the editor (Cmd+K Shift+Enter toggles it), the group's mass closes leave it,
 /// Cmd+W opens the next non-sticky editor instead (`preventPinnedEditorClose`), Close Pinned Editor closes it.
 #[gpui::test]

@@ -105,6 +105,8 @@ pub(super) struct EditorGroups {
     pub(super) tab_scrolls: std::cell::RefCell<HashMap<(u32, bool), super::editor_view::tab_scroll::TabScroll>>,
     /// multiEditorTabsControl.ts `lastMouseWheelEventTime`.
     pub(super) last_tab_wheel: Cell<Option<std::time::Instant>>,
+    /// The group whose title `...` opened the context menu: its button keeps `.monaco-dropdown.active` while it shows.
+    pub(super) title_menu_group: Option<u32>,
 }
 
 impl EditorGroups {
@@ -488,8 +490,8 @@ impl Workbench {
 
     /// editorGroupColumn.ts `columnToEditorGroup`: ACTIVE (-1) keeps the active group; column `n` is the nth group in
     /// grid order, adding groups in the side-by-side direction up to it below 9; else SIDE (-2), the group beside
-    /// the active one, created when there is none.
-    pub(super) fn activate_column(&mut self, column: &Value) {
+    /// the active one, created when there is none or it is locked without `opening` open (editorGroupFinder.ts).
+    pub(super) fn activate_column(&mut self, column: &Value, opening: Option<(&str, &std::path::Path)>) {
         self.leave_panel_group();
         let Some(column) = column.as_i64().filter(|column| *column >= 0 || *column == -2) else { return };
         let direction = self.side_by_side_direction();
@@ -502,7 +504,11 @@ impl Workbench {
         }
         let target = match self.groups_in_grid_order().get(column as usize) {
             Some(&group) if column >= 0 => group,
-            _ => self.group_in_direction(direction).unwrap_or_else(|| self.add_group_beside(direction)),
+            _ => {
+                let has_opening = |workbench: &Self, group: u32| opening.is_some_and(|(scheme, path)| workbench.editors.group_tabs(group).0.iter().any(|editor| editor.document().is(scheme, path)));
+                let side = self.group_in_direction(direction).filter(|group| !self.editors.locked.contains(group) || has_opening(self, *group));
+                side.unwrap_or_else(|| self.add_group_beside(direction))
+            }
         };
         self.activate_group(target);
     }
@@ -786,9 +792,20 @@ impl Workbench {
                 let strokes = self.compact_density().then(|| self.part_top_border());
                 // editorDropTarget.ts: the empty part takes drops too.
                 // A locked lone group's toolbar pushes the full-height watermark box down by its height.
+                // editorgroupview.css: .watermark-container is min(320px, 100% - 48px) wide, the letterpress 24px
+                // above the shortcuts, which a group 478px tall or less hides with their gap.
                 let toolbar = self.empty_group_toolbar(group, cx);
-                let watermark = div().absolute().left_0().right_0().h_full().top(px(if toolbar.is_some() { 35. } else { 0. })).flex().flex_col().items_center().justify_center().child(self.watermark(256.));
-                let empty = div().flex_1().min_h_0().relative().overflow_hidden().child(watermark).children(toolbar);
+                let shortcuts = (self.editor_groups.part_bounds.get().size.height > 478.).then(|| self.watermark_shortcuts(group, window, cx).unwrap_or_else(div));
+                let container = div().w_full().max_w(px(320.)).flex().flex_col().items_center().gap(px(24.)).child(self.watermark(256.)).children(shortcuts);
+                let watermark = div().absolute().left_0().right_0().h_full().top(px(if toolbar.is_some() { 35. } else { 0. })).px(px(24.)).flex().flex_col().items_center().justify_center().child(container);
+                let empty = div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .overflow_hidden()
+                    .child(watermark)
+                    .children(toolbar)
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)));
                 return card.flex().flex_col().child(self.group_drop_area(group, empty, cx)).children(strokes);
             }
             let body = if group == self.editors.id { self.editor_group_body(window, cx) } else { self.inactive_group_body(group, window, cx) };
@@ -809,7 +826,9 @@ impl Workbench {
                 false => self.inactive_group_body(group, window, cx),
             };
             self.editor_groups.drawing_inner_corners = [false; 2];
-            let area = div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.width)).h(px(rect.height)).overflow_hidden().flex().flex_col().child(body);
+            // editorgroupview.css: an empty group is dimmed unless it is the part's active one.
+            let dimmed = group != active && self.editors.group_tabs(group).0.is_empty();
+            let area = div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.width)).h(px(rect.height)).overflow_hidden().flex().flex_col().when(dimmed, |area| area.opacity(0.5)).child(body);
             groups.push(self.group_drop_area(group, area, cx));
         }
         // splitview.css: the separator is the 1px `::before` at the start of the view after the sash.
@@ -823,8 +842,22 @@ impl Workbench {
         let separators: Vec<Div> = separators.collect();
         let sash_elements: Vec<AnyElement> = sashes.into_iter().map(|sash| self.group_sash(sash, cx)).collect();
         let dragging = self.editor_groups.grid.as_ref().is_some_and(|grid| grid.dragged_sash().is_some());
-        let groups_area = div().absolute().top_0().bottom_0().left(px(left)).right(px(right)).children(groups).children(separators).children(sash_elements);
-        card.child(groups_area).when(dragging, |card| card.child(self.group_sash_drag(cx))).when(floating, |card| card.child(self.part_top_border()))
+        let part = self.editor_groups.part;
+        let scrolled = self.refresh_focus_scroll(part);
+        let groups_area = div()
+            .absolute()
+            .top(px(-scrolled))
+            .bottom(px(scrolled))
+            .left(px(left))
+            .right(px(right))
+            .children(groups)
+            .children(separators)
+            .children(sash_elements)
+            .when(scrolled > 0., |area| area.on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
+                workbench.end_focus_scroll(part);
+                cx.notify();
+            })));
+        card.when(scrolled > 0., |card| card.overflow_hidden()).child(groups_area).when(dragging, |card| card.child(self.group_sash_drag(cx))).when(floating, |card| card.child(self.part_top_border()))
     }
 
     /// A group's tabs and editor, or the watermark of an empty group (editorgroupview.css: at most 200px in a part of
@@ -836,7 +869,19 @@ impl Workbench {
                 self.text_editor_part(secondary, window, cx)
             }
             // editorgroupview.css: the watermark box is 70px shorter than the group, below the toolbar, so it stays centered.
-            None => div().size_full().relative().flex().flex_col().items_center().justify_center().child(self.watermark(200.)).children(self.empty_group_toolbar(self.editors.id, cx)),
+            None => {
+                let group = self.editors.id;
+                div()
+                    .size_full()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(self.watermark(200.))
+                    .children(self.empty_group_toolbar(group, cx))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)))
+            }
         }
     }
 

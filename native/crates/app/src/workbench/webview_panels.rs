@@ -227,7 +227,9 @@ impl Workbench {
         }
         let direction = self.side_by_side_direction();
         if column == SIDE_GROUP {
-            return Some(self.group_in_direction(direction).unwrap_or_else(|| self.add_group_beside(direction)));
+            // editorGroupFinder.ts: a locked side group gives way to a new one.
+            let side = self.group_in_direction(direction).filter(|group| !self.editors.locked.contains(group));
+            return Some(side.unwrap_or_else(|| self.add_group_beside(direction)));
         }
         let index = usize::try_from(column).ok()?;
         Some(match groups.get(index) {

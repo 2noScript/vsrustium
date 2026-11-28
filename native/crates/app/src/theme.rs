@@ -1122,6 +1122,7 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "checkbox.foreground" => (Key("dropdown.foreground"), Key("dropdown.foreground"), Key("dropdown.foreground")),
         "checkbox.border" => (Key("dropdown.border"), Key("dropdown.border"), Key("dropdown.border")),
         "toolbar.hoverBackground" => (Hex("#5a5d5e50"), Hex("#b8b8b850"), None),
+        "toolbar.activeBackground" => (Lighten(&Key("toolbar.hoverBackground"), 0.1), Darken(&Key("toolbar.hoverBackground"), 0.1), None),
         "dropdown.background" => (Hex("#3C3C3C"), Hex("#FFFFFF"), Hex("#000000")),
         "dropdown.foreground" => (Hex("#F0F0F0"), Key("foreground"), Hex("#FFFFFF")),
         "dropdown.border" => (Key("dropdown.background"), Hex("#CECECE"), Key("contrastBorder")),
