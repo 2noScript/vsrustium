@@ -58,6 +58,10 @@ pub enum Owner {
     Choose(Reply),
     /// The folder pick of Configure Recommended Extensions (Workspace Folder).
     ExtensionsFolder(Vec<std::path::PathBuf>),
+    /// The simple file dialog of `files.simpleDialog.enable`.
+    SimpleFileDialog(Box<crate::workbench::simple_file_dialog::SimpleFileDialog>),
+    /// Its overwrite or create folder prompt.
+    SimpleFileDialogPrompt(crate::workbench::simple_file_dialog::SimpleFileDialogPrompt),
     /// The Profiles editor's Import Profile...: a template URL as typed, or Select File...
     ProfileTemplateImport,
     /// Configure Display Language: the languages, by item handle.
@@ -245,6 +249,7 @@ impl Workbench {
                     Event::Hide => ("$onDidHide", vec![session]),
                     Event::TriggerButton(handle, checked) => ("$onDidTriggerButton", vec![session, json!(handle), json!(checked)]),
                     Event::TriggerItemButton(item, button, checked) => ("$onDidTriggerItemButton", vec![session, json!(item), json!(button), json!(checked)]),
+                    Event::Custom => return,
                 };
                 self.host.send("ExtHostQuickOpen", method, args);
             }
@@ -271,6 +276,8 @@ impl Workbench {
             Owner::LocalHistoryRename(..) => self.rename_local_history_entry_event(id, event, window, cx),
             Owner::Choose(_) => self.choose_event(id, event, window, cx),
             Owner::ExtensionsFolder(_) => self.extensions_folder_pick_event(id, event, window, cx),
+            Owner::SimpleFileDialog(_) => self.simple_file_dialog_event(id, event, window, cx),
+            Owner::SimpleFileDialogPrompt(_) => self.simple_file_dialog_prompt_event(id, event, window, cx),
             Owner::DisplayLanguage(_) => self.display_language_pick_event(id, event, window, cx),
             Owner::Debug(_) => self.debug_pick_event(id, event, window, cx),
             Owner::Tasks(_) => self.task_pick_event(id, event, window, cx),

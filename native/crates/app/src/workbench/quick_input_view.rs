@@ -121,6 +121,10 @@ impl QuickInputs {
         self.inputs.iter_mut().find(|(input, _)| input.id == id).map(|(_, owner)| owner)
     }
 
+    pub fn get_with_owner_mut(&mut self, id: i64) -> Option<(&mut QuickInput, &mut Owner)> {
+        self.inputs.iter_mut().find(|(input, _)| input.id == id).map(|(input, owner)| (input, owner))
+    }
+
     pub fn find_id(&self, matches: impl Fn(&Owner) -> bool) -> Option<i64> {
         self.inputs.iter().find(|(_, owner)| matches(owner)).map(|(input, _)| input.id)
     }
@@ -651,28 +655,40 @@ impl Workbench {
             .when(!input.hide_input, |header| header.child(self.quick_input_box(input, interactive, window, cx).occlude()))
             // quickInput.css: 5px before the first inline action, 4px between, 2px from the top; actionbar.css pads the label 3px.
             .children(inline.into_iter().enumerate().map(|(i, button)| div().ml(px(if i == 0 { 5. } else { 4. })).mt(px(2.)).occlude().child(self.quick_input_button(button, 22., cx))))
-            .when(input.can_select_many, |header| {
-                header.child(
-                    div()
-                        .id("quick-input-ok")
-                        .occlude()
-                        .cursor_pointer()
-                        .ml(px(6.))
-                        .h(px(26.))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .bg(self.color("button.background"))
-                        .text_color(self.color("button.foreground"))
-                        .when_some(self.theme.color("button.border"), |button, border| button.border_1().border_color(border))
-                        .hover(|button| button.bg(self.color("button.hoverBackground")))
-                        .child("OK")
-                        .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
-                            workbench.with_current_quick_input(window, cx, QuickInput::accept_from_ui);
-                        })),
-                )
+            .when(input.can_select_many || input.ok, |header| {
+                let label = input.ok_label.clone().unwrap_or_else(|| "OK".into());
+                header.child(self.quick_input_action_button("quick-input-ok", label, false).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                    workbench.with_current_quick_input(window, cx, QuickInput::accept_from_ui);
+                })))
             })
+            .when_some(input.custom_label.clone(), |header, label| {
+                header.child(self.quick_input_action_button("quick-input-custom", label, input.custom_secondary).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                    workbench.with_current_quick_input(window, cx, |input| input.events.push(Event::Custom));
+                })))
+            })
+    }
+
+    /// quickInput.css `.quick-input-action`: the OK and custom buttons, 6px after the input, in the button colors.
+    fn quick_input_action_button(&self, id: &'static str, label: String, secondary: bool) -> gpui::Stateful<Div> {
+        let (background, foreground, hover) = match secondary {
+            true => ("button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"),
+            false => ("button.background", "button.foreground", "button.hoverBackground"),
+        };
+        div()
+            .id(id)
+            .occlude()
+            .cursor_pointer()
+            .ml(px(6.))
+            .h(px(26.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .bg(self.color(background))
+            .text_color(self.color(foreground))
+            .when_some(self.theme.color("button.border"), |button, border| button.border_1().border_color(border))
+            .hover(|button| button.bg(self.color(hover)))
+            .child(label)
     }
 
     /// The `.monaco-inputbox`: 26px, `input.*` colors, the focus border, the validation border, the count badge.
@@ -839,7 +855,7 @@ impl Workbench {
                         };
                         line.child(icon.mr(px(6.)))
                     })
-                    .children(row.item.file_icon.as_ref().and_then(|path| self.quick_input_file_icon(path, icon_color)))
+                    .children(row.item.file_icon.as_ref().and_then(|path| self.quick_input_file_icon(path, row.item.folder_icon, icon_color)))
                     .children(row.item.language_icon.as_ref().and_then(|language| {
                         let icon = self.file_icons.as_ref()?.language_icon(language, self.theme.kind, 13., ROW_HEIGHT, icon_color)?;
                         Some(icon.mr(px(6.)))
@@ -986,8 +1002,12 @@ impl Workbench {
     }
 
     /// iconlabel.css `.monaco-icon-label::before`: 16px wide, 22px tall, 6px before the label.
-    fn quick_input_file_icon(&self, path: &Path, foreground: Rgba) -> Option<Div> {
-        let icon = self.file_icons.as_ref()?.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground)?;
+    fn quick_input_file_icon(&self, path: &Path, folder: bool, foreground: Rgba) -> Option<Div> {
+        let icons = self.file_icons.as_ref()?;
+        let icon = match folder {
+            true => icons.folder_icon(crate::file_icons::FolderIcon { name: &path.file_name()?.to_string_lossy(), is_root: false, expanded: false }, self.theme.kind, 13., ROW_HEIGHT, foreground)?,
+            false => icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground)?,
+        };
         Some(icon.mr(px(6.)))
     }
 
