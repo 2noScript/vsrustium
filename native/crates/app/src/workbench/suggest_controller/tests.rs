@@ -192,3 +192,22 @@ fn user_snippets_show_and_insert_as_snippets(cx: &mut TestAppContext) {
     assert_eq!(text(&workbench, cx), "hello name");
     assert!(in_snippet(&workbench, cx));
 }
+
+/// suggestMemory.ts `LRUMemory`: with `editor.suggestSelection: recentlyUsed` the item accepted last is focused the
+/// next time it is among the top-scored ones, and the memory is stored in the workspace's storage.
+#[gpui::test]
+fn recently_used_focuses_the_last_accepted_item(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "foo fob bar\n");
+    workbench.update(cx, |workbench, _| _ = workbench.settings.lock().unwrap().update_value("editor.suggestSelection", Some(&json!("recentlyUsed")), config::service::Target::User, None, &[]).unwrap());
+    let focused = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.suggest.widget.focused);
+    type_text(&workbench, cx, "f");
+    assert_eq!((shown(&workbench, cx), focused(cx)), (vec!["fob".to_owned(), "foo".to_owned()], Some(0)));
+    run(&workbench, cx, "selectNextSuggestion");
+    run(&workbench, cx, "acceptSelectedSuggestion");
+    type_text(&workbench, cx, " f");
+    assert_eq!((shown(&workbench, cx), focused(cx)), (vec!["fob".to_owned(), "foo".to_owned()], Some(1)));
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("suggest/memories/recentlyUsed").map(str::to_owned));
+    assert_eq!(serde_json::from_str::<Value>(&stored.unwrap()).unwrap()[0][0], "plaintext/foo");
+}
