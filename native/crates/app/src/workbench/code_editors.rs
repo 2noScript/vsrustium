@@ -69,6 +69,11 @@ impl Workbench {
         result
     }
 
+    /// The viewport code editor `model_id` of the group was last laid out in.
+    pub(super) fn code_editor_viewport(&self, model_id: u32) -> Viewport {
+        self.code_editors.parked.get(&(self.editors.id, model_id)).map_or(self.editors.viewport, |area| area.viewport)
+    }
+
     /// A first layout: the focused editor's size until its own is measured.
     fn new_area(&self) -> Area {
         Area { viewport: self.editors.viewport, left: Rc::new(Cell::new(self.text_area_left.get())), bounds: Rc::new(Cell::new(self.text_area_bounds.get())), minimap: None }
