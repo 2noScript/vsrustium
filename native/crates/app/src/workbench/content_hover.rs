@@ -2,6 +2,7 @@
 //! text, from the problem markers and unicode highlights under the mouse and the extensions' hover providers.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,6 +48,11 @@ pub(super) struct ContentHover {
     /// The sash the pointer rests on past `workbench.sash.hoverDelay`.
     pub(super) hovered_sash: Option<usize>,
     pub(super) sash_hover: Option<Task<()>>,
+    /// markdownHoverParticipant.ts `_ongoingHoverOperations`: per provider handle, the verbosity delta asked for and
+    /// its request; dropping the task cancels the call.
+    verbosity_requests: HashMap<u64, (i64, Task<()>)>,
+    /// Per rendered part with verbosity actions: how far the row reaches below the hover's visible part.
+    pub(super) verbosity_overflow: Rc<std::cell::RefCell<HashMap<usize, f32>>>,
 }
 
 /// `HoverRangeAnchor` on one model line: the chars `start..end`, or the empty range at a position.
@@ -124,6 +130,23 @@ pub(super) struct Part {
     pub start: Position,
     pub end: Position,
     pub content: PartContent,
+    pub source: Option<ProviderHover>,
+}
+
+/// markdownHoverParticipant.ts `HoverSource`: a provider's hover, which a verbosity request sends back by its id.
+#[derive(Clone, Debug)]
+pub(super) struct ProviderHover {
+    pub handle: u64,
+    pub position: Value,
+    pub hover: Value,
+}
+
+impl ProviderHover {
+    /// `supportsVerbosityAction`: `delta` 1 increases, -1 decreases.
+    pub(super) fn supports(&self, delta: i64) -> bool {
+        let key = if delta > 0 { "canIncreaseVerbosity" } else { "canDecreaseVerbosity" };
+        self.hover[key] == true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -341,6 +364,69 @@ impl Workbench {
             workbench.hide_content_hover(cx);
             crate::commands::Outcome::done()
         });
+        // hoverActions.ts IncreaseHoverVerbosityLevel and DecreaseHoverVerbosityLevel: the part at `index`, else the
+        // focused one; the hover takes no focus yet, so `focusedHoverPartIndex` is -1, every markdown part.
+        for (command, delta) in [("editor.action.increaseHoverVerbosityLevel", 1), ("editor.action.decreaseHoverVerbosityLevel", -1)] {
+            self.commands.register(command, move |workbench, args, _, cx| {
+                let index = args.first().and_then(|args| args["index"].as_u64()).map(|index| index as usize);
+                workbench.update_hover_verbosity_level(delta, index, cx);
+                crate::commands::Outcome::done()
+            });
+        }
+    }
+
+    /// contentHoverRendered.ts `updateHoverVerbosityLevel`: asks each provider part at `index` (in the order the
+    /// widget renders them) or every one again with the verbosity changed by `delta`.
+    pub(super) fn update_hover_verbosity_level(&mut self, delta: i64, index: Option<usize>, cx: &mut Context<Self>) {
+        let Some(shown) = &self.content_hover.shown else { return };
+        let Some(editor) = self.hover_editor(shown.anchor.model_id) else { return };
+        let uri = editor.document().uri();
+        let mut order: Vec<usize> = (0..shown.parts.len()).collect();
+        order.sort_by_key(|&position| (shown.parts[position].participant, shown.parts[position].ordinal));
+        if let Some(index) = index {
+            order = order.get(index).copied().into_iter().collect();
+        }
+        let sources: Vec<ProviderHover> = order.iter().filter_map(|&position| shown.parts[position].source.clone()).filter(|source| source.supports(delta)).collect();
+        for source in sources {
+            self.fetch_verbose_hover(source, delta, uri.clone(), cx);
+        }
+    }
+
+    /// markdownHoverParticipant.ts `_fetchHover`: a request still out for the provider is cancelled and its delta
+    /// added to this one.
+    fn fetch_verbose_hover(&mut self, source: ProviderHover, delta: i64, uri: Value, cx: &mut Context<Self>) {
+        let mut delta = delta;
+        if let Some((ongoing, _)) = self.content_hover.verbosity_requests.remove(&source.handle) {
+            delta += ongoing;
+        }
+        let context = json!({ "verbosityRequest": { "verbosityDelta": delta, "previousHover": { "id": source.hover["id"] } } });
+        let args = vec![json!(source.handle), uri, source.position.clone(), context];
+        let call = self.host.call_cancellable("ExtHostLanguageFeatures", "$provideHover", args);
+        let handle = source.handle;
+        let task = cx.spawn(async move |workbench, cx| {
+            let answer = call.await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.content_hover.verbosity_requests.remove(&handle);
+                if let Ok(Ok(hover)) = answer
+                    && !hover.is_null()
+                {
+                    workbench.replace_verbose_hover(ProviderHover { hover, ..source }, cx);
+                }
+            });
+        });
+        self.content_hover.verbosity_requests.insert(handle, (delta, task));
+    }
+
+    /// `updateMarkdownHoverPartVerbosityLevel`: the provider's part keeps its range and ordinal, takes the new
+    /// contents, and the widget lays itself out again (`onContentsChanged`).
+    fn replace_verbose_hover(&mut self, source: ProviderHover, cx: &mut Context<Self>) {
+        let Some(shown) = self.content_hover.shown.as_mut() else { return };
+        let Some(part) = shown.parts.iter_mut().find(|part| part.source.as_ref().is_some_and(|old| old.handle == source.handle)) else { return };
+        part.content = PartContent::Markdown(source.hover["contents"].as_array().cloned().unwrap_or_default());
+        part.source = Some(source);
+        self.content_hover.size = None;
+        self.content_hover.natural_width.set(None);
+        cx.notify();
     }
 
     /// `showContentHover` at the primary cursor, `Immediate` from the keyboard.
@@ -465,7 +551,8 @@ impl Workbench {
             let position = json!({ "lineNumber": anchor.line + 1, "column": column + 1 });
             for (ordinal, registration) in self.language_features.ordered("$registerHoverProvider", &candidate).into_iter().enumerate() {
                 let args = vec![json!(registration.handle), uri.clone(), position.clone(), json!({})];
-                calls.push((ordinal, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideHover", args)));
+                let source = ProviderHover { handle: registration.handle, position: position.clone(), hover: Value::Null };
+                calls.push((ordinal, source, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideHover", args)));
             }
             // hoverColorPickerParticipant.ts `computeAsync`: the color decoration at the anchor.
             let position = Position::new(anchor.line, anchor.start);
@@ -476,10 +563,10 @@ impl Workbench {
             }
         }
         let mut tasks = Vec::new();
-        for (ordinal, call) in calls {
+        for (ordinal, source, call) in calls {
             tasks.push(cx.spawn(async move |workbench, cx| {
                 let answer = call.await;
-                let _ = workbench.update(cx, |workbench, cx| workbench.hover_provider_answered(serial, ordinal, answer, cx));
+                let _ = workbench.update(cx, |workbench, cx| workbench.hover_provider_answered(serial, ordinal, source, answer, cx));
             }));
         }
         if let Some((start, end, pending)) = color_hover {
@@ -497,13 +584,14 @@ impl Workbench {
     }
 
     /// One provider's hover: getHover.ts `isValid` keeps only one with a range and contents.
-    fn hover_provider_answered(&mut self, serial: usize, ordinal: usize, answer: Result<Result<Value, Value>, oneshot::Canceled>, cx: &mut Context<Self>) {
+    fn hover_provider_answered(&mut self, serial: usize, ordinal: usize, source: ProviderHover, answer: Result<Result<Value, Value>, oneshot::Canceled>, cx: &mut Context<Self>) {
         let Some(anchor) = self.operation(serial).map(|operation| operation.anchor) else { return };
         let part = match (answer, self.hover_editor(anchor.model_id)) {
             (Ok(Ok(hover)), Some(editor)) if hover["range"].is_object() && !crate::markdown::is_empty(&hover["contents"]) => {
                 let (start, end) = super::host_requests::range(editor, &hover["range"]);
                 let contents = hover["contents"].as_array().cloned().unwrap_or_default();
-                Some(Part { participant: Participant::Markdown, ordinal, start, end, content: PartContent::Markdown(contents) })
+                let source = Some(ProviderHover { hover, ..source });
+                Some(Part { participant: Participant::Markdown, ordinal, start, end, content: PartContent::Markdown(contents), source })
             }
             _ => None,
         };
@@ -527,7 +615,7 @@ impl Workbench {
         }
         let part = answer.map(|(start, end, picker)| {
             self.color_detector.picker = Some(picker);
-            Part { participant: Participant::ColorPicker, ordinal: 0, start, end, content: PartContent::ColorPicker }
+            Part { participant: Participant::ColorPicker, ordinal: 0, start, end, content: PartContent::ColorPicker, source: None }
         });
         let operation = self.operation(serial).expect("checked above");
         operation.pending_providers -= 1;
@@ -579,7 +667,7 @@ impl Workbench {
         let mut parts = operation.parts.clone();
         if operation.state == State::WaitingForAsyncShowingLoading {
             let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
-            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]) });
+            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None });
         }
         let complete = operation.state == State::Idle;
         let (insist, keyboard, initial_mouse) = (operation.insist, operation.source == HoverSource::Keyboard, operation.initial_mouse);
@@ -614,6 +702,7 @@ impl Workbench {
         }
         // `handleContentsChanged` lays the new contents out at their own size.
         self.content_hover.size = None;
+        self.content_hover.verbosity_requests.clear();
         // `handleHide`: the picker goes with a hover that no longer shows it.
         if !result.as_ref().is_some_and(|result| result.parts.iter().any(|part| part.participant == Participant::ColorPicker)) {
             self.color_detector.picker = None;
@@ -654,7 +743,7 @@ impl Workbench {
             let uri = format!("command:editor.action.unicodeHighlight.showExcludeOptions?{}", encode_uri_component(&args.to_string()));
             let value = format!("{reason_text}&nbsp;[Adjust settings]({uri} \"Configure Unicode Highlight Options\")");
             let content = PartContent::Markdown(vec![json!({ "value": value, "isTrusted": true })]);
-            parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content });
+            parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content, source: None });
         }
         parts
     }
@@ -674,7 +763,7 @@ fn marker_parts(editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
         }
         // MarkerSeverity.compare sorts the most severe first.
         let ordinal = 16 - decoration.marker.severity as usize;
-        parts.push(Part { participant: Participant::Marker, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Marker(decoration.marker.clone()) });
+        parts.push(Part { participant: Participant::Marker, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Marker(decoration.marker.clone()), source: None });
     }
     parts
 }

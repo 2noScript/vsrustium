@@ -80,8 +80,8 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A window with `a.txt` open and the workspace folder to remove.
-fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
+/// A window with `a.txt` open, the workspace folder to remove and the messages to the host.
+fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -91,13 +91,14 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>,
     let file = dir.join("a.txt");
     std::fs::write(&file, "text\n").unwrap();
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx);
         workbench.open_file(file.clone(), true, window, cx);
         workbench
     });
     cx.simulate_resize(size(gpui::px(1600.), gpui::px(900.)));
-    (workbench, cx, dir)
+    (workbench, cx, dir, messages)
 }
 
 /// A keyboard hover over the first word holding `markdown`, laid out.
@@ -105,7 +106,7 @@ fn show_markdown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestC
     workbench.update(cx, |workbench, cx| {
         let model_id = workbench.editors.active().unwrap().model_id;
         let (start, end) = (Position::new(0, 0), Position::new(0, 4));
-        let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]) };
+        let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None };
         let anchor = Anchor { model_id, line: 0, start: 0, end: 4 };
         workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
     });
@@ -120,7 +121,7 @@ fn show_markdown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestC
 #[gpui::test]
 fn the_sashes_resize_the_hover_until_its_next_result(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
-    let (workbench, cx, dir) = open(cx, "resize");
+    let (workbench, cx, dir, _) = open(cx, "resize");
     let paragraphs: Vec<String> = (1..=30).map(|n| format!("paragraph {n} {}", "lorem ipsum ".repeat(6))).collect();
     let markdown = paragraphs.join("\n\n");
     let drawn = |cx: &mut gpui::VisualTestContext| {
@@ -159,12 +160,58 @@ fn the_sashes_resize_the_hover_until_its_next_result(cx: &mut TestAppContext) {
 /// hoverCopyButton.ts `_copyContent`: the part's text goes to the clipboard and aria.ts `status` reads it out.
 #[gpui::test]
 fn the_copy_button_copies_the_part_and_announces_it(cx: &mut TestAppContext) {
-    let (workbench, cx, dir) = open(cx, "copy");
+    let (workbench, cx, dir, _) = open(cx, "copy");
     show_markdown(&workbench, cx, "some **docs**");
     let button = cx.debug_bounds("content-hover-copy-0").expect("the copy button draws").center();
     cx.simulate_click(button, gpui::Modifiers::none());
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("some docs"));
     let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message));
     assert_eq!(status.as_deref(), Some("Copied to clipboard"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Answers the `$provideHover` calls sent since the last answer with `hover`; returns their contexts.
+fn answer_hovers(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, hover: Value, cx: &mut gpui::VisualTestContext) -> Vec<Value> {
+    let mut contexts = Vec::new();
+    for message in messages.try_iter().filter(|message| message.method == "$provideHover") {
+        contexts.push(message.args[3].clone());
+        let _ = message.reply.expect("a call").send(Ok(hover.clone()));
+    }
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    contexts
+}
+
+/// markdownHoverParticipant.ts: a provider's hover that can grow shows + (and a disabled -); + asks the provider
+/// again with `verbosityRequest` for the hover's id, a second request while one is out cancels it and adds its delta,
+/// and the answer replaces the part.
+#[gpui::test]
+fn the_verbosity_actions_ask_the_provider_for_a_more_verbose_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open(cx, "verbosity");
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.language_features.register("$registerHoverProvider", vec![json!(3), json!("*")]);
+        _ = workbench.execute_command("editor.action.showHover", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    let first = answer_hovers(&messages, json!({ "id": 0, "contents": [{ "value": "short" }], "range": range, "canIncreaseVerbosity": true }), cx);
+    assert_eq!(first, [json!({})]);
+    assert!(cx.debug_bounds("content-hover-verbosity-0--1").is_some(), "the disabled - shows next to +");
+    let plus = cx.debug_bounds("content-hover-verbosity-0-1").expect("+ draws").center();
+    cx.simulate_click(plus, gpui::Modifiers::none());
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.increaseHoverVerbosityLevel", vec![], window, cx));
+    cx.run_until_parked();
+    let longer = json!({ "id": 1, "contents": [{ "value": "short and long" }], "range": range, "canDecreaseVerbosity": true });
+    let contexts = answer_hovers(&messages, longer, cx);
+    let request = |delta: i64| json!({ "verbosityRequest": { "verbosityDelta": delta, "previousHover": { "id": 0 } } });
+    assert_eq!(contexts, [request(1), request(2)]);
+    workbench.read_with(cx, |workbench, _| {
+        let part = &workbench.content_hover.shown.as_ref().expect("the hover stays").parts[0];
+        let PartContent::Markdown(contents) = &part.content else { panic!("a markdown part") };
+        assert_eq!(contents, &[json!({ "value": "short and long" })]);
+        assert_eq!(part.source.as_ref().map(|source| source.hover["id"].clone()), Some(json!(1)));
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

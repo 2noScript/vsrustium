@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Point, Size, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgba,
+    MouseUpEvent, Point, SharedString, Size, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
 use super::Workbench;
-use super::content_hover::{MouseTarget, Part, PartContent, Shown};
+use super::content_hover::{MouseTarget, Part, PartContent, ProviderHover, Shown};
+use super::hover::HoverOptions;
 use super::editor_message::horizontal_in_page;
 use super::markdown_view::MarkdownStyle;
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position};
@@ -178,7 +179,10 @@ impl Workbench {
         for (index, part) in parts.iter().enumerate() {
             let (row, copy_text) = match &part.content {
                 PartContent::Marker(marker) => (self.marker_hover_row(marker, index, cx), marker_accessible_content(marker)),
-                PartContent::Markdown(contents) => self.markdown_hover_row(contents, index, max_width, &editor.document().language_id, cx),
+                PartContent::Markdown(contents) => {
+                    let (row, text) = self.markdown_hover_row(contents, index, max_width, &editor.document().language_id, cx);
+                    (self.with_verbosity_actions(row, part.source.as_ref(), index, cx), text)
+                }
                 PartContent::ColorPicker => {
                     rows.push(div().child(self.color_picker_row(cx)));
                     continue;
@@ -414,6 +418,55 @@ impl Workbench {
             row = row.child(div().px(px(8.)).py(px(4.)).max_w(px(max_width)).child(blocks));
         }
         (row, texts.join("\n"))
+    }
+
+    /// markdownHoverParticipant.ts `_renderHoverPart`: a provider's hover that can change its verbosity gets the
+    /// `.verbosity-actions` column, its + and - at the bottom of the row's visible part (`handleScroll`).
+    fn with_verbosity_actions(&self, row: Div, source: Option<&ProviderHover>, index: usize, cx: &mut Context<Self>) -> Div {
+        let Some(source) = source.filter(|source| source.supports(1) || source.supports(-1)) else { return row };
+        let mut icons = div().absolute().left(px(5.)).flex().flex_col();
+        for (delta, icon, title, command) in [
+            (1, "hover-increase-verbosity", "Increase Hover Verbosity", "editor.action.increaseHoverVerbosityLevel"),
+            (-1, "hover-decrease-verbosity", "Decrease Hover Verbosity", "editor.action.decreaseHoverVerbosityLevel"),
+        ] {
+            let enabled = source.supports(delta);
+            let color = if enabled { self.color("textLink.foreground") } else { self.foreground_or("editorHoverWidget.foreground") };
+            // shortcut: the tooltip targets the icon, not the whole column with HoverPosition.LEFT; port the target
+            // override if the 5px offset matters.
+            let action = div()
+                .id(SharedString::from(format!("content-hover-verbosity-{index}-{delta}")))
+                .debug_selector(move || format!("content-hover-verbosity-{index}-{delta}"))
+                .relative()
+                .cursor_pointer()
+                .when(!enabled, |action| action.opacity(0.6))
+                .child(self.icon(icon, 11., 11., color))
+                .child(self.action_hover(title, command, HoverOptions::left()))
+                .when(enabled, |action| {
+                    action.on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        workbench.update_hover_verbosity_level(delta, Some(index), cx);
+                    }))
+                });
+            icons = icons.child(action);
+        }
+        let overflow = self.content_hover.verbosity_overflow.clone();
+        let widget_bounds = self.content_hover.widget_bounds.clone();
+        let bottom = overflow.borrow().get(&index).copied().unwrap_or(0.);
+        let measure = canvas(
+            move |bounds, window, _| {
+                let Some(visible) = widget_bounds.get() else { return };
+                let (top, bottom, visible_bottom) = (f32::from(bounds.top()), f32::from(bounds.bottom()), visible.bottom());
+                let below_view = if top >= visible_bottom { 0. } else { (bottom - visible_bottom).max(0.) };
+                if overflow.borrow_mut().insert(index, below_view) != Some(below_view) {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0();
+        let actions = div().relative().flex_none().w(px(23.)).border_r_1().border_color(self.color("editorHoverWidget.border")).overflow_hidden().child(icons.bottom(px(bottom)));
+        div().relative().flex().child(measure).child(actions).child(row)
     }
 
     /// hoverCopyButton.ts on every part: a copy button in the top right corner while the row is hovered.
