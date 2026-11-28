@@ -68,7 +68,7 @@ impl Render for BackdropBlurExample {
 
 fn panel(window: &mut Window, bounds: Bounds<Pixels>, radius: Pixels, enabled: bool) {
     if enabled {
-        window.paint_backdrop_blur(bounds, Corners::all(px(20.)), radius);
+        window.paint_backdrop_blur(bounds, Corners::all(px(20.)), radius, gpui::transparent_black());
     }
     window.paint_quad(gpui::quad(
         bounds,

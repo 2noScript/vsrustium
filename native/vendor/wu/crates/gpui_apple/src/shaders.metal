@@ -30,6 +30,7 @@ uint conic_segments(float2 radii);
 bool inside_conic_chords(float2 q, float2 radii, uint segments);
 float rounded_corner_coverage(float2 pixel, float2 origin, float2 half_size, float radius);
 float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_radii);
+float rrect_coverage(float2 pixel, Bounds_ScaledPixels bounds, Corners_ScaledPixels corner_radii);
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
                Corners_ScaledPixels corner_radii);
 float quad_sdf_impl(float2 center_to_point, float corner_radius);
@@ -662,6 +663,9 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
                                       shadow.element_corner_radii);
     alpha *= saturate(0.5 - element_distance);
+  } else {
+    // CSS box-shadow: an outer shadow is clipped out of the border box, with the edge's own antialiasing.
+    alpha *= 1. - rrect_coverage(input.position.xy, shadow.element_bounds, shadow.element_corner_radii);
   }
 
   return input.color * float4(1., 1., 1., alpha);
@@ -1434,6 +1438,38 @@ float4 fill_color(Background background,
   return color;
 }
 
+// A rounded rect's coverage of a pixel, as Graphite's AnalyticRRect draws a fill's edge.
+float rrect_coverage(float2 pixel, Bounds_ScaledPixels bounds, Corners_ScaledPixels corner_radii) {
+  float2 half_size = float2(bounds.size.width, bounds.size.height) / 2.0;
+  float2 origin = float2(bounds.origin.x, bounds.origin.y);
+  float radius = pick_corner_radius(pixel - origin - half_size, corner_radii);
+  return radius > 0.0 ? rounded_corner_coverage(pixel, origin, half_size, radius)
+                      : saturate(0.5 - quad_sdf(pixel, bounds, corner_radii));
+}
+
+// Chromium blurs a backdrop-filter's input cropped to the element's bounds and mirrored past them (SkTileMode::kMirror),
+// so content outside the element never bleeds in. `region` is that crop in drawable pixels, `origin` the scratch
+// texture's top left in drawable pixels.
+vertex float4 backdrop_mirror_vertex(uint vertex_id [[vertex_id]]) {
+  float2 corner = float2((vertex_id << 1) & 2, vertex_id & 2);
+  return float4(corner * float2(2., -2.) + float2(-1., 1.), 0., 1.);
+}
+
+int mirror_into(int x, int low, int high) {
+  int period = 2 * (high - low);
+  int t = ((x - low) % period + period) % period;
+  return low + (t < high - low ? t : period - 1 - t);
+}
+
+fragment float4 backdrop_mirror_fragment(float4 position [[position]],
+                                         constant int4 &region [[buffer(0)]],
+                                         constant int2 &origin [[buffer(1)]],
+                                         texture2d<float> source [[texture(0)]]) {
+  int2 pixel = int2(floor(position.xy)) + origin;
+  return source.read(uint2(mirror_into(pixel.x, region.x, region.z),
+                           mirror_into(pixel.y, region.y, region.w)));
+}
+
 struct BackdropBlurVertexOutput {
   float4 position [[position]];
   uint blur_id [[flat]];
@@ -1473,13 +1509,19 @@ fragment float4 backdrop_blur_fragment(
                                    filter::linear);
   BackdropBlur blur = blurs[input.blur_id];
 
-  // Blending is disabled on this pipeline, so outside fragments must discard.
-  float distance = quad_sdf(input.position.xy, blur.bounds, blur.corner_radii);
-  if (distance > 0.) {
+  // Chromium clips the blurred backdrop to the element's rounded rect with antialiasing, as it covers a fill.
+  float coverage = rrect_coverage(input.position.xy, blur.bounds, blur.corner_radii);
+  if (coverage <= 0.) {
     discard_fragment();
   }
 
   // The snapshot covers only source_rect of the drawable, not the viewport.
   float2 uv = (input.position.xy - source_rect.xy) / source_rect.zw;
-  return source_texture.sample(source_sampler, uv);
+  float4 color = float4(source_texture.sample(source_sampler, uv).rgb, 1.0);
+  float4 tint = hsla_to_rgba(blur.tint);
+  if (tint.a > 0.0) {
+    // The fill is rasterized into the element's 8-bit premultiplied layer first.
+    color = over(color, tint.a < 1.0 ? premultiplied_8bit(tint) : tint);
+  }
+  return float4(color.rgb, coverage);
 }

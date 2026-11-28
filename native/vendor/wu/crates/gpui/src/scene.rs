@@ -640,6 +640,8 @@ pub struct BackdropBlur {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
+    /// Painted over the blurred backdrop before the rounded clip, as Chromium composites a backdrop-filter element's fill.
+    pub tint: Hsla,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -1136,6 +1138,7 @@ mod tests {
             bounds: bounds(),
             content_mask: ContentMask { bounds: bounds() },
             corner_radii: Corners::default(),
+            tint: crate::transparent_black(),
         });
     }
 
@@ -1202,6 +1205,7 @@ mod tests {
             bounds: bounds(),
             content_mask: ContentMask { bounds: bounds() },
             corner_radii: Corners::default(),
+            tint: crate::transparent_black(),
         });
         scene.insert_primitive(quad);
         scene.finish();

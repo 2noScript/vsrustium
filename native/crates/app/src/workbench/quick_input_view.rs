@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClickEvent, DispatchPhase, Context, Div, FocusHandle, FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, Stateful, StyledText, Subscription, Task, Window, canvas, div, fill, list, point, prelude::*, px, rgba,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, Stateful, StyledText, Subscription, Task, Window, canvas, div, list, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
@@ -423,8 +423,7 @@ impl Workbench {
             move |bounds, _, window, _| {
                 // Inside the 1px border, so the corners follow the padding box.
                 let radii = gpui::Corners::all(px(radius - 1.));
-                window.paint_backdrop_blur(bounds, radii, px(12.));
-                window.paint_quad(fill(bounds, color).corner_radii(radii));
+                window.paint_backdrop_blur(bounds, radii, px(12.), color);
             },
         )
         .absolute()
