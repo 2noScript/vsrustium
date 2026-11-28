@@ -72,10 +72,15 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
   iterations, flat blink interval, focus restarts it shown); a smooth wheel over an unfocused snippet or group animates
   that editor, not the focused one (`a_smooth_wheel_over_an_unfocused_snippet_animates_that_snippet`,
   `a_smooth_wheel_over_an_unfocused_group_animates_its_editor`).
+- Done: content hover per code editor of the tab. A move over an unfocused one runs its hover inside `with_code_editor`
+  (`code_editor_mouse_moved`, hit test `active_editor_text_at`), a move off it hides that hover; the hover's
+  computation and `follow_content_hover_editor` look its editor up by model id, and the widget draws in that editor
+  (`the_mouse_over_an_unfocused_cell_shows_its_hover`).
 - Deferred (manager, session 87944dab): the notebook cell and playground instance pass, and the ui-pair pairs for the
   diff original side.
 
 ## Gaps kept named
 
 - Find: one find widget per group, drawn in the focused instance; upstream each editor keeps its own open widget.
-- Content hover only in the focused instance (upstream hovers any editor under the pointer).
+- Content hover in an inactive group's editor: the group's guard (editor_groups.rs) stops moves there, so it shows
+  none; upstream hovers any editor under the pointer.

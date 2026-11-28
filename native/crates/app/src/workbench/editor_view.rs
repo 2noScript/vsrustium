@@ -878,10 +878,17 @@ impl Workbench {
                         if !inactive {
                             window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                         }
-                        // As an inactive group's guard: moves over an unfocused code editor do not reach the focused one.
-                        if drawn.is_some() {
-                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Capture && event.pressed_button.is_none() && bounds.contains(&event.position) {
+                        // As an inactive group's guard: moves over an unfocused code editor do not reach the focused one; they
+                        // go to its own hover (contentHoverController.ts runs per editor).
+                        if let Some(id) = drawn {
+                            let hovered = scrolled.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Capture || event.pressed_button.is_some() {
+                                    return;
+                                }
+                                let over = bounds.contains(&event.position);
+                                hovered.update(cx, |workbench, cx| workbench.code_editor_mouse_moved(id, over.then_some(bounds.origin), event, window, cx));
+                                if over {
                                     cx.stop_propagation();
                                 }
                             });
@@ -948,11 +955,11 @@ impl Workbench {
                     .children(middle_scroll_dot)
                     .children(self.empty_editor_hint(editor, metrics.content_left(), cx))
                     .children(self.sticky_scroll_widget(editor, metrics, window, cx))
-                    // Messages, hovers and the overlay widgets are the focused editor's.
+                    // Messages and the overlay widgets are the focused editor's; the hover is any code editor's of the tab.
+                    .when(!inactive || drawn.is_some(), |shifted| shifted.children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx)))
                     .when(!inactive, |shifted| {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
-                            .children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.standalone_color_picker_widget(editor, metrics.content_left(), metrics.char_width, cx))
                             .children(self.ghost_text_lines(editor, metrics.content_left()))
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
@@ -1963,6 +1970,23 @@ impl Workbench {
             self.stop_rendering_line_after = None;
             cx.notify();
         }
+    }
+
+    /// The model line and visible column under `position` in the active editor laid out with its text area at
+    /// `origin`, as that line's row takes it; `None` off the text.
+    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> Option<(usize, f32)> {
+        let editor = self.editors.active()?;
+        let metrics = self.editor_metrics(editor, window);
+        let x = f32::from(position.x - origin.x) - metrics.content_left();
+        let view_line = editor.view_line_at(f32::from(position.y - origin.y) + editor.scroll.top, self.editors.viewport);
+        if x < 0. || view_line >= editor.view_line_count() {
+            return None;
+        }
+        let segment = editor.segment(view_line);
+        let layout = editor.line_layout(segment.line);
+        let (start, end) = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
+        let x = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
+        Some((segment.line, layout.model_visible(x)))
     }
 
     /// A press for the active editor drawn by `embedded_code_editor` with its text box at `origin`: the line and

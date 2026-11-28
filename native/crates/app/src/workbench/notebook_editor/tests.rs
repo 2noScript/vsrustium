@@ -806,3 +806,40 @@ fn a_wheel_over_an_unfocused_cell_scrolls_that_cell(cx: &mut TestAppContext) {
         assert!(scroll_left(1) > 0., "the wheel scrolled the second cell");
     });
 }
+
+/// contentHoverController.ts runs per code editor: a move over an unfocused cell's text hovers that cell.
+#[gpui::test]
+fn the_mouse_over_an_unfocused_cell_shows_its_hover(cx: &mut TestAppContext) {
+    // The Cyrillic `\u{430}` is an ambiguous character: the unicode highlighter's hover part explains it.
+    let cells = json!([
+        { "cellKind": 2, "language": "python", "source": "a = 1", "outputs": [], "metadata": {} },
+        { "cellKind": 2, "language": "python", "source": "b = '\u{430}'", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (handle, model_id) = workbench.read_with(cx, |workbench, _| {
+        let cell = &workbench.host.notebooks.models[0].cells[1];
+        (cell.handle, workbench.cell_model(&cell.uri).unwrap().model_id)
+    });
+    let (content_left, char_width, line_height) = workbench.update_in(cx, |workbench, window, _| {
+        let metrics = workbench.editor_metrics(workbench.editors.editor_by_id(model_id).unwrap(), window);
+        (metrics.content_left(), metrics.char_width, metrics.line_height)
+    });
+    let bounds = cx.debug_bounds(Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str())).unwrap();
+    let on_char = bounds.origin + gpui::point(gpui::px(content_left + 5.25 * char_width), gpui::px(line_height / 2.));
+    cx.simulate_mouse_move(on_char, None, gpui::Modifiers::default());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1000));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
+        let shown = workbench.content_hover.shown.as_ref().expect("the hover shows");
+        assert_eq!((shown.anchor.model_id, shown.anchor.line, shown.anchor.start), (model_id, 0, 5));
+        assert!(workbench.content_hover.widget_bounds.get().is_some(), "the unfocused cell draws the hover widget");
+    });
+    // `_onEditorMouseLeave`: off the cell's text area, the hover goes.
+    cx.simulate_mouse_move(bounds.origin + gpui::point(gpui::px(content_left), bounds.size.height + gpui::px(40.)), None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(workbench.content_hover.shown.is_none(), "leaving the cell hides its hover"));
+}
