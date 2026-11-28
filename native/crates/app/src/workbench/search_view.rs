@@ -487,7 +487,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(widgets)
-            .children(self.search_message(cx))
+            .children(self.search_message(window, cx))
             .children(view.warnings.iter().map(|warning| div().px(px(22.)).pb(px(8.)).text_color(self.color("search.resultsInfoForeground")).child(warning.clone())))
             .child(self.search_results(window, cx))
     }
@@ -566,25 +566,26 @@ impl Workbench {
     }
 
     /// The message line (`.messages`): text with links in textLink colors.
-    fn search_message(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn search_message(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let parts = self.search.message.as_ref()?;
         let link_color = self.color("textLink.foreground");
         let link_hover = self.color("textLink.activeForeground");
-        // The message is inline text that wraps between words, the link's words included: one flex child per word.
+        // The message is inline text that wraps between words, the link's words included: one flex child per word,
+        // at its exact width where GPUI's text box rounds each up to a whole point.
+        let word_box = |text: &str| div().flex_none().w(px(super::editor_view::label_width(text, window))).whitespace_nowrap().child(text.to_string());
         let mut children = Vec::new();
         for (index, part) in parts.iter().enumerate() {
             match part {
-                MessagePart::Text(text) => children.extend(text.split_inclusive(' ').map(|word| div().whitespace_nowrap().child(word.to_string()).into_any_element())),
+                MessagePart::Text(text) => children.extend(text.split_inclusive(' ').map(|word| word_box(word).into_any_element())),
                 MessagePart::Link(link) => {
                     let link = *link;
                     for (word_index, word) in link.label().split_inclusive(' ').enumerate() {
-                        let word = div()
+                        let word = word_box(word)
                             .id(("search-message-link", index * 100 + word_index))
-                            .whitespace_nowrap()
+                            .debug_selector(move || format!("search-message-link-{word_index}"))
                             .cursor_pointer()
                             .text_color(link_color)
                             .hover(|style| style.text_color(link_hover))
-                            .child(word.to_string())
                             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.search_message_link(link, window, cx)));
                         children.push(word.into_any_element());
                     }
@@ -592,7 +593,7 @@ impl Workbench {
             }
         }
         // searchview.css: .messages pulls 5px up into the widgets' padding; .message has 22px at each side and 8px below.
-        Some(div().mt(px(-5.)).px(px(22.)).pb(px(8.)).flex_none().flex().flex_wrap().line_height(px(18.2)).text_color(self.color("search.resultsInfoForeground")).children(children))
+        Some(div().debug_selector(|| "search-message".into()).mt(px(-5.)).px(px(22.)).pb(px(8.)).flex_none().flex().flex_wrap().line_height(px(18.2)).text_color(self.color("search.resultsInfoForeground")).children(children))
     }
 
     /// The results tree (searchResultsView.ts): 22px rows; a hovered or focused row shows its actions in place of its

@@ -168,3 +168,24 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     assert_eq!((groups, path), (2, folder.join("docs/guide.md")));
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "the button closes the picker");
 }
+
+/// iconlabel.css: the description sits 0.5em of its 11.7px after the highlighted name's exact width.
+#[gpui::test]
+fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"), cx);
+        workbench
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("util");
+    cx.run_until_parked();
+    let left = |selector: &'static str, cx: &mut gpui::VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
+    // NoopTextSystem shapes "util.ts" 54.6px wide at 13px, where GPUI's text box rounds up to 55px; + 5.85 lands on 60.5 at 2x.
+    assert_eq!(left("quick-input-description", cx) - left("quick-input-label", cx), 60.5);
+}
