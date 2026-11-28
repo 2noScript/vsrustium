@@ -50,6 +50,19 @@ fn the_number_input_takes_input_box_css(cx: &mut TestAppContext) {
     assert_eq!((input.size.height, text.origin.x - input.origin.x), (gpui::px(25.), gpui::px(7.)));
 }
 
+/// The search box is a code editor with simpleEditorOptions.ts's `cursorBlinking`: "solid" keeps its caret through the
+/// off half of the blink, where a native input's caret hides.
+#[gpui::test]
+fn a_solid_cursor_blinking_keeps_the_search_caret(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    let carets = workbench.update(cx, |workbench, _| {
+        workbench.update_user_setting("editor.cursorBlinking", json!("solid"));
+        let off_phase = std::time::Duration::from_millis(600);
+        (workbench.input_caret_on(InputId::SettingsSearch, off_phase), workbench.input_caret_on(InputId::Find, off_phase))
+    });
+    assert_eq!(carets, (true, false));
+}
+
 /// suggestEnabledInput.ts `getSuggestEnabledInputOptions`: the search box's editor draws its text at 13px.
 #[gpui::test]
 fn the_search_text_is_13px(cx: &mut TestAppContext) {

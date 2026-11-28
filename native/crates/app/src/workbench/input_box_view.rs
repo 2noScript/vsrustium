@@ -409,6 +409,21 @@ impl Workbench {
         }
     }
 
+    /// Whether the focused `id`'s caret shows `since_moved` after an edit or move. Native carets blink at a 1s period; the
+    /// inputs that are code editors with simpleEditorOptions.ts's `cursorBlinking` keep it under "solid", and in a
+    /// screenshot as ref-screenshot's `editor.cursorBlinking: solid` does.
+    pub(super) fn input_caret_on(&self, id: InputId, since_moved: Duration) -> bool {
+        let code_editor = matches!(id, InputId::SettingsSearch | InputId::ExtensionsSearch | InputId::ScmInput | InputId::DebugConsole | InputId::BreakpointWidget);
+        if code_editor {
+            if self.input_carets_hidden || self.setting("editor.cursorBlinking") == "solid" {
+                return true;
+            }
+        } else if self.input_carets_hidden {
+            return false;
+        }
+        (since_moved.as_millis() / 500) % 2 == 0
+    }
+
     /// The caret blinks while the input has focus; a key restarts the blink.
     pub(super) fn blink_caret(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
         self.input_view_mut(id).caret_moved = Instant::now();
@@ -586,8 +601,9 @@ impl Workbench {
         let placeholder_color = self.color("input.placeholderForeground");
         let selection_color = self.color(if look.focused { "selection.background" } else { "editor.inactiveSelectionBackground" });
         let selection_color = if self.theme.color("selection.background").is_some() { selection_color } else { self.color("editor.selectionBackground") };
-        // Native carets blink at a 1s period; edits and moves restart it.
-        let caret_on = look.focused && !self.input_carets_hidden && (view.caret_moved.elapsed().as_millis() / 500) % 2 == 0;
+        let caret_on = look.focused && self.input_caret_on(id, view.caret_moved.elapsed());
+        // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
+        let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
         let layout = view.text.clone();
         let focus = self.input_focus(id).clone();
         let workbench = cx.entity();
@@ -689,7 +705,8 @@ impl Workbench {
                         }
                         let _ = line.paint(point(px(left), origin_y), line_height, gpui::TextAlign::Left, None, window, cx);
                         if caret_on && selection.is_empty() {
-                            window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), origin_y), size(px(1.), line_height)), text_color));
+                            let (caret_y, caret_height) = if full_height_caret { (bounds.origin.y, bounds.size.height) } else { (origin_y, line_height) };
+                            window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
                         *text = InputText { line: Some(line), left: f32::from(bounds.origin.x), scroll };
                         drop(text);
