@@ -1,10 +1,10 @@
 //! terminalResizeDimensionsOverlay.ts: `cols x rows` in the middle of a terminal for 500 ms after it resizes,
 //! from a second after it started (`terminal.integrated.resizeDimensionsOverlay.enabled`).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use alacritty_terminal::grid::Dimensions;
-use gpui::{BoxShadow, Window, div, hsla, point, prelude::*, px};
+use gpui::{BoxShadow, Context, div, hsla, point, prelude::*, px};
 
 use super::Workbench;
 
@@ -14,8 +14,8 @@ const HIDE_DELAY: Duration = Duration::from_millis(500);
 const STARTUP_DELAY: Duration = Duration::from_secs(1);
 
 impl Workbench {
-    /// Called on every resize the pane's layout makes.
-    pub(super) fn show_resize_overlay(&mut self, id: u32) {
+    /// Called on every resize the pane's layout makes. A later resize replaces the timer, as `_resizeOverlayHideTimeout` does.
+    pub(super) fn show_resize_overlay(&mut self, id: u32, cx: &mut Context<Self>) {
         if self.setting("terminal.integrated.resizeDimensionsOverlay.enabled") == false {
             return;
         }
@@ -24,20 +24,23 @@ impl Workbench {
             return;
         }
         let label = format!("{} x {}", instance.term.columns(), instance.term.screen_lines());
-        self.terminal_view.resize_overlay = Some((id, label, Instant::now()));
-    }
-
-    /// The pane repaints each frame while its overlay shows, so it hides on time.
-    pub(super) fn repaint_while_resize_overlay_shows(&self, id: u32, window: &mut Window) {
-        if self.terminal_view.resize_overlay.as_ref().is_some_and(|(shown, _, at)| *shown == id && at.elapsed() < HIDE_DELAY) {
-            window.request_animation_frame();
-        }
+        let hide = cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(HIDE_DELAY).await;
+            workbench
+                .update(cx, |workbench, cx| {
+                    workbench.terminal_view.resize_overlay = None;
+                    cx.notify();
+                })
+                .ok();
+        });
+        self.terminal_view.resize_overlay = Some((id, label, hide));
+        cx.notify();
     }
 
     /// `.terminal-resize-overlay`.
     pub(super) fn terminal_resize_overlay(&self, id: u32) -> Option<impl IntoElement + use<>> {
-        let (shown, label, at) = self.terminal_view.resize_overlay.as_ref()?;
-        if *shown != id || at.elapsed() >= HIDE_DELAY {
+        let (shown, label, _) = self.terminal_view.resize_overlay.as_ref()?;
+        if *shown != id {
             return None;
         }
         let shadow = BoxShadow { color: hsla(0., 0., 0., 0.5), offset: point(px(0.), px(2.)), blur_radius: px(8.), spread_radius: px(0.), inset: false };
@@ -45,6 +48,7 @@ impl Workbench {
         Some(
             div().absolute().inset_0().flex().items_center().justify_center().child(
                 div()
+                    .debug_selector(|| "terminal-resize-overlay".into())
                     .px(px(10.))
                     .py(px(4.))
                     .rounded(px(4.))

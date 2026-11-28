@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::action_widget::Anchor;
+use super::terminal_view::grid;
 use crate::action_list::{Item, ItemKind};
 use crate::commands::Outcome;
 use crate::terminal::quick_fix::{Fix, OutputMatch, OutputMatcher, QuickFix, dedup, exit_result_matches};
@@ -165,7 +166,7 @@ impl Workbench {
     fn terminal_light_bulb_point(&self, id: u32, line: i64) -> Option<gpui::Point<f32>> {
         let (instance, pane, metrics) = (self.terminal_view.instance(id)?, self.terminal_view.pane_bounds.get(&id)?, self.terminal_view.metrics.as_ref()?);
         let row = line - instance.viewport_y();
-        Some(gpui::point(f32::from(pane.origin.x), f32::from(pane.origin.y) + (row + 1) as f32 * f32::from(metrics.cell_height)))
+        Some(gpui::point(f32::from(pane.origin.x), f32::from(grid::grid_origin(*pane, instance).y) + (row + 1) as f32 * f32::from(metrics.cell_height)))
     }
 
     /// An accepted fix: a command line goes to the terminal, a URI opens, a port is freed, a command runs.

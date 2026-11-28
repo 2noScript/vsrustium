@@ -99,8 +99,8 @@ pub struct TerminalView {
     pub(super) command_guide: Option<(u32, std::ops::Range<i64>)>,
     /// The shown OSC 99 notifications: instance, the handler's key, the notification's key.
     pub(super) osc99_notifications: Vec<(u32, u64, u64)>,
-    /// The last resize: its instance, `cols x rows` and when.
-    pub(super) resize_overlay: Option<(u32, String, std::time::Instant)>,
+    /// The last resize: its instance, `cols x rows` and the timer that hides it.
+    pub(super) resize_overlay: Option<(u32, String, gpui::Task<()>)>,
     pub(super) quick_fixes: super::terminal_quick_fix::TerminalQuickFixes,
     /// The link under the pointer and whether the link modifier is down.
     pub(super) hovered_link: Option<super::terminal_links::HoveredLink>,
@@ -1403,7 +1403,7 @@ impl Workbench {
             .relative()
             .cursor_text()
             .when(border_left, |pane| pane.border_l_1().border_color(border))
-            .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| entity.update(cx, |workbench, _| workbench.paint_terminal_pane(id, bounds, window))).size_full())
+            .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| entity.update(cx, |workbench, cx| workbench.paint_terminal_pane(id, bounds, window, cx))).size_full())
             .children(self.terminal_sticky_scroll_hit_area(id, cx))
             .children(self.terminal_resize_overlay(id))
             .children(self.terminal_command_guide(id))
@@ -1426,7 +1426,7 @@ impl Workbench {
     }
 
     /// Lays out and paints one pane: the instance takes the columns and rows its pane fits (`_evaluateColsAndRows`).
-    fn paint_terminal_pane(&mut self, id: u32, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn paint_terminal_pane(&mut self, id: u32, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let metrics = self.terminal_metrics(window);
         let scrollbar_width = self.terminal_scrollbar_width();
         let sticky_look = self.terminal_sticky_look(id);
@@ -1468,7 +1468,12 @@ impl Workbench {
         let fixed_cols = self.terminal_view.instance(id).and_then(|instance| instance.fixed_cols);
         // `_evaluateColsAndRows`: a fixed width leaves 5px for its horizontal scroll bar.
         let scroll_bar_height = if fixed_cols.is_some() { 5. } else { 0. };
-        let (fitted_cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, f32::from(bounds.size.height) - 2. * grid::PADDING_BLOCK - scroll_bar_height);
+        let padded = self.setting("workbench.experimental.modernUI") == true && !self.terminal_view.editor_instances.contains(&id);
+        let padding_block = if padded { grid::PADDING_BLOCK } else { 0. };
+        let pane_height = f32::from(bounds.size.height);
+        let (fitted_cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, pane_height - 2. * padding_block - scroll_bar_height);
+        // terminal.css bottom aligns `.xterm`; a `.fixed-dims` one is static and a modernUI panel one sits at `top: 0`.
+        let grid_top = if padded || fixed_cols.is_some() { padding_block } else { pane_height - rows as f32 * metrics.cell_height };
         let cols = fixed_cols.unwrap_or(fitted_cols);
         let config = self.terminal_config();
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -1483,6 +1488,7 @@ impl Workbench {
             None => bounds,
         };
         instance.cell_size = (metrics.cell_width, metrics.cell_height);
+        instance.grid_top = grid_top;
         let resized = instance.resize(cols, rows);
         instance.configure(config);
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
@@ -1499,9 +1505,8 @@ impl Workbench {
         });
         if resized {
             self.terminal_resized(id);
-            self.show_resize_overlay(id);
+            self.show_resize_overlay(id, cx);
         }
-        self.repaint_while_resize_overlay_shows(id, window);
     }
 
     pub(super) fn terminal_scrollbar_width(&self) -> f32 {
@@ -1749,7 +1754,7 @@ impl Workbench {
         let view = &self.terminal_view;
         let foreground = self.foreground_or("foreground");
         let active_id = view.group_active_instance_id();
-        let mut list = div().id("terminal-tabs").w(px(TABS_DEFAULT_WIDTH)).h_full().flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
+        let mut list = div().id("terminal-tabs").debug_selector(|| "terminal-tabs".into()).w(px(TABS_DEFAULT_WIDTH)).h_full().flex_none().flex().flex_col().overflow_y_scroll().border_color(self.color("panel.border"));
         list = if at_left { list.border_r_1() } else { list.border_l_1() };
         for group in &view.groups {
             for (index, &id) in group.instances.iter().enumerate() {
@@ -1766,8 +1771,11 @@ impl Workbench {
                     .id(("terminal-tab", id as usize))
                     .group("terminal-tab")
                     .relative()
+                    .debug_selector(move || format!("terminal-tab-{id}"))
                     .h(px(TAB_HEIGHT))
                     .flex_none()
+                    .mx(px(self.pane_row_inset()))
+                    .rounded(px(4.))
                     .flex()
                     .items_center()
                     .pl(px(8.))
@@ -1779,11 +1787,10 @@ impl Workbench {
                     .when(active, |row| row.bg(self.color("list.inactiveSelectionBackground")).text_color(self.foreground_or("list.inactiveSelectionForeground")))
                     .when(!active, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
                     .when(active, |row| row.child(div().absolute().left_0().top_0().bottom_0().w(px(1.)).bg(self.color("terminal.tab.activeBorder"))))
-                    .when(!prefix.is_empty(), |row| row.child(prefix))
-                    .child(self.terminal_instance_icon(instance, foreground))
                     .child(
+                        // terminalTabsList.ts labels the tab `${prefix}$(icon) title`: spaces, not the row's gap, around the icon.
                         // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
-                        div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(instance.title())).when(!description.is_empty(), |label| {
+                        div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().when(!prefix.is_empty(), |label| label.child(format!("{prefix} "))).child(self.terminal_instance_icon(instance, foreground).flex_none()).child(div().debug_selector(move || format!("terminal-tab-title-{id}")).min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", instance.title()))).when(!description.is_empty(), |label| {
                             label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
                         }),
                     )

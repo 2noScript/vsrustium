@@ -125,6 +125,8 @@ pub struct TerminalInstance {
     pub spawn_error: Option<String>,
     /// The cell size in pixels, for `CSI 14 t`.
     pub cell_size: (f32, f32),
+    /// The grid's top below its pane's, where the last layout put it.
+    pub grid_top: f32,
     /// terminalInstance.ts `_fixedCols` from Toggle Size to Content Width: the columns over the pane's.
     pub fixed_cols: Option<u16>,
     /// The horizontal scroll of a fixed width terminal, in pixels.
@@ -241,6 +243,7 @@ impl TerminalInstance {
             waiting_on_exit: false,
             spawn_error: None,
             cell_size: (0., 0.),
+            grid_top: 0.,
             fixed_cols: None,
             scroll_x: 0.,
             clipboard_requests: Vec::new(),

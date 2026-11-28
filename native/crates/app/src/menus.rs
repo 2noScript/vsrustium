@@ -417,6 +417,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     // Join (not tabsSingularSelection) and Unsplit items stay out with their commands.
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.splitActiveTab", "Split Terminal", "1_create", 1., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveToEditor", "Move Terminal into Editor Area", "1_create", 2., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveIntoNewWindow", "Move Terminal into New Window", "1_create", 2., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.renameActiveTab", "Rename...", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeIconActiveTab", "Change Icon...", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeColorActiveTab", "Change Color...", "3_edit", 0., None, None),

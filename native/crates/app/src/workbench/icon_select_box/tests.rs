@@ -1,4 +1,4 @@
-use super::{ICONS, IconSelectBox, IconTarget, KeyAction, profile_icon_file};
+use super::{GLYPH_SIZE, ICONS, IconSelectBox, IconTarget, KeyAction, profile_icon_file};
 use gpui::Keystroke;
 
 fn key(picker: &IconSelectBox, key: &str) -> Option<KeyAction> {
@@ -64,6 +64,13 @@ fn a_terminal_picks_from_every_codicon_once_per_font_character() {
     picker.search = crate::input_box::InputBox::new("rocket".into());
     picker.filter();
     assert_eq!(picker.rendered, ["rocket", "rocket-compact"]);
+}
+
+/// The icon-picker ui-pair drew 15px X glyphs where the reference draws 12px: the codicon span's font wins.
+#[test]
+fn the_grid_draws_glyphs_at_the_codicon_font_size() {
+    let css = std::fs::read_to_string(std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/base/browser/ui/codicons/codicon/codicon.css")).unwrap();
+    assert!(css.contains(&format!("font: normal normal normal {GLYPH_SIZE}px/1 codicon;")));
 }
 
 #[test]

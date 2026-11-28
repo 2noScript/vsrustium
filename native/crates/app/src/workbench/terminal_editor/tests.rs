@@ -72,6 +72,52 @@ fn terminals_move_between_the_editor_area_and_the_panel(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_panel_terminal_moves_into_a_new_editor_window(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-new-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        let id = workbench.active_terminal_editor().unwrap();
+        workbench.execute_command("workbench.action.terminal.moveToTerminalPanel", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.terminal.moveIntoNewWindow", Vec::new(), window, cx);
+        id
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    workbench.update(cx, |workbench, _| {
+        assert!(workbench.terminal_view.groups.is_empty());
+        let part = workbench.auxiliary_windows.part_ids().next().expect("an editor window opened");
+        let groups = workbench.part_groups(part);
+        let tabs: Vec<Option<u32>> = workbench.editors.group_tabs(groups[0]).0.iter().map(|editor| terminal_editor_id(editor)).collect();
+        assert_eq!(tabs, [Some(id)]);
+        assert!(workbench.terminal_view.instance(id).is_some(), "moving keeps the process");
+    });
+}
+
+/// The icon-picker ui-pair: the reference's search input is 25px from border to border, the icons start below it.
+#[gpui::test]
+fn the_icon_picker_search_is_a_bare_input_box(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.terminal.changeIcon", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("icon-select-search").expect("the picker shows its search").size.height, gpui::px(25.));
+}
+
+#[gpui::test]
 fn a_terminal_tab_changes_its_color_and_icon(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
@@ -97,7 +143,7 @@ fn a_terminal_tab_changes_its_color_and_icon(cx: &mut TestAppContext) {
             .into_iter()
             .map(|action| if let MenuAction::Command { title, .. } = action { title } else { "-".into() })
             .collect();
-        assert_eq!(tab_titles, ["Split Terminal", "Move Terminal into Editor Area", "-", "Change Color...", "Change Icon...", "Rename...", "Toggle Size to Content Width", "-", "Kill Terminal"]);
+        assert_eq!(tab_titles, ["Split Terminal", "Move Terminal into Editor Area", "Move Terminal into New Window", "-", "Change Color...", "Change Icon...", "Rename...", "Toggle Size to Content Width", "-", "Kill Terminal"]);
         workbench.execute_command("workbench.action.terminal.changeColorActiveTab", Vec::new(), window, cx);
         let picker = workbench.quick_inputs.find_id(is_color_picker).expect("the tab menu's Change Color opens the color picker");
         workbench.terminal_input_event(picker, Event::Hide, window, cx);

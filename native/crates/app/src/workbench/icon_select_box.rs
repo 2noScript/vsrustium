@@ -39,6 +39,8 @@ const HEIGHT: f32 = 292.;
 const PICKER_HEIGHT: f32 = 300.;
 /// `iconContainerWidth` and `iconContainerHeight`.
 const ICON_BOX: f32 = 36.;
+/// codicon.css sets the glyph's own 16px over `.icon-container`'s 20px.
+const GLYPH_SIZE: f32 = 16.;
 
 /// What the picker sets the icon of: an existing profile by id, the new profile form, or a terminal instance.
 #[derive(Clone, Debug, PartialEq)]
@@ -407,8 +409,11 @@ impl Workbench {
     fn icon_select_search(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let search_focused = self.icon_select.search_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
         let input_border = if search_focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
+        // A bare `.monaco-inputbox`: 4px padding around a 15px normal line and its 1px border, with 4px corners.
         let search = div()
-            .h(px(26.))
+            .debug_selector(|| "icon-select-search".into())
+            .h(px(25.))
+            .rounded(px(4.))
             .flex()
             .items_center()
             .px(px(6.))
@@ -437,7 +442,7 @@ impl Workbench {
             let focused = picker.focused == Some(index);
             let color = if focused { focused_foreground } else { foreground };
             let cell = self
-                .icon(icon, ICON_BOX, 20., color)
+                .icon(icon, ICON_BOX, GLYPH_SIZE, color)
                 .id(("icon-select-icon", index))
                 .mr(px(grid.margin))
                 .rounded(px(5.))

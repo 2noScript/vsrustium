@@ -28,6 +28,8 @@ pub(super) enum EditorTarget {
     SameGroup,
     /// `SIDE_GROUP`.
     Side,
+    /// `AUX_WINDOW_GROUP`: the group of a new editor window.
+    NewWindow,
 }
 
 /// shortcut: the path is `/{instanceId}` without terminalUri.ts's workspace id segment and title fragment, enough
@@ -60,7 +62,14 @@ impl Workbench {
         });
         self.commands.register("workbench.action.terminal.moveToEditor", |workbench, _, window, cx| {
             if let Some(id) = workbench.terminal_view.group_active_instance_id() {
-                workbench.move_terminal_to_editor(id, window, cx);
+                workbench.move_terminal_to_editor(id, EditorTarget::Active, window, cx);
+            }
+            Outcome::done()
+        });
+        // terminalService.ts `moveIntoNewEditor`.
+        self.commands.register("workbench.action.terminal.moveIntoNewWindow", |workbench, _, window, cx| {
+            if let Some(id) = workbench.terminal_view.group_active_instance_id() {
+                workbench.move_terminal_to_editor(id, EditorTarget::NewWindow, window, cx);
             }
             Outcome::done()
         });
@@ -86,7 +95,7 @@ impl Workbench {
     }
 
     /// terminalService.ts `moveToEditor`: the pane leaves its group, which hides the panel when it was the last one.
-    pub(super) fn move_terminal_to_editor(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_terminal_to_editor(&mut self, id: u32, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
         if self.terminal_view.editor_instances.contains(&id) {
             return;
         }
@@ -94,7 +103,7 @@ impl Workbench {
         if self.terminal_view.groups.is_empty() {
             self.hide_terminal_view_on_last_closed(cx);
         }
-        self.open_terminal_editor(id, EditorTarget::Active, window, cx);
+        self.open_terminal_editor(id, target, window, cx);
     }
 
     /// terminalService.ts `moveToTerminalView`: the editor closes without killing the instance, which becomes a group
@@ -119,6 +128,7 @@ impl Workbench {
                     self.activate_group(group);
                 }
             }
+            EditorTarget::NewWindow => self.open_empty_editor_window(window, cx),
         }
         self.terminal_view.editor_instances.push(id);
         let document = TextDocument::from_text(TERMINAL_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());

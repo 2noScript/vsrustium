@@ -124,16 +124,16 @@ pub struct OverviewRuler {
     pub navigation: Option<(i64, Rgba)>,
 }
 
-/// The grid's top left: top aligned below `PADDING_BLOCK`, right of the gutter.
-pub fn grid_origin(bounds: Bounds<Pixels>) -> gpui::Point<Pixels> {
-    point(bounds.origin.x + px(GUTTER), bounds.origin.y + px(PADDING_BLOCK))
+/// The grid's top left: `grid_top` below the pane's top, right of the gutter.
+pub fn grid_origin(bounds: Bounds<Pixels>, instance: &TerminalInstance) -> gpui::Point<Pixels> {
+    point(bounds.origin.x + px(GUTTER), bounds.origin.y + px(instance.grid_top))
 }
 
 pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, window: &mut Window) {
     let metrics = look.metrics;
     let term = &instance.term;
     let (cols, rows) = (term.columns(), term.screen_lines());
-    let origin = grid_origin(bounds);
+    let origin = grid_origin(bounds, instance);
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
     let colors = look.colors;
@@ -252,8 +252,8 @@ pub struct StickyLook {
 }
 
 /// The overlay: left of the gutter to the scrollbar, its top `shift` rows above the grid's.
-pub fn sticky_scroll_bounds(bounds: Bounds<Pixels>, sticky: &StickyScroll, metrics: &CellMetrics, scrollbar_width: f32) -> Bounds<Pixels> {
-    let top = grid_origin(bounds).y - px(sticky.shift as f32 * metrics.cell_height);
+pub fn sticky_scroll_bounds(bounds: Bounds<Pixels>, instance: &TerminalInstance, sticky: &StickyScroll, metrics: &CellMetrics, scrollbar_width: f32) -> Bounds<Pixels> {
+    let top = grid_origin(bounds, instance).y - px(sticky.shift as f32 * metrics.cell_height);
     Bounds::new(point(bounds.origin.x, top), size(bounds.size.width - px(scrollbar_width), px(sticky.count as f32 * metrics.cell_height)))
 }
 
@@ -262,7 +262,7 @@ pub fn sticky_scroll_bounds(bounds: Bounds<Pixels>, sticky: &StickyScroll, metri
 pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, sticky: &StickyScroll, sticky_look: &StickyLook, look: &Look, window: &mut Window) {
     let metrics = look.metrics;
     let term = &instance.term;
-    let overlay = sticky_scroll_bounds(bounds, sticky, metrics, look.scrollbar_width);
+    let overlay = sticky_scroll_bounds(bounds, instance, sticky, metrics, look.scrollbar_width);
     if let Some(shadow) = sticky_look.shadow {
         let shadow = BoxShadow { color: Hsla::from(shadow), offset: point(px(0.), px(3.)), blur_radius: px(2.), spread_radius: px(-2.), inset: false };
         window.paint_drop_shadows(overlay, Corners::default(), &[shadow]);
@@ -511,7 +511,7 @@ fn key(color: Rgba) -> [u32; 4] {
 /// The viewport cell under a position, with the side of the cell it is on (xterm's `getCoords`).
 pub fn cell_at(bounds: Bounds<Pixels>, position: gpui::Point<Pixels>, instance: &TerminalInstance, metrics: &CellMetrics) -> (i32, usize, Side) {
     let term = &instance.term;
-    let origin = grid_origin(bounds);
+    let origin = grid_origin(bounds, instance);
     let x = f32::from(position.x - origin.x).max(0.);
     let y = f32::from(position.y - origin.y);
     let column = ((x / metrics.cell_width) as usize).min(term.columns() - 1);
