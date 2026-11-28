@@ -215,8 +215,9 @@ impl Workbench {
         let (_, progress) = self.activities.bars.iter().filter(|(_, bar)| bar.visible && bar.scope == scope).max_by_key(|(handle, _)| **handle)?;
         let color = self.color("progressBar.background");
         let bar = div().absolute().left_0().w_full().h(px(2.)).overflow_hidden().debug_selector(|| "scoped-progress-bar".into());
+        // `.max(0.)` turns the NaN of an extension's `total: 0` into an empty bar.
         Some(match progress.state {
-            CompositeProgress::Discrete { total, worked } => bar.child(div().h_full().w(relative((worked.min(total) / total) as f32)).bg(color).debug_selector(|| "scoped-progress-worked".into())),
+            CompositeProgress::Discrete { total, worked } => bar.child(div().h_full().w(relative((worked.min(total) / total).max(0.) as f32)).bg(color).debug_selector(|| "scoped-progress-worked".into())),
             CompositeProgress::Infinite { .. } => bar.child(super::quick_input_view::infinite_progress_bit("scoped-progress", color)),
         })
     }
