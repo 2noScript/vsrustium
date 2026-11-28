@@ -65,7 +65,10 @@ async function openDiff(context, file) {
 	if (mode === 'multi') {
 		await vscode.commands.executeCommand('_workbench.openMultiDiffEditor', { title: 'Changes', resources: [{ originalUri: original, modifiedUri: file }] });
 	} else if (mode === 'original') {
-		await vscode.commands.executeCommand('vscode.diff', file, original, 'a.ts (original side)');
+		// A file on the modified side, so its breadcrumbs and Revert Block show as in the `modified` mode.
+		const modified = vscode.Uri.joinPath(file, '../b.ts');
+		await vscode.workspace.fs.writeFile(modified, new TextEncoder().encode(ORIGINAL));
+		await vscode.commands.executeCommand('vscode.diff', file, modified, 'a.ts (original side)');
 	} else if (mode === 'modified') {
 		await vscode.commands.executeCommand('vscode.diff', original, file, 'a.ts (modified side)');
 	}

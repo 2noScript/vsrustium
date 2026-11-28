@@ -295,6 +295,12 @@ impl Workbench {
         elements
     }
 
+    /// The zone widget of view zone `zone_id` of `editor`, for the diff views that draw an editor by hand.
+    pub(super) fn comment_zone_widget(&self, editor: &OpenEditor, zone_id: u32, top: f32, width: f32, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let widget = self.comments.widgets.iter().find(|widget| widget.model_id == editor.model_id && matches!(widget.place, Place::Zone(id) if id == zone_id))?;
+        self.comment_thread_zone(widget, editor, top, width, content_left, char_width, window, cx)
+    }
+
     /// The zone widget of `widget` at `top` in its editor's view, `width` wide.
     pub(super) fn comment_thread_zone(&self, widget: &ThreadWidget, editor: &OpenEditor, top: f32, width: f32, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Place::Zone(zone_id) = widget.place else { return None };
