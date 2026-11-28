@@ -342,6 +342,22 @@ fn every_drawn_file_side_shows_its_color_decorators(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// commands.ts `SwitchSide` finds the focused file's diff editor (`findFocusedDiffEditor`).
+#[gpui::test]
+fn switch_side_moves_to_the_active_files_other_side(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-switch-side", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let focused = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().name(), editor.selection().head)));
+    let caret = |line| crate::editor::Selection::caret(crate::editor::Position::new(line, 1));
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![caret(4)]));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.switchSide", vec![], window, cx)));
+    assert_eq!(focused(cx), Some(("a.txt".to_string(), crate::editor::Position::new(3, 1))), "\"four\" on the original side");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn every_drawn_file_side_draws_its_bracket_pair_guides(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-bracket-guides", cx);

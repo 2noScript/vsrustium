@@ -342,6 +342,43 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// commands.ts `SwitchSide` and diffEditorCommandsService.ts `focusInDiffEditor`, `openActiveDiffSide`.
+#[gpui::test]
+fn switch_side_moves_the_focus_and_the_selection_to_the_other_side(cx: &mut TestAppContext) {
+    use crate::editor::{Position, Selection};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-switch-side", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
+    let focused = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().unwrap();
+        (active.document().name(), active.selection())
+    });
+    let caret = |line, column| Selection::caret(Position::new(line, column));
+    // "four" is line 4 of b.txt, after the inserted line, and line 3 of a.txt.
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![caret(4, 2)]));
+    run("diffEditor.switchSide", cx);
+    assert_eq!(focused(cx), ("a.txt".to_string(), caret(3, 2)));
+    run("diffEditor.switchSide", cx);
+    assert_eq!(focused(cx), ("b.txt".to_string(), caret(4, 2)));
+    run("workbench.action.compareEditor.focusSecondarySide", cx);
+    assert_eq!(focused(cx).0, "a.txt");
+    run("workbench.action.compareEditor.focusOtherSide", cx);
+    assert_eq!(focused(cx).0, "b.txt");
+    run("workbench.action.compareEditor.focusOtherSide", cx);
+    assert_eq!(focused(cx).0, "a.txt");
+    run("workbench.action.compareEditor.focusPrimarySide", cx);
+    assert_eq!(focused(cx).0, "b.txt");
+    run("workbench.action.compareEditor.focusSecondarySide", cx);
+    run("workbench.action.compareEditor.openSide", cx);
+    cx.run_until_parked();
+    let tab = workbench.read_with(cx, |workbench, _| (workbench.editors.active_diff().is_none(), workbench.editors.active().unwrap().document().name()));
+    assert_eq!(tab, (true, "a.txt".to_string()), "Open Active Diff Side opens the focused original side");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// diffEditorEditors.ts and diffEditorViewZones.ts: the original side is a code editor with its own removed line
 /// decorations and alignment zones, and a wheel over it scrolls both sides.
 #[gpui::test]
