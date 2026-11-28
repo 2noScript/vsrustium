@@ -1,9 +1,11 @@
 //! mainThreadCodeInsets.ts (the proposed `editorInsets` API): a webview in a view zone below a line of a text
 //! editor, `heightInLines` lines high.
 
+use std::ops::Range;
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Window, canvas, div, prelude::*, px};
+use gpui::{AnyElement, Bounds, Context, Window, canvas, div, point, prelude::*, px, size};
+use objc2::rc::Retained;
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -11,7 +13,7 @@ use super::webview_panels::local_resource_roots;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, Position};
 use crate::host_sync::snapshot_id;
-use crate::webview::{self, Webview, WebviewEvent};
+use crate::webview::{ClipView, Webview, WebviewEvent};
 
 /// The prefix of an inset webview's id, which routes its host page's events here.
 pub(super) const INSET_ID_PREFIX: &str = "editor-inset-";
@@ -25,10 +27,20 @@ pub(super) struct EditorInset {
     extension_id: String,
     html: String,
     content_options: Value,
-    /// Created when the zone first shows whole; kept while hidden, as the zone's DOM node keeps its iframe.
+    /// Created when the zone first shows; kept while hidden, as the zone's DOM node keeps its iframe.
     pub(super) webview: Option<Webview>,
-    /// Set by `update_editor_insets` for this frame: the zone shows whole in its group's editor.
+    /// Holds the webview and clips it to the part of the zone inside the editor, as the editor clips the iframe.
+    clip: Option<Retained<ClipView>>,
+    /// Set by `update_editor_insets` for this frame: the zone shows, at least partly, in its group's editor.
     shown: bool,
+}
+
+impl Drop for EditorInset {
+    fn drop(&mut self) {
+        if let Some(clip) = &self.clip {
+            clip.removeFromSuperview();
+        }
+    }
 }
 
 impl Workbench {
@@ -85,7 +97,7 @@ impl Workbench {
             workbench.editors.active_mut().expect("the group shows the editor").add_view_zone(anchor, height as f32 * line_height)
         });
         let extension_id = extension_id["value"].as_str().or(extension_id.as_str()).unwrap_or_default().to_owned();
-        self.webview_panels.insets.push(EditorInset { handle, editor_id: editor_id.to_owned(), group, zone_id, extension_id, html: String::new(), content_options: options, webview: None, shown: false });
+        self.webview_panels.insets.push(EditorInset { handle, editor_id: editor_id.to_owned(), group, zone_id, extension_id, html: String::new(), content_options: options, webview: None, clip: None, shown: false });
         cx.notify();
     }
 
@@ -105,9 +117,7 @@ impl Workbench {
         }
     }
 
-    /// Runs each render: the insets whose zone shows whole get their webview, the others hide.
-    // shortcut: a native view cannot be clipped by the editor as the zone's iframe is, so an inset scrolled partly
-    // out of its editor hides until it shows whole again.
+    /// Runs each render: the insets whose zone shows in the editor get their webview, the others hide.
     pub(super) fn update_editor_insets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
         let mut created = Vec::new();
@@ -117,13 +127,16 @@ impl Workbench {
                 && self.editors.group_active(inset.group).is_some_and(|(editor, viewport)| {
                     let top = editor.view_zone_top(inset.zone_id, viewport).map(|top| top - editor.scroll.top);
                     let height = editor.view_zone(inset.zone_id).map_or(0., |zone| zone.height);
-                    top.is_some_and(|top| top >= 0. && top + height <= viewport.height)
+                    top.and_then(|top| visible_part(top, height, viewport.height)).is_some()
                 });
             let inset = &mut self.webview_panels.insets[index];
             inset.shown = shown;
-            match (&inset.webview, shown) {
-                (None, true) => created.push(index),
-                (Some(webview), false) => webview.hide(),
+            match (&inset.webview, &inset.clip, shown) {
+                (None, _, true) => created.push(index),
+                (Some(webview), Some(clip), false) => {
+                    webview.hide();
+                    clip.setHidden(true);
+                }
                 _ => {}
             }
         }
@@ -139,19 +152,33 @@ impl Workbench {
             let id = format!("{INSET_ID_PREFIX}{}", inset.handle);
             let mut view = Webview::new(window, &id, &id, &inset.extension_id, pre.clone(), local_resource_roots(&inset.content_options), events.clone());
             view.send("styles", styles.clone());
+            inset.clip = Some(ClipView::new(window, &view));
             inset.webview = Some(view);
             inset.update_content();
         }
     }
 
-    /// The boxes the insets of `editor` place their webviews over, at their zones.
+    /// The boxes the insets of `editor` place their webviews over: the part of each zone inside the editor, the
+    /// webview at the whole zone within it.
     pub(super) fn editor_inset_elements(&self, editor: &OpenEditor, content_left: f32) -> Vec<AnyElement> {
         let viewport = self.editors.viewport;
         let mut elements = Vec::new();
         for inset in self.webview_panels.insets.iter().filter(|inset| inset.shown && inset.group == self.editors.id && inset.editor_id == snapshot_id(editor)) {
-            let (Some(top), Some(zone), Some(view)) = (editor.view_zone_top(inset.zone_id, viewport), editor.view_zone(inset.zone_id), inset.webview.as_ref().map(Webview::view)) else { continue };
-            let place = canvas(move |bounds, window, _| webview::place(&view, window, bounds), |_, _, _, _| {}).size_full();
-            elements.push(div().absolute().left(px(content_left)).right(px(14.)).top(px(top - editor.scroll.top)).h(px(zone.height)).child(place).into_any_element());
+            let (Some(top), Some(zone), Some(view), Some(clip)) = (editor.view_zone_top(inset.zone_id, viewport), editor.view_zone(inset.zone_id), inset.webview.as_ref().map(Webview::view), inset.clip.clone()) else { continue };
+            let top = top - editor.scroll.top;
+            let Some(visible) = visible_part(top, zone.height, viewport.height) else { continue };
+            let zone_height = zone.height;
+            let place = canvas(
+                move |bounds, window, _| {
+                    let frame = Bounds { origin: point(px(0.), px(top - visible.start)), size: size(bounds.size.width, px(zone_height)) };
+                    let whole_clip = Bounds { origin: point(px(0.), px(0.)), size: bounds.size };
+                    clip.place(&view, window, bounds, frame, vec![whole_clip], None);
+                    view.setHidden(false);
+                },
+                |_, _, _, _| {},
+            )
+            .size_full();
+            elements.push(div().absolute().left(px(content_left)).right(px(14.)).top(px(visible.start)).h(px(visible.end - visible.start)).child(place).into_any_element());
         }
         elements
     }
@@ -195,6 +222,12 @@ impl Workbench {
     }
 }
 
+/// The part of a zone `top..top + height` (in the editor's viewport) inside its `viewport_height`.
+fn visible_part(top: f32, height: f32, viewport_height: f32) -> Option<Range<f32>> {
+    let visible = top.max(0.)..(top + height).min(viewport_height);
+    (visible.start < visible.end).then_some(visible)
+}
+
 impl EditorInset {
     /// webviewElement.ts `doUpdateContent`, with the inset's `enableFindWidget: false` element options.
     fn update_content(&mut self) {
@@ -212,5 +245,21 @@ impl EditorInset {
                 "confirmBeforeClose": "keyboardOnly",
             }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// mainThreadCodeInsets.ts mounts the webview in the zone's DOM node, which the editor clips: a zone partly
+    /// scrolled out shows its visible part.
+    #[test]
+    fn a_zone_partly_scrolled_out_shows_its_visible_part() {
+        assert_eq!(visible_part(10., 40., 300.), Some(10. ..50.));
+        assert_eq!(visible_part(-15., 40., 300.), Some(0. ..25.), "scrolled out above");
+        assert_eq!(visible_part(280., 40., 300.), Some(280. ..300.), "cut at the bottom");
+        assert_eq!(visible_part(-40., 40., 300.), None);
+        assert_eq!(visible_part(300., 40., 300.), None);
     }
 }
