@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# vendor/wu is its own small workspace the vendored GPUI crates inherit from.
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
@@ -13,6 +15,11 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # GPUI from Wu at the commit the performance bar is measured against; each crate used is Apache-2.0 (port/tools/check-licenses).
 gpui = { git = "https://github.com/dstrml/wu", rev = "a3ced2864abd933055b0d0afc5821e6cd9b0db2a" }
 gpui_platform = { git = "https://github.com/dstrml/wu", rev = "a3ced2864abd933055b0d0afc5821e6cd9b0db2a" }
+
+# The GPUI crates the port changes, copied from that commit (vendor/README.md); every wu crate uses them.
+[patch."https://github.com/dstrml/wu"]
+gpui = { path = "vendor/wu/crates/gpui" }
+gpui_apple = { path = "vendor/wu/crates/gpui_apple" }
 
 [profile.release]
 debug = "limited"

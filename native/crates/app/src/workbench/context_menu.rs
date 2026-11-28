@@ -81,6 +81,18 @@ impl Workbench {
     }
 
     pub(super) fn show_context_menu_actions(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_aligned(actions, context, anchor, args, LayoutAnchorPosition::Before, window, cx);
+    }
+
+    /// A toolbar's dropdown with `AnchorAlignment.RIGHT`: the menu's right edge at the button's.
+    pub(super) fn show_dropdown_menu_actions(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_aligned(actions, context, anchor, args, LayoutAnchorPosition::After, window, cx);
+    }
+
+    /// `horizontal` is contextview.ts's horizontal anchor position: `Before` aligns the menu's left edge with the
+    /// anchor's (`AnchorAlignment.LEFT`), `After` its right edge.
+    #[allow(clippy::too_many_arguments, reason = "the menu, its context and anchor, and the alignment")]
+    fn show_context_menu_aligned(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, horizontal: LayoutAnchorPosition, window: &mut Window, cx: &mut Context<Self>) {
         if actions.is_empty() {
             return;
         }
@@ -88,7 +100,7 @@ impl Workbench {
         self.collect_menu_keybindings(&actions, context, &mut keybindings);
         let width = menu_width(&actions, &keybindings, window);
         let viewport = window.viewport_size();
-        let origin = layout2d(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, Size { width, height: menu_height(&actions) }, anchor_rect(anchor), LayoutAnchorPosition::Before);
+        let origin = layout2d(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, Size { width, height: menu_height(&actions) }, anchor_rect(anchor), LayoutAnchorPosition::Before, horizontal);
         let focus_to_return = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -111,6 +123,7 @@ impl Workbench {
             }
         });
         self.context_menus_shown += 1;
+        self.editor_groups.title_menu_group = None;
         self.context_menu = Some(ContextMenu {
             levels: vec![MenuLevel { actions, origin, width, focused: None, parent: None }],
             keybindings,
@@ -127,6 +140,16 @@ impl Workbench {
             _window_deactivated: window_deactivated,
         });
         cx.notify();
+    }
+
+    /// A title toolbar's dropdown (compositePart.ts `getTitleAreaDropDownAnchorAlignment`, `AnchorAlignment.RIGHT`):
+    /// below `anchor`, its right edge on the anchor's.
+    pub(super) fn show_context_menu_right_aligned(&mut self, actions: Vec<MenuAction>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx);
+        if let Some(menu) = self.context_menu.as_mut() {
+            let level = &mut menu.levels[0];
+            level.origin.x = (anchor.right() - px(level.width)).max(px(0.));
+        }
     }
 
     fn collect_menu_keybindings(&self, actions: &[MenuAction], context: &HashMap<String, Value>, keybindings: &mut HashMap<String, String>) {
@@ -608,13 +631,14 @@ fn layout(viewport_size: f32, view_size: f32, anchor: &LayoutAnchor) -> f32 {
     }
 }
 
-/// layout.ts `layout2d` aligned left on the vertical axis: below the anchor (`Before`) or above it (`After`).
-pub(super) fn layout2d(viewport: Size<f32>, view: Size<f32>, anchor: Bounds<f32>, position: LayoutAnchorPosition) -> Point<Pixels> {
+/// layout.ts `layout2d`: below the anchor (`position` `Before`) or above it (`After`), left aligned with it
+/// (`horizontal` `Before`) or right aligned (`After`).
+pub(super) fn layout2d(viewport: Size<f32>, view: Size<f32>, anchor: Bounds<f32>, position: LayoutAnchorPosition, horizontal: LayoutAnchorPosition) -> Point<Pixels> {
     let vertical = LayoutAnchor { offset: anchor.origin.y, size: anchor.size.height, mode: LayoutAnchorMode::Avoid, position };
     let top = layout(viewport.height, view.height, &vertical);
     // A view over the anchor's rows moves aside instead of aligning with it.
     let overlaps = top < vertical.offset + vertical.size && vertical.offset < top + view.height;
     let mode = if overlaps { LayoutAnchorMode::Avoid } else { LayoutAnchorMode::Align };
-    let horizontal = LayoutAnchor { offset: anchor.origin.x, size: anchor.size.width, mode, position: LayoutAnchorPosition::Before };
+    let horizontal = LayoutAnchor { offset: anchor.origin.x, size: anchor.size.width, mode, position: horizontal };
     point(px(layout(viewport.width, view.width, &horizontal)), px(top))
 }

@@ -541,7 +541,8 @@ impl Workbench {
         let available = f32::from(viewport.height) - STATUS_BAR_HEIGHT - TITLE_BAR_HEIGHT - 24. - CENTER_HEADER_HEIGHT;
         let top_right = self.notifications_position() == Position::TopRight;
         let list_height: f32 = items.iter().map(|item| self.notification_height(item, window)).sum::<f32>().min(CENTER_MAX_HEIGHT.min(available));
-        let title = if items.is_empty() { "No new notifications" } else { "Notifications" };
+        // notificationsCenter.ts "No new notifications", which Modern UI's fontRamp.css shows `text-transform: capitalize`.
+        let title = if items.is_empty() { "No New Notifications" } else { "Notifications" };
         let dnd = self.notifications.model.do_not_disturb;
         let header = div()
             .h(px(CENTER_HEADER_HEIGHT))

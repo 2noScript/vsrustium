@@ -943,6 +943,22 @@ impl EditorGroup {
         }
     }
 
+    /// The group's code editors: its tabs, its models without a tab (which the diff views draw by hand) and its diff
+    /// editors' modified editors.
+    pub fn code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
+        self.editors.iter().chain(&self.models).chain(side_editors)
+    }
+
+    pub fn code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
+        let side_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
+        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).find(|editor| editor.model_id == model_id)
+    }
+
+    pub fn diff_modified<'a>(&'a self, input: &'a DiffInput) -> Option<&'a OpenEditor> {
+        input.modified_editor.as_ref().or_else(|| self.model(&input.modified.scheme, &input.modified.path))
+    }
+
     /// Opens a multi diff editor as `open_diff` opens a diff editor.
     pub fn open_multi_diff(&mut self, entry: TextDocument, input: MultiDiffInput, preview: bool) {
         self.next_model_id += 1;

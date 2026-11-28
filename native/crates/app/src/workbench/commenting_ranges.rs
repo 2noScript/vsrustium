@@ -41,10 +41,10 @@ pub(super) struct CommentingRanges {
     /// The active model's ranges per controller, 0-based inclusive lines.
     pub(super) ranges: Vec<ControllerRanges>,
     request: Option<Task<()>>,
-    /// `updateHover`: the line whose `+` glyph shows.
-    pub(super) hover_line: Option<usize>,
-    /// `mouseDownInfo`: the line a press on the gutter glyph started on.
-    mouse_down_line: Option<usize>,
+    /// `updateHover`: the model id and line whose `+` glyph shows.
+    pub(super) hover_line: Option<(u32, usize)>,
+    /// `mouseDownInfo`: the model id and line a press on the gutter glyph started on.
+    mouse_down_line: Option<(u32, usize)>,
 }
 
 pub(super) struct ControllerRanges {
@@ -62,7 +62,8 @@ impl Workbench {
                 Some(range) if range.is_object() => Some((line_of(range, "startLineNumber"), line_of(range, "endLineNumber"))),
                 _ => Some((editor.selection().start().line, editor.selection().end().line)).filter(|_| args.first().is_none_or(|arg| arg["fileComment"] != true)),
             };
-            workbench.add_or_toggle_comment_at(range, None, window, cx);
+            let model_id = editor.model_id;
+            workbench.add_or_toggle_comment_at(model_id, range, None, window, cx);
             Outcome::done()
         });
     }
@@ -113,16 +114,20 @@ impl Workbench {
         self.commenting_ranges_of(editor).flat_map(|ranges| &ranges.lines).any(|(start, end)| (*start..=*end).contains(&index))
     }
 
-    /// `beginCompute`: every controller that set a commenting range provider answers for the active model; with
-    /// `delay` (an edit) the request waits `CONTENT_CHANGE_DELAY`.
+    /// `beginCompute`: every controller that set a commenting range provider answers for each shown model (the active
+    /// one, and a diff editor's original, which has its own comments controller upstream); with `delay` (an edit)
+    /// the request waits `CONTENT_CHANGE_DELAY`.
     pub(super) fn refresh_commenting_ranges(&mut self, delay: bool, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else {
             self.comments.commenting.ranges.clear();
             self.comments.commenting.request = None;
             return;
         };
-        let uri = editor.document().uri();
-        let cursor_line = editor.selection().head.line;
+        let cursor_line = (editor.model_id, editor.selection().head.line);
+        let mut uris = vec![editor.document().uri()];
+        if let Some(diff) = self.editors.active_diff() {
+            uris.push(crate::editor::uri_value(&diff.original.scheme, &diff.original.path));
+        }
         let controllers: Vec<u64> = self.comments.controllers.iter().filter(|controller| controller.has_commenting_ranges).map(|controller| controller.handle).collect();
         if controllers.is_empty() {
             self.comments.commenting.ranges.clear();
@@ -133,18 +138,24 @@ impl Workbench {
                 cx.background_executor().timer(CONTENT_CHANGE_DELAY).await;
             }
             let Ok(calls) = workbench.update(cx, |workbench, _| {
-                let ask = |handle: &u64| workbench.host.call_cancellable("ExtHostComments", "$provideCommentingRanges", vec![json!(handle), uri.clone()]);
-                controllers.iter().map(ask).collect::<Vec<_>>()
+                let mut calls = Vec::new();
+                for uri in &uris {
+                    for handle in &controllers {
+                        calls.push((*handle, uri.clone(), workbench.host.call_cancellable("ExtHostComments", "$provideCommentingRanges", vec![json!(handle), uri.clone()])));
+                    }
+                }
+                calls
             }) else {
                 return;
             };
+            let (keys, calls): (Vec<_>, Vec<_>) = calls.into_iter().map(|(controller, uri, call)| ((controller, uri), call)).unzip();
             let answers = join_all(calls).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 let mut ranges = Vec::new();
-                for (controller, answer) in controllers.into_iter().zip(answers) {
+                for ((controller, resource), answer) in keys.into_iter().zip(answers) {
                     let answer = answer.ok().and_then(Result::ok).unwrap_or(Value::Null);
                     let lines = answer["ranges"].as_array().into_iter().flatten().map(|range| (line_of(range, "startLineNumber"), line_of(range, "endLineNumber"))).collect();
-                    ranges.push(ControllerRanges { controller, resource: uri.clone(), lines });
+                    ranges.push(ControllerRanges { controller, resource, lines });
                 }
                 let commenting = &mut workbench.comments.commenting;
                 commenting.ranges = ranges;
@@ -156,7 +167,7 @@ impl Workbench {
     }
 
     /// `onEditorMouseMove` / `onEditorMouseLeave`: the `+` glyph follows the pointer's line.
-    pub(super) fn commenting_hover_moved(&mut self, line: Option<usize>, cx: &mut Context<Self>) {
+    pub(super) fn commenting_hover_moved(&mut self, line: Option<(u32, usize)>, cx: &mut Context<Self>) {
         if self.comments.commenting.hover_line != line {
             self.comments.commenting.hover_line = line;
             cx.notify();
@@ -164,20 +175,23 @@ impl Workbench {
     }
 
     /// `onEditorMouseDown` on a `comment-range-glyph`.
-    pub(super) fn commenting_glyph_mouse_down(&mut self, line: usize) {
-        self.comments.commenting.mouse_down_line = Some(line);
+    pub(super) fn commenting_glyph_mouse_down(&mut self, model_id: u32, line: usize) {
+        self.comments.commenting.mouse_down_line = Some((model_id, line));
     }
 
     /// `onEditorMouseUp` on a `comment-range-glyph`: from the press's line to this one, or this line alone.
-    pub(super) fn commenting_glyph_mouse_up(&mut self, line: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(down) = self.comments.commenting.mouse_down_line.take() else { return };
-        self.add_or_toggle_comment_at(Some((down.min(line), down.max(line))), Some(position), window, cx);
+    pub(super) fn commenting_glyph_mouse_up(&mut self, model_id: u32, line: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((down_model, down)) = self.comments.commenting.mouse_down_line.take() else { return };
+        if down_model != model_id {
+            return;
+        }
+        self.add_or_toggle_comment_at(model_id, Some((down.min(line), down.max(line))), Some(position), window, cx);
     }
 
     /// `addOrToggleCommentAtLine`: the threads whose glyph is on the range's last line toggle; else the controllers
     /// with a commenting range there are asked for a new thread, through a menu when there are several.
-    fn add_or_toggle_comment_at(&mut self, lines: Option<(usize, usize)>, anchor: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
+    fn add_or_toggle_comment_at(&mut self, model_id: u32, lines: Option<(usize, usize)>, anchor: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == model_id) else { return };
         let uri = editor.document().uri();
         if let Some((_, end)) = lines {
             let threads: Vec<(u64, u64)> = self
@@ -216,15 +230,16 @@ impl Workbench {
         let matched: Vec<(u64, Value)> = matched.into_iter().map(|(controller, range)| (controller, range_for(range))).collect();
         drop(document);
         if let [(controller, range)] = matched.as_slice() {
-            return self.create_comment_thread_template(*controller, range.clone());
+            return self.create_comment_thread_template(*controller, uri, range.clone());
         }
         // `getContextMenuActions` with the mouse, else the "Select Comment Provider" pick; both list the labels.
         let mut actions = Vec::new();
         for (controller, range) in matched {
             let label = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).map(|controller| controller.label.clone()).unwrap_or_default();
             let id = format!("comments.addCommentThread.{controller}");
+            let uri = uri.clone();
             self.commands.register(id.clone(), move |workbench, _, _, _| {
-                workbench.create_comment_thread_template(controller, range.clone());
+                workbench.create_comment_thread_template(controller, uri.clone(), range.clone());
                 Outcome::done()
             });
             actions.push(MenuAction::Command { id, title: label, enabled: true, checked: false, alt: None });
@@ -235,9 +250,8 @@ impl Workbench {
     }
 
     /// `addCommentAtLine2`: the controller creates a template thread, which comes back through `$createCommentThread`.
-    fn create_comment_thread_template(&mut self, controller: u64, range: Value) {
-        let Some(editor) = self.editors.active() else { return };
-        drop(self.host.call("ExtHostComments", "$createCommentThreadTemplate", vec![json!(controller), editor.document().uri(), range]));
+    fn create_comment_thread_template(&mut self, controller: u64, uri: Value, range: Value) {
+        drop(self.host.call("ExtHostComments", "$createCommentThreadTemplate", vec![json!(controller), uri, range]));
     }
 
     /// `deleteCommentThread` of an empty thread's Delete (or its collapse): the controller disposes it.

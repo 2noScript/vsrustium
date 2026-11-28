@@ -56,6 +56,10 @@ pub enum MenuId {
     EditorLineNumberContext,
     EditorTitleContextShare,
     EditorSplitMoveSubmenu,
+    /// `MenuId.DiffEditorViewSubmenu`: the editor title `...`'s Diff View.
+    DiffEditorViewSubmenu,
+    /// `MenuId.EmptyEditorGroupContext`: the context menu of an empty editor group.
+    EmptyEditorGroupContext,
     StickyScrollContext,
     TitleBarContext,
     TitleBarTitleContext,
@@ -335,12 +339,15 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::GlobalActivity, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
     (MenuId::GlobalActivity, None, "workbench.action.openSnippets", "Snippets", "2_configuration", 5., None, None),
     (MenuId::GlobalActivity, Some(MenuId::ThemesSubMenu), "", "Themes", "2_configuration", 7., None, None),
-    // modernUI.contribution.ts
-    (MenuId::GlobalActivity, Some(MenuId::LayoutDensityMenu), "", "Layout Density", "2_configuration", 8., Some("config.workbench.experimental.modernUI == true"), None),
-    // update.ts `appendUpdateMenuItems`: the states the port's update service reaches (workbench/update.rs).
+    // update.ts `appendUpdateMenuItems`; Download Update (1), Installing Update... and Cancelling Update... are for
+    // states macOS does not reach in the port (crate::update::State).
     (MenuId::GlobalActivity, None, "update.check", "Check for Updates...", "7_update", 0., Some("updateState == 'idle'"), None),
     (MenuId::GlobalActivity, None, "update.checking", "Checking for Updates...", "7_update", 0., Some("updateState == 'checking for updates'"), Some("false")),
-    (MenuId::GlobalActivity, None, "update.downloadNow", "Download Update (1)", "7_update", 0., Some("updateState == 'available for download'"), None),
+    (MenuId::GlobalActivity, None, "update.downloading", "Downloading Update...", "7_update", 0., Some("updateState == 'downloading'"), Some("false")),
+    (MenuId::GlobalActivity, None, "update.install", "Install Update... (1)", "7_update", 0., Some("updateState == 'downloaded'"), None),
+    (MenuId::GlobalActivity, None, "update.restart", "Restart to Update (1)", "7_update", 2., Some("updateState == 'ready'"), None),
+    // modernUI.contribution.ts
+    (MenuId::GlobalActivity, Some(MenuId::LayoutDensityMenu), "", "Layout Density", "2_configuration", 8., Some("config.workbench.experimental.modernUI == true"), None),
     // clipboard.ts, editor.contribution.ts: the Copy As and Share submenus, shown once an extension fills them.
     (MenuId::MenubarEditMenu, Some(MenuId::MenubarCopy), "", "Copy As", "2_ccp", 3., None, None),
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarShare), "", "Share", "45_share", 1., Some("!isSessionsWindow"), None),
@@ -416,6 +423,25 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EditorTitleContext, Some(MenuId::EditorSplitMoveSubmenu), "", "Split & Move", "5_split", 15., None, None),
     (MenuId::EditorTitleContext, None, "workbench.action.moveEditorToNewWindow", "Move into New Window", "7_new_window", 10., None, None),
     (MenuId::EditorTitleContext, None, "workbench.action.copyEditorToNewWindow", "Copy into New Window", "7_new_window", 20., None, None),
+    // editor.contribution.ts: the editor title's `...` (its groups but `navigation`). Lock Group is a title icon in an
+    // editor window and Maximize Group needs several groups.
+    (MenuId::EditorTitle, Some(MenuId::DiffEditorViewSubmenu), "", "Diff View", "1_diff", 10., Some("isInDiffEditor && !isSessionsWindow"), None),
+    (MenuId::EditorTitle, None, "workbench.action.showEditorsInGroup", "Show Opened Editors", "3_open", 10., Some("!editorPartModal"), None),
+    (MenuId::EditorTitle, None, "workbench.action.closeEditorsInGroup", "Close All", "5_close", 10., Some("!editorPartModal"), None),
+    (MenuId::EditorTitle, None, "workbench.action.closeUnmodifiedEditors", "Close Saved", "5_close", 20., Some("!editorPartModal"), None),
+    (MenuId::EditorTitle, None, "workbench.action.toggleMaximizeEditorGroup", "Maximize Group", "8_group_operations", 5., Some("!editorPartMaximizedEditorGroup && editorPartMultipleEditorGroups"), None),
+    (MenuId::EditorTitle, None, "workbench.action.toggleMaximizeEditorGroup", "Unmaximize Group", "8_group_operations", 5., Some("editorPartMaximizedEditorGroup"), None),
+    (MenuId::EditorTitle, None, "workbench.action.configureEditor", "Configure Editors", "9_configure", 10., Some("!editorPartModal"), None),
+    // fileActions.contribution.ts and editor.contribution.ts: the empty editor group's context menu.
+    // shortcut: terminalMenus.ts' New Terminal (`1_zzz_file`) needs terminal editors, which the port lacks; add it with them.
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.files.newUntitledFile", "New Text File", "1_file", 10., None, None),
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.quickOpen", "Open File...", "1_file", 20., None, None),
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorUp", "Split Up", "2_split", 10., None, None),
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorDown", "Split Down", "2_split", 20., None, None),
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorLeft", "Split Left", "2_split", 30., None, None),
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorRight", "Split Right", "2_split", 40., None, None),
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.newEmptyEditorWindow", "New Window", "3_window", 10., None, None),
+    (MenuId::EmptyEditorGroupContext, None, "workbench.action.closeGroup", "Close", "5_close", 10., Some("multipleEditorGroups"), None),
     (MenuId::EditorSplitMoveSubmenu, None, "workbench.action.splitEditorUp", "Split Up", "1_split", 10., None, None),
     (MenuId::EditorSplitMoveSubmenu, None, "workbench.action.splitEditorDown", "Split Down", "1_split", 20., None, None),
     (MenuId::EditorSplitMoveSubmenu, None, "workbench.action.splitEditorLeft", "Split Left", "1_split", 30., None, None),
@@ -603,6 +629,28 @@ pub fn workbench_menus() -> Vec<MenuItem> {
     for (id, setting, title) in [("breadcrumbs.toggle", "breadcrumbs.enabled", "Breadcrumbs"), ("editor.action.toggleStickyScroll", "editor.stickyScroll.enabled", "Sticky Scroll")] {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Expr::deserialize(&format!("config.{setting} == true"))), alt: None };
         items.push(MenuItem { menu: MenuId::StickyScrollContext, entry, title: title.into(), group: String::new(), order: 0., when: None });
+    }
+    // editor.contribution.ts: the toggles of the editor title's `...` and of the empty group's context menu.
+    let toggles = [
+        (MenuId::EditorTitle, "workbench.action.toggleKeepEditors", "Enable Preview Editors", "7_settings", 10., "config.workbench.editor.enablePreview", "!editorPartModal"),
+        (MenuId::EditorTitle, "workbench.action.toggleEditorGroupLock", "Lock Group", "8_group_operations", 10., "activeEditorGroupLocked", "!isAuxiliaryWindow && !editorPartModal"),
+        (MenuId::EmptyEditorGroupContext, "workbench.action.toggleEditorGroupLock", "Lock Group", "4_lock", 10., "activeEditorGroupLocked", "!isAuxiliaryWindow"),
+    ];
+    for (menu, id, title, group, order, toggled, when) in toggles {
+        let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Some(Expr::has(toggled))), alt: None };
+        items.push(MenuItem { menu, entry, title: title.into(), group: group.into(), order, when: Expr::deserialize(when) });
+    }
+    // editor.contribution.ts: Diff View's modes, checked by the diff settings; Automatic names the mode it renders.
+    let side_by_side = "config.diffEditor.renderSideBySide == true";
+    let diff_modes = [
+        ("diffEditor.setViewMode.inline", "Inline", 1., "config.diffEditor.renderSideBySide == false".to_string(), None),
+        ("diffEditor.setViewMode.sideBySide", "Side by Side", 2., format!("{side_by_side} && config.diffEditor.useInlineViewWhenSpaceIsLimited == false"), None),
+        ("diffEditor.setViewMode.automatic", "Automatic (Currently Side by Side)", 3., format!("{side_by_side} && config.diffEditor.useInlineViewWhenSpaceIsLimited == true"), Some("diffEditorAutomaticRenderSideBySide")),
+        ("diffEditor.setViewMode.automatic", "Automatic (Currently Inline)", 3., format!("{side_by_side} && config.diffEditor.useInlineViewWhenSpaceIsLimited == true"), Some("!diffEditorAutomaticRenderSideBySide")),
+    ];
+    for (id, title, order, toggled, when) in diff_modes {
+        let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Expr::deserialize(&toggled)), alt: None };
+        items.push(MenuItem { menu: MenuId::DiffEditorViewSubmenu, entry, title: title.into(), group: "1_view".into(), order, when: when.and_then(Expr::deserialize) });
     }
     // terminal.stickyScroll.contribution.ts: Toggle Sticky Scroll, checked by its setting.
     let entry = Entry::Command { id: "workbench.action.terminal.toggleStickyScroll".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("config.terminal.integrated.stickyScroll.enabled == true")), alt: None };

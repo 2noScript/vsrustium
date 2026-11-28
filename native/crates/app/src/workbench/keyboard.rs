@@ -323,6 +323,8 @@ impl Workbench {
             insert_config_keys("config", sections, &mut context);
         }
         context.extend(self.context_keys.clone());
+        // update.ts CONTEXT_UPDATE_STATE.
+        context.insert("updateState".into(), json!(self.update_state.type_name()));
         // list.contribution.ts `ListContext`; listSupportsKeyboardNavigation is the deprecated name.
         for key in ["listSupportsTypeNavigation", "listSupportsKeyboardNavigation"] {
             context.entry(key.into()).or_insert(json!(true));
@@ -346,7 +348,6 @@ impl Workbench {
         self.banner_context(window, &mut context);
         self.host_context(window, &mut context);
         self.layout_context(&mut context);
-        self.update_context(&mut context);
         if let Some(alignment) = self.quick_input_alignment(window) {
             context.insert("quickInputAlignment".into(), json!(alignment));
         }

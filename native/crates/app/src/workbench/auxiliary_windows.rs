@@ -52,6 +52,9 @@ struct AuxiliaryWindowState {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Compact mode (auxiliaryEditorPart.ts `updateCompact`) and the part's active editor it last saw.
     compact: Option<Option<u32>>,
+    /// The new window's empty group took the focus in Chromium, which scrolled the split view over the overflowing
+    /// watermark wrapper (editorgroupview.css) 16px: the group draws 16px up until it is clicked or gets an editor.
+    focus_scrolled: bool,
 }
 
 /// What the title bar of an editor window shows of the window's state.
@@ -168,9 +171,13 @@ impl Workbench {
         self.part_of_group(self.editors.id).is_some_and(|part| self.is_compact_part(part))
     }
 
+    /// The relayout of a compact toggle clamps the new window's focus scroll back to 0.
     fn set_compact(&mut self, part: u32, compact: bool) {
         let active_editor = self.part_active_group(part).and_then(|group| self.editors.group_active_tab(group)).map(|editor| editor.model_id);
         let Some(state) = self.auxiliary_windows.windows.iter_mut().find(|window| window.part == part) else { return };
+        if state.compact.is_some() != compact {
+            state.focus_scrolled = false;
+        }
         state.compact = compact.then_some(active_editor);
     }
 
@@ -219,8 +226,24 @@ impl Workbench {
         if transfer == Transfer::MoveGroup && several {
             self.remove_group(source);
         }
+        let empty = self.editors.editors.is_empty();
+        self.auxiliary_windows.windows.last_mut().expect("created above").focus_scrolled = empty;
         self.close_group_if_empty(source);
         self.editors_changed(cx);
+    }
+
+    /// How far the part's groups draw up (`focus_scrolled`), which ends once the part is more than one empty group.
+    pub(super) fn refresh_focus_scroll(&mut self, part: u32) -> f32 {
+        let lone_empty = matches!(self.part_groups(part)[..], [group] if self.editors.group_tabs(group).0.is_empty());
+        let Some(state) = self.auxiliary_windows.windows.iter_mut().find(|window| window.part == part) else { return 0. };
+        state.focus_scrolled &= lone_empty;
+        if state.focus_scrolled { 16. } else { 0. }
+    }
+
+    pub(super) fn end_focus_scroll(&mut self, part: u32) {
+        for window in self.auxiliary_windows.windows.iter_mut().filter(|window| window.part == part) {
+            window.focus_scrolled = false;
+        }
     }
 
     /// Copies of the active group's editors in tab order, its active editor's copy first.
@@ -243,7 +266,7 @@ impl Workbench {
         let group = self.editors.add_group(false);
         let layout = PartLayout::auxiliary(group, f32::from(bounds.size.width), f32::from(bounds.size.height));
         self.editor_groups.parked.push((part, layout));
-        self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None });
+        self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false });
         self.auxiliary_windows.active = Some(part);
         self.open_auxiliary_window(part, bounds, cx);
         group
@@ -534,7 +557,7 @@ impl Workbench {
             let part = self.auxiliary_windows.last_part;
             let group = self.editors.add_group(false);
             self.editor_groups.parked.push((part, PartLayout::auxiliary(group, f32::from(bounds.size.width), f32::from(bounds.size.height))));
-            self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None });
+            self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false });
             self.activate_group(group);
             self.restore_part_state(part, &stored["state"]);
             self.set_compact(part, stored["compact"] == true);

@@ -52,11 +52,23 @@ pub struct FileDiff {
 
 /// One row of a file's diff: lines of the original and modified models (0-based) drawn side by side, `None` where
 /// the side has a fill (side by side) or nothing (inline: deleted lines have no modified line, inserted ones no
-/// original), or the placeholder of a hidden unchanged region.
+/// original), the placeholder of a hidden unchanged region, or the view zones that follow the row above: each side's
+/// own below the line it names (0-based), the rest of `height` on either side a diagonal fill (`createFakeLinesDiv`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
     Line { original: Option<usize>, modified: Option<usize> },
     Hidden { region: usize, lines: usize },
+    Zones { original: Option<usize>, modified: Option<usize>, height: f32 },
+}
+
+impl Row {
+    pub fn height(&self, line_height: f32, placeholder_height: f32) -> f32 {
+        match self {
+            Row::Line { .. } => line_height,
+            Row::Hidden { .. } => placeholder_height,
+            Row::Zones { height, .. } => *height,
+        }
+    }
 }
 
 impl MultiDiffInput {
@@ -243,12 +255,29 @@ impl FileDiff {
 
     /// The rows of the diff: side by side each changed stretch of `range_alignment` with the shorter side filled,
     /// inline each change's deleted lines above its inserted ones; the unchanged lines between, hidden regions as
-    /// one placeholder row each.
-    pub fn rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool) -> Vec<Row> {
+    /// one placeholder row each. Each side's view zones (`additional_heights`) follow their line's row; a hidden line's
+    /// are not shown (`showInHiddenAreas` false).
+    pub fn rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool, original_zones: &[(usize, f32)], modified_zones: &[(usize, f32)]) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let zones_after = |zones: &[(usize, f32)], line: Option<usize>| line.and_then(|line| zones.iter().find(|zone| zone.0 == line + 1)).map_or(0., |zone| zone.1);
+        for row in self.line_rows(original_lines, modified_count, side_by_side) {
+            rows.push(row);
+            let Row::Line { original, modified } = row else { continue };
+            let (original_height, modified_height) = (zones_after(original_zones, original), zones_after(modified_zones, modified));
+            if original_height > 0. || modified_height > 0. {
+                let original = original.filter(|_| original_height > 0.);
+                let modified = modified.filter(|_| modified_height > 0.);
+                rows.push(Row::Zones { original, modified, height: original_height.max(modified_height) });
+            }
+        }
+        rows
+    }
+
+    fn line_rows(&self, original_lines: &[String], modified_count: usize, side_by_side: bool) -> Vec<Row> {
         let Some(computed) = &self.diff else { return Vec::new() };
         let mut rows = Vec::new();
         let (mut original, mut modified) = (1, 1);
-        for stretch in range_alignment(&computed.diff, original_lines, side_by_side) {
+        for stretch in range_alignment(&computed.diff, original_lines, side_by_side, &[], &[], 1.) {
             self.push_unchanged(&mut rows, original, modified, stretch.modified.start - modified);
             let (original_len, modified_len) = (stretch.original.len(), stretch.modified.len());
             let line = |range: LineRange, offset: usize| (offset < range.len()).then_some(range.start - 1 + offset);
@@ -312,8 +341,8 @@ mod tests {
     fn side_by_side_fills_the_shorter_side_and_inline_stacks_deleted_over_inserted() {
         let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
         let file = computed(&original, &modified);
-        assert_eq!(file.rows(&original, modified.len(), true), vec![line(Some(0), Some(0)), line(Some(1), Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
-        assert_eq!(file.rows(&original, modified.len(), false), vec![line(Some(0), Some(0)), line(Some(1), None), line(None, Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
+        assert_eq!(file.rows(&original, modified.len(), true, &[], &[]), vec![line(Some(0), Some(0)), line(Some(1), Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
+        assert_eq!(file.rows(&original, modified.len(), false, &[], &[]), vec![line(Some(0), Some(0)), line(Some(1), None), line(None, Some(1)), line(None, Some(2)), line(Some(2), Some(3))]);
     }
 
     #[test]
@@ -322,14 +351,26 @@ mod tests {
         let mut modified = original.clone();
         modified[9] = "changed".into();
         let mut file = computed(&original, &modified);
-        let rows = file.rows(&original, modified.len(), true);
+        let rows = file.rows(&original, modified.len(), true, &[], &[]);
         // Lines 1-6 and 14-20 hide, 3 context lines on each side of line 10.
         assert_eq!(rows[0], Row::Hidden { region: 0, lines: 6 });
         assert_eq!(rows[1], line(Some(6), Some(6)));
         assert_eq!(rows[8], Row::Hidden { region: 1, lines: 7 });
         assert_eq!(rows.len(), 9);
         file.unchanged[0].show_all();
-        assert_eq!(file.rows(&original, modified.len(), true).len(), 14);
+        assert_eq!(file.rows(&original, modified.len(), true, &[], &[]).len(), 14);
+    }
+
+    #[test]
+    fn view_zones_follow_their_line_and_leave_the_rest_to_the_fill() {
+        let (original, modified) = (lines("a\nb\nc"), lines("a\nB\nx\nc"));
+        let file = computed(&original, &modified);
+        let rows = file.rows(&original, modified.len(), true, &[(2, 30.)], &[(2, 50.), (3, 10.)]);
+        assert_eq!(rows[2], Row::Zones { original: Some(1), modified: Some(1), height: 50. });
+        assert_eq!(rows[4], Row::Zones { original: None, modified: Some(2), height: 10. });
+        // Inline, the original has no comments controller (`isEditorInlineOriginal`).
+        let rows = file.rows(&original, modified.len(), false, &[], &[(2, 50.)]);
+        assert_eq!(rows[3], Row::Zones { original: None, modified: Some(1), height: 50. });
     }
 
     #[test]
@@ -338,7 +379,7 @@ mod tests {
         let mut file = FileDiff::new(None, side("/new.txt"), None);
         file.update((&EMPTY_MODEL, 0), (&modified, 1), DiffOptions::default(), 3, 3);
         assert_eq!(file.status(), Some("A"));
-        assert_eq!(file.rows(&EMPTY_MODEL, modified.len(), true), vec![line(Some(0), Some(0)), line(None, Some(1))]);
+        assert_eq!(file.rows(&EMPTY_MODEL, modified.len(), true, &[], &[]), vec![line(Some(0), Some(0)), line(None, Some(1))]);
     }
 
     #[test]

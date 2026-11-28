@@ -176,6 +176,9 @@ fn help_lists_the_providers_and_shows_the_picked_one(cx: &mut TestAppContext) {
         "@:|Go to Symbol in Editor by Category|[]",
         r#"#|Go to Symbol in Workspace|[["⌘", "T"]]"#,
         r#">|Show and Run Commands|[["⇧", "⌘", "P"]]"#,
+        r#"edt |Show All Opened Editors By Appearance|[["⌥", "⌘", "Tab"]]"#,
+        "edt active |Show Editors in Active Group by Most Recently Used|[]",
+        "edt mru |Show All Opened Editors By Most Recently Used|[]",
         "term |Show All Opened Terminals|[]",
     ]);
     cx.simulate_keystrokes("down enter");

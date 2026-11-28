@@ -105,8 +105,6 @@ impl Workbench {
         badges
     }
 
-    /// activityaction.css `.badge .badge-content` (16px high, 9px semibold) at the Modern UI place (activityBar.css:
-    /// 18px from the top, 3px from the right); the progress badge is a 16px circle with the sync glyph.
     pub(super) fn container_activity_badge(&self, container: &str) -> Option<Div> {
         Some(self.activity_badge(visible_badge(&self.container_badges(container))?))
     }
