@@ -22,8 +22,9 @@ enum Style {
 
 #[derive(Default)]
 pub(in crate::workbench) struct CursorBlink {
-    /// The focused editor, its cursors and the style the blinking started for: a change starts it again, shown.
-    key: Option<(u32, Vec<Selection>, Style)>,
+    /// The focused editor, its cursors, the style and the layout the blinking started for: a change starts it again,
+    /// shown.
+    key: Option<(u32, Vec<Selection>, Style, Layout)>,
     started: Option<Instant>,
     pub(in crate::workbench) hidden: bool,
     /// Whether a focused editor drew since the last toggle; the interval stops once none does.
@@ -39,6 +40,19 @@ pub(in crate::workbench) struct CursorLook {
 }
 
 const SOLID: CursorLook = CursorLook { opacity: 1., scale_y: 1. };
+
+/// The computed editor options whose change is also `onConfigurationChanged`: `layoutInfo` (the viewport and the
+/// content left, which follows the line number digits), `fontInfo` (char width and line height, with the editor zoom)
+/// and `pixelRatio`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(in crate::workbench) struct Layout {
+    pub width: f32,
+    pub height: f32,
+    pub content_left: f32,
+    pub char_width: f32,
+    pub line_height: f32,
+    pub pixel_ratio: f32,
+}
 
 /// The names of editorOptions.ts's (1.147.0) options read from the `editor` settings: a change to one is the view's
 /// `onConfigurationChanged`, which restarts the blinking (viewCursors.ts).
@@ -83,7 +97,7 @@ impl Workbench {
     /// The focused `editor`'s cursors in this frame, `None` while hidden. `editor.cursorBlinking` "blink" toggles them
     /// every 500ms (`_cursorFlatBlinkInterval`); "smooth", "phase" and "expand" run their CSS animation 500ms after the
     /// cursors last changed (`_startCursorBlinkAnimation`); "solid" and a read-only editor keep them.
-    pub(in crate::workbench) fn focused_cursor_look(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Option<CursorLook> {
+    pub(in crate::workbench) fn focused_cursor_look(&self, editor: &OpenEditor, layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Option<CursorLook> {
         let mut blink = self.cursor_blink.borrow_mut();
         let style = match self.language_setting(editor, "editor.cursorBlinking").as_str() {
             Some("blink") => Some(Style::Blink),
@@ -99,7 +113,7 @@ impl Workbench {
             return Some(SOLID);
         };
         blink.drawn = true;
-        let key = (editor.model_id, editor.selections.clone(), style);
+        let key = (editor.model_id, editor.selections.clone(), style, layout);
         if blink.key.as_ref() != Some(&key) {
             blink.key = Some(key);
             blink.started = Some(Instant::now());

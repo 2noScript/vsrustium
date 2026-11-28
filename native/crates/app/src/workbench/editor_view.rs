@@ -1321,7 +1321,15 @@ impl Workbench {
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
         let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some();
         let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
-        let cursor_look = if focused { self.focused_cursor_look(editor, window, cx) } else { None };
+        let layout = cursor_blink::Layout {
+            width: self.editors.viewport.width,
+            height: self.editors.viewport.height,
+            content_left: metrics.content_left(),
+            char_width: metrics.char_width,
+            line_height: metrics.line_height,
+            pixel_ratio: window.scale_factor(),
+        };
+        let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
         let tab_size = editor.document().indentation.tab_size;
