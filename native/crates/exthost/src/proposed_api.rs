@@ -2,7 +2,7 @@
 //! the environment, product.json `extensionEnabledApiProposals` and the proposals that exist.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
@@ -17,8 +17,6 @@ static ALL_API_PROPOSALS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 /// extensionsProposedApiExceptions.ts `extensionsAllowedAnyApiProposal`.
 const ALLOWED_ANY_API_PROPOSAL: [&str; 1] = ["ms-vscode.vscode-team-tools"];
 
-static PROPOSED_API: OnceLock<ProposedApi> = OnceLock::new();
-
 /// What the environment service tells ExtensionsProposedApi.
 pub struct Environment<'a> {
     pub is_built: bool,
@@ -28,6 +26,8 @@ pub struct Environment<'a> {
     pub enabled_proposed_api: Option<Vec<String>>,
 }
 
+/// A window's ExtensionsProposedApi: its environment decides, as each renderer's does upstream.
+#[derive(Clone)]
 pub struct ProposedApi {
     env_enables_proposed_api_for_all: bool,
     env_enabled_extensions: HashSet<String>,
@@ -52,22 +52,21 @@ pub fn enabled_proposed_api(args: &[String]) -> Option<Vec<String>> {
     present.then_some(ids)
 }
 
-/// The process's policy, set once at startup; `update_enabled_api_proposals` uses it.
-pub fn init(proposed_api: ProposedApi) {
-    let _ = PROPOSED_API.set(proposed_api);
-}
-
-/// `updateEnabledApiProposals` with the policy of `init`; before `init` (tests) the policy of a dev build.
-pub fn update_enabled_api_proposals(extensions: &mut [ScannedExtension]) {
-    let proposed_api = PROPOSED_API.get_or_init(|| ProposedApi::new(&Environment { is_built: false, is_extension_development: false, quality: None, enabled_proposed_api: None }, &Value::Null));
-    for extension in extensions {
-        for error in proposed_api.update(&mut extension.description) {
-            eprintln!("[extensions] {error}");
+impl ProposedApi {
+    /// `updateEnabledApiProposals`, its errors logged.
+    pub fn update_enabled_api_proposals(&self, extensions: &mut [ScannedExtension]) {
+        for extension in extensions {
+            for error in self.update(&mut extension.description) {
+                eprintln!("[extensions] {error}");
+            }
         }
     }
-}
 
-impl ProposedApi {
+    /// A run from the sources: every declared proposal that exists.
+    pub fn unbuilt() -> ProposedApi {
+        ProposedApi::new(&Environment { is_built: false, is_extension_development: false, quality: None, enabled_proposed_api: None }, &Value::Null)
+    }
+
     pub fn new(environment: &Environment, product_enabled_api_proposals: &Value) -> ProposedApi {
         let env_enabled_extensions: HashSet<String> = environment.enabled_proposed_api.iter().flatten().map(|id| id.to_lowercase()).collect();
         let env_enables_proposed_api_for_all = !environment.is_built

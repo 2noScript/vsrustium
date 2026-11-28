@@ -51,7 +51,7 @@ fn a_built_insider_build_allows_proposals_to_an_extension_under_development_only
 
 #[test]
 fn a_dev_build_allows_every_declared_proposal_that_exists() {
-    let dev = ProposedApi::new(&Environment { is_built: false, is_extension_development: false, quality: None, enabled_proposed_api: None }, &Value::Null);
+    let dev = ProposedApi::unbuilt();
     let (enabled, errors) = enabled_after(&dev, extension("pub.user", false, &["activeComment", "finalizedLongAgo"]));
     assert_eq!(enabled, json!(["activeComment"]));
     assert_eq!(errors, ["Extension 'pub.user' wants API proposal 'finalizedLongAgo' but that proposal DOES NOT EXIST. Likely, the proposal has been finalized (check 'vscode.d.ts') or was abandoned."]);

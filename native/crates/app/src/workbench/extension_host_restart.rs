@@ -79,7 +79,7 @@ impl Workbench {
         {
             eprintln!("[extensions] {error:#}");
         }
-        exthost::proposed_api::update_enabled_api_proposals(&mut installed);
+        self.proposed_api.update_enabled_api_proposals(&mut installed);
         let developed = viewlet.development.clone();
         let disabled = {
             let mut profile = self.profile_storage.lock().unwrap();
@@ -112,7 +112,7 @@ impl Workbench {
         let (reply_sender, replies) = channel();
         let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
-        let window_extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: extensions.clone() };
+        let window_extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: extensions.clone(), proposed_api: self.proposed_api.clone() };
         let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages: host_receiver, waiting: Vec::new(), content_providers: Default::default(), extensions: window_extensions };
         let mut host = HostSync::new(host_sender);
         host.configuration_scopes = self.host.configuration_scopes;
@@ -208,5 +208,8 @@ pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, 
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests;
 
 
