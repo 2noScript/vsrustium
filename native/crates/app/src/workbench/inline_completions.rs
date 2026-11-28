@@ -14,8 +14,9 @@ use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner};
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, char_column, utf16_column};
-use crate::ghost_text::{GhostText, GhostTextMode, Replacement, compute_ghost_text, end_positions_after_applying, inline_completion_is_visible, remove_common_prefix_and_suffix, secondary_edits};
+use crate::ghost_text::{GhostText, GhostTextMode, Replacement, compute_ghost_text, end_positions_after_applying, inline_completion_is_visible, remove_common_prefix, remove_common_prefix_and_suffix, secondary_edits};
 use crate::language_features::Candidate;
+use crate::suggest::{CompletionItem, INSERT_AS_SNIPPET};
 
 pub(super) const REGISTER: &str = "$registerInlineCompletionsSupport";
 /// `InlineCompletionsDebounce` of the feature debounce service (`min: 50, max: 50`).
@@ -40,12 +41,50 @@ pub(super) struct InlineCompletions {
     /// The item whose show the provider heard (`handleItemDidShow`).
     shown: Option<(u64, u64, u64)>,
     request: Option<Task<()>>,
+    /// The `UpdateRequest` of the request in flight or answered last; a request it `satisfies` is not sent.
+    fetched: Option<Fetch>,
+    /// The Alt+] and Alt+[ steps waiting for the explicit request `_deltaSelectedInlineCompletionIndex` awaits.
+    cycle: isize,
     /// The view zones of the ghost texts' additional lines and the lines each shows.
     zones: Vec<(u32, Vec<String>)>,
     /// `state`: the ghost text at each cursor, the primary one first; the injection ids number their parts in order.
     ghosts: Vec<GhostText>,
     /// `state.edits`: the edit behind each ghost text, applied together on accept.
     edits: Vec<Replacement>,
+    /// `state.inlineSuggestion`: the item the ghost text shows; none for a suggest item's preview alone.
+    ghost_item: Option<Item>,
+    /// `SuggestWidgetAdaptor.selectedItem`: the focused item of the visible suggest widget.
+    suggest_item: Option<SuggestItem>,
+    /// `isShiftKeyPressed`: the suggest item previews the other of insert and replace.
+    shift: bool,
+}
+
+#[derive(PartialEq)]
+struct Fetch {
+    model_id: u32,
+    version: u32,
+    head: Position,
+    explicit: bool,
+    providers: Vec<u64>,
+    suggest: Option<SuggestItem>,
+}
+
+impl Fetch {
+    /// `UpdateRequest.satisfies`: an explicit request answers an automatic one too.
+    fn satisfies(&self, other: &Fetch) -> bool {
+        (self.model_id, self.version, self.head, &self.suggest) == (other.model_id, other.version, other.head, &other.suggest)
+            && (!other.explicit || self.explicit)
+            && other.providers.iter().all(|handle| self.providers.contains(handle))
+    }
+}
+
+/// `SuggestItemInfo`: the edit a suggest item makes at the cursor.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SuggestItem {
+    edit: Replacement,
+    kind: u64,
+    is_snippet: bool,
+    list_incomplete: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +125,7 @@ impl Workbench {
 
     pub(super) fn register_inline_completions(&mut self) {
         self.commands.register("editor.action.inlineSuggest.trigger", |workbench, _, _, cx| {
+            workbench.inline_completions.active = true;
             workbench.trigger_inline_completions(true, false, None, cx);
             Outcome::done()
         });
@@ -162,6 +202,7 @@ impl Workbench {
         }
         // `_preserveCurrentCompletionReasons`: undo, redo and a partial accept keep the shown item first.
         let preserve_current = change.is_undoing || change.is_redoing || source == "inlineSuggestion.accept";
+        self.inline_completions.active = true;
         self.trigger_inline_completions(false, preserve_current, None, cx);
     }
 
@@ -194,6 +235,7 @@ impl Workbench {
         if !self.inline_completions.ghosts.is_empty() && self.selected_item().is_some_and(|item| item.handle != handle) {
             return;
         }
+        self.inline_completions.active = true;
         self.trigger_inline_completions(false, false, Some((handle, change_hint)), cx);
     }
 
@@ -230,13 +272,18 @@ impl Workbench {
             providers.retain(|(provider, _)| *provider == handle);
             change_hint = hint;
         }
-        self.inline_completions.active = true;
         self.inline_completions.model_id = Some(editor.model_id);
         if providers.is_empty() {
             return;
         }
         let model_id = editor.model_id;
         let version = editor.text_model().version_id;
+        let suggest = self.inline_completions.suggest_item.clone().filter(|_| !self.show_on_suggest_conflict(editor));
+        let fetch = Fetch { model_id, version, head: editor.selection().head, explicit, providers: providers.iter().map(|(handle, _)| *handle).collect(), suggest };
+        if self.inline_completions.fetched.as_ref().is_some_and(|fetched| fetched.satisfies(&fetch)) {
+            return;
+        }
+        self.inline_completions.fetched = Some(fetch);
         // `debounceDelayMs` of the providers, the feature's otherwise.
         let delay = match explicit {
             true => Duration::ZERO,
@@ -256,13 +303,15 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.inline_completions.request = None;
                 let current = workbench.editors.active().is_some_and(|editor| editor.model_id == model_id && editor.text_model().version_id == version);
-                if !current || !workbench.inline_completions.active {
+                if !current || !(workbench.inline_completions.active || workbench.inline_completions.suggest_item.is_some()) {
                     for (handle, list) in &lists {
                         workbench.free_inline_completion_list(*handle, list["pid"].as_u64().unwrap_or_default(), "lostRace");
                     }
+                    workbench.inline_completions.cycle = 0;
                     return;
                 }
                 workbench.set_inline_completion_lists(lists, preserve, cx);
+                workbench.select_cycled_inline_completion(cx);
             });
         }));
     }
@@ -284,6 +333,12 @@ impl Workbench {
         });
         if !change_hint.is_null() {
             context["changeHint"] = change_hint.clone();
+        }
+        if let Some(item) = self.inline_completions.suggest_item.as_ref().filter(|_| !self.show_on_suggest_conflict(editor)) {
+            let lines = &editor.document().lines;
+            let column = |position: Position| utf16_column(&lines[position.line], position.column) + 1;
+            let range = json!({ "startLineNumber": item.edit.start.line + 1, "startColumn": column(item.edit.start), "endLineNumber": item.edit.end.line + 1, "endColumn": column(item.edit.end) });
+            context["selectedSuggestionInfo"] = json!({ "range": range, "text": item.edit.text, "completionKind": item.kind, "isSnippetText": item.is_snippet });
         }
         providers.iter().map(|(handle, _)| (*handle, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideInlineCompletions", vec![json!(handle), uri.clone(), position.clone(), context.clone()]))).collect()
     }
@@ -366,8 +421,9 @@ impl Workbench {
         {
             self.inline_completions.selected = None;
         }
-        let (edits, ghosts) = self.current_ghost_texts();
+        let (edits, ghosts, item) = self.current_ghost_texts();
         self.inline_completions.edits = edits;
+        self.inline_completions.ghost_item = item;
         if ghosts == self.inline_completions.ghosts {
             return;
         }
@@ -394,7 +450,7 @@ impl Workbench {
             }
         }
         editor.set_injected_text(InjectionOwner::GhostText, injections);
-        if let Some(item) = self.selected_item().filter(|_| !ghosts.is_empty()) {
+        if let Some(item) = self.inline_completions.ghost_item.clone() {
             let key = (item.handle, item.pid, item.idx);
             if self.inline_completions.shown != Some(key) {
                 self.inline_completions.shown = Some(key);
@@ -405,27 +461,43 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The edits and ghost texts of `state`: the selected item's edit and its `getSecondaryEdits` at the other
-    /// cursors, each kept where its ghost text shows; nothing when the primary one does not.
-    fn current_ghost_texts(&self) -> (Vec<Replacement>, Vec<GhostText>) {
-        let Some(editor) = self.editors.active().filter(|_| self.inline_completions.active) else { return Default::default() };
+    /// The edits, ghost texts and item of `state`: the suggest item's edit, previewed with `editor.suggest.preview` or
+    /// carried on by the item that augments it, else the selected item's edit; each with its `getSecondaryEdits` at
+    /// the other cursors and kept where its ghost text shows; nothing when the primary one does not.
+    fn current_ghost_texts(&self) -> (Vec<Replacement>, Vec<GhostText>, Option<Item>) {
+        let Some(editor) = self.editors.active() else { return Default::default() };
         if self.suggest_setting(editor, "editor.inlineSuggest.suppressInSnippetMode") != json!(false) && editor.snippet_session.is_some() {
             return Default::default();
         }
-        let Some(item) = self.selected_item() else { return Default::default() };
-        let mode = match self.suggest_setting(editor, "editor.inlineSuggest.mode").as_str() {
+        let lines = &editor.document().lines;
+        let ghost_mode = |key: &str| match self.suggest_setting(editor, key).as_str() {
             Some("prefix") => GhostTextMode::Prefix,
             Some("subword") => GhostTextMode::Subword,
             _ => GhostTextMode::SubwordSmart,
         };
-        let lines = &editor.document().lines;
+        let (edit, item, mode, preview_length) = match self.inline_completions.suggest_item.as_ref().filter(|_| !self.show_on_suggest_conflict(editor)) {
+            Some(suggest) => {
+                let suggest_edit = remove_common_prefix(&suggest.edit, lines);
+                let augmentation = self.augmentation(&suggest_edit, lines);
+                if self.suggest_setting(editor, "editor.suggest.preview") != json!(true) && augmentation.is_none() {
+                    return Default::default();
+                }
+                let preview_length = augmentation.as_ref().map_or(0, |(_, edit)| edit.text.chars().count() - suggest_edit.text.chars().count());
+                let (item, edit) = augmentation.map_or((None, suggest_edit), |(item, edit)| (Some(item), edit));
+                (edit, item, ghost_mode("editor.suggest.previewMode"), preview_length)
+            }
+            None => {
+                let Some(item) = self.selected_item().filter(|_| self.inline_completions.active) else { return Default::default() };
+                (item.edit.clone(), Some(item), ghost_mode("editor.inlineSuggest.mode"), 0)
+            }
+        };
         let positions: Vec<Position> = editor.selections.iter().map(|selection| selection.end()).collect();
-        let mut all_edits = vec![item.edit.clone()];
-        all_edits.extend(secondary_edits(lines, &positions, &item.edit));
+        let mut all_edits = vec![edit.clone()];
+        all_edits.extend(secondary_edits(lines, &positions, &edit));
         let (mut edits, mut ghosts) = (Vec::new(), Vec::new());
         // Upstream pairs the filtered secondary edits with `positions[idx]` too.
         for (edit, position) in all_edits.into_iter().zip(&positions) {
-            if let Some(ghost) = compute_ghost_text(&edit, lines, mode, Some(*position), 0) {
+            if let Some(ghost) = compute_ghost_text(&edit, lines, mode, Some(*position), preview_length) {
                 edits.push(edit);
                 ghosts.push(ghost);
             }
@@ -433,18 +505,125 @@ impl Workbench {
         if ghosts.first().is_none_or(|ghost| ghost.parts.is_empty()) {
             return Default::default();
         }
-        (edits, ghosts)
+        (edits, ghosts, item)
+    }
+
+    /// `_computeAugmentation`: the first item whose edit, less the prefix it shares with the text up to the suggest
+    /// edit's end, starts where the suggest edit does, covers it and continues its text.
+    // shortcut: the items stand for both lists of `InlineCompletionsSource`, so the candidates are the latest answer
+    // with or without the suggest item; keep two lists if a provider answers both kinds differently.
+    fn augmentation(&self, suggest_edit: &Replacement, lines: &[String]) -> Option<(Item, Replacement)> {
+        for item in &self.inline_completions.items {
+            if suggest_edit.end < item.edit.start {
+                continue;
+            }
+            let clipped = Replacement { start: item.edit.start, end: item.edit.end.min(suggest_edit.end), text: item.edit.text.clone() };
+            let trimmed = remove_common_prefix(&clipped, lines);
+            let edit = Replacement { start: trimmed.start, end: item.edit.end, text: trimmed.text };
+            // `singleTextEditAugments`
+            if edit.text.starts_with(&suggest_edit.text) && edit.start == suggest_edit.start && suggest_edit.end <= edit.end {
+                return Some((item.clone(), edit));
+            }
+        }
+        None
+    }
+
+    /// `_shouldShowOnSuggestConflict` of `editor.inlineSuggest.experimental.showOnSuggestConflict`: an inline
+    /// completion shows over the suggest widget.
+    fn show_on_suggest_conflict(&self, editor: &OpenEditor) -> bool {
+        let Some(suggest) = self.inline_completions.suggest_item.as_ref().filter(|_| self.selected_item().is_some()) else { return false };
+        match self.suggest_setting(editor, "editor.inlineSuggest.experimental.showOnSuggestConflict").as_str() {
+            Some("always") => true,
+            Some("whenSuggestListIsIncomplete") => suggest.list_incomplete,
+            _ => false,
+        }
+    }
+
+    /// `SuggestWidgetAdaptor.update`: another focused suggest item asks the providers with it, while inline
+    /// suggestions are enabled or a session runs, and its preview shows.
+    pub(super) fn inline_completions_suggest_changed(&mut self, cx: &mut Context<Self>) {
+        let item = self.focused_suggestion().filter(|_| self.suggest_widget_visible()).map(|item| self.suggest_item_info(item, self.inline_completions.shift));
+        if item == self.inline_completions.suggest_item {
+            return;
+        }
+        self.inline_completions.suggest_item = item;
+        let Some(editor) = self.editors.active() else { return };
+        let enabled = self.suggest_setting(editor, "editor.inlineSuggest.enabled") != json!(false);
+        match (enabled && self.inline_completions.suggest_item.is_some()) || self.inline_completions.active {
+            true => self.trigger_inline_completions(false, false, None, cx),
+            false => self.inline_completions.request = None,
+        }
+        self.update_ghost_text(cx);
+    }
+
+    /// The editor's keydown and keyup of Shift while the suggest widget shows.
+    pub(super) fn inline_completions_modifiers_changed(&mut self, shift: bool, cx: &mut Context<Self>) {
+        if shift != self.inline_completions.shift {
+            self.inline_completions.shift = shift;
+            self.inline_completions_suggest_changed(cx);
+        }
+    }
+
+    /// `SuggestItemInfo.fromSuggestion`: a snippet's text with the line's indentation, over the chars `getOverwriteInfo`
+    /// gives around the cursor.
+    pub(super) fn suggest_item_info(&self, item: &CompletionItem, toggle_mode: bool) -> SuggestItem {
+        let editor = self.editors.active().expect("the suggest widget shows in the active editor");
+        let head = editor.selection().head;
+        let line = &editor.document().lines[head.line];
+        let is_snippet = item.insert_text_rules & INSERT_AS_SNIPPET != 0;
+        let text = match is_snippet {
+            true => {
+                let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+                crate::editor::expand_snippet(&item.insert_text, &indent, true, editor.document().indentation, |_| None).text
+            }
+            false => item.insert_text.clone(),
+        };
+        let (before, after) = self.suggest_overwrite(item, toggle_mode);
+        let length = line.chars().count() as isize;
+        let column = |column: isize| Position::new(head.line, column.clamp(0, length) as usize);
+        let edit = Replacement { start: column(head.column as isize - before), end: column(head.column as isize + after.max(0)), text };
+        SuggestItem { edit, kind: item.kind, is_snippet, list_incomplete: item.incomplete }
+    }
+
+    /// The suggest controller's preselector: the suggest item with the longest text that the selected item's edit
+    /// augments.
+    pub(super) fn inline_completion_preselect(&self, items: &[CompletionItem]) -> Option<usize> {
+        let editor = self.editors.active()?;
+        let lines = &editor.document().lines;
+        let selected = remove_common_prefix(&self.selected_item()?.edit, lines);
+        let mut best: Option<(usize, usize)> = None;
+        for (index, item) in items.iter().enumerate() {
+            let edit = remove_common_prefix(&self.suggest_item_info(item, self.inline_completions.shift).edit, lines);
+            let length = edit.text.encode_utf16().count();
+            let augments = selected.text.starts_with(&edit.text) && edit.start == selected.start && edit.end <= selected.end;
+            if augments && length > 0 && best.is_none_or(|(_, best)| length > best) {
+                best = Some((index, length));
+            }
+        }
+        best.map(|(index, _)| index)
+    }
+
+    /// `handleSuggestAccepted`: the item the accepted suggest item's edit augments hears it as a partial accept.
+    pub(super) fn inline_completions_suggest_accepted(&self, item: &CompletionItem) {
+        let Some(editor) = self.editors.active() else { return };
+        let lines = &editor.document().lines;
+        let edit = remove_common_prefix(&self.suggest_item_info(item, self.inline_completions.shift).edit, lines);
+        let Some((completion, _)) = self.augmentation(&edit, lines) else { return };
+        let characters = edit.text.encode_utf16().count();
+        let already_accepted = crate::editor::text_between(lines, completion.edit.start, completion.edit.end).encode_utf16().count();
+        let info = json!({ "kind": 2, "acceptedLength": already_accepted + characters });
+        self.host.send("ExtHostLanguageFeatures", "$handleInlineCompletionPartialAccept", vec![json!(completion.handle), json!(completion.pid), json!(completion.idx), json!(characters), info]);
     }
 
     /// `stop`: the ghost text goes; an explicit cancel tells the provider the item was rejected.
     fn stop_inline_completions(&mut self, explicit: bool, cx: &mut Context<Self>) {
-        if explicit && let Some(item) = self.selected_item().filter(|_| !self.inline_completions.ghosts.is_empty()) {
-            self.end_of_lifetime(&item, REJECTED);
-        } else if let Some(item) = self.selected_item().filter(|_| !self.inline_completions.ghosts.is_empty()) {
-            self.end_of_lifetime(&item, IGNORED);
+        if let Some(item) = &self.inline_completions.ghost_item {
+            self.end_of_lifetime(item, if explicit { REJECTED } else { IGNORED });
         }
         self.inline_completions.active = false;
         self.inline_completions.request = None;
+        self.inline_completions.fetched = None;
+        self.inline_completions.cycle = 0;
         self.inline_completions.items.clear();
         self.inline_completions.shown = None;
         for (handle, pid) in std::mem::take(&mut self.inline_completions.lists) {
@@ -460,6 +639,19 @@ impl Workbench {
     /// `next`/`previous`: the selection wraps around the visible items; an explicit request asks first when the
     /// session has only the automatic ones.
     fn cycle_inline_completions(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.inline_completions.cycle += delta;
+        self.inline_completions.active = true;
+        self.trigger_inline_completions(true, false, None, cx);
+        if self.inline_completions.request.is_none() {
+            self.select_cycled_inline_completion(cx);
+        }
+    }
+
+    fn select_cycled_inline_completion(&mut self, cx: &mut Context<Self>) {
+        let delta = std::mem::take(&mut self.inline_completions.cycle);
+        if delta == 0 {
+            return;
+        }
         let visible = self.visible_items();
         if visible.is_empty() {
             return;
@@ -473,7 +665,7 @@ impl Workbench {
     /// `accept`: the item's edit at every cursor it shows at (through the snippet controller for a snippet) and its
     /// command; then a new request without delay.
     fn accept_inline_completion(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let Some(item) = self.selected_item().filter(|_| !self.inline_completions.ghosts.is_empty()) else { return };
+        let Some(item) = self.inline_completions.ghost_item.clone() else { return };
         let state_edits = self.inline_completions.edits.clone();
         let additional_edits = item.additional_edits.iter().map(|(start, end, text)| Replacement { start: *start, end: *end, text: text.clone() });
         let all_edits: Vec<Replacement> = state_edits.iter().cloned().chain(additional_edits).collect();
@@ -514,13 +706,14 @@ impl Workbench {
             let args = item.command["arguments"].as_array().cloned().unwrap_or_default();
             self.execute_command(id, args, window, cx);
         }
+        self.inline_completions.active = true;
         self.trigger_inline_completions(false, false, None, cx);
     }
 
     /// `acceptNextWord`/`acceptNextLine` (`_acceptNext`): the primary ghost text's first word (or line) goes in at
     /// every cursor `getSecondaryEdits` repeats it at, and the session goes on; all of a one-part ghost text accepts.
     fn accept_inline_completion_part(&mut self, kind: PartialKind, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let (Some(item), Some(ghost)) = (self.selected_item(), self.inline_completions.ghosts.first().cloned()) else { return };
+        let (Some(item), Some(ghost)) = (self.inline_completions.ghost_item.clone(), self.inline_completions.ghosts.first().cloned()) else { return };
         if ghost.is_empty() {
             return;
         }
@@ -550,15 +743,16 @@ impl Workbench {
         self.editor_edited(change, true, "inlineSuggestion.accept", cx);
     }
 
-    /// ghostTextView.ts: a ghost text part drawn in the gap of its injected text, italic in `editorGhostText.foreground`.
+    /// ghostTextView.ts: a ghost text part drawn in the gap of its injected text in `editorGhostText.foreground`, italic
+    /// but for a preview part (`ghost-text-decoration-preview`).
     pub(super) fn ghost_text_element(&self, id: usize, left: f32, line_height: f32) -> Option<AnyElement> {
         let part = self.inline_completions.ghosts.iter().flat_map(|ghost| &ghost.parts).nth(id)?;
         let text: String = part.text.split('\n').next().unwrap_or_default().to_owned();
-        Some(self.ghost_text_row(text).absolute().left(px(left)).top_0().h(px(line_height)).into_any_element())
+        Some(self.ghost_text_row(text, !part.preview).absolute().left(px(left)).top_0().h(px(line_height)).into_any_element())
     }
 
-    fn ghost_text_row(&self, text: String) -> gpui::Div {
-        let mut row = div().flex().items_center().whitespace_nowrap().italic().font_family(EDITOR_FONT).text_color(self.foreground_or("editorGhostText.foreground"));
+    fn ghost_text_row(&self, text: String, italic: bool) -> gpui::Div {
+        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(EDITOR_FONT).text_color(self.foreground_or("editorGhostText.foreground"));
         if let Some(background) = self.theme.color("editorGhostText.background") {
             row = row.bg(background);
         }
@@ -576,7 +770,7 @@ impl Workbench {
             let Some(top) = editor.view_zone_top(*zone, self.editors.viewport) else { continue };
             let mut column = div().absolute().left(px(content_left - editor.scroll.left)).top(px(top - editor.scroll.top)).flex().flex_col();
             for line in lines {
-                column = column.child(self.ghost_text_row(crate::editor::expand_tabs(line, editor.document().indentation.tab_size)).h(px(line_height)));
+                column = column.child(self.ghost_text_row(crate::editor::expand_tabs(line, editor.document().indentation.tab_size), true).h(px(line_height)));
             }
             elements.push(column.into_any_element());
         }

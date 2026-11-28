@@ -128,7 +128,7 @@ impl Workbench {
             widget.loading = Some(cx.spawn(async |workbench, cx| {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let _ = workbench.update(cx, |workbench, cx| {
-                    workbench.set_suggest_widget_state(State::Loading);
+                    workbench.set_suggest_widget_state(State::Loading, cx);
                     cx.notify();
                 });
             }));
@@ -144,27 +144,29 @@ impl Workbench {
         widget.loading = None;
         widget.resolving = None;
         if frozen && widget.state != State::Empty && widget.state != State::Hidden {
-            self.set_suggest_widget_state(State::Frozen);
+            self.set_suggest_widget_state(State::Frozen, cx);
             cx.notify();
             return;
         }
         if count == 0 {
-            self.set_suggest_widget_state(if auto { State::Hidden } else { State::Empty });
+            self.set_suggest_widget_state(if auto { State::Hidden } else { State::Empty }, cx);
             cx.notify();
             return;
         }
-        self.set_suggest_widget_state(if frozen { State::Frozen } else { State::Open });
+        self.set_suggest_widget_state(if frozen { State::Frozen } else { State::Open }, cx);
         self.suggest.widget.top = 0;
         self.focus_suggestion(if no_focus { None } else { Some(index) }, cx);
+        // `onDidShow`, also for a refilter that keeps the focused index but moves its item's range.
+        self.inline_completions_suggest_changed(cx);
         cx.notify();
     }
 
-    pub(super) fn hide_suggest_widget(&mut self) {
-        self.set_suggest_widget_state(State::Hidden);
+    pub(super) fn hide_suggest_widget(&mut self, cx: &mut Context<Self>) {
+        self.set_suggest_widget_state(State::Hidden, cx);
     }
 
     /// `_setState`.
-    fn set_suggest_widget_state(&mut self, state: State) {
+    fn set_suggest_widget_state(&mut self, state: State, cx: &mut Context<Self>) {
         let widget = &mut self.suggest.widget;
         if widget.state == state {
             return;
@@ -195,12 +197,12 @@ impl Workbench {
             if state == State::Hidden {
                 widget.loading = None;
             }
-            self.suggest_item_focused(None);
+            self.suggest_item_focused(None, cx);
         }
     }
 
     /// The session's items as last filtered.
-    fn suggest_items(&self) -> &[CompletionItem] {
+    pub(super) fn suggest_items(&self) -> &[CompletionItem] {
         match self.suggest.session.as_ref().and_then(|session| session.model.as_ref()) {
             Some(model) => model.filtered(),
             None => &[],
@@ -218,7 +220,7 @@ impl Workbench {
         widget.focused = index;
         widget.resolving = None;
         let Some(index) = index else {
-            self.suggest_item_focused(None);
+            self.suggest_item_focused(None, cx);
             return;
         };
         let visible = count.min(VISIBLE_ITEMS);
@@ -228,7 +230,7 @@ impl Workbench {
             widget.top = index + 1 - visible;
         }
         let item = self.suggest_items()[index].clone();
-        self.suggest_item_focused(Some(&item));
+        self.suggest_item_focused(Some(&item), cx);
         if item.resolved {
             return;
         }
@@ -244,7 +246,7 @@ impl Workbench {
                     _ => focused.resolved = true,
                 }
                 let focused = focused.clone();
-                workbench.suggest_item_focused(Some(&focused));
+                workbench.suggest_item_focused(Some(&focused), cx);
                 cx.notify();
             });
         }));
@@ -538,7 +540,7 @@ impl Workbench {
         self.suggest.widget.details && matches!(self.suggest.widget.state, State::Open | State::Frozen) && self.focused_suggestion().is_some_and(CompletionItem::can_expand)
     }
 
-    fn focused_suggestion(&self) -> Option<&CompletionItem> {
+    pub(super) fn focused_suggestion(&self) -> Option<&CompletionItem> {
         self.suggest.widget.focused.and_then(|index| self.suggest_items().get(index))
     }
 
