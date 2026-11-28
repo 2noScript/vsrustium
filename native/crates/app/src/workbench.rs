@@ -77,6 +77,8 @@ mod folding_providers;
 mod auto_save;
 pub(crate) mod host;
 mod power;
+pub(crate) mod command_line;
+mod shell_command;
 mod relauncher;
 mod update;
 mod update_title_bar;
@@ -308,6 +310,10 @@ pub struct Workbench {
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
+    /// `--wait` of command lines that opened files here, until their editors close.
+    wait_files: Vec<command_line::WaitFiles>,
+    /// `--wait` markers of command lines without files: deleted when this window closes.
+    wait_markers: Vec<PathBuf>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
@@ -653,6 +659,8 @@ impl Workbench {
             skip_dialogs: false,
             host_colors: themes::host_color_scheme(),
             app_icon: None,
+            wait_files: Vec::new(),
+            wait_markers: Vec::new(),
             extension_development: false,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
@@ -950,6 +958,7 @@ impl Workbench {
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();
+        workbench.register_shell_command_commands();
         workbench.register_lifecycle_commands();
         workbench.register_banner_commands();
         workbench.register_url_commands();
@@ -1077,6 +1086,7 @@ impl Workbench {
         for (group, path, index) in std::mem::take(&mut self.editors.closed) {
             self.remember_closed_editor(group, path, index);
         }
+        self.release_closed_wait_files(cx);
         self.record_navigation(None);
         self.editors.panel_editor_shown = self.output_view_visible() && self.output_editor().is_some();
         self.open_editors_focused_row = None;
