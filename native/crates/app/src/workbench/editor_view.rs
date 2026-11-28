@@ -635,7 +635,7 @@ impl Workbench {
         let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.editors.active_diff().is_some() {
-            metrics.decorations_width = self.diff_side_decorations_width(editor, metrics.char_width);
+            metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
         } else if self.is_interactive_input(editor) {
             // simpleEditorOptions.ts: lineDecorationsWidth 0 and no folding.
             metrics.decorations_width = 0.;
@@ -2316,12 +2316,16 @@ impl EditorMetrics {
     /// `typicalHalfwidthCharacterWidth` and `maxDigitWidth` of that font. The line numbers are as wide as the
     /// longest number, at least lineNumbersMinChars digits, rounded, and 0 wide when off (editorOptions.ts).
     pub(super) fn measure(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32) -> Self {
+        Self::measure_with_min_chars(window, line_count, line_numbers, zoom, LINE_NUMBERS_MIN_CHARS)
+    }
+
+    pub(super) fn measure_with_min_chars(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32, min_chars: usize) -> Self {
         let (font_size, line_height) = (EDITOR_FONT_SIZE * zoom, LINE_HEIGHT * zoom);
         let text_system = window.text_system();
         let font_id = text_system.resolve_font(&font(EDITOR_FONT));
         let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).expect("Menlo has ASCII glyphs").width);
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
-        let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(LINE_NUMBERS_MIN_CHARS) };
+        let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
         EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH }
     }
 }

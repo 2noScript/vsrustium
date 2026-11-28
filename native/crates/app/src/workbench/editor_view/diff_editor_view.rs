@@ -502,7 +502,7 @@ impl Workbench {
         let original = input.original_editor.as_ref()?;
         let modified = self.editors.active()?;
         let mut metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
-        metrics.decorations_width = self.diff_side_decorations_width(original, metrics.char_width);
+        metrics.decorations_width = self.diff_side_decorations_width(original, diff_decorations_width(metrics.char_width));
         let viewport = Viewport { width: self.diff_original_pane_width(input) - metrics.content_left(), ..self.editors.viewport };
         let scrollable_height = modified.scroll_height(self.editors.viewport).max(viewport.height);
         let scroll = Scroll { top: modified.scroll.top, left: 0. };
@@ -533,11 +533,11 @@ impl Workbench {
         tops
     }
 
-    /// A diff side's `lineDecorationsWidth` (`diff_decorations_width`), with the comment lane when its model has
-    /// threads or commenting ranges.
-    pub(super) fn diff_side_decorations_width(&self, editor: &OpenEditor, char_width: f32) -> f32 {
+    /// A diff side's `lineDecorationsWidth` (`base`), with the comment lane when its model has threads or
+    /// commenting ranges.
+    pub(super) fn diff_side_decorations_width(&self, editor: &OpenEditor, base: f32) -> f32 {
         let reserved = if self.editor_has_comment_threads(editor) { super::comment_glyph::reserved_width(false) } else { 0. };
-        diff_decorations_width(char_width) + reserved
+        base + reserved
     }
 
     /// The original editor, read-only and scrolled with the modified one: its lines, the deleted line and character
@@ -547,7 +547,7 @@ impl Workbench {
         let mut metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
         let line_height = metrics.line_height;
         let decorations_width = match side_by_side {
-            true => self.diff_side_decorations_width(original, metrics.char_width),
+            true => self.diff_side_decorations_width(original, diff_decorations_width(metrics.char_width)),
             false => diff_decorations_width(metrics.char_width),
         };
         metrics.decorations_width = decorations_width;

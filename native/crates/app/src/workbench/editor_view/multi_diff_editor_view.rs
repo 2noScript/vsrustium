@@ -13,7 +13,8 @@ use std::path::Path;
 use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, ScrollWheelEvent, StyledText, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
-use super::diff_editor_view::{char_ranges, diagonal_fill, diff_decorations_width};
+use super::diff_editor_view::{char_ranges, diagonal_fill};
+use super::diff_gutter::{GutterItem, HunkAction, hunk_context};
 use super::unchanged_regions_view::{BAR_BOX, PLACEHOLDER_HEIGHT};
 use super::{EDITOR_FONT, EditorMetrics, Workbench};
 use crate::commands::Outcome;
@@ -37,6 +38,10 @@ const FILE_LIST_SETTING: &str = "multiDiffEditor.experimental.fileList";
 const FILE_LIST_HIDDEN_KEY: &str = "multiDiffEditor.fileListHidden";
 /// multiDiffEditorWithFileListWidget.ts `DEFAULT_FILE_LIST_WIDTH`.
 const FILE_LIST_WIDTH: f32 = 260.;
+/// editorOptions.ts defaults of the item's DiffEditorWidget, which unlike textEditor.ts and textDiffEditor.ts sets
+/// neither `lineNumbersMinChars` nor `lineDecorationsWidth`.
+const LINE_NUMBERS_MIN_CHARS: usize = 5;
+const LINE_DECORATIONS_WIDTH: f32 = 10.;
 
 /// actions.ts `MenuId.EditorTitle` items of the multi diff editor: command, icon, title, order and `when`.
 const TITLE_ACTIONS: [(&str, &str, &str, f64, &str); 5] = [
@@ -407,12 +412,6 @@ impl Workbench {
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
         let part_width = self.diff_part_width.get();
-        let original_width = (part_width / 2.).floor();
-        // (side, left, width, line number lanes); the modified cell starts after its 1px left border.
-        let sides = match side_by_side {
-            true => vec![(ZoneSide::Original, 0., original_width, 1.), (ZoneSide::Modified, original_width + 1., part_width - original_width - 1., 1.)],
-            false => vec![(ZoneSide::Modified, 0., part_width, 2.)],
-        };
         let window_height = f32::from(window.viewport_size().height);
         let mut hosts = Vec::new();
         let mut file_top = 0.;
@@ -425,13 +424,20 @@ impl Workbench {
             }
             let rows = self.multi_diff_rows(file, side_by_side);
             let metrics = self.multi_diff_metrics(file, window);
-            for &(side, left, width, number_lanes) in &sides {
+            let (original_width, gutter_width) = self.multi_diff_split(file, side_by_side);
+            let modified_left = original_width + gutter_width;
+            // (side, left, width, line number lanes); side by side the modified cell starts after its 1px left border.
+            let sides = match side_by_side {
+                true => [Some((ZoneSide::Original, 0., original_width, 1.)), Some((ZoneSide::Modified, modified_left + 1., part_width - modified_left - 1., 1.))],
+                false => [None, Some((ZoneSide::Modified, modified_left, part_width - modified_left, 2.))],
+            };
+            for (side, left, width, number_lanes) in sides.into_iter().flatten() {
                 let model = match side {
                     ZoneSide::Original => &file.original,
                     ZoneSide::Modified => &file.modified,
                 };
                 let Some(editor) = self.multi_diff_model(model) else { continue };
-                let content_left = metrics.glyph_margin_width() + number_lanes * metrics.line_numbers_width + self.diff_side_decorations_width(editor, metrics.char_width);
+                let content_left = metrics.glyph_margin_width() + number_lanes * metrics.line_numbers_width + self.diff_side_decorations_width(editor, LINE_DECORATIONS_WIDTH);
                 let tops = side_line_tops(&rows, side, editor.document().lines.len(), line_height);
                 // `getBottomForLineNumber(lineCount)`: the room is measured from the end of the last line.
                 let content_bottom = tops.iter().rev().find_map(|top| *top).map_or(0., |top| top + line_height);
@@ -569,7 +575,7 @@ impl Workbench {
         let line_height = self.multi_diff_line_height();
         let (scroll_top, height) = (input.scroll_top, input.view_height.get());
         let visible = |top: f32, bottom: f32| bottom >= scroll_top && top <= scroll_top + height;
-        let (mut rows, mut placeholders, mut headers) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut rows, mut placeholders, mut gutters, mut headers) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut file_top = 0.;
         for (index, file) in input.files.iter().enumerate() {
             let file_rows = self.multi_diff_rows(file, side_by_side);
@@ -577,14 +583,16 @@ impl Workbench {
             if visible(file_top, file_top + file_height) {
                 let metrics = self.multi_diff_metrics(file, window);
                 let cursor = input.cursor.filter(|cursor| cursor.0 == index).map(|cursor| cursor.1);
+                let split = self.multi_diff_split(file, side_by_side);
                 let mut top = file_top + HEADER_HEIGHT;
                 if file.unloadable && !file.collapsed {
                     rows.push(self.multi_diff_binary_placeholder(index, file, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(BINARY_PLACEHOLDER_HEIGHT)));
                 }
+                gutters.extend(self.multi_diff_gutter(index, file, &file_rows, side_by_side, cursor, top - scroll_top, height, cx));
                 for row in file_rows {
                     let row_height = row.height(line_height, PLACEHOLDER_HEIGHT);
                     if visible(top, top + row_height) {
-                        let element = self.multi_diff_row(id, index, file, row, side_by_side, cursor, metrics, window, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(row_height));
+                        let element = self.multi_diff_row(id, index, file, row, side_by_side, split, cursor, metrics, window, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(row_height));
                         if matches!(row, Row::Hidden { .. }) { placeholders.push(element) } else { rows.push(element) }
                     }
                     top += row_height;
@@ -620,6 +628,7 @@ impl Workbench {
             }))
             .children(rows)
             .children(placeholders)
+            .children(gutters)
             .children(floating)
             .children(headers)
     }
@@ -627,9 +636,55 @@ impl Workbench {
     /// A file's editor metrics: line numbers as wide as the longer side's last number.
     fn multi_diff_metrics(&self, file: &FileDiff, window: &Window) -> EditorMetrics {
         let line_count = [&file.original, &file.modified].into_iter().filter_map(|side| self.multi_diff_lines(side)).map(|lines| lines.len()).max().unwrap_or(1);
-        let mut metrics = EditorMetrics::measure(window, line_count, super::LineNumbers::On, self.editor_zoom.multiplier());
-        metrics.decorations_width = diff_decorations_width(metrics.char_width);
+        let mut metrics = EditorMetrics::measure_with_min_chars(window, line_count, super::LineNumbers::On, self.editor_zoom.multiplier(), LINE_NUMBERS_MIN_CHARS);
+        metrics.decorations_width = LINE_DECORATIONS_WIDTH;
         metrics
+    }
+
+    /// diffEditorWidget.ts layout of a file's diff editor without an overview ruler (`renderOverviewRuler: false`):
+    /// side by side the original left of the sash at half the width, less the gutter; inline no original. Returns the
+    /// original's width and the gutter's, which the modified editor follows.
+    fn multi_diff_split(&self, file: &FileDiff, side_by_side: bool) -> (f32, f32) {
+        let gutter_width = self.gutter_width(&self.multi_diff_hunk_actions(file, side_by_side));
+        match side_by_side {
+            true => ((self.diff_part_width.get() / 2.).floor() - gutter_width, gutter_width),
+            false => (0., gutter_width),
+        }
+    }
+
+    /// The hunk toolbar actions in a file's diff editor, whose scoped context keys name its sides.
+    fn multi_diff_hunk_actions(&self, file: &FileDiff, side_by_side: bool) -> Vec<HunkAction> {
+        let uri = |side: &Option<Side>| side.as_ref().map_or(Value::Null, |side| json!(crate::editor::uri_string(&side.scheme, &side.path)));
+        let context = HashMap::from([("isInDiffEditor".to_string(), json!(true)), ("diffEditorOriginalUri".to_string(), uri(&file.original)), ("diffEditorModifiedUri".to_string(), uri(&file.modified))]);
+        self.hunk_actions(file.modified.as_ref(), !side_by_side, &context)
+    }
+
+    /// A file's `DiffEditorGutter` over its `rows`, which start `view_top` below the list's top: each change from the
+    /// end of the modified line above it to the next modified line's top, `cursor` the file's cursor line.
+    #[allow(clippy::too_many_arguments, reason = "the file, its rows and their place in the list")]
+    fn multi_diff_gutter(&self, index: usize, file: &FileDiff, rows: &[Row], side_by_side: bool, cursor: Option<usize>, view_top: f32, view_height: f32, cx: &mut Context<Self>) -> Option<Div> {
+        let actions = self.multi_diff_hunk_actions(file, side_by_side);
+        let (original_width, gutter_width) = self.multi_diff_split(file, side_by_side);
+        let (Some(computed), Some(modified), true) = (&file.diff, &file.modified, gutter_width > 0. && !file.collapsed) else { return None };
+        let line_height = self.multi_diff_line_height();
+        let count = self.multi_diff_lines(&file.modified)?.len();
+        let tops = side_line_tops(rows, ZoneSide::Modified, count, line_height);
+        let content_bottom = tops.iter().rev().find_map(|top| *top).map_or(0., |top| top + line_height);
+        let mut items = Vec::new();
+        for change in &computed.diff.changes {
+            let (start, end) = (change.modified.start - 1, change.modified.end - 1);
+            let top = match start {
+                0 => Some(0.),
+                start => tops[start - 1].map(|top| top + line_height),
+            };
+            let bottom = if end < count { tops[end] } else { Some(content_bottom) };
+            let (Some(top), Some(bottom)) = (top, bottom) else { continue };
+            let show_always = cursor.is_some_and(|line| change.modified.contains(line));
+            let context = hunk_context(self, file.original.as_ref(), modified, change);
+            items.push((change.original.start, GutterItem { top, height: bottom - top, show_always, context }));
+        }
+        let gutter = self.gutter(format!("multi-diff-gutter-{index}").into(), &actions, items, view_top, view_height, cx);
+        Some(gutter.absolute().top(px(view_top)).left(px(original_width)).h(px(rows_height(rows, line_height))))
     }
 
     /// diffEditorItemTemplate.ts header: the collapse chevron, the file's icon, name and folder, the status flag, the
@@ -739,31 +794,35 @@ impl Workbench {
             .children(open_diff)
     }
 
-    /// One row of a file: side by side the original cell (or its fill) and the modified one; inline one cell with
+    /// One row of a file: side by side the original cell (or its fill), the gutter's room (`split`, from
+    /// `multi_diff_split`) and the modified cell; inline the gutter's room and one cell with
     /// both line numbers; a hidden region's placeholder; or the view zones below a row. `cursor` is the file's cursor
     /// line, if it is active. Each side's editor reserves its comment lane (`diff_side_decorations_width`); inline,
     /// the deleted lines sit in the modified editor.
     #[allow(clippy::too_many_arguments, reason = "the row's place, its file and the shared metrics")]
-    fn multi_diff_row(&self, id: u32, index: usize, file: &FileDiff, row: Row, side_by_side: bool, cursor: Option<usize>, metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn multi_diff_row(&self, id: u32, index: usize, file: &FileDiff, row: Row, side_by_side: bool, split: (f32, f32), cursor: Option<usize>, metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
         let (original, modified) = (self.multi_diff_model(&file.original), self.multi_diff_model(&file.modified));
         let is_cursor = |line: usize| cursor == Some(line + 1);
-        let metrics_of = |editor: Option<&OpenEditor>| EditorMetrics { decorations_width: editor.map_or(metrics.decorations_width, |editor| self.diff_side_decorations_width(editor, metrics.char_width)), ..metrics };
+        let metrics_of = |editor: Option<&OpenEditor>| EditorMetrics { decorations_width: editor.map_or(metrics.decorations_width, |editor| self.diff_side_decorations_width(editor, LINE_DECORATIONS_WIDTH)), ..metrics };
         let (original_metrics, modified_metrics) = (metrics_of(original), metrics_of(modified));
-        let width = (self.diff_part_width.get() / 2.).floor();
+        let (width, gutter_width) = split;
+        let modified_width = self.diff_part_width.get() - width - gutter_width;
         let border = self.theme.color("diffEditor.border");
         let pair = |original_cell: Div, modified_cell: Div| {
             div()
                 .flex()
                 .child(original_cell.w(px(width)).flex_none())
+                .child(div().w(px(gutter_width)).flex_none())
                 .child(modified_cell.flex_1().min_w_0().when_some(border, |cell, border| cell.border_l_1().border_color(border)))
         };
+        let inline = |cell: Div| div().flex().child(div().w(px(gutter_width)).flex_none()).child(cell.flex_1().min_w_0());
         match row {
             Row::Hidden { region, .. } => self.multi_diff_hidden(id, index, file, region, modified_metrics, cx),
             Row::Zones { original: original_line, modified: modified_line, height } if side_by_side => pair(
                 self.multi_diff_zones(original, original_line, room_after(original, original_line, file.room.0), height, width, original_metrics, window, cx),
-                self.multi_diff_zones(modified, modified_line, room_after(modified, modified_line, file.room.1), height, self.diff_part_width.get() - width, modified_metrics, window, cx),
+                self.multi_diff_zones(modified, modified_line, room_after(modified, modified_line, file.room.1), height, modified_width, modified_metrics, window, cx),
             ),
-            Row::Zones { modified: modified_line, height, .. } => self.multi_diff_zones(modified, modified_line, room_after(modified, modified_line, file.room.1), height, self.diff_part_width.get(), modified_metrics, window, cx),
+            Row::Zones { modified: modified_line, height, .. } => inline(self.multi_diff_zones(modified, modified_line, room_after(modified, modified_line, file.room.1), height, modified_width, modified_metrics, window, cx)),
             Row::Line { original: original_line, modified: modified_line } if side_by_side => {
                 let mut cell = |side: ZoneSide, model: Option<&OpenEditor>, line: Option<usize>, highlighted: bool, metrics: EditorMetrics| match line {
                     Some(line) => self.multi_diff_line(file, side, model, line, &[Some(line)], highlighted, true, metrics, window, cx),
@@ -773,10 +832,10 @@ impl Workbench {
                 let original_cell = cell(ZoneSide::Original, original, original_line, false, original_metrics);
                 pair(original_cell, cell(ZoneSide::Modified, modified, modified_line, highlighted, modified_metrics))
             }
-            Row::Line { original: original_line, modified: Some(line) } => self.multi_diff_line(file, ZoneSide::Modified, modified, line, &[original_line, Some(line)], is_cursor(line), true, modified_metrics, window, cx),
+            Row::Line { original: original_line, modified: Some(line) } => inline(self.multi_diff_line(file, ZoneSide::Modified, modified, line, &[original_line, Some(line)], is_cursor(line), true, modified_metrics, window, cx)),
             Row::Line { original: original_line, modified: None } => {
                 let line = original_line.expect("a row shows at least one line");
-                self.multi_diff_line(file, ZoneSide::Original, original, line, &[Some(line), None], false, false, modified_metrics, window, cx)
+                inline(self.multi_diff_line(file, ZoneSide::Original, original, line, &[Some(line), None], false, false, modified_metrics, window, cx))
             }
         }
     }
