@@ -433,7 +433,7 @@ impl Workbench {
             if let Some(background) = background {
                 decoration = decoration.bg(background);
             }
-            // shortcut: GPUI has no dotted border; the high contrast border is dashed.
+            // The high contrast border is dashed: GPUI has no dotted border.
             if let Some(border) = border {
                 decoration = decoration.border_1().border_color(border).when(self.theme.kind.is_high_contrast(), |decoration| decoration.border_dashed());
             }
@@ -484,7 +484,7 @@ impl Workbench {
 
     /// `iterateThroughMatches`: the match after the cursor's start, or before it going back, wrapping; selected,
     /// revealed in the center when outside the viewport, and the results get the focus.
-    // shortcut: no `alert` of the match, the port has no screen reader announcements yet.
+    // No `alert` of the match: the port has no screen reader announcements.
     pub(super) fn select_search_editor_match(&mut self, path: &Path, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = self.editors.viewport;
         let ranges = &self.search_editors[path].match_ranges;

@@ -66,8 +66,7 @@ impl Workbench {
     /// The entries before the keybinding check: a workspace fills up to three with a shuffle of the others, fixed
     /// per group like the reference's per-group render.
     pub(super) fn watermark_entries(&self, group: u32) -> Vec<Entry> {
-        // shortcut: Open Chat's `when` (chat setup not hidden) is left out, the missing chat command drops it; evaluate
-        // it once chat is ported.
+        // Open Chat's `when` is not evaluated: chat is removed by decision (port/notes.md), so its missing command drops it.
         let registered = |entry: &&Entry| self.commands.get(entry.1).is_some();
         let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         let candidates = if has_folder { &WORKSPACE_ENTRIES[..] } else { &EMPTY_WINDOW_ENTRIES[..] };
