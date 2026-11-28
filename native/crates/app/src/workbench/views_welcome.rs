@@ -276,4 +276,20 @@ mod tests {
         let height = cx.debug_bounds("paragraph").unwrap().size.height;
         assert!((height - px(182.)).abs() < px(0.01), "{height:?}");
     }
+
+    /// Chromium hangs the space after the last word that fits: the git welcome's "...how to use Git" stays on one line
+    /// at the side bar width where only the space after "Git" overflows.
+    #[gpui::test]
+    fn a_trailing_space_past_the_wrap_width_does_not_wrap_the_word_before_it(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Paragraph);
+        cx.update(|window, _| {
+            let first_line = "To learn more about how to use Git";
+            let text = format!("{first_line} and source control in VS Code");
+            let run = |len| gpui::TextRun { len, font: gpui::font(".SystemUIFont"), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            let fits = window.text_system().shape_line(first_line.into(), px(13.), &[run(first_line.len())], None).width + px(1.);
+            let lines = window.text_system().shape_text(text.clone().into(), px(13.), &[run(text.len())], Some(fits), None).unwrap();
+            let first_break = lines[0].wrap_boundaries().first().map(|boundary| lines[0].runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index);
+            assert_eq!(first_break, Some(first_line.len() + 1));
+        });
+    }
 }

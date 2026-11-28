@@ -405,3 +405,31 @@ fn the_empty_window_watermark_lists_its_entries(cx: &mut TestAppContext) {
     let labels = workbench.read_with(cx, |workbench, _| workbench.watermark_entries(1).into_iter().map(|entry| entry.0).collect::<Vec<_>>());
     assert_eq!(labels, ["Show All Commands", "Open Recent", "Open File or Folder", "New Untitled Text File"]);
 }
+
+const TAB_LABELS: [&str; 6] = [".gitignore", "a.ts", "b.tsx", "d.py", "Dockerfile", "e.rs"];
+
+struct TabLabels;
+
+impl gpui::Render for TabLabels {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, Styled, div, px};
+        div().flex().text_size(px(13.)).children(TAB_LABELS.map(|label| div().debug_selector(move || label.into()).child(label)))
+    }
+}
+
+/// Chromium lays text out in 1/64px units, so six tab labels in a row end within a device pixel of their shaped
+/// widths each; whole-point widths pushed the sixth tab about 4pt right (port/fixtures/ui-pair/icons/seti.json).
+#[gpui::test]
+fn tab_labels_keep_their_fractional_widths(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| TabLabels);
+    cx.run_until_parked();
+    for label in TAB_LABELS {
+        let shaped = cx.update(|window, _| {
+            let style = window.text_style();
+            let run = gpui::TextRun { len: label.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(label.into(), gpui::px(13.), &[run], None).width
+        });
+        let width = cx.debug_bounds(label).unwrap().size.width;
+        assert!(width - shaped < gpui::px(0.5), "{label}: {width:?} for {shaped:?}");
+    }
+}
