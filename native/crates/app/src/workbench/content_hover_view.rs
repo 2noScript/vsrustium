@@ -161,7 +161,10 @@ impl Workbench {
             }))
             .on_any_mouse_down(cx.listener(|workbench, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                window.focus(&workbench.content_hover_focus, cx);
+                // A press in a part focused that part first.
+                if !workbench.content_hover_focused(window) {
+                    window.focus(&workbench.content_hover_focus, cx);
+                }
             }))
             // contentHoverWidgetWrapper.ts `_onMouseLeave`: leaving the widget for outside the editor hides it.
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
@@ -183,6 +186,7 @@ impl Workbench {
     fn content_hover_rows(&self, shown: &Shown, editor: &OpenEditor, max_width: f32, max_height: f32, height: Option<f32>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut parts: Vec<&Part> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));
+        let focused_part = self.focused_hover_part_index(window);
         let mut rows = Vec::new();
         for (index, part) in parts.iter().enumerate() {
             let (row, copy_text) = match &part.content {
@@ -196,7 +200,7 @@ impl Workbench {
                     continue;
                 }
             };
-            rows.push(self.hover_row_with_copy(row, index, copy_text, cx));
+            rows.push(self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), cx));
         }
         let first_marker = parts.iter().find_map(|part| match &part.content {
             PartContent::Marker(marker) => Some(marker.clone()),
@@ -222,6 +226,9 @@ impl Workbench {
         .inset_0();
         let mut column = div().relative().flex().flex_col().child(measure);
         for (index, row) in rows.into_iter().enumerate() {
+            // workbench.css `[tabindex="0"]:focus`: the focused part's 1px focusBorder outline inside it.
+            let outline = div().absolute().inset_0().border_1().border_color(self.color("focusBorder"));
+            let row = row.relative().track_focus(&self.content_hover.part_focus[index]).when(focused_part == Some(index), |row| row.child(outline));
             // hoverContribution.ts: `.hover-row:not(:first-child):not(:empty)` has a top border at half alpha.
             column = column.child(row.when(index > 0, |row| row.border_t_1().border_color(separator)));
         }
@@ -450,9 +457,9 @@ impl Workbench {
                 .child(self.icon(icon, 11., 11., color))
                 .child(self.action_hover(title, command, HoverOptions::left()))
                 .when(enabled, |action| {
-                    action.on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+                    action.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        workbench.update_hover_verbosity_level(delta, Some(index), cx);
+                        workbench.update_hover_verbosity_level(delta, Some(index), true, window, cx);
                     }))
                 });
             icons = icons.child(action);
@@ -478,7 +485,7 @@ impl Workbench {
     }
 
     /// hoverCopyButton.ts on every part: a copy button in the top right corner while the row is hovered.
-    fn hover_row_with_copy(&self, row: Div, index: usize, text: String, cx: &mut Context<Self>) -> Div {
+    fn hover_row_with_copy(&self, row: Div, index: usize, text: String, focused: bool, cx: &mut Context<Self>) -> Div {
         let group = format!("content-hover-row-{index}");
         let toolbar_hover = self.color("toolbar.hoverBackground");
         let button = div()
@@ -491,6 +498,8 @@ impl Workbench {
             .py(px(2.))
             .rounded(px(3.))
             .opacity(0.)
+            // hover.css: `.hover-row-with-copy:hover` and `:focus-within` show the button.
+            .when(focused, |button| button.opacity(1.))
             .group_hover(group.clone(), |style| style.opacity(1.))
             .hover(move |style| style.bg(toolbar_hover).cursor_pointer())
             .child(self.icon("copy", 16., 16., self.foreground_or("foreground")))

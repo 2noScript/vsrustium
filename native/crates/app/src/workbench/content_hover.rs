@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use config::configuration::Overrides;
-use gpui::{Bounds, Context, Modifiers, MouseMoveEvent, Pixels, Point, Task, Window};
+use gpui::{Bounds, Context, FocusHandle, Modifiers, MouseMoveEvent, Pixels, Point, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -55,6 +55,8 @@ pub(super) struct ContentHover {
     pub(super) verbosity_overflow: Rc<std::cell::RefCell<HashMap<usize, f32>>>,
     /// contentHoverWidget.ts `showAt` with `shouldFocus`: the widget takes the focus when it next renders.
     focus_on_show: bool,
+    /// contentHoverRendered.ts `_createListenersForPart`: per rendered part (the status bar last), its `tabIndex = 0`.
+    pub(super) part_focus: Vec<FocusHandle>,
 }
 
 /// `HoverRangeAnchor` on one model line: the chars `start..end`, or the empty range at a position.
@@ -212,7 +214,7 @@ impl Workbench {
         let settings = self.hover_settings(editor);
         let on_widget = matches!(target, MouseTarget::Widget);
         let resizing = self.content_hover.resize.is_some();
-        let focused = self.content_hover_focus.is_focused(window);
+        let focused = self.content_hover_focused(window);
         // A drag that selects text hides the hover and computes none.
         if pressed && !on_widget && !resizing && !focused {
             self.content_hover.reschedule = None;
@@ -307,7 +309,7 @@ impl Workbench {
         self.content_hover.last_move = None;
         let mouse = mouse.map(f32::from);
         let on_widget = self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && bounds.contains(&mouse));
-        if on_widget || self.content_hover.resize.is_some() || self.content_hover_focus.is_focused(window) {
+        if on_widget || self.content_hover.resize.is_some() || self.content_hover_focused(window) {
             return;
         }
         self.hide_content_hover(cx);
@@ -346,11 +348,15 @@ impl Workbench {
             }
         }
         let focus_on_show = std::mem::take(&mut self.content_hover.focus_on_show);
-        if self.content_hover.shown.is_none() {
-            if self.content_hover_focus.is_focused(window) {
+        let Some(shown) = &self.content_hover.shown else {
+            if self.content_hover_focused(window) {
                 window.focus(&self.editor_focus, cx);
             }
             return;
+        };
+        let count = hover_parts_count(shown);
+        while self.content_hover.part_focus.len() < count {
+            self.content_hover.part_focus.push(cx.focus_handle());
         }
         if focus_on_show {
             window.focus(&self.content_hover_focus, cx);
@@ -378,7 +384,7 @@ impl Workbench {
             };
             let accessibility_support = workbench.is_screen_reader_optimized();
             match workbench.content_hover.shown.is_some() {
-                true if focus != "noAutoFocus" => window.focus(&workbench.content_hover_focus, cx),
+                true if focus != "noAutoFocus" => workbench.focus_content_hover(window, cx),
                 true => workbench.show_content_hover_at_cursor(accessibility_support, cx),
                 false => workbench.show_content_hover_at_cursor(accessibility_support || focus == "autoFocusImmediately", cx),
             }
@@ -389,19 +395,61 @@ impl Workbench {
             crate::commands::Outcome::done()
         });
         // hoverActions.ts IncreaseHoverVerbosityLevel and DecreaseHoverVerbosityLevel: the part at `index`, else the
-        // focused one; the hover takes no focus yet, so `focusedHoverPartIndex` is -1, every markdown part.
+        // focused one; -1 or no focused part is every markdown part.
         for (command, delta) in [("editor.action.increaseHoverVerbosityLevel", 1), ("editor.action.decreaseHoverVerbosityLevel", -1)] {
-            self.commands.register(command, move |workbench, args, _, cx| {
-                let index = args.first().and_then(|args| args["index"].as_u64()).map(|index| index as usize);
-                workbench.update_hover_verbosity_level(delta, index, cx);
+            self.commands.register(command, move |workbench, args, window, cx| {
+                let args = args.first();
+                let index = match args.and_then(|args| args["index"].as_i64()) {
+                    Some(index) => usize::try_from(index).ok(),
+                    None => workbench.focused_hover_part_index(window),
+                };
+                let focus = args.is_some_and(|args| args["focus"] == true);
+                workbench.update_hover_verbosity_level(delta, index, focus, window, cx);
                 crate::commands::Outcome::done()
             });
         }
     }
 
+    /// contentHoverRendered.ts `focusedHoverPartIndex`.
+    pub(super) fn focused_hover_part_index(&self, window: &Window) -> Option<usize> {
+        self.content_hover.part_focus.iter().position(|focus| focus.is_focused(window))
+    }
+
+    /// contentHoverWidget.ts `_hoverFocusedKey`: the focus is in the widget, on its container or one of its parts.
+    pub(super) fn content_hover_focused(&self, window: &Window) -> bool {
+        self.content_hover_focus.is_focused(window) || self.focused_hover_part_index(window).is_some()
+    }
+
+    /// contentHoverWidgetWrapper.ts `focus`: a hover of one rendered part focuses that part, else the container.
+    pub(super) fn focus_content_hover(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.content_hover.shown.as_ref().map(hover_parts_count) {
+            Some(1) => window.focus(&self.content_hover.part_focus[0], cx),
+            _ => window.focus(&self.content_hover_focus, cx),
+        }
+    }
+
+    /// Tab in the hover: the container, then the rendered parts in order (their `tabIndex = 0`).
+    /// shortcut: Tab skips the links, verbosity actions and copy buttons inside a part and stops at the hover's ends;
+    /// port those stops when a hover needs them from the keyboard.
+    pub(super) fn tab_in_content_hover(&self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.content_hover.shown.as_ref().map_or(0, hover_parts_count);
+        let next = match (self.focused_hover_part_index(window), backwards) {
+            (None, false) if count > 0 => Some(0),
+            (Some(0), true) => None,
+            (Some(index), true) => Some(index - 1),
+            (Some(index), false) if index + 1 < count => Some(index + 1),
+            _ => return,
+        };
+        match next {
+            Some(index) => window.focus(&self.content_hover.part_focus[index], cx),
+            None => window.focus(&self.content_hover_focus, cx),
+        }
+    }
+
     /// contentHoverRendered.ts `updateHoverVerbosityLevel`: asks each provider part at `index` (in the order the
-    /// widget renders them) or every one again with the verbosity changed by `delta`.
-    pub(super) fn update_hover_verbosity_level(&mut self, delta: i64, index: Option<usize>, cx: &mut Context<Self>) {
+    /// widget renders them) or every one again with the verbosity changed by `delta`; `focus` then focuses that
+    /// part, or the hover.
+    pub(super) fn update_hover_verbosity_level(&mut self, delta: i64, index: Option<usize>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = &self.content_hover.shown else { return };
         let Some(editor) = self.hover_editor(shown.anchor.model_id) else { return };
         let uri = editor.document().uri();
@@ -413,6 +461,14 @@ impl Workbench {
         let sources: Vec<ProviderHover> = order.iter().filter_map(|&position| shown.parts[position].source.clone()).filter(|source| source.supports(delta)).collect();
         for source in sources {
             self.fetch_verbose_hover(source, delta, uri.clone(), cx);
+        }
+        if !focus {
+            return;
+        }
+        match index {
+            Some(index) if index < self.content_hover.part_focus.len() => window.focus(&self.content_hover.part_focus[index], cx),
+            Some(_) => {}
+            None => self.focus_content_hover(window, cx),
         }
     }
 
@@ -777,6 +833,12 @@ impl Workbench {
 
 /// markerHoverParticipant.ts `computeSync` over contentHoverComputer.ts `_getLineDecorations`: marker
 /// decorations are `showIfCollapsed`, so they take an anchor one column beyond either end.
+/// contentHoverRendered.ts `hoverPartsCount`: the parts, and the status bar a marker part brings.
+fn hover_parts_count(shown: &Shown) -> usize {
+    let status_bar = shown.parts.iter().any(|part| matches!(part.content, PartContent::Marker(_)));
+    shown.parts.len() + usize::from(status_bar)
+}
+
 fn marker_parts(editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
     let line = anchor.line;
     let max_column = editor.document().lines[line].chars().count();

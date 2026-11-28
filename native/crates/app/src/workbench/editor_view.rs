@@ -830,7 +830,7 @@ impl Workbench {
             }))
             .capture_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 // `_onEditorMouseDown` runs before the click moves the focus: a focused hover stays.
-                let hover_focused = workbench.content_hover_focus.is_focused(window);
+                let hover_focused = workbench.content_hover_focused(window);
                 if let Some(id) = drawn {
                     workbench.focus_code_editor(id, window, cx);
                 }

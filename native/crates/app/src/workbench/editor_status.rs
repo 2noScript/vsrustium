@@ -532,6 +532,10 @@ impl Workbench {
     /// The browser's Tab and Shift+Tab where nothing handles them: with tab focus mode on, Tab leaves the editor's
     /// text for the status bar, the next focusable part of the workbench, and Shift+Tab comes back.
     pub(super) fn move_tab_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.content_hover_focused(window) {
+            self.tab_in_content_hover(backwards, window, cx);
+            return true;
+        }
         if self.editor_focus.is_focused(window) && self.tab_focus_mode() {
             if !backwards {
                 window.focus(&self.status_bar_focus, cx);

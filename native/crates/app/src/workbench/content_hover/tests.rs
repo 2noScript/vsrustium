@@ -333,3 +333,75 @@ fn a_click_in_the_text_keeps_a_focused_hover(cx: &mut TestAppContext) {
     assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the click focuses the text");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Answers every `$provideHover` request with `hover` and returns the provider handles asked.
+fn answer_hover_handles(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, hover: Value, cx: &mut gpui::VisualTestContext) -> Vec<Value> {
+    let mut handles = Vec::new();
+    for message in messages.try_iter().filter(|message| message.method == "$provideHover") {
+        handles.push(message.args[0].clone());
+        let _ = message.reply.expect("a call").send(Ok(hover.clone()));
+    }
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    handles
+}
+
+/// The provider handle of the rendered part at `index`.
+fn rendered_part_handle(workbench: &gpui::Entity<Workbench>, index: usize, cx: &mut gpui::VisualTestContext) -> Value {
+    workbench.read_with(cx, |workbench, _| {
+        let mut parts: Vec<&Part> = workbench.content_hover.shown.as_ref().unwrap().parts.iter().collect();
+        parts.sort_by_key(|part| (part.participant, part.ordinal));
+        json!(parts[index].source.as_ref().unwrap().handle)
+    })
+}
+
+fn focused_part(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<usize> {
+    workbench.update_in(cx, |workbench, window, _| workbench.focused_hover_part_index(window))
+}
+
+/// contentHoverWidgetWrapper.ts `focus`: Show or Focus Hover on a hover of one part focuses that part.
+#[gpui::test]
+fn focusing_a_hover_of_one_part_focuses_the_part(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-one-part");
+    run_show_hover(&workbench, &messages, vec![], cx);
+    run_show_hover(&workbench, &messages, vec![], cx);
+    assert_eq!(focused_part(&workbench, cx), Some(0));
+    assert_eq!(focus_keys(&workbench, cx), [true, true, false]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHoverRendered.ts: every part is focusable after the container, Tab and Shift+Tab move through them, and
+/// the verbosity actions act on the focused part (`focusedHoverPartIndex`); a click on + focuses its part.
+#[gpui::test]
+fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-parts");
+    workbench.update(cx, |workbench, _| workbench.language_features.register("$registerHoverProvider", vec![json!(4), json!("*")]));
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    let hover = json!({ "id": 0, "contents": [{ "value": "short" }], "range": range, "canIncreaseVerbosity": true });
+    let show = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
+        cx.run_until_parked();
+        answer_hover_handles(&messages, hover.clone(), cx)
+    };
+    assert_eq!(show(cx).len(), 2, "both providers are asked");
+    show(cx);
+    assert_eq!(focused_part(&workbench, cx), None, "a hover of two parts focuses its container");
+    assert_eq!(focus_keys(&workbench, cx), [true, true, false]);
+    let mut moves = Vec::new();
+    for keys in ["tab", "tab", "tab", "shift-tab", "shift-tab", "tab", "tab"] {
+        cx.simulate_keystrokes(keys);
+        moves.push(focused_part(&workbench, cx));
+    }
+    assert_eq!(moves, [Some(0), Some(1), Some(1), Some(0), None, Some(0), Some(1)]);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.increaseHoverVerbosityLevel", vec![], window, cx));
+    cx.run_until_parked();
+    assert_eq!(answer_hover_handles(&messages, hover.clone(), cx), [rendered_part_handle(&workbench, 1, cx)]);
+    let plus = cx.debug_bounds("content-hover-verbosity-0-1").expect("+ draws").center();
+    cx.simulate_click(plus, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(focused_part(&workbench, cx), Some(0), "the click focuses the part of its +");
+    assert_eq!(answer_hover_handles(&messages, hover, cx), [rendered_part_handle(&workbench, 0, cx)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
