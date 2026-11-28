@@ -288,7 +288,7 @@ impl Workbench {
             _ => vec![self.debug_welcome(window, cx).into_any_element()],
         };
         let bar = (!actions.is_empty()).then(|| {
-            let bar = div().flex().gap(px(2.)).children(actions.into_iter().map(|(icon, command, enabled)| self.search_action(icon, command, enabled, cx)));
+            let bar = div().flex().gap(px(2.)).children(actions.into_iter().map(|(icon, command, enabled)| self.action_bar_item(id, command, self.search_action(icon, command, enabled, cx), cx)));
             bar.into_any_element()
         });
         let body = div().id(id).flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element();

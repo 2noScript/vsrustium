@@ -1183,7 +1183,9 @@ impl Workbench {
             .items_center()
             .gap(px(4.))
             .when_some(active_title.filter(|_| show_active_terminal), |actions, title| {
-                actions.child(
+                actions.child(self.action_bar_item(
+                    TERMINAL_VIEW_ID,
+                    "single-tab",
                     div()
                         .id("terminal-single-tab")
                         .h(px(22.))
@@ -1200,15 +1202,17 @@ impl Workbench {
                         .on_click(cx.listener(|workbench, _, window, cx| {
                             workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
                         })),
-                )
+                    cx,
+                ))
             })
             // dropdown.css `.monaco-dropdown-with-primary`: New Terminal and its 12px profile chevron side by side. The width is
             // fixed (22 + 16 - 3): taffy sizes a row with a negative-margin child to 0.
-            .child(div().w(px(35.)).flex_none().flex().items_center().child(self.search_action("add", "workbench.action.terminal.new", true, cx).debug_selector(|| "terminal-new".into())).child(self.terminal_profile_chevron(foreground, Vec::new(), cx).debug_selector(|| "terminal-new-profile".into())))
+            .child(div().w(px(35.)).flex_none().flex().items_center().child(self.action_bar_item(TERMINAL_VIEW_ID, "new", self.search_action("add", "workbench.action.terminal.new", true, cx).debug_selector(|| "terminal-new".into()), cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "new-profile", self.terminal_profile_chevron(foreground, Vec::new(), cx).debug_selector(|| "terminal-new-profile".into()), cx)))
             .when(show_inline_actions, |actions| {
-                actions.child(self.turned_action("split-horizontal", self.panel_title_icon_turns(), "workbench.action.terminal.split", true, cx).debug_selector(|| "terminal-split".into())).child(self.search_action("trash", "workbench.action.terminal.kill", true, cx))
+                let split = self.turned_action("split-horizontal", self.panel_title_icon_turns(), "workbench.action.terminal.split", true, cx).debug_selector(|| "terminal-split".into());
+                actions.child(self.action_bar_item(TERMINAL_VIEW_ID, "split", split, cx)).child(self.action_bar_item(TERMINAL_VIEW_ID, "kill", self.search_action("trash", "workbench.action.terminal.kill", true, cx), cx))
             })
-            .child(self.terminal_more_actions(foreground, cx).debug_selector(|| "terminal-more".into()))
+            .child(self.action_bar_item(TERMINAL_VIEW_ID, "more", self.terminal_more_actions(foreground, cx).debug_selector(|| "terminal-more".into()), cx))
     }
 
     /// terminalIcon.ts: the instance's codicon (`terminal` without one) in its `color` (`getColorClass`).
@@ -1295,21 +1299,31 @@ impl Workbench {
             .child(super::output_view::bounds_tracker(self.terminal_view.more_actions_bounds.clone()))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|workbench, _: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                let command = |id: &str, title: &str| MenuAction::Command { id: format!("workbench.action.terminal.{id}"), title: title.into(), enabled: true, checked: false, alt: None };
-                let actions = vec![
-                    command("scrollToPreviousCommand", "Scroll to Previous Command"),
-                    command("scrollToNextCommand", "Scroll to Next Command"),
-                    command("clear", "Clear Terminal"),
-                    command("runActiveFile", "Run Active File"),
-                    command("runSelectedText", "Run Selected Text"),
-                    MenuAction::Separator,
-                    command("goToRecentDirectory", "Go to Recent Directory..."),
-                    command("runRecentCommand", "Run Recent Command..."),
-                ];
-                let anchor = workbench.terminal_view.more_actions_bounds.get();
-                workbench.show_context_menu_right_aligned(actions, anchor, window, cx);
+                workbench.show_terminal_more_actions(window, cx);
+            }))
+            // Enter and Space on the focused item: gpui's keyboard click.
+            .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    workbench.show_terminal_more_actions(window, cx);
+                }
             }))
             .child(self.hover_target("terminal-more-actions-hover", super::hover::HoverContent::Text("Views and More Actions...".into()), super::hover::HoverOptions::action_item()))
+    }
+
+    fn show_terminal_more_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = |id: &str, title: &str| MenuAction::Command { id: format!("workbench.action.terminal.{id}"), title: title.into(), enabled: true, checked: false, alt: None };
+        let actions = vec![
+            command("scrollToPreviousCommand", "Scroll to Previous Command"),
+            command("scrollToNextCommand", "Scroll to Next Command"),
+            command("clear", "Clear Terminal"),
+            command("runActiveFile", "Run Active File"),
+            command("runSelectedText", "Run Selected Text"),
+            MenuAction::Separator,
+            command("goToRecentDirectory", "Go to Recent Directory..."),
+            command("runRecentCommand", "Run Recent Command..."),
+        ];
+        let anchor = self.terminal_view.more_actions_bounds.get();
+        self.show_context_menu_right_aligned(actions, anchor, window, cx);
     }
 
     /// terminalActions.ts RunSelectedText: the selection, or the trimmed line of an empty one, run in the active

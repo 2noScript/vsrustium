@@ -768,3 +768,29 @@ fn find_in_folder_searches_the_selected_folder(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// paneview.ts: a pane header's actions are an action bar, the tab stop between the header and the body.
+#[gpui::test]
+fn the_pane_header_actions_are_a_tab_stop_with_their_hover(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-header-actions", cx);
+    let focused = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| {
+            let handles = workbench.action_bars.handles.borrow();
+            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
+        })
+    };
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFileFromExplorer"), "Shift+Tab from the tree");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("New File..."));
+    cx.simulate_keystrokes("escape right");
+    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.pane_header_focused(FILE_VIEW, window)), "Shift+Tab from the actions focuses the header");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"), "Tab from the header gives the bar its last item back");
+    cx.simulate_keystrokes("tab");
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "Tab from the actions focuses the tree");
+    std::fs::remove_dir_all(dir).unwrap();
+}

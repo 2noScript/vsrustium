@@ -397,9 +397,9 @@ impl Workbench {
         let mut context = self.key_context(window);
         context.insert("view".into(), json!(id));
         // treeView.ts `CollapseAllAction`: last in the navigation group of a view made with `showCollapseAll`.
-        let collapse_all = tree.show_collapse_all.then(|| self.search_action("collapse-all", static_id(&format!("workbench.actions.treeView.{id}.collapseAll")), true, cx));
+        let collapse_all = tree.show_collapse_all.then(|| self.action_bar_item(id, "collapse-all", self.search_action("collapse-all", static_id(&format!("workbench.actions.treeView.{id}.collapseAll")), true, cx), cx));
         // paneCompositePart.css: 4px after each title action.
-        let actions = div().flex().gap(px(4.)).child(self.inline_actions(MenuId::ViewTitle, &context, Vec::new(), foreground, cx).gap(px(4.))).children(collapse_all).into_any_element();
+        let actions = div().flex().gap(px(4.)).child(self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), foreground, cx).gap(px(4.))).children(collapse_all).into_any_element();
         let message = tree.message.as_ref().map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
         let tree_rows = tree.rows();
@@ -503,7 +503,7 @@ impl Workbench {
         context.insert("viewItem".into(), item.dto["contextValue"].clone());
         // treeView.ts `TreeViewItemHandleArg`, revived by the host into the extension's element.
         let args = vec![json!({ "$treeViewId": id, "$treeItemHandle": handle })];
-        let actions = self.inline_actions(MenuId::ViewItemContext, &context, args.clone(), foreground, cx);
+        let actions = self.inline_actions(MenuId::ViewItemContext, None, &context, args.clone(), foreground, cx);
         let row_id = gpui::SharedString::from(format!("tree-{id}-{handle}"));
         let twistie = match (item.collapsible, expanded) {
             (Collapsible::None, _) => div().size(px(16.)).flex_none(),

@@ -40,7 +40,10 @@ impl Workbench {
             title: "Debug Console",
             open: |workbench, window, cx| workbench.open_debug_console(true, window, cx),
             render: |workbench, window, cx| workbench.debug_console_body(window, cx).into_any_element(),
-            actions: |workbench, _, cx| div().flex().child(workbench.search_action("clear-all", "workbench.debug.panel.action.clearReplAction", true, cx)).into_any_element(),
+            actions: |workbench, _, cx| {
+                let clear = workbench.search_action("clear-all", "workbench.debug.panel.action.clearReplAction", true, cx);
+                div().flex().child(workbench.action_bar_item("workbench.panel.repl.view", "clear", clear, cx)).into_any_element()
+            },
             visible: |_| true,
             badge: |_| None,
         });

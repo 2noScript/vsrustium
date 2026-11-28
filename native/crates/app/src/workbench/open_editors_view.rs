@@ -288,18 +288,18 @@ impl Workbench {
             if !shown {
                 continue;
             }
-            bar = bar.child(
-                self.icon(icon, 20., 16., foreground)
-                    .id(command)
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|action| action.bg(hover))
-                    .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        workbench.execute_command(command, Vec::new(), window, cx);
-                    }))
-                    .child(self.action_hover(title, command, HoverOptions::action_item())),
-            );
+            let action = self
+                .icon(icon, 20., 16., foreground)
+                .id(command)
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|action| action.bg(hover))
+                .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.execute_command(command, Vec::new(), window, cx);
+                }))
+                .child(self.action_hover(title, command, HoverOptions::action_item()));
+            bar = bar.child(self.action_bar_item(super::view_panes::OPEN_EDITORS_VIEW, command, action, cx));
         }
         bar
     }

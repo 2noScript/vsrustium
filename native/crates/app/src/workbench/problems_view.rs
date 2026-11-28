@@ -299,8 +299,11 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .when(workbench.view_filter_in_header(MARKERS_CONTAINER_ID), |actions| actions.child(workbench.problems_filter_box(window, cx)))
-                    .when(!table, |actions| actions.child(workbench.search_action("collapse-all", "workbench.actions.treeView.workbench.panel.markers.view.collapseAll", true, cx).mr(px(4.))))
-                    .child(workbench.search_action(icon, command, true, cx))
+                    .when(!table, |actions| {
+                        let collapse = workbench.search_action("collapse-all", "workbench.actions.treeView.workbench.panel.markers.view.collapseAll", true, cx).mr(px(4.));
+                        actions.child(workbench.action_bar_item(MARKERS_VIEW_ID, "collapse", collapse, cx))
+                    })
+                    .child(workbench.action_bar_item(MARKERS_VIEW_ID, "view-as", workbench.search_action(icon, command, true, cx), cx))
                     .into_any_element()
             },
             visible: |_| true,

@@ -511,8 +511,20 @@ impl Workbench {
             // the view's secondary actions); merge the menus when a merged view's Views submenu has an enabled toggle.
             let more = pane.actions.is_none().then(|| self.view_container_more_actions(container.key(), cx));
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
-            let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions).children(more);
-            return frame.child(title).child(div().flex_1().min_h_0().flex().flex_col().child(pane.body));
+            let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, Default::default(), div().flex().flex_none().child(actions), cx))).children(more);
+            // The title's actions are the tab stop before the view's content.
+            let title = title.on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" && !event.keystroke.modifiers.shift {
+                    cx.stop_propagation();
+                    drop(workbench.execute_command(&format!("{id}.focus"), Vec::new(), window, cx));
+                }
+            }));
+            let body = div().flex_1().min_h_0().flex().flex_col().child(pane.body).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" && event.keystroke.modifiers.shift && workbench.focus_action_bar(id, window, cx) {
+                    cx.stop_propagation();
+                }
+            }));
+            return frame.child(title).child(body);
         }
         frame.child(self.side_bar_title_text(title.to_string()).child(self.view_container_more_actions(container.key(), cx))).child(self.pane_view_element(container, ordered, window, cx))
     }
@@ -586,7 +598,18 @@ impl Workbench {
             .when(!collapsed_column, |pane| pane.flex_col())
             .overflow_hidden()
             .child(header)
-            .when_some(body, |pane, body| pane.child(div().flex_1().min_h_0().flex().flex_col().child(body)))
+            .when_some(body, |pane, body| {
+                // Shift+Tab out of the body reaches the header's actions, else the header: the tab stops before it.
+                pane.child(div().flex_1().min_h_0().flex().flex_col().child(body).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key != "tab" || !event.keystroke.modifiers.shift {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if !workbench.focus_action_bar(id, window, cx) {
+                        window.focus(&workbench.panes(container).focus[id].clone(), cx);
+                    }
+                })))
+            })
             .child(canvas(move |bounds, _, _| _ = tracked.borrow_mut().insert(id, bounds), |_, _, _, _| ()).absolute().inset_0())
             .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
             .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedPane>, _, cx| {
@@ -624,9 +647,8 @@ impl Workbench {
             .into_any_element()
     }
 
-    #[cfg(test)]
     pub(super) fn pane_header_focused(&self, id: &'static str, window: &Window) -> bool {
-        self.explorer_panes.focus[id].is_focused(window)
+        self.explorer_panes.focus.get(id).is_some_and(|focus| focus.is_focused(window))
     }
 
     /// The movable view whose pane header has focus (viewPane.ts sets `focusedView` for the whole pane).
@@ -657,6 +679,7 @@ impl Workbench {
         // paneview.css: the actions show on `.pane:focus-within` and with `workbench.view.alwaysShowHeaderActions`.
         let show_actions = show_actions
             || focused
+            || self.focused_action_bar(window) == Some(id)
             || (id == TIMELINE_VIEW && self.timeline_focus_within(window))
             || (id == OUTLINE_VIEW && self.outline_pane.focus.is_focused(window))
             || self.setting("workbench.view.alwaysShowHeaderActions") == json!(true);
@@ -707,7 +730,10 @@ impl Workbench {
                 .children(description.filter(|_| expanded).map(|description| {
                     div().ml(px(10.)).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
                 }))
-                .children(actions.filter(|_| expanded).map(|actions| div().flex_none().ml_auto().mr(px(4.)).invisible().when(show_actions || self.pane_hovered(container, id, window), |actions| actions.visible()).child(actions)))
+                .children(actions.filter(|_| expanded).map(|actions| {
+                    let bar = div().flex_none().ml_auto().mr(px(4.)).invisible().when(show_actions || self.pane_hovered(container, id, window), |actions| actions.visible()).child(actions);
+                    self.action_bar(id, false, Default::default(), bar, cx)
+                }))
                 .when(id == FILE_VIEW, |header| header.child(self.explorer_title_actions(window, cx)))
                 .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
@@ -721,14 +747,32 @@ impl Workbench {
                     if workbench.panes_mut(container).pointer_focused.take().is_some() {
                         cx.notify();
                     }
+                    let shift = event.keystroke.modifiers.shift;
+                    // Keys bubbling up from the header's toolbar: Shift+Tab goes back to the header, Tab on to the view.
+                    if !workbench.panes(container).focus[id].is_focused(window) {
+                        if event.keystroke.key == "tab" {
+                            cx.stop_propagation();
+                            match shift {
+                                true => window.focus(&workbench.panes(container).focus[id].clone(), cx),
+                                false => drop(workbench.execute_command(&format!("{id}.focus"), Vec::new(), window, cx)),
+                            }
+                        }
+                        return;
+                    }
                     let neighbour = match event.keystroke.key.as_str() {
                         // Enter and Space reach `on_click`: gpui clicks a focused element on its activation keys.
                         "left" => return workbench.set_pane_expanded(container, index, false, cx),
                         "right" => return workbench.set_pane_expanded(container, index, true, cx),
                         // The header's toolbar is the next tab stop.
-                        "tab" if id == TIMELINE_VIEW && expanded && !event.keystroke.modifiers.shift => {
+                        "tab" if id == TIMELINE_VIEW && expanded && !shift => {
                             cx.stop_propagation();
                             return workbench.focus_timeline_toolbar(window, cx);
+                        }
+                        "tab" if expanded && !shift => {
+                            if workbench.focus_action_bar(id, window, cx) {
+                                cx.stop_propagation();
+                            }
+                            return;
                         }
                         "up" if index > 0 => index - 1,
                         "down" if index + 1 < count => index + 1,

@@ -15,6 +15,7 @@ use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::scm_graph_view::{RefsFilter, refs_filter_label};
 use super::search_view::SideBarView;
+use super::view_panes::SCM_HISTORY_VIEW;
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::menus::{CommandIcon, Entry, MenuAction, MenuId, MenuItem, Toggled, menu_actions};
@@ -419,6 +420,7 @@ impl Workbench {
     /// A toolbar's "More Actions..." button: the menu's actions outside `navigation`, submenus inline between
     /// separators since the context menu draws no submenus.
     fn more_actions_button(&self, id: &'static str, menu: MenuId, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let (click_context, click_args) = (context.clone(), args.clone());
         self.icon("ellipsis", 22., 16., foreground)
             .id(id)
             .rounded(px(4.))
@@ -428,11 +430,21 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    let actions = flatten_submenus(workbench.menu_actions_outside(menu, "navigation", &context));
-                    workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                    workbench.show_more_actions(menu, &context, event.position, args.clone(), window, cx);
                 }),
             )
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                // Enter and Space on the focused item: gpui's keyboard click.
+                if event.is_keyboard() {
+                    workbench.show_more_actions(menu, &click_context, event.position(), click_args.clone(), window, cx);
+                }
+            }))
+    }
+
+    fn show_more_actions(&mut self, menu: MenuId, context: &HashMap<String, Value>, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = flatten_submenus(self.menu_actions_outside(menu, "navigation", context));
+        self.show_context_menu_actions(actions, context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
     /// `getMenuActions(...).filter(group => group[0] !== excluded)`.
@@ -490,22 +502,23 @@ impl Workbench {
         let mut bar = div().ml_auto().flex().items_center().gap(px(2.));
         for action in menu_actions(&navigation, MenuId::ScmHistoryTitle, &context) {
             match action {
-                MenuAction::Command { id, .. } if id == PICK_HISTORY_ITEM_REFS => bar = bar.child(self.scm_history_item_picker(cx)),
-                MenuAction::Command { id, title, enabled: true, .. } => bar = bar.child(self.command_button(&id, title, args.clone(), foreground, cx)),
+                MenuAction::Command { id, .. } if id == PICK_HISTORY_ITEM_REFS => bar = bar.child(self.action_bar_item(SCM_HISTORY_VIEW, &id, self.scm_history_item_picker(cx), cx)),
+                MenuAction::Command { id, title, enabled: true, .. } => bar = bar.child(self.action_bar_item(SCM_HISTORY_VIEW, &id, self.command_button(&id, title, args.clone(), foreground, cx), cx)),
                 // actionbar.css: a disabled action's label at 0.4 opacity, without a click or hover background.
-                MenuAction::Command { id, title, .. } => bar = bar.child(self.disabled_command_button(&id, title, foreground)),
+                MenuAction::Command { id, title, .. } => bar = bar.child(self.action_bar_item(SCM_HISTORY_VIEW, &id, self.disabled_command_button(&id, title, foreground), cx)),
                 _ => {}
             }
         }
-        bar.child(self.more_actions_button("scm-graph-title-more", MenuId::ScmHistoryTitle, context, args, foreground, cx))
+        let more = self.more_actions_button("scm-graph-title-more", MenuId::ScmHistoryTitle, context, args, foreground, cx);
+        bar.child(self.action_bar_item(SCM_HISTORY_VIEW, "more", more, cx))
     }
 
-    fn disabled_command_button(&self, id: &str, title: String, foreground: Rgba) -> Div {
+    fn disabled_command_button(&self, id: &str, title: String, foreground: Rgba) -> gpui::Stateful<Div> {
         let icon = match self.command_icons.get(id) {
             Some(CommandIcon::Codicon(name)) => self.icon(name, 22., 16., foreground),
             _ => div().px(px(4.)).child(title),
         };
-        icon.opacity(0.4)
+        icon.opacity(0.4).id(gpui::SharedString::from(format!("disabled-command-button-{id}")))
     }
 
     /// `SCMHistoryItemRefsActionViewItem`: the `git-branch` codicon and the filter's label in `icon.foreground`
