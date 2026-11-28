@@ -250,6 +250,16 @@ fn the_modal_blocks_the_command_palette_key_but_not_the_command(cx: &mut TestApp
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some() && workbench.keybindings_editor.open));
 }
 
+/// `workbench.editor.useModal` `off`: no modal part, so modalEditorPart.ts stops no key.
+#[gpui::test]
+fn with_use_modal_off_the_command_palette_key_runs(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = keybindings_editor_window(cx, "palette-modal-off", "");
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("workbench.editor.useModal", serde_json::json!("off")));
+    cx.simulate_keystrokes("cmd-k cmd-s");
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));
+}
+
 /// Type navigation in the table (keybindingsEditor.ts `keyboardNavigationLabelProvider`: the command label, else the
 /// id), and `list.toggleSelection` taking the focused row out of the selection until the focus moves.
 #[gpui::test]
