@@ -68,8 +68,12 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
 - Done: multi diff files as `OpenEditor`s per side (`MultiDiffInput::editors`, `focus(file, side)`): the modified side
   edits in place, find and suggest run in the focused side, the host gets the file's edit (`send_content_change` takes
   the edited code editor), one color detector per drawn code editor (`ColorDetector.editors`).
-- Deferred (manager, session 87944dab): cursor blink styles and the smooth wheel over an unfocused editor checks, the
-  notebook cell and playground instance pass, and the ui-pair pairs for the diff original side.
+- Done: cursor blink checked against viewCursors.ts and viewCursors.css (keyframes, 500ms delay, 20 alternate
+  iterations, flat blink interval, focus restarts it shown); a smooth wheel over an unfocused snippet or group animates
+  that editor, not the focused one (`a_smooth_wheel_over_an_unfocused_snippet_animates_that_snippet`,
+  `a_smooth_wheel_over_an_unfocused_group_animates_its_editor`).
+- Deferred (manager, session 87944dab): the notebook cell and playground instance pass, and the ui-pair pairs for the
+  diff original side.
 
 ## Gaps kept named
 
