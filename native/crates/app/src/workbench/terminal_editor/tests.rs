@@ -93,6 +93,16 @@ fn a_terminal_tab_changes_its_color_and_icon(cx: &mut TestAppContext) {
             .collect();
         let start = titles.iter().position(|title| title == "Change Color...").expect("terminalMenus.ts EditorTitleContext");
         assert_eq!(titles[start..start + 5], ["Change Color...", "Change Icon...", "Move Terminal into Panel", "Rename...", "Toggle Size to Content Width"]);
+        let tab_titles: Vec<String> = crate::menus::menu_actions(&workbench.menus, MenuId::TerminalTabContext, &context)
+            .into_iter()
+            .map(|action| if let MenuAction::Command { title, .. } = action { title } else { "-".into() })
+            .collect();
+        assert_eq!(tab_titles, ["Split Terminal", "Move Terminal into Editor Area", "-", "Change Color...", "Change Icon...", "Rename...", "Toggle Size to Content Width", "-", "Kill Terminal"]);
+        workbench.execute_command("workbench.action.terminal.changeColorActiveTab", Vec::new(), window, cx);
+        let picker = workbench.quick_inputs.find_id(is_color_picker).expect("the tab menu's Change Color opens the color picker");
+        workbench.terminal_input_event(picker, Event::Hide, window, cx);
+        workbench.flush_quick_input_events(window, cx);
+        assert!(workbench.quick_inputs.find_id(is_color_picker).is_none());
 
         // terminalIcon.ts `getStandardColors`: the eight non-bright ANSI colors, then Reset to default.
         workbench.execute_command("workbench.action.terminal.changeColor", Vec::new(), window, cx);

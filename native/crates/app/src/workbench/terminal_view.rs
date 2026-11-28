@@ -366,6 +366,16 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        // terminalActions.ts: the *ActiveTab commands act on the tab list's selection, which is the active row here.
+        for (tab_command, command) in [
+            ("workbench.action.terminal.splitActiveTab", "workbench.action.terminal.split"),
+            ("workbench.action.terminal.renameActiveTab", "workbench.action.terminal.rename"),
+            ("workbench.action.terminal.changeIconActiveTab", "workbench.action.terminal.changeIcon"),
+            ("workbench.action.terminal.changeColorActiveTab", "workbench.action.terminal.changeColor"),
+            ("workbench.action.terminal.killActiveTab", "workbench.action.terminal.kill"),
+        ] {
+            self.commands.register(tab_command, move |workbench, args, window, cx| workbench.execute_command(command, args, window, cx));
+        }
         self.commands.register("workbench.action.terminal.clear", |workbench, _, _, cx| {
             if let Some(instance) = workbench.terminal_view.active_instance_mut() {
                 instance.clear();
@@ -1575,6 +1585,16 @@ impl Workbench {
         self.show_context_menu(menu, &context, anchor, Vec::new(), window, cx);
     }
 
+    /// terminalTabbedView.ts `_onContextMenu`: the right-clicked row is selected, then the TerminalTabContext menu opens.
+    fn terminal_tab_right_click(&mut self, id: u32, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        self.terminal_view.set_active(id);
+        self.sync_terminals_to_host();
+        let context = self.key_context(window);
+        let anchor = Bounds { origin: position, size: Size::default() };
+        self.show_context_menu(MenuId::TerminalTabContext, &context, anchor, Vec::new(), window, cx);
+    }
+
     fn terminal_mouse_down(&mut self, id: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_view.set_active(id);
         // terminalSuggestAddon.ts: a click in the terminal hides the widget.
@@ -1788,7 +1808,8 @@ impl Workbench {
                         }
                         window.focus(&workbench.terminal_view.focus, cx);
                         cx.notify();
-                    }));
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_tab_right_click(id, event.position, window, cx)));
                 list = list.child(row);
             }
         }

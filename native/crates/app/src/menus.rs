@@ -105,6 +105,7 @@ pub enum MenuId {
     EditorContent,
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
+    TerminalTabContext,
     CommentThreadTitle,
     CommentThreadActions,
     CommentTitle,
@@ -412,6 +413,15 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.selectAll", "Select All", "3_edit", 3., None, None),
+    // terminalMenus.ts: the TerminalTabContext items of the commands the port has; the tab list selects one row, so the
+    // Join (not tabsSingularSelection) and Unsplit items stay out with their commands.
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.splitActiveTab", "Split Terminal", "1_create", 1., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveToEditor", "Move Terminal into Editor Area", "1_create", 2., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.renameActiveTab", "Rename...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeIconActiveTab", "Change Icon...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeColorActiveTab", "Change Color...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.killActiveTab", "Kill Terminal", "7_kill", 0., None, None),
     // editor.contribution.ts: the EditorTitleContext items of the commands the port has.
     (MenuId::EditorTitleContext, None, "workbench.action.closeActiveEditor", "Close", "1_close", 10., Some("!activeEditorCannotClose"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.closeOtherEditors", "Close Others", "1_close", 20., None, Some("groupEditorsCount != '1'")),
