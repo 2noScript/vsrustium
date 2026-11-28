@@ -102,6 +102,7 @@ impl Workbench {
             capped: self.content_hover.natural_width.get().is_some_and(|width| width + 2. >= max_width - 0.5),
         };
         let high_contrast = self.theme.kind.is_high_contrast();
+        let focused = self.content_hover_focus.is_focused(window);
         let widget_bounds = self.content_hover.widget_bounds.clone();
         let natural_width = self.content_hover.natural_width.clone();
         let set_width = natural_width.get();
@@ -123,6 +124,8 @@ impl Workbench {
         .inset_0();
         let widget = div()
             .id("content-hover")
+            .debug_selector(|| "content-hover".into())
+            .track_focus(&self.content_hover_focus)
             .absolute()
             .left(px(left))
             .top(px(top))
@@ -153,10 +156,16 @@ impl Workbench {
                     inset: false,
                 }])
             })
-            .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, _, cx| {
-                workbench.content_hover_mouse_moved(MouseTarget::Widget, event.position, event.modifiers, event.pressed_button.is_some(), cx);
+            .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, window, cx| {
+                workbench.content_hover_mouse_moved(MouseTarget::Widget, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
             }))
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .on_any_mouse_down(cx.listener(|workbench, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                // A press in a part focused that part first.
+                if !workbench.content_hover_focused(window) {
+                    window.focus(&workbench.content_hover_focus, cx);
+                }
+            }))
             // contentHoverWidgetWrapper.ts `_onMouseLeave`: leaving the widget for outside the editor hides it.
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
                 let mouse = window.mouse_position().map(f32::from);
@@ -166,6 +175,8 @@ impl Workbench {
             }))
             .child(measure)
             .child(self.content_hover_rows(shown, editor, user_size.map_or(max_width, |(width, _)| width), max_height, user_size.map(|(_, height)| height - 2.), window, cx))
+            // workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused widget.
+            .when(focused, |widget| widget.child(div().absolute().inset_0().rounded(px(RADIUS - 1.)).border_1().border_color(self.color("focusBorder"))))
             .when_some(user_size.map(|(width, height)| Size { width, height }).or(measured), |widget, drawn| widget.children(self.content_hover_sashes(drawn, above, limits, cx)));
         let widget = widget.with_animation(("content-hover-fade-in", self.content_hover.shows), Animation::new(Duration::from_millis(100)), |widget, delta| widget.opacity(delta));
         Some(deferred(widget).with_priority(1).into_any_element())
@@ -175,6 +186,7 @@ impl Workbench {
     fn content_hover_rows(&self, shown: &Shown, editor: &OpenEditor, max_width: f32, max_height: f32, height: Option<f32>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut parts: Vec<&Part> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));
+        let focused_part = self.focused_hover_part_index(window);
         let mut rows = Vec::new();
         for (index, part) in parts.iter().enumerate() {
             let (row, copy_text) = match &part.content {
@@ -188,7 +200,7 @@ impl Workbench {
                     continue;
                 }
             };
-            rows.push(self.hover_row_with_copy(row, index, copy_text, cx));
+            rows.push(self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), cx));
         }
         let first_marker = parts.iter().find_map(|part| match &part.content {
             PartContent::Marker(marker) => Some(marker.clone()),
@@ -214,10 +226,13 @@ impl Workbench {
         .inset_0();
         let mut column = div().relative().flex().flex_col().child(measure);
         for (index, row) in rows.into_iter().enumerate() {
+            // workbench.css `[tabindex="0"]:focus`: the focused part's 1px focusBorder outline inside it.
+            let outline = div().absolute().inset_0().border_1().border_color(self.color("focusBorder"));
+            let row = row.relative().track_focus(&self.content_hover.part_focus[index]).when(focused_part == Some(index), |row| row.child(outline));
             // hoverContribution.ts: `.hover-row:not(:first-child):not(:empty)` has a top border at half alpha.
             column = column.child(row.when(index > 0, |row| row.border_t_1().border_color(separator)));
         }
-        let contents = div().id("content-hover-contents").overflow_y_scroll().child(column);
+        let contents = div().id("content-hover-contents").overflow_y_scroll().track_scroll(&self.content_hover.scroll).child(column);
         match height {
             Some(height) => contents.h(px(height)),
             None => contents.max_h(px(max_height)),
@@ -442,9 +457,9 @@ impl Workbench {
                 .child(self.icon(icon, 11., 11., color))
                 .child(self.action_hover(title, command, HoverOptions::left()))
                 .when(enabled, |action| {
-                    action.on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+                    action.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        workbench.update_hover_verbosity_level(delta, Some(index), cx);
+                        workbench.update_hover_verbosity_level(delta, Some(index), true, window, cx);
                     }))
                 });
             icons = icons.child(action);
@@ -470,7 +485,7 @@ impl Workbench {
     }
 
     /// hoverCopyButton.ts on every part: a copy button in the top right corner while the row is hovered.
-    fn hover_row_with_copy(&self, row: Div, index: usize, text: String, cx: &mut Context<Self>) -> Div {
+    fn hover_row_with_copy(&self, row: Div, index: usize, text: String, focused: bool, cx: &mut Context<Self>) -> Div {
         let group = format!("content-hover-row-{index}");
         let toolbar_hover = self.color("toolbar.hoverBackground");
         let button = div()
@@ -483,6 +498,8 @@ impl Workbench {
             .py(px(2.))
             .rounded(px(3.))
             .opacity(0.)
+            // hover.css: `.hover-row-with-copy:hover` and `:focus-within` show the button.
+            .when(focused, |button| button.opacity(1.))
             .group_hover(group.clone(), |style| style.opacity(1.))
             .hover(move |style| style.bg(toolbar_hover).cursor_pointer())
             .child(self.icon("copy", 16., 16., self.foreground_or("foreground")))
@@ -548,8 +565,28 @@ impl Workbench {
         div().flex().font_family(UI_FONT).text_size(px(12.)).line_height(px(22.)).child(actions)
     }
 
+    /// contentHoverRendered.ts `getAccessibleHoverContentAtIndex` for the status bar of `marker_hover_status_bar`.
+    pub(super) fn marker_status_bar_accessible_content(&self, marker: &Marker, window: &Window) -> String {
+        let mut actions = Vec::new();
+        if matches!(marker.severity, ERROR | WARNING | INFO) {
+            actions.push(("View Problem", "editor.action.marker.next"));
+        }
+        if self.active_editor_readonly().is_none() && matches!(self.marker_quick_fix_status(marker), super::code_actions::QuickFixStatus::QuickFix) {
+            actions.push(("Quick Fix...", "editor.action.quickFix"));
+        }
+        let context = self.key_context(window);
+        let mut description = vec!["This is a hover status bar.".to_owned()];
+        for (label, command) in actions {
+            description.push(match self.keybindings.resolver.lookup_primary_keybinding(command, &context) {
+                Some(item) => format!("It has an action with label {label} and keybinding {}.", crate::keybindings::label(&item.keybinding)),
+                None => format!("It has an action with label {label}."),
+            });
+        }
+        description.join("\n")
+    }
+
     /// statusBar `addAction`: the label with the command's keybinding.
-    fn hover_action_label(&self, label: &str, command: &str, window: &Window) -> String {
+    pub(super) fn hover_action_label(&self, label: &str, command: &str, window: &Window) -> String {
         let context = self.key_context(window);
         match self.keybindings.resolver.lookup_primary_keybinding(command, &context) {
             Some(item) => format!("{label} ({})", crate::keybindings::label(&item.keybinding)),

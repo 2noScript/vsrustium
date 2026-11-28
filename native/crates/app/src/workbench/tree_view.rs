@@ -105,13 +105,18 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
                     continue;
                 }
                 let (hide_by_default, collapsed) = super::view_visibility::initial_visibility(view);
-                let proposals = extension.description["enabledApiProposals"].as_array();
-                let accessibility_help_content = view["accessibilityHelpContent"].as_str().filter(|content| !content.is_empty() && proposals.is_some_and(|proposals| proposals.iter().any(|proposal| proposal == "contribAccessibilityHelpContent")));
-                views.push(ContributedView { id: static_id(id), name: name.to_owned(), container: container.clone(), when: view["when"].as_str().and_then(Expr::deserialize), hide_by_default, collapsed, accessibility_help_content: accessibility_help_content.map(str::to_owned) });
+                views.push(ContributedView { id: static_id(id), name: name.to_owned(), container: container.clone(), when: view["when"].as_str().and_then(Expr::deserialize), hide_by_default, collapsed, accessibility_help_content: accessibility_help_content(extension, view) });
             }
         }
     }
     views
+}
+
+/// A view's `accessibilityHelpContent`, read only with the `contribAccessibilityHelpContent` proposal enabled.
+pub(super) fn accessibility_help_content(extension: &exthost::scan::ScannedExtension, view: &Value) -> Option<String> {
+    let proposals = extension.description["enabledApiProposals"].as_array()?;
+    let content = view["accessibilityHelpContent"].as_str().filter(|content| !content.is_empty())?;
+    proposals.iter().any(|proposal| proposal == "contribAccessibilityHelpContent").then(|| content.to_owned())
 }
 
 impl Workbench {
