@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use self::grid::{CellMetrics, GUTTER, Look, SCROLLBAR_WIDTH, SCROLLBAR_WIDTH_MODERN};
 use super::Workbench;
 use super::panel::PanelView;
+use super::task_service::WaitOnExit;
 use crate::commands::Outcome;
 use crate::keybindings::Resolution;
 use crate::main_thread_quick_open::Owner;
@@ -460,7 +461,7 @@ impl Workbench {
             let colors = TerminalColors::new(&self.theme);
             instance.write_message(&message, &colors);
         }
-        self.connect_terminal_to_host(&mut instance);
+        Self::connect_terminal_to_host(&self.host, &mut instance);
         let view = &mut self.terminal_view;
         view.instances.push(instance);
         view.has_been_created = true;
@@ -488,6 +489,27 @@ impl Workbench {
         self.start_cursor_blink(cx);
         cx.notify();
         id
+    }
+
+    /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
+    pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_terminal_launch(&mut launch);
+        let colors = TerminalColors::new(&self.theme);
+        let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+        instance.scroll(Scroll::Bottom);
+        let receiver = instance.reuse(launch, initial_text, &colors);
+        if let Some(message) = instance.spawn_error.clone() {
+            instance.write_message(&message, &colors);
+        }
+        Self::connect_terminal_to_host(&self.host, instance);
+        if let Some(pid) = instance.pid {
+            self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
+        }
+        if let Some(receiver) = receiver {
+            self.pump_terminal_events(id, receiver, window, cx);
+        }
+        self.start_extension_terminal(id, cx);
+        cx.notify();
     }
 
     /// `getDefaultProfile` over the detected and configured profiles.
@@ -618,14 +640,20 @@ impl Workbench {
 
     /// terminalInstance.ts `_onProcessExit`: a non-zero exit shows its message, then the instance goes.
     pub(super) fn terminal_process_exited(&mut self, id: u32, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.task_process_exited(id, code, window, cx) {
-            // terminalTaskSystem.ts keeps the terminal for reuse: `taskShellIntegrationWaitOnExitSequence` ends the
-            // command (D with the exit code; node-pty reports 0 for a signal) before `waitOnExit`'s message.
+        let task_wait = self.task_process_exited(id, code, window, cx);
+        if let Some(wait @ (WaitOnExit::Message(_) | WaitOnExit::Wait)) = task_wait {
             let colors = TerminalColors::new(&self.theme);
-            if let Some(instance) = self.terminal_view.instance_mut(id) {
-                let message = format!("\x1b]633;D;{}\x07Terminal will be reused by tasks, press any key to close it.", code.unwrap_or(0));
-                let _ = instance.process(crate::terminal::format_message_for_terminal(&message).as_bytes(), &colors);
+            let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+            // node-pty reports exit code 0 for a process a signal ended.
+            if let Some(message) = instance.exit_message(code.unwrap_or(0)) {
+                instance.process(format!("\r\n{}", crate::terminal::format_message_for_terminal(&message)).as_bytes(), &colors);
             }
+            // `taskShellIntegrationWaitOnExitSequence`: D with the exit code ends the command before the message.
+            if let WaitOnExit::Message(message) = wait {
+                let message = format!("\x1b]633;D;{}\x07{message}", code.unwrap_or(0));
+                instance.process(crate::terminal::format_message_for_terminal(&message).as_bytes(), &colors);
+            }
+            instance.waiting_on_exit = true;
             return cx.notify();
         }
         let Some(instance) = self.terminal_view.instance(id) else { return };
@@ -674,6 +702,7 @@ impl Workbench {
         self.terminal_closed(instance, exit_reason);
         // terminalTaskSystem.ts `onDisposed`: a task whose terminal goes ends with it.
         self.task_process_exited(id, None, window, cx);
+        self.forget_task_terminal(id);
         if self.terminal_view.instances.is_empty() {
             if self.setting("terminal.integrated.hideOnLastClosed") == true {
                 self.close_terminal_view(cx);
@@ -915,7 +944,7 @@ impl Workbench {
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);
         match keys::evaluate(keystroke, application_cursor, mac_option_is_meta) {
             // A task terminal whose process ended closes on any key (`waitOnExit`).
-            KeyResult::Send(_) if instance.exit_code.is_some() => {
+            KeyResult::Send(_) if instance.waiting_on_exit => {
                 let id = instance.id;
                 cx.defer_in(window, move |workbench, window, cx| workbench.dispose_terminal(id, EXIT_REASON_USER, window, cx));
             }

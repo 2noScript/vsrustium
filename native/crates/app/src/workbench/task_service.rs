@@ -2,7 +2,7 @@
 //! extensions' providers, run in feature terminals (shell and process) or extension pseudoterminals (custom
 //! executions), their dependencies, and problem matchers feeding the markers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use exthost::session::ForwardedRequest;
@@ -12,6 +12,7 @@ use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::problems_view::MARKERS_VIEW_ID;
 use crate::commands::Outcome;
 use crate::tasks::configuration::{Task, USER_TASKS_GROUP_KEY, parse_tasks_json};
 use crate::tasks::definitions::{TaskDefinition, definitions};
@@ -27,6 +28,44 @@ const STATUS_ERROR: u8 = 3;
 
 fn task_status(severity: u8, icon: &'static str, tooltip: &'static str) -> TerminalStatus {
     TerminalStatus { id: TASK_STATUS, severity, icon: Some(icon), tooltip: Some(tooltip) }
+}
+
+/// tasks.ts `RevealKind`, `RevealProblemKind` and `PanelKind`, as `presentation` numbers them.
+const REVEAL_ALWAYS: u64 = 1;
+const REVEAL_SILENT: u64 = 2;
+const REVEAL_NEVER: u64 = 3;
+const REVEAL_PROBLEMS_ON_PROBLEM: u64 = 2;
+const REVEAL_PROBLEMS_ALWAYS: u64 = 3;
+const PANEL_SHARED: u64 = 1;
+const PANEL_DEDICATED: u64 = 2;
+const PANEL_NEW: u64 = 3;
+
+/// What a task terminal does after its process (`waitOnExit`): a message, then any key closes it; no message;
+/// or it closes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum WaitOnExit {
+    Message(&'static str),
+    Wait,
+    Close,
+}
+
+/// terminalTaskSystem.ts `getWaitOnExitValue`, with `PresentationOptions.defaults` for what `presentation` leaves out.
+fn wait_on_exit(presentation: &Value, is_background: bool) -> WaitOnExit {
+    let close = presentation["close"].as_bool();
+    let reveal = presentation["reveal"].as_u64().unwrap_or(REVEAL_ALWAYS);
+    if close != Some(true) && (reveal != REVEAL_NEVER || !is_background || close == Some(false)) {
+        if presentation["panel"].as_u64() == Some(PANEL_NEW) {
+            return WaitOnExit::Message("Press any key to close the terminal.");
+        }
+        if presentation["showReuseMessage"] != false {
+            return WaitOnExit::Message("Terminal will be reused by tasks, press any key to close it.");
+        }
+        return WaitOnExit::Wait;
+    }
+    match close {
+        Some(true) => WaitOnExit::Close,
+        _ => WaitOnExit::Wait,
+    }
 }
 
 #[derive(Default)]
@@ -45,10 +84,60 @@ pub struct TaskService {
     /// `registerSupportedExecutions`: the `customExecutionSupported`, `shellExecutionSupported` and
     /// `processExecutionSupported` context keys, unset until the host registers them.
     supported_executions: [Option<bool>; 3],
+    /// `_terminals`: every task terminal by instance id, oldest first.
+    terminals: BTreeMap<u32, TaskTerminal>,
+    /// `_idleTaskTerminals`: the terminals of ended `shared` tasks by task key, the last one to end first.
+    idle_terminals: Vec<(String, u32)>,
+    /// `_sameTaskTerminals`: the terminals of ended `dedicated` tasks by task key.
+    same_terminals: HashMap<String, u32>,
+}
+
+/// `ITerminalData`: the `presentation.group` the terminal was created for and the `waitOnExit` of its last task.
+struct TaskTerminal {
+    group: Option<String>,
+    wait_on_exit: WaitOnExit,
+}
+
+impl TaskService {
+    /// `_createTerminal`: a `dedicated` task takes its own ended terminal back; a `shared` one its own idle terminal,
+    /// else the latest idle one created for the same group.
+    fn take_terminal_to_reuse(&mut self, key: &str, panel: u64, group: Option<&str>) -> Option<u32> {
+        if panel == PANEL_DEDICATED {
+            return self.same_terminals.remove(key);
+        }
+        if panel != PANEL_SHARED {
+            return None;
+        }
+        let index = self.idle_terminals.iter().position(|(task, _)| task == key).or_else(|| {
+            self.idle_terminals.iter().position(|(_, terminal)| self.terminals.get(terminal).is_some_and(|data| data.group.as_deref() == group))
+        })?;
+        Some(self.idle_terminals.remove(index).1)
+    }
+
+    /// The task ended in its terminal, which stays for the next run of `panel`.
+    fn keep_terminal(&mut self, key: String, terminal: u32, panel: u64) {
+        match panel {
+            PANEL_DEDICATED => _ = self.same_terminals.insert(key, terminal),
+            PANEL_SHARED => {
+                self.idle_terminals.retain(|(task, _)| *task != key);
+                self.idle_terminals.insert(0, (key, terminal));
+            }
+            _ => {}
+        }
+    }
+
+    /// `_deleteTaskAndTerminal`: the terminal went.
+    fn forget_terminal(&mut self, terminal: u32) {
+        self.terminals.remove(&terminal);
+        self.same_terminals.retain(|_, kept| *kept != terminal);
+        self.idle_terminals.retain(|(_, kept)| *kept != terminal);
+    }
 }
 
 struct ActiveTask {
     task: Task,
+    /// `getMapKey`: the id and the instance number, the count of runs of the task when it started.
+    key: String,
     terminal: u32,
     /// `startId` of a custom execution (`reserveCustomExecution`).
     start_id: Option<String>,
@@ -415,15 +504,44 @@ impl Workbench {
         // terminalTaskSystem.ts: the task's `icon`, `$(tools)` without one (terminalInstance.ts for a Task terminal).
         launch.icon = Some(task.icon["id"].as_str().unwrap_or("tools").to_owned());
         launch.color = task.icon["color"].as_str().map(str::to_owned);
-        let terminal = self.add_terminal(launch, None, window, cx);
-        if !initial_text.is_empty() {
-            let colors = crate::terminal::colors::TerminalColors::new(&self.theme);
-            if let Some(instance) = self.terminal_view.instance_mut(terminal) {
-                let _ = instance.process(initial_text.as_bytes(), &colors);
+        let presentation = &task.presentation;
+        let panel = presentation["panel"].as_u64().unwrap_or(PANEL_SHARED);
+        let group = presentation["group"].as_str().map(str::to_owned);
+        let key = format!("{}|{}", task.id, instances.len());
+        let wait_on_exit = wait_on_exit(presentation, task.is_background);
+        let reused = self.tasks.take_terminal_to_reuse(&key, panel, group.as_deref()).filter(|&terminal| self.terminal_view.instance(terminal).is_some());
+        let terminal = match reused {
+            Some(terminal) => {
+                // The reused terminal keeps its nonce, so the echoed command line names it to stay trusted.
+                let nonce = self.terminal_view.instance(terminal).map(|instance| instance.launch.nonce.clone()).unwrap_or_default();
+                let initial_text = initial_text.replace(&launch.nonce, &nonce);
+                self.reuse_terminal(terminal, launch, &initial_text, window, cx);
+                if presentation["clear"] == true
+                    && let Some(instance) = self.terminal_view.instance_mut(terminal)
+                {
+                    instance.clear();
+                }
+                terminal
             }
+            None => {
+                let terminal = self.add_terminal(launch, None, window, cx);
+                if !initial_text.is_empty() {
+                    let colors = crate::terminal::colors::TerminalColors::new(&self.theme);
+                    if let Some(instance) = self.terminal_view.instance_mut(terminal) {
+                        instance.process(initial_text.as_bytes(), &colors);
+                    }
+                }
+                self.tasks.terminals.insert(terminal, TaskTerminal { group, wait_on_exit });
+                terminal
+            }
+        };
+        if let Some(data) = self.tasks.terminals.get_mut(&terminal) {
+            data.wait_on_exit = wait_on_exit;
         }
-        // `reveal`: the panel shows the terminal (`always`, the default), focused only with `focus`.
-        if !matches!(task.presentation["reveal"].as_str(), Some("never" | "silent")) {
+        // `revealProblems: always` opens Problems; else `focus` or `reveal: always` shows the terminal, focused with `focus`.
+        if presentation["revealProblems"].as_u64() == Some(REVEAL_PROBLEMS_ALWAYS) {
+            self.open_panel_view(MARKERS_VIEW_ID, cx);
+        } else if presentation["focus"] == true || presentation["reveal"].as_u64().unwrap_or(REVEAL_ALWAYS) == REVEAL_ALWAYS {
             self.terminal_view.set_active(terminal);
             self.open_panel_view(super::terminal_view::TERMINAL_VIEW_ID, cx);
             if task.presentation["focus"] == true {
@@ -448,7 +566,7 @@ impl Workbench {
             self.host.send("ExtHostTask", "$onDidStartTaskProblemMatchers", vec![json!({ "execution": execution_dto })]);
         }
         let has_collector = collector.is_some();
-        self.tasks.active.push(ActiveTask { task, terminal, start_id, collector, waiters: vec![reply] });
+        self.tasks.active.push(ActiveTask { task, key, terminal, start_id, collector, waiters: vec![reply] });
         // `addTerminal`, then `ProcessStarted`.
         if let Some(instance) = self.terminal_view.instance_mut(terminal) {
             instance.add_status(TerminalStatus { id: TASK_STATUS, severity: STATUS_INFO, icon: None, tooltip: None });
@@ -587,7 +705,18 @@ impl Workbench {
         for event in events {
             match event {
                 CollectorEvent::BackgroundProcessingBegins => self.task_status_active(terminal, true),
-                CollectorEvent::BackgroundProcessingEnds => self.task_status_inactive(terminal, &collector),
+                CollectorEvent::BackgroundProcessingEnds => {
+                    self.task_status_inactive(terminal, &collector);
+                    // `ProblemMatcherFoundErrors`: `revealProblems: onProblem` opens Problems, else `reveal: silent` shows the terminal.
+                    if collector.number_of_matches > 0 && collector.max_severity == Some(SEVERITY_ERROR) {
+                        let presentation = self.tasks.active[index].task.presentation.clone();
+                        if presentation["revealProblems"].as_u64() == Some(REVEAL_PROBLEMS_ON_PROBLEM) {
+                            self.open_panel_view(MARKERS_VIEW_ID, cx);
+                        } else if presentation["reveal"].as_u64() == Some(REVEAL_SILENT) {
+                            self.show_task_terminal_silently(terminal, cx);
+                        }
+                    }
+                }
             }
         }
         self.tasks.active[index].collector = Some(collector);
@@ -639,9 +768,11 @@ impl Workbench {
         instance.add_status(status);
     }
 
-    /// A task terminal's process exited; returns whether the terminal belongs to a task (and stays open).
-    pub(super) fn task_process_exited(&mut self, terminal: u32, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self.tasks.active.iter().position(|active| active.terminal == terminal) else { return false };
+    /// A task terminal's process exited: the task running in it ends. Returns the terminal's `waitOnExit`, `None`
+    /// for a terminal of no task.
+    pub(super) fn task_process_exited(&mut self, terminal: u32, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) -> Option<WaitOnExit> {
+        let wait_on_exit = self.tasks.terminals.get(&terminal).map(|data| data.wait_on_exit);
+        let Some(index) = self.tasks.active.iter().position(|active| active.terminal == terminal) else { return wait_on_exit };
         let active = &self.tasks.active[index];
         if active.start_id.is_none() {
             let mut event = json!({ "id": active.task.id });
@@ -651,20 +782,45 @@ impl Workbench {
             self.host.send("ExtHostTask", "$onDidEndTaskProcess", vec![event]);
         }
         self.task_ended(index, code, window, cx);
-        true
+        wait_on_exit
+    }
+
+    /// `setActiveInstance` and `showPanel(false)`: the panel shows the terminal without focus.
+    fn show_task_terminal_silently(&mut self, terminal: u32, cx: &mut Context<Self>) {
+        if self.terminal_view.instance(terminal).is_none() {
+            return;
+        }
+        self.terminal_view.set_active(terminal);
+        self.open_panel_view(super::terminal_view::TERMINAL_VIEW_ID, cx);
+        self.sync_terminals_to_host();
+    }
+
+    pub(super) fn forget_task_terminal(&mut self, terminal: u32) {
+        self.tasks.forget_terminal(terminal);
     }
 
     /// The task's end: problem matchers finish, the host hears `$OnDidEndTask`, the waiters get the exit code.
     fn task_ended(&mut self, index: usize, code: Option<i32>, _window: &mut Window, cx: &mut Context<Self>) {
         let mut active = self.tasks.active.remove(index);
+        let presentation = active.task.presentation.clone();
+        self.tasks.keep_terminal(active.key.clone(), active.terminal, presentation["panel"].as_u64().unwrap_or(PANEL_SHARED));
         let execution = json!({ "id": active.task.id, "task": active.task.to_dto() });
         let mut max_severity = None;
+        let mut number_of_matches = 0;
         if let Some(mut collector) = active.collector.take() {
             let mut changes = Vec::new();
             collector.done(&WorkbenchMarkers(self), &mut changes);
             self.apply_marker_changes(changes, cx);
             self.host.send("ExtHostTask", "$onDidEndTaskProblemMatchers", vec![json!({ "execution": execution, "hasErrors": collector.max_severity == Some(SEVERITY_ERROR) })]);
             max_severity = collector.max_severity;
+            number_of_matches = collector.number_of_matches;
+        }
+        // `revealProblems: onProblem` opens Problems after matches (a background task's as they end, `task_output`);
+        // `reveal: silent` shows the terminal after a failure or an error match.
+        if !active.task.is_background && presentation["revealProblems"].as_u64() == Some(REVEAL_PROBLEMS_ON_PROBLEM) && number_of_matches > 0 {
+            self.open_panel_view(MARKERS_VIEW_ID, cx);
+        } else if presentation["reveal"].as_u64() == Some(REVEAL_SILENT) && (code.unwrap_or(0) != 0 || max_severity == Some(SEVERITY_ERROR)) {
+            self.show_task_terminal_silently(active.terminal, cx);
         }
         self.task_status_end(active.terminal, code, active.task.is_background, max_severity);
         self.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(active.start_id)]);
@@ -775,4 +931,37 @@ fn shell_command_line(execution: &Value) -> String {
     let mut parts = vec![quote(text(&execution["command"]))];
     parts.extend(execution["args"].as_array().into_iter().flatten().map(|arg| quote(text(arg))));
     parts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_on_exit_follows_get_wait_on_exit_value() {
+        let reuse = WaitOnExit::Message("Terminal will be reused by tasks, press any key to close it.");
+        assert_eq!(wait_on_exit(&Value::Null, false), reuse);
+        assert_eq!(wait_on_exit(&json!({ "panel": PANEL_NEW }), false), WaitOnExit::Message("Press any key to close the terminal."));
+        assert_eq!(wait_on_exit(&json!({ "showReuseMessage": false }), false), WaitOnExit::Wait);
+        assert_eq!(wait_on_exit(&json!({ "close": true }), false), WaitOnExit::Close);
+        assert_eq!(wait_on_exit(&json!({ "reveal": REVEAL_NEVER }), true), WaitOnExit::Wait);
+        assert_eq!(wait_on_exit(&json!({ "reveal": REVEAL_NEVER, "close": false }), true), reuse);
+    }
+
+    #[test]
+    fn a_task_takes_back_its_own_terminal_then_one_of_its_group() {
+        let mut tasks = TaskService::default();
+        for (terminal, group) in [(1, None), (2, Some("build".to_owned())), (3, None)] {
+            tasks.terminals.insert(terminal, TaskTerminal { group, wait_on_exit: WaitOnExit::Wait });
+        }
+        tasks.keep_terminal("a|0".into(), 1, PANEL_SHARED);
+        tasks.keep_terminal("b|0".into(), 2, PANEL_SHARED);
+        tasks.keep_terminal("c|0".into(), 3, PANEL_DEDICATED);
+        assert_eq!(tasks.take_terminal_to_reuse("c|0", PANEL_SHARED, None), Some(1), "a shared task without a group takes the idle terminal of no group");
+        assert_eq!(tasks.take_terminal_to_reuse("c|0", PANEL_DEDICATED, None), Some(3));
+        assert_eq!(tasks.take_terminal_to_reuse("c|0", PANEL_DEDICATED, None), None);
+        assert_eq!(tasks.take_terminal_to_reuse("b|0", PANEL_NEW, None), None);
+        tasks.forget_terminal(2);
+        assert_eq!(tasks.take_terminal_to_reuse("b|0", PANEL_SHARED, Some("build")), None);
+    }
 }

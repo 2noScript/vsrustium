@@ -116,6 +116,8 @@ pub struct TerminalInstance {
     pub cwd: Option<String>,
     /// `exitCode` once the process exited; `Some(None)` when a signal ended it.
     pub exit_code: Option<Option<i32>>,
+    /// `waitOnExit` after the process: input is off and any key closes the terminal.
+    pub waiting_on_exit: bool,
     pub spawn_error: Option<String>,
     /// The cell size in pixels, for `CSI 14 t`.
     pub cell_size: (f32, f32),
@@ -227,6 +229,7 @@ impl TerminalInstance {
             sequence_title: None,
             cwd: None,
             exit_code: None,
+            waiting_on_exit: false,
             spawn_error: None,
             cell_size: (0., 0.),
             clipboard_requests: Vec::new(),
@@ -255,25 +258,47 @@ impl TerminalInstance {
             statuses: Vec::new(),
             cursor_initialized: false,
         };
-        if instance.launch.extension_pty {
-            return (instance, None);
+        let receiver = instance.spawn(cols, rows);
+        (instance, receiver)
+    }
+
+    /// The launch's process in a PTY; an extension pty has none.
+    fn spawn(&mut self, cols: u16, rows: u16) -> Option<UnboundedReceiver<PtyEvent>> {
+        if self.launch.extension_pty {
+            return None;
         }
         let (sender, receiver) = unbounded();
-        let launch = &instance.launch;
+        let launch = &self.launch;
         match Pty::spawn(&launch.executable, &launch.args, &launch.cwd, &launch.env, cols, rows, sender) {
             Ok(pty) => {
-                instance.pid = Some(pty.pid);
-                instance.pty = Some(pty);
-                instance.shell_type = shell_type(&instance.process_title);
-                (instance, Some(receiver))
+                self.pid = Some(pty.pid);
+                self.pty = Some(pty);
+                self.shell_type = shell_type(&self.process_title);
+                Some(receiver)
             }
             Err(error) => {
                 // terminalProcess.ts `_validateCwd` and `_validateExecutable` messages before the spawn fails.
                 let message = format!("The terminal process failed to launch: A native exception occurred during launch ({error}).");
-                instance.spawn_error = Some(message);
-                (instance, None)
+                self.spawn_error = Some(message);
+                None
             }
         }
+    }
+
+    /// terminalInstance.ts `reuseTerminal`: the next process starts on a new line after `initial_text`, with input on
+    /// again; the tab keeps its title and icon (`_staticTitle`, `_icon`) and shell integration its nonce.
+    pub fn reuse(&mut self, launch: ShellLaunchConfig, initial_text: &str, colors: &colors::TerminalColors) -> Option<UnboundedReceiver<PtyEvent>> {
+        self.process(b"\n\x1b[G", colors);
+        self.process(initial_text.as_bytes(), colors);
+        self.waiting_on_exit = false;
+        self.exit_code = None;
+        self.spawn_error = None;
+        self.pid = None;
+        self.killed_by_user = false;
+        self.launched = Instant::now();
+        let previous = std::mem::take(&mut self.launch);
+        self.launch = ShellLaunchConfig { name: previous.name, icon: previous.icon, color: previous.color, nonce: previous.nonce, ..launch };
+        self.spawn(self.term.columns() as u16, self.term.screen_lines() as u16)
     }
 
     /// The tab title, terminal.integrated.tabs.title `${process}` unless a name was given.

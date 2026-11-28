@@ -44,6 +44,39 @@ fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
     assert_eq!(red.fg, alacritty_terminal::vte::ansi::Color::Named(alacritty_terminal::vte::ansi::NamedColor::Red));
 }
 
+fn run_to_exit(instance: &mut TerminalInstance, mut receiver: futures::channel::mpsc::UnboundedReceiver<PtyEvent>, colors: &colors::TerminalColors) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while instance.exit_code.is_none() && Instant::now() < deadline {
+        match receiver.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => _ = instance.process(&bytes, colors),
+            Ok(PtyEvent::Exit(code)) => instance.exited(code),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+#[test]
+fn a_reused_terminal_runs_the_next_process_below_the_last_one_and_keeps_its_name() {
+    let launch = |script: &str| ShellLaunchConfig {
+        name: Some(script.into()),
+        executable: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: std::env::temp_dir(),
+        env: HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        ..Default::default()
+    };
+    let colors = dark_colors();
+    let (mut instance, receiver) = TerminalInstance::new(1, launch("printf one"), 40, 5, Config::default());
+    run_to_exit(&mut instance, receiver.expect("the shell spawned"), &colors);
+    instance.waiting_on_exit = true;
+    let receiver = instance.reuse(launch("printf two; exit 2"), "next\r\n", &colors);
+    assert!(!instance.waiting_on_exit && instance.exit_code.is_none());
+    run_to_exit(&mut instance, receiver.expect("the shell spawned again"), &colors);
+    assert_eq!(instance.exit_code, Some(Some(2)));
+    assert_eq!([0, 1, 2].map(|line| screen_line(&instance, line)), ["one", "next", "two"]);
+    assert_eq!(instance.title(), "printf one");
+}
+
 #[test]
 fn the_environment_drops_vscode_variables_and_adds_terminal_keys() {
     let base = [("PATH", "/bin"), ("VSCODE_PID", "1"), ("VSCODE_SHELL_LOGIN", "1"), ("ELECTRON_RUN_AS_NODE", "1"), ("VSCODE_NODE_OPTIONS", "--x"), ("HOME", "/h")];
