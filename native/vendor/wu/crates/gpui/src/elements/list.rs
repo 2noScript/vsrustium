@@ -75,6 +75,7 @@ struct StateInner {
     follow_state: FollowState,
     tail_reservation: Option<(usize, Pixels)>,
     tail_extra: Pixels,
+    whole_pixel_item_heights: bool,
 }
 
 /// Deferred scroll adjustment applied after the scroll-top item has been remeasured.
@@ -329,6 +330,7 @@ impl ListState {
             follow_state: FollowState::default(),
             tail_reservation: None,
             tail_extra: Pixels::ZERO,
+            whole_pixel_item_heights: false,
         })));
         this.splice(0..0, item_count);
         this
@@ -398,6 +400,12 @@ impl ListState {
     /// This is useful for ensuring that the scrollbar size is correct instead of based on only rendered elements.
     pub fn measure_all(self) -> Self {
         self.0.borrow_mut().measuring_behavior = ListMeasuringBehavior::Measure(false);
+        self
+    }
+
+    /// Rounds each measured item height to a whole pixel, as a DOM list that measures its rows with `offsetHeight`.
+    pub fn with_whole_pixel_item_heights(self) -> Self {
+        self.0.borrow_mut().whole_pixel_item_heights = true;
         self
     }
 
@@ -1060,6 +1068,13 @@ impl StateInner {
             })
     }
 
+    fn item_size(&self, mut size: Size<Pixels>) -> Size<Pixels> {
+        if self.whole_pixel_item_heights {
+            size.height = size.height.round();
+        }
+        size
+    }
+
     fn scroll_top(&self, logical_scroll_top: &ListOffset) -> Pixels {
         let (start, ..) = self.items.find::<ListItemSummary, _>(
             (),
@@ -1099,7 +1114,7 @@ impl StateInner {
         for (ix, item) in cursor.enumerate() {
             let size = item.size().unwrap_or_else(|| {
                 let mut element = render_item(ix, window, cx);
-                element.layout_as_root(available_item_space, window, cx)
+                self.item_size(element.layout_as_root(available_item_space, window, cx))
             });
 
             measured_items.push(ListItem::Measured {
@@ -1214,7 +1229,7 @@ impl StateInner {
             {
                 let item_index = scroll_top.item_ix + ix;
                 let mut element = render_item(item_index, window, cx);
-                let element_size = element.layout_as_root(available_item_space, window, cx);
+                let element_size = self.item_size(element.layout_as_root(available_item_space, window, cx));
                 size = Some(element_size);
 
                 // If there's a pending scroll adjustment for the scroll-top
@@ -1284,7 +1299,7 @@ impl StateInner {
                 if let Some(item) = cursor.item() {
                     let item_index = cursor.start().0;
                     let mut element = render_item(item_index, window, cx);
-                    let element_size = element.layout_as_root(available_item_space, window, cx);
+                    let element_size = self.item_size(element.layout_as_root(available_item_space, window, cx));
                     let focus_handle = item.focus_handle();
                     rendered_height += element_size.height;
                     measured_items.push_front(ListItem::Measured {
@@ -1342,7 +1357,7 @@ impl StateInner {
                     *size
                 } else {
                     let mut element = render_item(cursor.start().0, window, cx);
-                    element.layout_as_root(available_item_space, window, cx)
+                    self.item_size(element.layout_as_root(available_item_space, window, cx))
                 };
 
                 leading_overdraw += size.height;
@@ -1387,7 +1402,7 @@ impl StateInner {
                 if item.contains_focused(window, cx) {
                     let item_index = cursor.start().0;
                     let mut element = render_item(cursor.start().0, window, cx);
-                    let size = element.layout_as_root(available_item_space, window, cx);
+                    let size = self.item_size(element.layout_as_root(available_item_space, window, cx));
                     item_layouts.push_back(ItemLayout {
                         index: item_index,
                         element,
@@ -1470,7 +1485,7 @@ impl StateInner {
                                             bounds.size.width.into(),
                                             AvailableSpace::MinContent,
                                         );
-                                        element.layout_as_root(item_available_size, window, cx)
+                                        self.item_size(element.layout_as_root(item_available_size, window, cx))
                                     });
                                     item_ix = cursor.start().0;
                                     offset_in_item += size.height;
@@ -1498,7 +1513,7 @@ impl StateInner {
                                     let mut item = render_item(cursor.start().0, window, cx);
                                     let item_available_size =
                                         size(bounds.size.width.into(), AvailableSpace::MinContent);
-                                    item.layout_as_root(item_available_size, window, cx)
+                                    self.item_size(item.layout_as_root(item_available_size, window, cx))
                                 });
                                 height -= size.height;
                             }

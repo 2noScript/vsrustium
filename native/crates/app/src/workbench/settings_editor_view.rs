@@ -148,7 +148,8 @@ impl SettingsEditor {
             tree_focus: cx.focus_handle(),
             toc_focus: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
-            tree: ListState::new(0, ListAlignment::Top, px(400.)),
+            // settingsTree.ts rows have dynamic heights: listView.ts `probeDynamicHeight` reads their `offsetHeight`.
+            tree: ListState::new(0, ListAlignment::Top, px(400.)).with_whole_pixel_item_heights(),
             toc_list: ListState::new(0, ListAlignment::Top, px(200.)),
             split: None,
             sash_hovered: false,
