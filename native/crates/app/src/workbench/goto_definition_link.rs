@@ -340,7 +340,7 @@ impl Workbench {
             return Vec::new();
         }
         let (start, end) = (Position::new(anchor.line, decoration.columns.start), Position::new(anchor.line, decoration.columns.end));
-        vec![Part { participant: Participant::Markdown, ordinal: 1000, start, end, content: PartContent::Markdown(vec![json!({ "value": hover })]) }]
+        vec![Part { participant: Participant::Markdown, ordinal: 1000, start, end, content: PartContent::Markdown(vec![json!({ "value": hover })]), source: None }]
     }
 }
 

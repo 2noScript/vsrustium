@@ -95,6 +95,12 @@ impl HoverOptions {
         HoverOptions { instant: false, ..Self::instant() }
     }
 
+    /// markdownHoverParticipant.ts' verbosity actions: WorkbenchHoverDelegate('mouse') overridden to the left of its
+    /// target.
+    pub fn left() -> Self {
+        HoverOptions { position: HoverPosition::Left, ..Self::element() }
+    }
+
     /// updatableHoverWidget.ts: an action item's managed hover asks for `HoverPosition.BELOW`.
     pub fn managed() -> Self {
         HoverOptions { position: HoverPosition::Below, ..Self::instant() }

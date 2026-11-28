@@ -628,9 +628,13 @@ impl Render for Workbench {
             .children(action_widget)
             .children(hover)
             .child(self.cross_window_drag(cx))
-            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, _, cx| {
+            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
+                if let Some(input) = workbench.quick_inputs.current_mut() {
+                    input.modifiers_changed(event.modifiers);
+                    workbench.flush_quick_input_events(window, cx);
+                }
             }))
             .child(self.aria_live_region())
             .capture_any_mouse_down(cx.listener(|workbench, _, _, cx| workbench.user_activity(cx)))

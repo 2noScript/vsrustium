@@ -408,6 +408,9 @@ impl Workbench {
         if self.scm.input_focus.is_focused(window) || self.scm.list_focus.is_focused(window) {
             return Some(SCM_CHANGES_VIEW);
         }
+        if let Some((id, _)) = self.tree_views.focus.iter().find(|(_, focus)| focus.is_focused(window)) {
+            return Some(static_id(id));
+        }
         let focused_container = if self.problems_focus.is_focused(window) || self.problems.filter_focus.is_focused(window) {
             Some(super::problems_view::MARKERS_CONTAINER_ID)
         } else if self.output_focused(window) {
@@ -447,7 +450,7 @@ impl Workbench {
     }
 
     /// The side bar, panel and secondary side bar containers with a view, in the order Move View lists them.
-    fn containers_by_location(&self) -> Vec<(Part, &'static str, String)> {
+    pub(super) fn containers_by_location(&self) -> Vec<(Part, &'static str, String)> {
         let mut containers = Vec::new();
         for part in [Part::SideBar, Part::Panel, Part::AuxiliaryBar] {
             let mut ids: Vec<&'static str> = match part {
