@@ -166,7 +166,7 @@ impl Workbench {
             // `installFromGallery`: `checkForTrustedPublishers` runs before the download.
             let download = async {
                 let (extension, others) = lookup.await?;
-                let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&extension, others, cx))?;
+                let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&extension, others, cx))??;
                 if let Some(trust) = trust
                     && !trust.await.unwrap_or(false)
                 {
