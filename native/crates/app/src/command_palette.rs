@@ -240,6 +240,11 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
             source: None,
         })
         .collect();
+    // update.contribution.ts `ShowReleaseNotesAction` (f1), registered only with product.json `releaseNotesUrl`, which the reference has not.
+    if crate::product::get("releaseNotesUrl").is_string() {
+        let category = Some(crate::product::name_short().to_owned());
+        items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: "Show Release Notes".into(), category, description: None, when: None, precondition: None, source: None });
+    }
     let commands: Vec<MenuItem> = extensions.iter().flat_map(contributed_commands).collect();
     for extension in extensions {
         for entry in extension.description["contributes"]["menus"]["commandPalette"].as_array().into_iter().flatten() {

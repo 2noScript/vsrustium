@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use config::registry::Registry;
@@ -274,7 +275,9 @@ impl UserExtensions {
             let metadata = manifest.as_object_mut().context("package.json is not an object")?.entry("__metadata").or_insert(json!({}));
             metadata["installedTimestamp"] = json!(now_millis());
             metadata["size"] = json!(size);
-            std::fs::write(&manifest_file, serde_json::to_string_pretty(&manifest)?.replace("  ", "\t"))?;
+            let mut text = Vec::new();
+            manifest.serialize(&mut serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"\t")))?;
+            std::fs::write(&manifest_file, text)?;
             Ok(std::fs::rename(&temp, location)?)
         });
         if extracted.is_err() {

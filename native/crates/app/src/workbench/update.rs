@@ -1,9 +1,7 @@
 //! workbench/contrib/update (update.ts `UpdateContribution` and `ProductContribution`, update.contribution.ts) over
 //! the app's update service (`crate::update`): the update commands, the Manage menu's update items (menus.rs, group
-//! `7_update`) and badge, "There are currently no updates available." after an explicit check, the error of an
-//! explicit check, and the release notes prompt after an update. The title bar's update entry and tooltip
-//! (updateTitleBarEntry.ts) are not ported: the port behaves as upstream with `update.titleBar: false`, which shows
-//! an error as the notification upstream showed before the title bar entry (update.ts before #306251).
+//! `7_update`) and badge, "There are currently no updates available." after an explicit check, and the release
+//! notes after an update. The title bar's entry, which shows an explicit check's error, is update_title_bar.rs.
 
 use gpui::{Context, PromptLevel, Window};
 
@@ -11,13 +9,14 @@ use super::Workbench;
 use super::activity::Badge;
 use super::lifecycle::quit_all_windows;
 use crate::commands::Outcome;
-use crate::notifications::{Notification, Severity};
+use crate::notifications::Severity;
 use crate::update::State;
 
 impl Workbench {
     pub fn register_update_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let service = crate::update::service(cx);
         self.update_state = service.read(cx).state().clone();
+        self.update_title_bar_state_changed(window, cx);
         cx.subscribe_in(&service, window, |workbench, _, state, window, cx| workbench.update_state_changed(state, window, cx)).detach();
         for id in ["update.check", "update.checkForUpdate"] {
             self.commands.register(id, |_, _, _, cx| {
@@ -25,6 +24,10 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register("update.downloadNow", |_, _, _, cx| {
+            crate::update::service(cx).update(cx, |service, cx| service.download_update(true, cx));
+            Outcome::done()
+        });
         // The disabled menu items' commands, and applyUpdate, which does nothing on macOS.
         for id in ["update.checking", "update.downloading", "update.install", "update.installUpdate"] {
             self.commands.register(id, |_, _, _, _| Outcome::done());
@@ -46,50 +49,45 @@ impl Workbench {
         service.update(cx, |service, cx| service.reconfigure(mode.as_str().unwrap_or("default"), channel.as_str().unwrap_or("latest"), cx));
     }
 
-    /// `onUpdateStateChange`.
-    fn update_state_changed(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) {
-        match state {
-            State::Idle { error: Some(error), .. } => {
-                if let Some(message) = preprocess_error(error) {
-                    // Only the hint's own link becomes a link: other errors may quote the feed, which a release controls.
-                    let hint = message != *error;
-                    let mut notification = Notification::new(Severity::Error, message);
-                    notification.source = Some("Update Service".into());
-                    notification.legacy_links = hint;
-                    self.notify(notification);
-                }
-            }
-            // Shown by the window that had the focus last.
-            State::Idle { not_available: true, .. } if window.is_window_active() => {
-                let _ = window.prompt(PromptLevel::Info, "There are currently no updates available.", None, &["OK"], cx);
-            }
-            _ => {}
-        }
+    /// `onUpdateStateChange`, then the title bar entry's `onStateChange`.
+    pub(super) fn update_state_changed(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) {
         self.update_state = state.clone();
+        // Shown by the window that had the focus last.
+        if let State::Idle { error: None, not_available: true } = state
+            && window.is_window_active()
+        {
+            let _ = window.prompt(PromptLevel::Info, "There are currently no updates available.", None, &["OK"], cx);
+        }
+        self.update_title_bar_state_changed(window, cx);
         cx.notify();
     }
 
     /// `updateBadge` on the Manage item: 1 while an update waits, a progress badge while checking or downloading;
-    /// its description joins the item's hover title.
+    /// its description joins the item's hover title. `UpdateGlobalActivityBadgeVisibleContext`: none while the title
+    /// bar entry shows beside the activity bar on top (macOS menus are native, so the menu bar counts as visible).
     pub(super) fn update_badge(&self) -> Option<(Badge, String)> {
+        if self.update_title_bar_entry_visible() && self.setting("workbench.activityBar.location") == "top" {
+            return None;
+        }
         let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
         match &self.update_state {
-            State::Downloaded { .. } | State::Ready { .. } => Some((Badge::Number(1), format!("New {name} update available."))),
+            State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => Some((Badge::Number(1), format!("New {name} update available."))),
             State::CheckingForUpdates { .. } => Some((Badge::Progress, format!("Checking for {name} updates..."))),
             State::Downloading { .. } => Some((Badge::Progress, format!("Downloading {name} update..."))),
             _ => None,
         }
     }
 
-    /// `ProductContribution`: after an update to a new major or minor version, with `update.showReleaseNotes` on and
-    /// `update.showPostInstallInfo` off, the release notes. The port has no release notes editor
-    /// (releaseNotesEditor.ts), so this is the editor's fallback: a prompt that opens product.json `releaseNotesUrl`.
-    pub(crate) fn show_release_notes_after_update(&mut self, cx: &mut Context<Self>) {
+    /// `ProductContribution`: after an update to a new major or minor version, with `update.showReleaseNotes` on,
+    /// `update.showPostInstallInfo` off and no `--skip-release-notes`, the release notes editor; notes that cannot be
+    /// shown become a prompt that opens product.json `releaseNotesUrl`.
+    pub(crate) fn show_release_notes_after_update(&mut self, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
         let current = crate::product::get("version").as_str().unwrap_or_default();
-        self.offer_release_notes(current, crate::product::get("releaseNotesUrl").as_str(), cx);
+        let url = crate::product::get("releaseNotesUrl").as_str().filter(|_| !skip);
+        self.offer_release_notes(current, url, window, cx);
     }
 
-    fn offer_release_notes(&mut self, current: &str, url: Option<&str>, cx: &mut Context<Self>) {
+    fn offer_release_notes(&mut self, current: &str, url: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         const KEY: &str = "releaseNotes/lastVersion";
         let last = self.application_storage.lock().unwrap().get(KEY).map(str::to_owned);
         self.application_storage.lock().unwrap().set(KEY, current.to_owned());
@@ -98,10 +96,20 @@ impl Workbench {
         if !wanted || !is_major_minor_update(&last, &current) {
             return;
         }
-        let message = format!("Welcome to {} v{current}! Would you like to read the Release Notes?", crate::product::name_long());
-        let reply = self.prompt_notification(Severity::Info, message, &["Release Notes"]);
-        let url = url.to_owned();
-        cx.spawn(async move |_, cx| {
+        let shown = self.show_release_notes(url, current.to_owned(), window, cx);
+        let (current, url) = (current.to_owned(), url.to_owned());
+        cx.spawn(async move |workbench, cx| {
+            if shown.await.is_ok() {
+                return;
+            }
+            let Ok(reply) = workbench.update(cx, |workbench, cx| {
+                let message = format!("Welcome to {} v{current}! Would you like to read the Release Notes?", crate::product::name_long());
+                let reply = workbench.prompt_notification(Severity::Info, message, &["Release Notes"]);
+                cx.notify();
+                reply
+            }) else {
+                return;
+            };
             if let Ok(Ok(choice)) = reply.await
                 && choice == 0
             {
@@ -125,18 +133,6 @@ fn quit_and_install(window: &mut Window, cx: &mut Context<Workbench>) {
         }
     })
     .detach();
-}
-
-/// updateUtils.ts `preprocessError`: network drops are not shown; Squirrel's read-only hint points at quarantine.
-fn preprocess_error(error: &str) -> Option<String> {
-    let lower = error.to_lowercase();
-    if lower.contains("the request timed out") || lower.contains("the network connection was lost") {
-        return None;
-    }
-    Some(error.replace(
-        "See https://github.com/Squirrel/Squirrel.Mac/issues/182 for more information",
-        "This might mean the application was put on quarantine by macOS. See [this link](https://github.com/microsoft/vscode/issues/7426#issuecomment-425093469) for more information",
-    ))
 }
 
 /// update.ts `isMajorMinorUpdate` over updateUtils.ts `tryParseVersion` (`major.minor.patch` at the start).
@@ -194,7 +190,8 @@ mod tests {
             let steps = [
                 (State::Idle { error: None, not_available: false }, "Check for Updates...", None),
                 (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((Badge::Progress, format!("Checking for {name} updates...")))),
-                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2) }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
+                (State::AvailableForDownload { update: update.clone() }, "Download Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
+                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2), started_at: std::time::Instant::now() }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
                 (State::Ready { update: update.clone(), app: "/tmp/VSRustium.app".into() }, "Restart to Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
             ];
             for (state, title, badge) in steps {
@@ -210,33 +207,42 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_explicit_checks_error_is_an_update_service_notification(cx: &mut TestAppContext) {
+    fn an_explicit_checks_error_shows_in_the_title_bar_tooltip(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.update_state_changed(&State::Idle { error: Some("The request timed out.".into()), not_available: false }, window, cx);
+            workbench.update_state_changed(&State::Idle { error: Some("boom".into()), not_available: false }, window, cx);
             assert!(workbench.notifications.model.items.is_empty());
-            let read_only = crate::update::install::check_writable(Path::new("/System/Applications/Calculator.app")).unwrap_err().to_string();
-            workbench.update_state_changed(&State::Idle { error: Some(read_only), not_available: false }, window, cx);
-            let item = &workbench.notifications.model.items[0];
-            assert!(item.message.raw.starts_with("Cannot update while running on a read-only volume."));
-            assert_eq!(item.source.as_deref(), Some("Update Service"));
+            assert!(workbench.update_title_bar_entry_visible());
+            assert!(workbench.hovers.sticky_shown(super::super::update_title_bar::TOOLTIP));
+            workbench.dismiss_hover(cx);
+            assert!(!workbench.update_title_bar_entry_visible(), "a dismissed error hides the entry");
+            let update = crate::update::Update { version: "b".into(), product_version: "1.148.0".into(), timestamp: 2, url: String::new(), sha256hash: String::new() };
+            workbench.update_state_changed(&State::Downloaded { update }, window, cx);
+            assert!(workbench.update_title_bar_entry_visible());
         });
     }
 
     #[gpui::test]
     fn release_notes_are_offered_once_after_a_minor_update(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
-        workbench.update(cx, |workbench, cx| {
-            let url = Some("https://github.com/rokartur/vsrustium/releases");
-            workbench.offer_release_notes("1.147.0", url, cx);
+        // Nothing listens on port 9: the notes cannot be fetched, so the prompt stands in for the editor.
+        let url = Some("http://127.0.0.1:9/releases");
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.offer_release_notes("1.147.0", url, window, cx);
             assert!(workbench.notifications.model.items.is_empty(), "the first start only stores its version");
-            workbench.offer_release_notes("1.148.0", url, cx);
-            workbench.offer_release_notes("1.148.0", url, cx);
+            workbench.offer_release_notes("1.148.0", url, window, cx);
+            workbench.offer_release_notes("1.148.0", url, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
             let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
             assert_eq!(messages, [format!("Welcome to {} v1.148.0! Would you like to read the Release Notes?", crate::product::name_long())]);
-            workbench.offer_release_notes("1.148.1", url, cx);
-            assert_eq!(workbench.notifications.model.items.len(), 1, "a patch update shows nothing");
+            workbench.offer_release_notes("1.148.1", url, window, cx);
         });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.notifications.model.items.len(), 1, "a patch update shows nothing"));
     }
 
     #[test]
@@ -248,14 +254,5 @@ mod tests {
         assert!(!is_major_minor_update("", "1.148.0"));
         // isMajorMinorUpdate compares each part on its own, as upstream does.
         assert!(is_major_minor_update("2.5.0", "1.6.0"));
-    }
-
-    #[test]
-    fn squirrels_read_only_hint_points_at_quarantine_and_network_drops_are_quiet() {
-        let message = crate::update::install::check_writable(std::path::Path::new("/System/Applications/Calculator.app")).unwrap_err().to_string();
-        let shown = preprocess_error(&message).unwrap();
-        assert!(shown.starts_with("Cannot update while running on a read-only volume."));
-        assert!(shown.ends_with("This might mean the application was put on quarantine by macOS. See [this link](https://github.com/microsoft/vscode/issues/7426#issuecomment-425093469) for more information."));
-        assert_eq!(preprocess_error("The request timed out."), None);
     }
 }

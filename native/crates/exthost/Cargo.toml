@@ -17,6 +17,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 search = { path = "../search" }
 security-framework = "3"
 semver = "1"
+serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 storage = { path = "../storage" }

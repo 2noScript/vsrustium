@@ -183,7 +183,7 @@ impl Workbench {
 
     /// webviewWorkbenchService.ts `revealWebview`: the panel shows in the group of the view column, moving there
     /// from its group (webviewPanel.contribution.ts `onEditorOpening`); without a column it shows where it is.
-    fn reveal_webview_panel(&mut self, handle: &str, show: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reveal_webview_panel(&mut self, handle: &str, show: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some((group, index)) = self.webview_editor_group(handle) else { return };
         let target = self.webview_target_group(&show["viewColumn"]).unwrap_or(group);
         let preserve_focus = show["preserveFocus"] == true;
@@ -460,6 +460,10 @@ impl Workbench {
                 let message = data["message"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
                 self.handle_carousel_message(&event.id, &message, cx);
             }
+            "onmessage" if panel.is_release_notes() => {
+                let message = data["message"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+                self.handle_release_notes_message(&message);
+            }
             "onmessage" if panel.media.is_some() => {
                 let message = data["message"].as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
                 self.handle_media_preview_message(&event.id, &message, window, cx);
@@ -580,8 +584,9 @@ impl Workbench {
                         custom_resource: Some(custom.resource.clone()),
                         custom_text: panel.scheme != WEBVIEW_PANEL_SCHEME,
                     },
-                    // An editor that is no webview input upstream: TabInputKind.UnknownInput.
-                    None if panel.carousel.is_some() => WebviewTab { label: panel.title.clone(), view_type: panel.view_type.clone(), custom_resource: None, custom_text: false },
+                    // Images Preview is no webview input upstream (TabInputKind.UnknownInput); the release notes'
+                    // view type has no extension prefix.
+                    None if panel.carousel.is_some() || panel.is_release_notes() => WebviewTab { label: panel.title.clone(), view_type: panel.view_type.clone(), custom_resource: None, custom_text: false },
                     None => WebviewTab { label: panel.title.clone(), view_type: format!("mainThreadWebview-{}", panel.view_type), custom_resource: None, custom_text: false },
                 };
                 (panel.path.clone(), tab)

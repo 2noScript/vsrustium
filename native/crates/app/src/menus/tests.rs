@@ -262,7 +262,7 @@ fn the_manage_menu_lists_the_global_activity_items() {
     let actions = menu_actions(&registry, MenuId::GlobalActivity, &context);
     assert_eq!(ids(&actions)[5..7], ["workbench.action.openSnippets", "workbench.action.tasks.openUserTasks"]);
     // update.ts `appendUpdateMenuItems`: one item of the update state, in its own group; none while disabled.
-    for (state, id) in [("idle", "update.check"), ("checking for updates", "update.checking"), ("downloading", "update.downloading"), ("downloaded", "update.install"), ("ready", "update.restart")] {
+    for (state, id) in [("idle", "update.check"), ("checking for updates", "update.checking"), ("available for download", "update.downloadNow"), ("downloading", "update.downloading"), ("downloaded", "update.install"), ("ready", "update.restart")] {
         let context = HashMap::from([("updateState".to_owned(), json!(state))]);
         assert_eq!(ids(&menu_actions(&registry, MenuId::GlobalActivity, &context))[without_tasks.len()..], ["-", id]);
     }

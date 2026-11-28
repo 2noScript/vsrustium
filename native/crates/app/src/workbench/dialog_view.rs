@@ -148,6 +148,8 @@ impl Workbench {
         let close = dialog.cancel.map(|cancel| {
             self.icon("close", 22., 16., foreground)
                 .id("dialog.close")
+                .role(gpui::Role::Button)
+                .aria_label("Close Dialog")
                 .absolute()
                 .top(px(8.))
                 .right(px(8.))
@@ -218,6 +220,8 @@ impl Workbench {
         let text_button = div().p(px(1.)).rounded(px(5.)).border_1().border_color(gpui::transparent_black()).when(focused, |ring| ring.border_color(self.color("focusBorder"))).child(text_button);
         div()
             .id(("dialog-button", index))
+            .role(gpui::Role::Button)
+            .aria_label(button.label.clone())
             .m(px(2.))
             .flex()
             .flex_col()
