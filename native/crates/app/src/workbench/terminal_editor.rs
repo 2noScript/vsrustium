@@ -184,9 +184,9 @@ impl Workbench {
     }
 
     /// `TerminalEditorInput.getIcon`: the instance's icon.
-    pub(super) fn terminal_editor_icon(&self, editor: &OpenEditor, foreground: Rgba) -> Option<Div> {
+    pub(super) fn terminal_editor_icon(&self, editor: &OpenEditor, line_height: f32, foreground: Rgba) -> Option<Div> {
         let instance = self.terminal_view.instance(terminal_editor_id(editor)?)?;
-        Some(self.terminal_instance_icon(instance, foreground))
+        self.predefined_file_icon(instance.icon(), line_height, self.terminal_icon_color(instance, foreground))
     }
 
     /// terminalMenus.ts `EditorTitle` navigation: New Terminal (order 0) with terminalEditor.ts's profile dropdown.
@@ -208,9 +208,8 @@ impl Workbench {
         }
         let view = &self.terminal_view;
         let background = self.theme.color("terminal.background").unwrap_or(self.color("editor.background"));
-        let focused = view.focus.is_focused(window) && view.active_instance_id() == Some(id);
         let shows_widgets = view.active_instance_id() == Some(id) && view.active_editor.is_some();
-        let mut pane = div().id("terminal-editor").track_focus(&view.focus).relative().flex_1().min_h_0().flex().bg(background).child(self.terminal_pane(id, false, self.color("terminal.border"), focused, cx));
+        let mut pane = div().id("terminal-editor").track_focus(&view.focus).relative().flex_1().min_h_0().flex().bg(background).child(self.terminal_pane(id, false, self.color("terminal.border"), cx));
         if shows_widgets {
             pane = pane.children(self.terminal_find_widget(window, cx)).children(self.terminal_suggest_widget(window, cx));
         }

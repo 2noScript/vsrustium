@@ -1213,8 +1213,12 @@ impl Workbench {
 
     /// terminalIcon.ts: the instance's codicon (`terminal` without one) in its `color` (`getColorClass`).
     pub(super) fn terminal_instance_icon(&self, instance: &TerminalInstance, foreground: gpui::Rgba) -> Div {
-        let color = instance.launch.color.as_deref().and_then(|color| self.theme.color(color)).unwrap_or(foreground);
-        self.icon(instance.icon(), 16., 16., color)
+        self.icon(instance.icon(), 16., 16., self.terminal_icon_color(instance, foreground))
+    }
+
+    /// terminalIcon.ts `getColorClass`: the tab color, else the label's.
+    pub(super) fn terminal_icon_color(&self, instance: &TerminalInstance, foreground: gpui::Rgba) -> gpui::Rgba {
+        instance.launch.color.as_deref().and_then(|color| self.theme.color(color)).unwrap_or(foreground)
     }
 
     /// The primary status's codicon; `~spin` turns as codicon-animations.css `codicon-modifier-spin` does (1.5s, 30 steps).
@@ -1373,8 +1377,7 @@ impl Workbench {
         let mut panes = div().relative().flex_1().min_w_0().h_full().flex();
         if let Some(group) = view.groups.get(view.active_group) {
             for (index, &id) in group.instances.iter().enumerate() {
-                let focused = view.focus.is_focused(window) && view.active_instance_id() == Some(id);
-                panes = panes.child(self.terminal_pane(id, index > 0, border, focused, cx));
+                panes = panes.child(self.terminal_pane(id, index > 0, border, cx));
             }
         }
         if view.active_editor.is_none() {
@@ -1393,7 +1396,7 @@ impl Workbench {
             .when(self.terminal_tabs_shown(), |body| body.child(self.terminal_tabs_list(tabs_left, cx)))
     }
 
-    pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         div()
             .id(("terminal-pane", id as usize))
@@ -1409,7 +1412,7 @@ impl Workbench {
             .children(self.terminal_command_guide(id))
             .children(self.terminal_navigation_highlight(id))
             .children(self.terminal_decorations(id, cx))
-            .children(self.terminal_initial_hint(id, focused, cx))
+            .children(self.terminal_initial_hint(id, cx))
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.terminal_view.hovered = hovered.then_some(id);
                 if !hovered {

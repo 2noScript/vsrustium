@@ -115,7 +115,90 @@ fn the_icon_picker_search_is_a_bare_input_box(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("icon-select-search").expect("the picker shows its search").size.height, gpui::px(25.));
+    // 2 + 3 + 18.2 (line-height 1.4 at 13px) + 3 = 26.2, which Chrome snaps to 26 at 2x; a line height ceiled to
+    // the device pixel made it 26.5 and moved the whole picker down.
+    assert_eq!(cx.debug_bounds("quick-input-title").expect("the picker has a title").size.height, gpui::px(26.));
+    // The icon name line is the workbench's 1.4em (18.2, edges snapped here to 18.5), not GPUI's 1.618 default (21)
+    // that put it 1.5px low.
+    workbench.update(cx, |workbench, cx| {
+        workbench.icon_select.picker.as_mut().unwrap().focus_next();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("icon-select-id-label").expect("the picker names the focused icon").size.height, gpui::px(18.5));
 }
+/// The tab-menu ui-pair: terminal.initialHint.contribution.ts keeps the hint once a prompt starts, also while the
+/// context menu has the focus.
+#[gpui::test]
+fn the_initial_hint_stays_when_the_terminal_loses_focus(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        // The hint names the Trigger Suggest keybinding.
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"), cx);
+        let id = workbench.active_terminal_editor().unwrap();
+        let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+        workbench.terminal_view.instance_mut(id).unwrap().process(b"\x1b]633;A\x07$ \x1b]633;B\x07", &colors);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("terminal-initial-hint").is_some(), "the started prompt shows the hint");
+    let elsewhere = workbench.update(cx, |_, cx| cx.focus_handle());
+    workbench.update_in(cx, |_, window, cx| window.focus(&elsewhere, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("terminal-initial-hint").is_some(), "the hint stays without the focus");
+    // keybindingLabel.css: the first key has no left margin, so "^" follows "Show suggestions " directly; the
+    // last selector match is "Space", past the 24px "^" and the 2 + 2px between keys.
+    let link = cx.debug_bounds("terminal-initial-hint-suggest").expect("the hint offers suggestions");
+    let key = cx.debug_bounds("terminal-initial-hint-key").expect("the hint names the keybinding");
+    assert_eq!(key.origin.x, link.origin.x + link.size.width + gpui::px(28.));
+    assert_eq!(key.size.height, gpui::px(18.));
+    // One space between ". " and "Start typing to dismiss or ", as HTML collapses upstream's two.
+    let char_width = link.size.width / "Show suggestions ".len() as f32;
+    let after = cx.debug_bounds("terminal-initial-hint-suggest-after").expect("the hint is not compact");
+    let dont_show = cx.debug_bounds("terminal-initial-hint-disable").expect("the hint offers to stop");
+    let prose = dont_show.origin.x - (after.origin.x + after.size.width);
+    assert!((prose - char_width * "Start typing to dismiss or ".len() as f32).abs() < char_width / 2., "{prose:?} is one space too wide");
+    assert_eq!(dont_show.origin.y, link.origin.y, "the prose sits on the suggestion's line, not at the top of the keys");
+    // At about 530px the 563px line breaks inside the prose, as inline text does, not before "Start typing".
+    let hint = cx.debug_bounds("terminal-initial-hint").unwrap();
+    let viewport = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(viewport.width - hint.size.width + gpui::px(534.), viewport.height));
+    cx.run_until_parked();
+    // The grid takes its new column count in that paint; the hint follows on the next frame.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let width = cx.debug_bounds("terminal-initial-hint").unwrap().size.width;
+    assert!(width > gpui::px(504.) && width < gpui::px(567.), "{width:?} is between the compact and the one-line hint");
+    let link = cx.debug_bounds("terminal-initial-hint-suggest").unwrap();
+    assert_eq!(cx.debug_bounds("terminal-initial-hint-disable").unwrap().origin.y, link.origin.y, "\"don't\" still fits the first line");
+    assert!(cx.debug_bounds("terminal-initial-hint-again").unwrap().origin.y > link.origin.y, "\"again.\" wraps");
+}
+
+/// The content-width ui-pair: a terminal tab's icon is a `predefined-file-icon`, a 13px glyph 3px into its box.
+#[gpui::test]
+fn a_terminal_editor_tab_draws_its_icon_as_a_predefined_file_icon(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let extensions = [scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&app_root.join("extensions/theme-seti"), true).unwrap()];
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.file_icons = crate::file_icons::FileIconTheme::load(&extensions, "vs-seti").ok();
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    let icon = cx.debug_bounds("codicon-terminal").expect("the tab shows the terminal icon");
+    assert_eq!(icon.size, gpui::size(gpui::px(13.), gpui::px(13.)));
+    let icon_box = cx.debug_bounds("predefined-file-icon").expect("the icon sits in its 16px box");
+    assert_eq!(icon.origin - icon_box.origin, gpui::point(gpui::px(3.), gpui::px(5.)), "3px in, floor((24 - 13) / 2) down");
+}
+
 
 #[gpui::test]
 fn a_terminal_tab_changes_its_color_and_icon(cx: &mut TestAppContext) {
