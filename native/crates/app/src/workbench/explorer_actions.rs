@@ -163,7 +163,7 @@ impl Workbench {
         });
         self.commands.register("workbench.files.action.focusFilesExplorer", |workbench, _, window, cx| workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
         self.commands.register("workbench.files.action.showActiveFileInExplorer", |workbench, _, window, cx| {
-            let Some(path) = workbench.editors.active().map(|editor| editor.document().path.clone()) else { return Outcome::done() };
+            let Some(path) = workbench.active_editor_primary_path() else { return Outcome::done() };
             workbench.execute_command("revealInExplorer", vec![json!({ "scheme": "file", "path": path })], window, cx)
         });
         // fileCommands.ts `REVEAL_IN_EXPLORER_COMMAND_ID` over `getResourceForCommand`: the resource, else the focused
@@ -397,7 +397,7 @@ impl Workbench {
     /// explorerView.ts `selectActiveFile` with `explorer.autoReveal`: selects the active file unless
     /// `explorer.autoRevealExclude` matches it, and with `true` scrolls a row out of view to the middle (`reveal(item, 0.5)`).
     pub(super) fn reveal_active_file(&mut self) {
-        let Some(path) = self.active_notebook_resource().map(|(_, path)| path).or_else(|| self.editors.active().map(|editor| editor.document().path.clone())) else { return };
+        let Some(path) = self.active_notebook_resource().map(|(_, path)| path).or_else(|| self.active_editor_primary_path()) else { return };
         // `EditorResourceAccessor.getOriginalUri`: a custom editor or media preview reveals its file.
         let path = self.webview_resource(&path).unwrap_or(path);
         let auto_reveal = self.setting("explorer.autoReveal");
@@ -411,6 +411,18 @@ impl Workbench {
         tree.reveal(&path);
         if auto_reveal == json!(true) {
             self.reveal_explorer_focus(true);
+        }
+    }
+
+    /// `EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: PRIMARY })`: a diff's modified side,
+    /// whichever side has the focus; a multi diff editor has no resource.
+    fn active_editor_primary_path(&self) -> Option<PathBuf> {
+        if self.editors.active_multi_diff().is_some() {
+            return None;
+        }
+        match self.editors.active_diff() {
+            Some(diff) => Some(diff.modified.path.clone()),
+            None => self.editors.active().map(|editor| editor.document().path.clone()),
         }
     }
 

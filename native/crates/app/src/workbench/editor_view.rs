@@ -111,7 +111,7 @@ impl Workbench {
                 // mergeEditor.ts: the merge editor has no breadcrumbs.
                 _ if self.editors.active_merge().is_some() => part,
                 _ if compact || self.setting("breadcrumbs.enabled") == json!(false) => part,
-                _ => part.child(self.breadcrumbs(editor, cx).opacity(self.unfocused_editor_opacity(window))),
+                _ => part.child(self.breadcrumbs(self.active_text_editor_control().unwrap_or(editor), cx).opacity(self.unfocused_editor_opacity(window))),
             })
             .map(|part| match self.editors.active_diff() {
                 Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
@@ -2361,9 +2361,12 @@ impl Workbench {
             if let Some(crate::editor::OpenError::Binary(size)) = editor.document().open_error {
                 items.push((super::media_preview::format_size(size), "", ""));
             }
-        } else if let Some(editor) = self.editors.active().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
+        } else if let Some(editor) = self.active_text_editor_control().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
-            items.extend(Self::editor_status_entries(editor, &self.languages));
+            let [selection, indentation, encoding, eol, language] = Self::editor_status_entries(editor, &self.languages);
+            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput is null: no encoding entry.
+            let encoding = self.editors.active_multi_diff().is_none().then_some(encoding);
+            items.extend([selection, indentation].into_iter().chain(encoding).chain([eol, language]));
         }
         items.extend(self.media_preview_status_entries());
         let prominent = (self.theme.color("statusBarItem.prominentBackground"), self.color("statusBarItem.prominentForeground"));
@@ -2388,6 +2391,7 @@ impl Workbench {
             let hover = (!tooltip.is_empty()).then(|| self.hover_target(tooltip, super::hover::HoverContent::Text(tooltip.into()), super::hover::HoverOptions::status_bar()));
             let item = div()
                 .id(("editor-status", index))
+                .debug_selector(move || format!("editor-status-{command}"))
                 .relative()
                 .h_full()
                 .flex_none()
@@ -2420,6 +2424,15 @@ impl Workbench {
             }
         }
         div().h_full().flex().text_color(foreground).children(items)
+    }
+
+    /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff
+    /// editor's modified side, also while its original side has the focus.
+    fn active_text_editor_control(&self) -> Option<&OpenEditor> {
+        match self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
+            Some(modified) => Some(modified),
+            None => self.editors.active(),
+        }
     }
 
     /// editorStatus.ts entries of the editor: text, tooltip and command.

@@ -270,6 +270,8 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     cx.executor().advance_clock(std::time::Duration::from_millis(500));
     cx.run_until_parked();
     assert!(hidden(cx), "the focused file side's cursor blinks");
+    assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeLanguageMode").is_some(), "the focused side's status entries show");
+    assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEncoding").is_none(), "`toEditorWithEncodingSupport` of a multi diff editor is null");
     cx.simulate_input("x");
     cx.run_until_parked();
     assert_eq!(line("b.txt", cx), "TWOx");
@@ -281,6 +283,8 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     cx.executor().advance_clock(std::time::Duration::from_millis(800));
     cx.run_until_parked();
     assert_eq!(tabs(cx)[1], (dir.join("b.txt"), false), "textFileEditorTracker opens the dirty file pinned");
+    let opened: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$acceptTabOperation" && message.args[0]["kind"] == 0).map(|message| message.args[0]["tabDto"]["input"]["uri"]["path"].clone()).collect();
+    assert_eq!(opened, [json!(dir.join("b.txt"))], "the host sees the opened tab, so TypeScript validates the file");
     let active = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().is_some());
     assert!(active, "the dirty file's editor opens inactive");
     let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
