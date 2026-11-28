@@ -79,7 +79,7 @@ Done when: `port/tools/pixel-check` diffs the empty, folder and file windows (`n
 - Host check: `code-gpui <fixture> <fixture>/src/main.ts` with `EXTHOST_TRACE=1` activates `vscode.typescript-language-features` and `vscode.emmet` on top of the folder-only set (git-base, npm, github, git, debug-auto-launch, merge-conflict), with no `$onUnexpectedError` or activation error.
 - shortcut: no minimap; port it with scrolling past one screen. Closed by milestone 8.
 - shortcut: no editing and no keyboard; a click sets the cursor. Closed by milestone 5.
-- shortcut: the cursor does not blink (the reference is captured with a solid cursor).
+- shortcut: the cursor does not blink (the reference is captured with a solid cursor). Closed by milestone 20: the focused code editor's cursor blinks (`workbench/editor_view/cursor_blink.rs`, viewCursors.ts `_updateBlinking`, 500ms), solid when read-only, in a screenshot and in ui-pair's port user data (`cargo test -p app the_focused_snippet_cursor_blinks`).
 - shortcut: `visibleRanges` sent to the host covers the whole document.
 - shortcut: no `firstLine` (shebang) language detection; a file with no association is plain text.
 - shortcut: High Contrast word highlight border is dashed; GPUI has no dotted border.
@@ -100,7 +100,7 @@ Done when: `cargo test -p app` passes with `editor::cursor::tests`, `editor::edi
 - shortcut: save has no participants (format on save, trim whitespace, final newline), no conflict check and no encoding other than UTF-8.
 - shortcut: drag selection only tracks the pointer over lines; IME candidate windows get no bounds (`bounds_for_range` returns None).
 - shortcut: no find. (Multi-cursor and column selection came in milestone 8.)
-- shortcut: the cursor still does not blink.
+- shortcut: the cursor still does not blink. Closed by milestone 20.
 
 ## Milestone 6: API test harness
 

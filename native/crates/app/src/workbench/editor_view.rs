@@ -24,6 +24,7 @@ pub(super) mod injected_text_view;
 pub(super) mod merge_editor_view;
 pub(super) mod multi_diff_editor_view;
 mod comment_glyph;
+pub(super) mod cursor_blink;
 pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;
 pub(super) mod sticky_scroll_view;
@@ -701,8 +702,8 @@ impl Workbench {
     /// One of several live code editors stacked in one scrolling view (`EditorGroup::stacked_editors`, a notebook's
     /// cells): the group's code editor for the model it edits, the lines of the others; sized by its caller.
     pub(super) fn embedded_code_editor(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        if self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)) {
-            return div().flex_1().flex().child(self.text_area(editor, window, cx));
+        if let Some(area) = self.code_editor_area(editor, window, cx) {
+            return div().flex_1().flex().child(area);
         }
         let metrics = self.editor_metrics(editor, window);
         let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, window, cx);
@@ -747,7 +748,9 @@ impl Workbench {
         let scrolled = cx.entity();
         let group = self.editors.id;
         let inactive = self.editor_groups.drawing_inactive;
-        self.editor_accessibility(div().id("text-area"), editor, window)
+        // A code editor of the tab without the focus (code_editors.rs) lays out, scrolls and takes presses as itself.
+        let drawn = self.editors.drawn;
+        self.editor_accessibility(div().id(("text-area", editor.model_id as usize)), editor, window)
             .flex_1()
             .relative()
             .overflow_hidden()
@@ -757,7 +760,10 @@ impl Workbench {
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
             .on_key_down(cx.listener(Self::editor_key_down))
             .on_key_up(cx.listener(Self::inspect_tokens_key_up))
-            .on_scroll_wheel(cx.listener(Self::editor_wheel))
+            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| match drawn {
+                Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_wheel(event, window, cx)),
+                None => workbench.editor_wheel(event, window, cx),
+            }))
             .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !event.bounds.contains(&event.event.position) {
                     workbench.drag_files_over_text(None, false, cx);
@@ -793,9 +799,10 @@ impl Workbench {
                 };
                 workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), cx);
             }))
-            .capture_any_mouse_down(cx.listener(|workbench, event: &MouseDownEvent, _, cx| {
-                // In a diff editor this is the modified side: a press focuses it.
-                workbench.editors.focus_diff_side(false);
+            .capture_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                if let Some(id) = drawn {
+                    workbench.focus_code_editor(id, window, cx);
+                }
                 workbench.hide_content_hover(cx);
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
@@ -831,11 +838,24 @@ impl Workbench {
                         let minimap_width = minimap.as_ref().map_or(0., |minimap| minimap.width as f32);
                         let viewport = Viewport { width: width - metrics.content_left() - minimap_width, height, char_width: metrics.char_width, line_height: metrics.line_height, sticky_scroll_lines, top_whitespace, stop_rendering_line_after };
                         let minimap = minimap.map(|minimap| (minimap, pixel_ratio as f64));
-                        laid_out.update(cx, |workbench, cx| workbench.group_laid_out(group, |workbench| workbench.editor_laid_out(viewport, minimap, cx)));
+                        laid_out.update(cx, |workbench, cx| {
+                            workbench.group_laid_out(group, |workbench| match drawn {
+                                Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_laid_out(viewport, minimap, cx)),
+                                None => workbench.editor_laid_out(viewport, minimap, cx),
+                            })
+                        });
                     },
                     move |bounds, _, window, cx| {
                         if !inactive {
                             window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
+                        }
+                        // As an inactive group's guard: moves over an unfocused code editor do not reach the focused one.
+                        if drawn.is_some() {
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture && event.pressed_button.is_none() && bounds.contains(&event.position) {
+                                    cx.stop_propagation();
+                                }
+                            });
                         }
                         if middle_scrolling && scrolled.update(cx, |workbench, cx| workbench.middle_scroll_frame(cx)) {
                             // observeWindowMousePos: the pointer anywhere in the window steers the session.
@@ -1026,7 +1046,8 @@ impl Workbench {
         let minimap_changed = self.minimap.info != minimap;
         self.editors.viewport = viewport;
         self.minimap.info = minimap;
-        let reveal = self.editors.reveal_after_layout.take();
+        // A reveal waits for the focused editor's layout, not one an unfocused editor drawn before it.
+        let reveal = if self.editors.drawn.is_none() { self.editors.reveal_after_layout.take() } else { None };
         let rewrapped = self.configure_word_wrap();
         let editor = self.editors.active_mut().expect("laid out only with an editor open");
         if let Some(line) = reveal {
@@ -1052,7 +1073,7 @@ impl Workbench {
         }
         let moved = editor.set_scroll(editor.scroll.top, editor.scroll.left, viewport);
         let widened = editor.scroll_width(viewport) != scroll_width;
-        if resized || moved {
+        if (resized || moved) && self.editors.drawn.is_none() {
             self.host.send_visible_ranges(&self.editors);
         }
         if resized || moved || widened || minimap_changed || rewrapped {
@@ -1266,7 +1287,8 @@ impl Workbench {
         // Of a notebook's cells, the playground's snippets or a diff's sides only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
         let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some();
-        let focused = self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
+        let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
+        let cursor_shown = focused && self.focused_cursor_shown(editor, cx);
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
         let tab_size = editor.document().indentation.tab_size;
@@ -1582,8 +1604,7 @@ impl Workbench {
                     let end = layout.width() * char_width + 0.2 * metrics.font_size;
                     content = content.child(div().absolute().top_0().left(px(end)).text_color(fold_placeholder).cursor_pointer().child("\u{22EF}"));
                 }
-                for (cursor_index, selection) in selections.iter().enumerate().filter(|(cursor_index, _)| focused && editor.head_view_line(*cursor_index) == view_line) {
-                    // shortcut: the cursor does not blink (editor.cursorBlinking "blink" hides it every 500ms).
+                for (cursor_index, selection) in selections.iter().enumerate().filter(|(cursor_index, _)| cursor_shown && editor.head_view_line(*cursor_index) == view_line) {
                     let color = match (selections.len(), cursor_index) {
                         (1, _) => colors.cursor,
                         (_, 0) => colors.primary_cursor,
@@ -1825,6 +1846,7 @@ impl Workbench {
     /// A press for the active editor drawn by `embedded_code_editor` with its text box at `origin`: the line and
     /// column under the pointer take it as the line's own press would.
     pub(super) fn click_active_editor_at(&mut self, origin: gpui::Point<Pixels>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_editor_focus_moved();
         let Some(editor) = self.editors.active() else { return };
         let metrics = self.editor_metrics(editor, window);
         let last_line = editor.view_line_count() - 1;

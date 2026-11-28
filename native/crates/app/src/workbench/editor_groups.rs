@@ -866,7 +866,10 @@ impl Workbench {
         match self.editors.active() {
             Some(_) => {
                 let secondary = self.side_by_side_secondary(window, cx);
-                self.text_editor_part(secondary, window, cx)
+                self.draw_unfocused_code_editors(window, cx);
+                let part = self.text_editor_part(secondary, window, cx);
+                self.unfocused_code_editors_placed();
+                part
             }
             // editorgroupview.css: the watermark box is 70px shorter than the group, below the toolbar, so it stays centered.
             None => {
