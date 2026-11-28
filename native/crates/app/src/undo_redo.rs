@@ -5,7 +5,8 @@
 //! passes the step back. Resources are `(comparison key, label)` pairs, as `getUriComparisonKey` and
 //! `getResourceLabel` give them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 /// `IWorkspaceUndoRedoElement.split`: one resource element per resource, none when the element cannot split. The
 /// parts keep the element's label, as `MultiModelEditStackElement.split` gives them.
@@ -41,8 +42,8 @@ pub struct StackElement<E> {
     pub group: u64,
     /// `UndoRedoSource` id, 0 for none.
     pub source: u64,
-    /// `groupOrder` and `sourceOrder`: when it was pushed, in the order of every undo element (`next_undo_stamp`, which
-    /// the notebook's cell edits share), 0 for an element split off a workspace element.
+    /// `groupOrder` and `sourceOrder`: when it was pushed, in the order of every undo element, 0 for an element split
+    /// off a workspace element.
     pub order: u64,
     resources: Vec<(String, String)>,
     kind: Kind,
@@ -119,13 +120,34 @@ pub struct UndoRedoService<E> {
     elements: BTreeMap<u64, StackElement<E>>,
     stacks: BTreeMap<String, ResourceEditStack>,
     next_id: u64,
+    next_order: u64,
+    uri_comparison_key_computers: HashMap<String, fn(&Path) -> String>,
     /// `notificationService.warn` messages, for the caller to show.
     pub warnings: Vec<String>,
 }
 
 impl<E> Default for UndoRedoService<E> {
     fn default() -> Self {
-        UndoRedoService { elements: BTreeMap::new(), stacks: BTreeMap::new(), next_id: 1, warnings: Vec::new() }
+        UndoRedoService { elements: BTreeMap::new(), stacks: BTreeMap::new(), next_id: 1, next_order: 1, uri_comparison_key_computers: HashMap::new(), warnings: Vec::new() }
+    }
+}
+
+impl<E> UndoRedoService<E> {
+    /// `registerUriComparisonKeyComputer`: the resources of `scheme` share the stack `computer` names for their path.
+    pub fn register_uri_comparison_key_computer(&mut self, scheme: &str, computer: fn(&Path) -> String) {
+        self.uri_comparison_key_computers.insert(scheme.to_owned(), computer);
+    }
+
+    pub fn unregister_uri_comparison_key_computer(&mut self, scheme: &str) {
+        self.uri_comparison_key_computers.remove(scheme);
+    }
+
+    /// `getUriComparisonKey`: the URI string, unless a computer is registered for the scheme.
+    pub fn get_uri_comparison_key(&self, scheme: &str, path: &Path) -> String {
+        match self.uri_comparison_key_computers.get(scheme) {
+            Some(computer) => computer(path),
+            None => crate::editor::uri_string(scheme, path),
+        }
     }
 }
 
@@ -138,7 +160,8 @@ impl<E: Split> UndoRedoService<E> {
             1 => Kind::Resource { is_valid: true },
             _ => Kind::Workspace { removed: Vec::new(), invalidated: Vec::new() },
         };
-        let order = crate::editor::next_undo_stamp();
+        let order = self.next_order;
+        self.next_order += 1;
         let id = self.insert(StackElement { id: 0, label, confirm_before_undo, group, source, order, resources, kind, actual: Some(actual) });
         let resources = self.elements[&id].resources.clone();
         for (key, label) in resources {
@@ -199,12 +222,6 @@ impl<E: Split> UndoRedoService<E> {
 
     pub fn can_redo_source(&self, source: u64) -> bool {
         self.closest_with_source(source, Direction::Redo).is_some()
-    }
-
-    // shortcut: the notebook editor orders its cell edits against its cells' text elements by this until the cell edits
-    // are service elements too.
-    pub fn closest_order(&self, key: &str, direction: Direction) -> Option<u64> {
-        self.closest(key, direction).map(|element| element.order)
     }
 
     /// `getClosestPastElement` / `getClosestFutureElement` of one resource's stack.

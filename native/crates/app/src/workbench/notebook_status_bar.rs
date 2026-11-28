@@ -321,7 +321,7 @@ impl Workbench {
         };
         let Ok(applied) = self.apply_notebook_edits(key, std::slice::from_ref(&edit), cx) else { return };
         if !applied.undo.is_empty() {
-            self.push_cells_undo(key, applied.undo, vec![edit]);
+            self.push_cells_undo(key, applied.undo, vec![edit], 0);
         }
         if to_markup {
             let handle = self.host.notebooks.model(key).expect("still open").cells[index].handle;

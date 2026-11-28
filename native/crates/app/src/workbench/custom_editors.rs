@@ -103,7 +103,7 @@ impl Workbench {
             "$unregisterEditorProvider" => {
                 self.webview_panels.custom_editors.providers.remove(arg(0).as_str().unwrap_or_default());
             }
-            "$onDidEdit" => self.push_custom_document_edit(&arg(0), &view_type, arg(2).as_i64().unwrap_or_default(), cx),
+            "$onDidEdit" => self.push_custom_document_edit(&arg(0), &view_type, arg(2).as_i64().unwrap_or_default(), arg(3).as_str(), cx),
             "$onContentChange" => self.change_custom_document_content(&arg(0), &view_type, cx),
             _ => {}
         }
@@ -253,14 +253,16 @@ impl Workbench {
 
     /// customEditors.ts `UndoCommand` and `RedoCommand` implementations: a custom text editor's are its model's, a
     /// custom document's are its edits (`undoRedoService.undo(resource)`).
-    pub(super) fn custom_text_editor_undo(&mut self, id: &str, command: fn(&mut OpenEditor) -> Option<ContentChanged>, cx: &mut Context<Self>) -> Option<Outcome> {
-        if !matches!(id, "undo" | "redo") {
-            return None;
-        }
+    pub(super) fn custom_text_editor_undo(&mut self, id: &str, command: fn(&mut OpenEditor) -> Option<ContentChanged>, window: &mut Window, cx: &mut Context<Self>) -> Option<Outcome> {
+        let direction = match id {
+            "undo" => crate::undo_redo::Direction::Undo,
+            "redo" => crate::undo_redo::Direction::Redo,
+            _ => return None,
+        };
         let editor = self.editors.active()?;
         if editor.document().scheme == WEBVIEW_PANEL_SCHEME {
             let path = editor.document().path.clone();
-            return Some(self.undo_custom_document(&path, id == "redo", cx));
+            return Some(self.undo_custom_document(&path, direction, window, cx));
         }
         let custom_text = self.webview_panels.panels.iter().any(|panel| panel.custom.is_some() && panel.scheme != WEBVIEW_PANEL_SCHEME && editor.document().is(&panel.scheme, &panel.path));
         custom_text.then(|| self.run_on_active_editor(command, cx))

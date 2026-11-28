@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use files::operations::FileUndo;
+use serde_json::Value;
 
 use super::cursor::{Position, Selection};
 use crate::undo_redo::{Split, UndoRedoService};
@@ -17,6 +18,10 @@ pub enum UndoElement {
     Model(SingleModelEditStackElement),
     MultiModel(MultiModelEditStackElement),
     File(FileUndo),
+    /// notebookTextModel.ts `StackOperation` of cell edits: the edits that revert them and the ones that apply them again.
+    Cells { notebook: Value, undo: Vec<Value>, redo: Vec<Value> },
+    /// mainThreadCustomEditors.ts `pushEdit`: the custom document's current edit goes back or forth.
+    CustomEdit { resource: Value, view_type: String },
 }
 
 /// One replace an element took back: where it starts in the text after it, the text it removed and the text it
@@ -31,7 +36,10 @@ pub(super) struct AppliedEdit {
 /// `SingleModelEditStackElement` with its `SingleModelEditStackData`; open until `close` (upstream serializes it).
 #[derive(Clone)]
 pub struct SingleModelEditStackElement {
+    /// The stack it is on: `getUriComparisonKey` of the model's URI.
     pub key: String,
+    /// The model's URI string (`matchesResource`, `canAppend`).
+    pub uri: String,
     pub scheme: String,
     pub path: PathBuf,
     pub(super) is_open: bool,
@@ -50,9 +58,10 @@ pub struct MultiModelEditStackElement {
 
 impl SingleModelEditStackElement {
     /// `SingleModelEditStackData.create`: the model's alternative version and cursors before the first change.
-    pub fn new(scheme: &str, path: PathBuf, alternative_version_id: u32, before_cursor_state: Vec<Selection>) -> Self {
+    pub fn new(key: String, scheme: &str, path: PathBuf, alternative_version_id: u32, before_cursor_state: Vec<Selection>) -> Self {
         SingleModelEditStackElement {
-            key: super::uri_string(scheme, &path),
+            key,
+            uri: super::uri_string(scheme, &path),
             scheme: scheme.to_owned(),
             path,
             is_open: true,
@@ -101,14 +110,15 @@ impl UndoElement {
             UndoElement::Model(element) => vec![element.resource()],
             UndoElement::MultiModel(multi) => multi.resources(),
             UndoElement::File(undo) => undo.resources().into_iter().map(|resource| (super::uri_string("file", std::path::Path::new(&resource.path)), resource.path)).collect(),
+            UndoElement::Cells { notebook: uri, .. } | UndoElement::CustomEdit { resource: uri, .. } => vec![(crate::notebook::uri_string(uri), uri["path"].as_str().unwrap_or_default().to_owned())],
         }
     }
 
-    /// `canAppend`: the open element of the model `key` that the model's next change joins.
-    pub(super) fn append_target(&mut self, key: &str) -> Option<&mut SingleModelEditStackElement> {
+    /// `canAppend`: the open element of the model `uri` that the model's next change joins.
+    pub(super) fn append_target(&mut self, uri: &str) -> Option<&mut SingleModelEditStackElement> {
         match self {
-            UndoElement::Model(element) => (element.is_open && element.key == key).then_some(element),
-            UndoElement::MultiModel(multi) if multi.is_open => multi.elements.iter_mut().find(|element| element.key == key),
+            UndoElement::Model(element) => (element.is_open && element.uri == uri).then_some(element),
+            UndoElement::MultiModel(multi) if multi.is_open => multi.elements.iter_mut().find(|element| element.uri == uri),
             _ => None,
         }
     }
@@ -118,7 +128,7 @@ impl UndoElement {
         match self {
             UndoElement::Model(element) => element.is_open = false,
             UndoElement::MultiModel(multi) => multi.is_open = false,
-            UndoElement::File(_) => {}
+            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } => {}
         }
     }
 
@@ -130,16 +140,16 @@ impl UndoElement {
     }
 
     /// `isEditStackElement(element) && element.matchesResource(resource)`.
-    pub fn is_edit_stack_element_of(&self, key: &str) -> bool {
-        self.edit_stack_heap_size(key).is_some()
+    pub fn is_edit_stack_element_of(&self, uri: &str) -> bool {
+        self.edit_stack_heap_size(uri).is_some()
     }
 
-    /// `heapSize(resource)` of an edit stack element of `key`; `None` for another element.
-    pub fn edit_stack_heap_size(&self, key: &str) -> Option<usize> {
+    /// `heapSize(resource)` of an edit stack element of the model `uri`; `None` for another element.
+    pub fn edit_stack_heap_size(&self, uri: &str) -> Option<usize> {
         match self {
-            UndoElement::Model(element) => (element.key == key).then(|| element.heap_size()),
-            UndoElement::MultiModel(multi) => multi.elements.iter().find(|element| element.key == key).map(SingleModelEditStackElement::heap_size),
-            UndoElement::File(_) => None,
+            UndoElement::Model(element) => (element.uri == uri).then(|| element.heap_size()),
+            UndoElement::MultiModel(multi) => multi.elements.iter().find(|element| element.uri == uri).map(SingleModelEditStackElement::heap_size),
+            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } => None,
         }
     }
 
@@ -153,7 +163,7 @@ impl UndoElement {
                 }
                 multi.elements.iter_mut().collect()
             }
-            UndoElement::File(_) => Vec::new(),
+            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } => Vec::new(),
         }
     }
 }

@@ -32,7 +32,6 @@ mod comment;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;
-pub use edit::next_undo_stamp;
 pub mod edit_stack;
 pub mod find;
 pub mod folding;

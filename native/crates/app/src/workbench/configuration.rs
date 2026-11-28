@@ -106,6 +106,9 @@ impl Workbench {
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
         }
+        if affects(change, "notebook.undoRedoPerCell") {
+            self.update_cell_undo_redo_comparison_key();
+        }
         if affects(change, "window.appIcon") {
             self.sync_app_icon();
         }
