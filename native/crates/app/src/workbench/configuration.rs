@@ -112,6 +112,9 @@ impl Workbench {
         if affects(change, "workbench.reduceMotion") {
             self.restyle_webviews();
         }
+        if super::editor_view::cursor_blink::EDITOR_OPTION_NAMES.iter().any(|name| affects(change, &format!("editor.{name}"))) {
+            *self.cursor_blink.borrow_mut() = super::editor_view::cursor_blink::CursorBlink::default();
+        }
         self.update_model_options(before);
         if ["editor.folding", "editor.foldingStrategy", "editor.foldingMaximumRegions", "editor.defaultFoldingRangeProvider"].iter().any(|key| affects(change, key)) {
             self.trigger_folding_model_changed(cx);
