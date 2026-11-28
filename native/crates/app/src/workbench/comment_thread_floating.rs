@@ -17,7 +17,7 @@ use super::list_scroll::ListId;
 use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_BUTTON_FORM, REPLY_EDITOR_FORM, ThreadWidget};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
-use crate::editor::{OpenEditor, VERTICAL_SCROLLBAR_WIDTH, Viewport, visible_column};
+use crate::editor::{OpenEditor, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, visible_column};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -135,10 +135,32 @@ impl Content {
     }
 }
 
+/// The code area an editor's floating widgets show over, measured before its widgets are borrowed: the editor's own
+/// view, or the one a diff view draws by hand.
+pub(super) struct FloatingHost {
+    pub(super) model_id: u32,
+    /// `width` from the code area's left (`contentLeft`) to the editor's right edge.
+    pub(super) viewport: Viewport,
+    pub(super) scroll: Scroll,
+    pub(super) scrollable_height: f32,
+    /// Where the view draws each model line, None for a hidden one; None when the editor lays itself out.
+    pub(super) tops: Option<Vec<Option<f32>>>,
+}
+
+impl FloatingHost {
+    pub(super) fn of(editor: &OpenEditor, viewport: Viewport) -> FloatingHost {
+        FloatingHost { model_id: editor.model_id, viewport, scroll: editor.scroll, scrollable_height: editor.scroll_height(viewport).max(viewport.height), tops: None }
+    }
+
+    fn frame(&self) -> EditorFrame {
+        EditorFrame { right: self.viewport.width - VERTICAL_SCROLLBAR_WIDTH, viewport: self.viewport, scroll_top: self.scroll.top, scrollable_height: self.scrollable_height }
+    }
+}
+
 /// `CommentedCodeGeometry`: where the commented code shows in an editor, its lines' text measured from their columns.
 struct CodeGeometry<'a> {
     editor: &'a OpenEditor,
-    viewport: Viewport,
+    host: &'a FloatingHost,
     range: Option<&'a Value>,
 }
 
@@ -163,18 +185,26 @@ impl CodeGeometry<'_> {
         Some(CodeLines { start, end: end_line, start_column, end_column, empty })
     }
 
+    /// A hidden line's top is the one of the line shown before it, or after it at the document's start.
     fn line_top(&self, line: usize) -> f32 {
-        self.editor.line_top(self.editor.view_line(line), self.viewport)
+        let Some(tops) = &self.host.tops else { return self.editor.line_top(self.editor.view_line(line), self.host.viewport) };
+        tops[..=line].iter().rev().chain(&tops[line..]).find_map(|top| *top).unwrap_or_default()
     }
 
     /// `getBottomForLineNumber`: the line's top and all its wrapped rows.
     fn line_bottom(&self, line: usize) -> f32 {
+        if self.host.tops.is_some() {
+            return self.line_top(line) + self.host.viewport.line_height;
+        }
         let first = self.editor.view_line(line);
         let next = if line + 1 < self.editor.document().lines.len() { self.editor.view_line(line + 1) } else { self.editor.view_line_count() };
-        self.line_top(line) + next.saturating_sub(first).max(1) as f32 * self.viewport.line_height
+        self.line_top(line) + next.saturating_sub(first).max(1) as f32 * self.host.viewport.line_height
     }
 
     fn is_hidden(&self, line: usize) -> bool {
+        if let Some(tops) = &self.host.tops {
+            return tops[line].is_none();
+        }
         self.editor.model_line(self.editor.view_line(line)) != line
     }
 
@@ -191,16 +221,16 @@ impl CodeGeometry<'_> {
     fn offset(&self, line: usize, column: usize) -> f32 {
         let layout = self.editor.line_layout(line);
         let x = if column == usize::MAX { layout.width() } else { layout.x(column) };
-        x * self.viewport.char_width
+        x * self.host.viewport.char_width
     }
 
     /// `getLineRects`: the commented lines in view, in editor coordinates, top to bottom without gaps; code running out
     /// of view reaches past the editor's edge. With none in view, the code's estimated area as one line.
     fn line_rects(&self) -> Option<Vec<Rect>> {
         let code = self.lines()?;
-        let scroll = self.editor.scroll;
-        let min_width = self.viewport.char_width;
-        let view_bottom = scroll.top + self.viewport.height;
+        let (scroll, viewport) = (self.host.scroll, self.host.viewport);
+        let min_width = viewport.char_width;
+        let view_bottom = scroll.top + viewport.height;
         let mut lines = Vec::new();
         let (mut above, mut below) = (false, false);
         for line in code.start..=code.end {
@@ -221,9 +251,9 @@ impl CodeGeometry<'_> {
             let end_column = if !code.empty && line == code.end { code.end_column } else { usize::MAX };
             let start = self.offset(line, start_column);
             let mut end = self.offset(line, end_column);
-            if bottom - top > self.viewport.line_height {
+            if bottom - top > viewport.line_height {
                 // The line wraps, so its text reaches the viewport's right.
-                end = end.max(self.viewport.width - VERTICAL_SCROLLBAR_WIDTH);
+                end = end.max(viewport.width - VERTICAL_SCROLLBAR_WIDTH);
             }
             lines.push(Rect { top: top - scroll.top, left: start - scroll.left, width: (end - start).max(min_width), height: bottom - top });
         }
@@ -242,7 +272,7 @@ impl CodeGeometry<'_> {
         }
         let last_index = lines.len() - 1;
         let last = lines[last_index];
-        let viewport_bottom = self.viewport.height + EDGE_MARGIN;
+        let viewport_bottom = viewport.height + EDGE_MARGIN;
         if last.top + last.height < viewport_bottom && below {
             lines[last_index].height = viewport_bottom - last.top;
         }
@@ -255,25 +285,39 @@ impl CodeGeometry<'_> {
         let vertical = self.vertical_bounds();
         let left = lines.iter().map(|line| line.left).fold(f32::INFINITY, f32::min);
         let right = lines.iter().map(|line| line.left + line.width).fold(f32::NEG_INFINITY, f32::max);
-        Some(Rect { top: vertical.top - self.editor.scroll.top, left, width: right - left, height: vertical.bottom - vertical.top })
+        Some(Rect { top: vertical.top - self.host.scroll.top, left, width: right - left, height: vertical.bottom - vertical.top })
     }
 
     /// `estimateLineRects`: where the view lines between two document offsets end, from their columns; a wrapped row
     /// reaches the code area's right.
     fn estimate_line_rects(&self, top: f32, bottom: f32) -> Vec<Rect> {
-        let left = -self.editor.scroll.left;
-        let count = self.editor.view_line_count();
+        let viewport = self.host.viewport;
+        let left = -self.host.scroll.left;
         let mut lines = Vec::new();
-        let mut view_line = self.editor.view_line_at(top.max(0.), self.viewport);
+        if let Some(tops) = &self.host.tops {
+            for (line, line_top) in tops.iter().enumerate() {
+                let Some(line_top) = *line_top else { continue };
+                if line_top + viewport.line_height <= top.max(0.) {
+                    continue;
+                }
+                if line_top >= bottom {
+                    break;
+                }
+                lines.push(Rect { top: line_top, left, width: self.estimated_columns(line) * viewport.char_width, height: viewport.line_height });
+            }
+            return lines;
+        }
+        let count = self.editor.view_line_count();
+        let mut view_line = self.editor.view_line_at(top.max(0.), viewport);
         while view_line < count {
-            let line_top = self.editor.line_top(view_line, self.viewport);
+            let line_top = self.editor.line_top(view_line, viewport);
             if line_top >= bottom {
                 break;
             }
             let model_line = self.editor.model_line(view_line);
-            let wrapped = self.line_bottom(model_line) - self.line_top(model_line) > self.viewport.line_height;
-            let width = if wrapped { self.viewport.width } else { self.estimated_columns(model_line) * self.viewport.char_width };
-            lines.push(Rect { top: line_top, left, width, height: self.viewport.line_height });
+            let wrapped = self.line_bottom(model_line) - self.line_top(model_line) > viewport.line_height;
+            let width = if wrapped { viewport.width } else { self.estimated_columns(model_line) * viewport.char_width };
+            lines.push(Rect { top: line_top, left, width, height: viewport.line_height });
             view_line += 1;
         }
         lines
@@ -528,11 +572,21 @@ impl Workbench {
         self.setting("comments.thread.experimental.style").as_str() == Some("floating")
     }
 
-    /// `_render` and the pending `_show` placements of the active editor's floating widgets, in the order of their
-    /// code (`_sortThreadsForDisplay`). Runs before every render: the content is measured with the window's text system.
+    /// `_render` and the pending `_show` placements of the floating widgets of the active editor and, side by side, of
+    /// a diff's original side.
     pub(super) fn lay_out_floating_comment_widgets(&mut self, window: &Window) {
-        let Some(editor) = self.editors.active() else { return };
-        let model_id = editor.model_id;
+        let Some(active) = self.editors.active() else { return };
+        let active = FloatingHost::of(active, self.editors.viewport);
+        let original = self.diff_original_floating_host(window);
+        for host in [Some(active), original].into_iter().flatten() {
+            self.lay_out_floating_widgets_in(&host, window);
+        }
+    }
+
+    /// The host's widgets in the order of their code (`_sortThreadsForDisplay`). Runs before every render: the content
+    /// is measured with the window's text system.
+    fn lay_out_floating_widgets_in(&mut self, host: &FloatingHost, window: &Window) {
+        let model_id = host.model_id;
         let mut contents = Vec::new();
         for widget in &self.comments.widgets {
             if widget.model_id == model_id && matches!(widget.place, Place::Floating(_)) {
@@ -542,8 +596,9 @@ impl Workbench {
         if contents.is_empty() {
             return;
         }
-        let viewport = self.editors.viewport;
-        let frame = EditorFrame { right: viewport.width - VERTICAL_SCROLLBAR_WIDTH, viewport, scroll_top: editor.scroll.top, scrollable_height: editor.scroll_height(viewport).max(viewport.height) };
+        let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == model_id) else { return };
+        let viewport = host.viewport;
+        let frame = host.frame();
         let resource = editor.document().uri()["path"].as_str().unwrap_or_default().to_owned();
         // `_onContentSizeChanged` leaves a widget being resized alone.
         let resizing = self.comments.floating.gesture.as_ref().filter(|gesture| matches!(gesture.kind, GestureKind::Resize(_))).map(|gesture| gesture.key);
@@ -557,7 +612,7 @@ impl Workbench {
             let (controller, thread, floating) = widget;
             let Some(content) = content else { continue };
             let range = controllers.iter().find(|candidate| candidate.handle == controller).and_then(|owner| owner.threads.iter().find(|candidate| candidate.handle == thread)).and_then(|thread| thread.range.as_ref());
-            items.push(Item { key: (controller, thread, model_id), floating, geometry: CodeGeometry { editor, viewport, range }, content });
+            items.push(Item { key: (controller, thread, model_id), floating, geometry: CodeGeometry { editor, host, range }, content });
         }
         items.sort_by(|a, b| a.code_span().top.total_cmp(&b.code_span().top));
         for item in &mut items {
@@ -588,8 +643,9 @@ impl Workbench {
         }
         drop(items);
         if let Some(top) = reveal {
-            // `_revealInEditor`.
-            let editor = self.editors.active_mut().expect("laid out for the active editor");
+            // `_revealInEditor`; a diff's original side scrolls with the active editor.
+            let viewport = self.editors.viewport;
+            let editor = self.editors.active_mut().expect("laid out with an active editor");
             let left = editor.scroll.left;
             editor.set_scroll(top, left, viewport);
         }
@@ -681,10 +737,19 @@ impl Workbench {
         }
     }
 
-    fn floating_code_span(&self, key: WidgetKey) -> Span {
-        let editor = self.editors.active().expect("floating widgets show in the active editor");
+    /// Where the widgets of editor `model_id` show: the active editor or a diff's original side.
+    fn floating_host(&self, model_id: u32, window: &Window) -> Option<FloatingHost> {
+        let active = self.editors.active()?;
+        if active.model_id == model_id {
+            return Some(FloatingHost::of(active, self.editors.viewport));
+        }
+        self.diff_original_floating_host(window).filter(|host| host.model_id == model_id)
+    }
+
+    fn floating_code_span(&self, key: WidgetKey, host: &FloatingHost) -> Option<Span> {
+        let editor = self.editors.code_editors().find(|editor| editor.model_id == host.model_id)?;
         let range = self.comment_thread(key.0, key.1).and_then(|thread| thread.range.as_ref());
-        CodeGeometry { editor, viewport: self.editors.viewport, range }.vertical_bounds()
+        Some(CodeGeometry { editor, host, range }.vertical_bounds())
     }
 
     /// `_onHeaderPointerDown`: dragging the title moves the widget; a double click puts it back (`_onHeaderDoubleClick`).
@@ -707,8 +772,8 @@ impl Workbench {
     /// `_onWillResize`.
     fn start_floating_resize(&mut self, key: WidgetKey, edges: [bool; 4], event: &MouseDownEvent, window: &Window, cx: &mut Context<Self>) {
         let Some(content) = self.floating_content(key.0, key.1, window) else { return };
-        let viewport = self.editors.viewport;
-        let editor_size = Size { width: (viewport.width - VERTICAL_SCROLLBAR_WIDTH).max(0.), height: viewport.height };
+        let Some(host) = self.floating_host(key.2, window) else { return };
+        let editor_size = host.frame().editor_size();
         let Some(floating) = self.floating_widget_mut(key) else { return };
         let Some(layout) = floating.layout else { return };
         floating.size.grow_editor_size(editor_size);
@@ -723,13 +788,11 @@ impl Workbench {
         let Some(gesture) = self.comments.floating.gesture.take() else { return };
         let (dx, dy) = (f32::from(position.x) - gesture.start.0, f32::from(position.y) - gesture.start.1);
         let key = gesture.key;
-        let viewport = self.editors.viewport;
-        let Some(editor) = self.editors.active() else { return };
-        let scroll_top = editor.scroll.top;
-        let scrollable_height = editor.scroll_height(viewport).max(viewport.height);
-        let right = viewport.width - VERTICAL_SCROLLBAR_WIDTH;
-        let code = self.floating_code_span(key);
+        let Some(host) = self.floating_host(key.2, window) else { return };
+        let Some(code) = self.floating_code_span(key, &host) else { return };
+        let EditorFrame { right, viewport, scroll_top, scrollable_height } = host.frame();
         let content = self.floating_content(key.0, key.1, window);
+        let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == key.2) else { return };
         let resource = editor.document().uri()["path"].as_str().unwrap_or_default().to_owned();
         let Some(floating) = self.floating_widget_mut(key) else { return };
         match &gesture.kind {
@@ -790,13 +853,14 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The floating widgets of `editor` and their connectors, the one in front last.
-    pub(super) fn floating_comment_widgets(&self, editor: &OpenEditor, content_left: f32, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The floating widgets of the host's editor and their connectors, the one in front last.
+    pub(super) fn floating_comment_widgets(&self, host: &FloatingHost, content_left: f32, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(editor) = self.editors.code_editors().find(|editor| editor.model_id == host.model_id) else { return Vec::new() };
         let mut widgets: Vec<&ThreadWidget> = self.comments.widgets.iter().filter(|widget| widget.model_id == editor.model_id && matches!(&widget.place, Place::Floating(floating) if floating.layout.is_some())).collect();
         let front = self.comments.floating.front;
         widgets.sort_by_key(|widget| front == Some((widget.controller, widget.thread, widget.model_id)));
-        let mut elements: Vec<AnyElement> = widgets.iter().filter_map(|widget| self.floating_connector(widget, editor, content_left, window)).collect();
-        elements.extend(widgets.iter().filter_map(|widget| self.floating_comment_widget(widget, editor, content_left, window, cx)));
+        let mut elements: Vec<AnyElement> = widgets.iter().filter_map(|widget| self.floating_connector(widget, editor, host, content_left, window)).collect();
+        elements.extend(widgets.iter().filter_map(|widget| self.floating_comment_widget(widget, host, content_left, window, cx)));
         if self.comments.floating.gesture.is_some() {
             elements.push(self.floating_gesture_listener(cx).into_any_element());
         }
@@ -805,18 +869,18 @@ impl Workbench {
 
     /// `CommentThreadConnector.render`: the outline around the code and the line from it to the widget's top left
     /// corner, halfway around its curve; subtle until focus is in the widget, full in high contrast.
-    fn floating_connector(&self, widget: &ThreadWidget, editor: &OpenEditor, content_left: f32, window: &Window) -> Option<AnyElement> {
+    fn floating_connector(&self, widget: &ThreadWidget, editor: &OpenEditor, host: &FloatingHost, content_left: f32, window: &Window) -> Option<AnyElement> {
         let Place::Floating(floating) = &widget.place else { return None };
         let thread = self.comment_thread(widget.controller, widget.thread)?;
-        let viewport = self.editors.viewport;
-        let geometry = CodeGeometry { editor, viewport, range: thread.range.as_ref() };
+        let viewport = host.viewport;
+        let geometry = CodeGeometry { editor, host, range: thread.range.as_ref() };
         let code_lines = geometry.line_rects()?;
         let origin_x = -CONNECTOR_GUTTER_BLEED;
         let width = viewport.width - VERTICAL_SCROLLBAR_WIDTH - origin_x;
         let rows: Vec<Rect> = code_lines.iter().map(|line| Rect { top: line.top, left: line.left - OUTLINE_PADDING - origin_x, width: line.width + 2. * OUTLINE_PADDING, height: line.height }).collect();
         let outline = rows_outline(&rows, OUTLINE_CORNER_RADIUS);
         let corner_inset = CORNER_RADIUS * (1. - std::f32::consts::FRAC_1_SQRT_2);
-        let anchor = Point { x: floating.left + corner_inset - origin_x, y: floating.top - editor.scroll.top + corner_inset };
+        let anchor = Point { x: floating.left + corner_inset - origin_x, y: floating.top - host.scroll.top + corner_inset };
         let line = connector_points(&rows, anchor);
         let active = self.theme.kind.is_high_contrast() || self.comments.reply.as_ref().is_some_and(|reply| reply.controller == widget.controller && reply.thread == widget.thread) && self.comments.reply_focus.is_focused(window);
         let color = self.comment_thread_state_color(thread);
@@ -861,7 +925,7 @@ impl Workbench {
         Some(element.into_any_element())
     }
 
-    fn floating_comment_widget(&self, widget: &ThreadWidget, editor: &OpenEditor, content_left: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn floating_comment_widget(&self, widget: &ThreadWidget, host: &FloatingHost, content_left: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Place::Floating(floating) = &widget.place else { return None };
         let thread = self.comment_thread(widget.controller, widget.thread)?;
         let key = (widget.controller, widget.thread, widget.model_id);
@@ -898,7 +962,7 @@ impl Workbench {
             .id(gpui::SharedString::from(format!("comment-thread-floating-{}-{}", widget.controller, widget.thread)))
             .absolute()
             .left(px(content_left + floating.left))
-            .top(px(floating.top - editor.scroll.top))
+            .top(px(floating.top - host.scroll.top))
             .w(px(floating.width))
             .h(px(floating.height))
             .flex()

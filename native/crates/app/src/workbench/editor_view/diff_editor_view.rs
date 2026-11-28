@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 
 use super::unchanged_regions_view::PLACEHOLDER_HEIGHT;
 use super::{EditorMetrics, LineNumbers, Workbench};
+use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
-use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, visible_column};
+use crate::editor::{OpenEditor, Position, Scroll, TextDocument, VerticalReveal, Viewport, expand_tabs, visible_column};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{range, uri_parts};
 
@@ -450,12 +451,8 @@ impl Workbench {
         if !input.inline_now
             && let Some(original) = original
         {
-            // diffEditorWidget.ts: the sash splits the width left of the overview ruler.
-            let width = self.diff_part_width.get() - DIFF_OVERVIEW_WIDTH;
-            let sash_left = (width / 2.).floor().clamp(MINIMUM_EDITOR_WIDTH.min(width / 2.), (width - MINIMUM_EDITOR_WIDTH).max(width / 2.));
-            // diffEditorWidget.ts: the gutter sits left of the sash, taken from the original editor.
             let gutter_width = self.diff_gutter_width(input);
-            let pane_width = sash_left - gutter_width;
+            let pane_width = self.diff_original_pane_width(input);
             body = body.child(self.original_pane(input, original, modified, true, pane_width, window, cx).w(px(pane_width)).flex_none());
             if gutter_width > 0. {
                 body = body.child(self.diff_gutter(input, modified, cx));
@@ -487,6 +484,52 @@ impl Workbench {
             .child(self.text_area(modified, window, cx))
             .when(!input.inline_now, |pane| pane.when_some(shadow, |pane, shadow| pane.child(div().absolute().top_0().bottom_0().left(px(-6.)).w(px(6.)).child(side_shadow(shadow)))));
         body.child(modified_pane).child(self.diff_overview(input, modified, cx).w(px(DIFF_OVERVIEW_WIDTH)).flex_none().h_full())
+    }
+
+    /// Side by side, the original pane's width: left of the sash, which splits the width left of the overview ruler
+    /// (diffEditorWidget.ts), less the gutter taken from the original editor.
+    fn diff_original_pane_width(&self, input: &DiffInput) -> f32 {
+        let width = self.diff_part_width.get() - DIFF_OVERVIEW_WIDTH;
+        let sash_left = (width / 2.).floor().clamp(MINIMUM_EDITOR_WIDTH.min(width / 2.), (width - MINIMUM_EDITOR_WIDTH).max(width / 2.));
+        sash_left - self.diff_gutter_width(input)
+    }
+
+    /// The original side's code area for its floating comment widgets, side by side only (`isEditorInlineOriginal`),
+    /// laid out the way `original_pane` draws it and scrolled with the modified side.
+    pub(in crate::workbench) fn diff_original_floating_host(&self, window: &Window) -> Option<FloatingHost> {
+        let input = self.editors.active_diff().filter(|input| !input.inline_now)?;
+        let original = input.original_editor.as_ref()?;
+        let modified = self.editors.active()?;
+        let mut metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
+        metrics.decorations_width = self.diff_side_decorations_width(original, metrics.char_width);
+        let viewport = Viewport { width: self.diff_original_pane_width(input) - metrics.content_left(), ..self.editors.viewport };
+        let scrollable_height = modified.scroll_height(self.editors.viewport).max(viewport.height);
+        let scroll = Scroll { top: modified.scroll.top, left: 0. };
+        Some(FloatingHost { model_id: original.model_id, viewport, scroll, scrollable_height, tops: Some(self.original_line_tops(input, original)) })
+    }
+
+    /// `original_pane`'s line tops in its document coordinates, None for a line an unchanged region hides.
+    fn original_line_tops(&self, input: &DiffInput, original: &OpenEditor) -> Vec<Option<f32>> {
+        let line_height = self.editors.viewport.line_height;
+        let mut zones_after: Vec<(usize, f32)> = original.view_zones_after_lines().collect();
+        zones_after.extend(input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).map(|zone| (zone.after_line, zone.height)));
+        let below = |line: usize| zones_after.iter().filter(|zone| zone.0 == line).map(|zone| zone.1).sum::<f32>();
+        let hidden: Vec<LineRange> = input.unchanged.iter().filter(|region| !region.is_fully_revealed()).map(|region| region.hidden_original()).collect();
+        let count = original.document().lines.len();
+        let mut tops = vec![None; count];
+        let mut top = self.editors.viewport.top_whitespace + below(0);
+        let mut index = 0;
+        while index < count {
+            if let Some(range) = hidden.iter().find(|range| range.start == index + 1) {
+                top += PLACEHOLDER_HEIGHT;
+                index = range.end - 1;
+                continue;
+            }
+            tops[index] = Some(top);
+            top += line_height + below(index + 1);
+            index += 1;
+        }
+        tops
     }
 
     /// A diff side's `lineDecorationsWidth` (`diff_decorations_width`), with the comment lane when its model has
@@ -561,6 +604,9 @@ impl Workbench {
             }
             top += line_height + zones_below;
             index += 1;
+        }
+        if let Some(host) = self.diff_original_floating_host(window).filter(|_| side_by_side) {
+            widgets.extend(self.floating_comment_widgets(&host, content_left, window, cx));
         }
         div()
             .h_full()
