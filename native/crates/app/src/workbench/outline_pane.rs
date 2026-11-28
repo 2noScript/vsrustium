@@ -74,7 +74,8 @@ impl Workbench {
     /// outline again; the previous tree stays until the answer, the loading message shows after 100ms.
     pub(super) fn refresh_outline_pane(&mut self, cx: &mut Context<Self>) {
         self.reveal_outline_active_element(false, cx);
-        let key = self.editors.active().map(|editor| (editor.model_id, editor.text_model().version_id));
+        // outlinePane.ts asks `EditorResourceAccessor.getOriginalUri(input)`, which a diff input has none of.
+        let key = self.editors.active().filter(|_| self.editors.active_diff().is_none()).map(|editor| (editor.model_id, editor.text_model().version_id));
         if self.outline_pane.key == key {
             return;
         }
