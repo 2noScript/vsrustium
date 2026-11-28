@@ -65,17 +65,21 @@ pub struct FileDiff {
     pub placed_zones: (Vec<u32>, Vec<u32>),
     /// The scroll top the list last gave both editors: one an editor moved since scrolls the list.
     pub synced_scroll: f32,
+    /// findWidget.ts `_showViewZone`: the whitespace above line 1 (original, modified) of a side whose find widget shows.
+    pub find_space: (f32, f32),
 }
 
 /// One row of a file's diff: lines of the original and modified models (0-based) drawn side by side, `None` where
 /// the side has a fill (side by side) or nothing (inline: deleted lines have no modified line, inserted ones no
 /// original), the placeholder of a hidden unchanged region, or the view zones that follow the row above: each side's
-/// own below the line it names (0-based), the rest of `height` on either side a diagonal fill (`createFakeLinesDiv`).
+/// own below the line it names (0-based), the rest of `height` on either side a diagonal fill (`createFakeLinesDiv`);
+/// `Top` is each side's own zones above line 1, the shorter side filled up to the taller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Row {
     Line { original: Option<usize>, modified: Option<usize> },
     Hidden { region: usize, lines: usize },
     Zones { original: Option<usize>, modified: Option<usize>, height: f32 },
+    Top { original: f32, modified: f32 },
 }
 
 impl Row {
@@ -84,6 +88,7 @@ impl Row {
             Row::Line { .. } => line_height,
             Row::Hidden { .. } => placeholder_height,
             Row::Zones { height, .. } => *height,
+            Row::Top { original, modified } => original.max(*modified),
         }
     }
 }
@@ -244,7 +249,7 @@ pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32) -> f3
 
 impl FileDiff {
     pub fn new(original: Option<Side>, modified: Option<Side>, go_to_file: Option<Value>) -> Self {
-        FileDiff { original, modified, go_to_file, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0. }
+        FileDiff { original, modified, go_to_file, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.) }
     }
 
     pub fn editor(&self, side: ZoneSide) -> Option<&OpenEditor> {
@@ -261,16 +266,17 @@ impl FileDiff {
         }
     }
 
-    /// A side editor's own view zones (comment threads), without the ones `side_layout` placed, as
-    /// `additional_heights`.
+    /// A side editor's own view zones (comment threads, the find widget's space), without the ones `side_layout`
+    /// placed, as `additional_heights`.
     pub fn own_zones(&self, side: ZoneSide) -> Vec<(usize, f32)> {
         let Some(editor) = self.editor(side) else { return Vec::new() };
-        let placed = match side {
-            ZoneSide::Original => &self.placed_zones.0,
-            ZoneSide::Modified => &self.placed_zones.1,
+        let (placed, find_space) = match side {
+            ZoneSide::Original => (&self.placed_zones.0, self.find_space.0),
+            ZoneSide::Modified => (&self.placed_zones.1, self.find_space.1),
         };
         let own = editor.view_zones.iter().zip(editor.view_zones_after_lines()).filter(|(zone, _)| !placed.contains(&zone.id));
-        additional_heights(own.map(|(_, after)| after))
+        let find = (find_space > 0.).then_some((0, find_space));
+        additional_heights(own.map(|(_, after)| after).chain(find))
     }
 
     /// Takes the placed zones and hidden lines back out of both side editors.
@@ -326,6 +332,7 @@ impl FileDiff {
                     Some(_) => height - own_zones.iter().find(|zone| zone.0 == after).map_or(0., |zone| zone.1),
                     None => height,
                 },
+                Row::Top { original, modified } => original.max(modified) - if side == ZoneSide::Original { original } else { modified },
             };
             match zones.last_mut() {
                 Some(last) if last.0 == after => last.1 += gap,
@@ -397,6 +404,11 @@ impl FileDiff {
         let mut rows = Vec::new();
         let last = (original_lines.len().checked_sub(1), modified_count.checked_sub(1));
         let mut room_left = self.room;
+        let above_first = |zones: &[(usize, f32)]| zones.first().filter(|zone| zone.0 == 0).map_or(0., |zone| zone.1);
+        let top = (above_first(original_zones), above_first(modified_zones));
+        if top.0 > 0. || top.1 > 0. {
+            rows.push(Row::Top { original: top.0, modified: top.1 });
+        }
         let zones_after = |zones: &[(usize, f32)], line: Option<usize>, last: Option<usize>, room: &mut f32| {
             let zones = line.and_then(|line| zones.iter().find(|zone| zone.0 == line + 1)).map_or(0., |zone| zone.1);
             match line.is_some() && line == last {

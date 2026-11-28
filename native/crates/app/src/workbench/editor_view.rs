@@ -328,6 +328,9 @@ impl Workbench {
         if tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             return self.host.notebooks.model(&tab.document().path.to_string_lossy()).is_some_and(|model| model.dirty);
         }
+        if let Some(input) = self.editors.multi_diffs.get(&tab.model_id) {
+            return self.multi_diff_dirty(input);
+        }
         let model = self.editors.editor_model(tab);
         model.is_dirty() && !self.editor_is_saving(model)
     }
@@ -739,10 +742,13 @@ impl Workbench {
         let first_line = lines.start;
         let mut rows = Vec::new();
         for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
-            // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor, not the empty area's press.
+            // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
             // shortcut: the diagonal fill zones' `suppressMouseDown` (cursor to the zone's position) is left out, add it with a zone kind on multi diff zones.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
-                self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx).on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    cx.stop_propagation();
+                    window.blur(cx);
+                })
             }));
             rows.push(row);
         }

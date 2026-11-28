@@ -1,0 +1,1 @@
+[{"wait": 10000}, {"click": [700, 181]}, {"type": "x"}, {"wait": 1000}, {"shot": "typed"}, {"hotkey": ["cmd", "z"]}, {"wait": 1000}, {"shot": "undone"}, {"hotkey": ["cmd", "f"]}, {"wait": 1500}, {"shot": "find"}]

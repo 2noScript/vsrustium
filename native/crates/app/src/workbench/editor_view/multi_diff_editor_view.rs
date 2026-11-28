@@ -343,7 +343,15 @@ impl Workbench {
         let line_height = self.multi_diff_line_height();
         let mut content_spans = Vec::new();
         let mut file_top = 0.;
+        let focused = input.focused_editor().map(|editor| editor.model_id);
         for file in &mut input.files {
+            // The focused side's find space is the group viewport's, each other side's its own area's.
+            let find_space = |editor: Option<&OpenEditor>| match editor {
+                Some(editor) if Some(editor.model_id) == focused => self.editors.viewport.top_whitespace,
+                Some(editor) => self.code_editor_viewport(editor.model_id).top_whitespace,
+                None => 0.,
+            };
+            file.find_space = (find_space(file.editor(ZoneSide::Original)), find_space(file.editor(ZoneSide::Modified)));
             file.clear_layout();
             let rows = self.multi_diff_rows(file, side_by_side);
             if side_by_side {
@@ -377,7 +385,19 @@ impl Workbench {
         {
             *line = editor.selection().head.line + 1;
         }
+        // editorGroupView.ts pins a preview editor once it is dirty.
+        if self.multi_diff_dirty(&input)
+            && let Some(tab) = self.editors.editors.iter_mut().find(|tab| tab.model_id == id)
+        {
+            tab.preview = false;
+        }
         self.editors.multi_diffs.insert(id, input);
+    }
+
+    /// `MultiDiffEditorInput.isDirty`: a side model of a file is dirty, and not about to be auto saved.
+    pub(in crate::workbench) fn multi_diff_dirty(&self, input: &MultiDiffInput) -> bool {
+        let sides = input.files.iter().flat_map(|file| [&file.original, &file.modified]).flatten();
+        sides.filter_map(|side| self.editors.model(&side.scheme, &side.path)).any(|model| model.is_dirty() && !self.editor_is_saving(model))
     }
 
     /// The context keys of an active multi diff editor: `activeEditor` and `multiDiffEditorAllCollapsed`.
@@ -967,6 +987,11 @@ impl Workbench {
                 self.multi_diff_zone_fill(room_after(ZoneSide::Modified, modified_line), height, modified_metrics),
             ),
             Row::Zones { modified: modified_line, height, .. } => inline(self.multi_diff_zone_fill(room_after(ZoneSide::Modified, modified_line), height, modified_metrics)),
+            Row::Top { original: original_top, modified: modified_top } if side_by_side => {
+                let height = original_top.max(modified_top);
+                pair(self.multi_diff_zone_fill(original_top, height, original_metrics), self.multi_diff_zone_fill(modified_top, height, modified_metrics))
+            }
+            Row::Top { modified: modified_top, .. } => inline(self.multi_diff_zone_fill(modified_top, modified_top, modified_metrics)),
             Row::Line { original: original_line, modified: modified_line } if side_by_side => {
                 let cell = |line: Option<usize>, metrics: EditorMetrics| if line.is_some() { div() } else { self.multi_diff_fill(metrics) };
                 pair(cell(original_line, original_metrics), cell(modified_line, modified_metrics))
