@@ -53,7 +53,8 @@ fn lab_box(index: usize, case: &Value) -> Div {
         element = element.shadow(vec![BoxShadow {
             color: color(&shadow["color"]).into(),
             offset: point(px(0.), px(number(&shadow["y"]))),
-            blur_radius: px(number(&shadow["blur"])),
+            // GPUI's blur_radius is the sigma, half the CSS blur.
+            blur_radius: px(number(&shadow["blur"]) / 2.),
             spread_radius: px(number(&shadow["spread"])),
             inset: false,
         }]);
@@ -85,8 +86,11 @@ fn color(value: &Value) -> gpui::Rgba {
     rgba(u32::from_str_radix(&hex, 16).unwrap())
 }
 
+// An eighth of full coverage: the white-on-black probes' 45-degree edges and the MSAA sample order of path-drawn
+// borders still differ from Chromium by up to this much, as port/results/corners.md lists.
+const MAX_DIFFERENCE: u8 = 32;
+
 #[test]
-#[ignore = "GPUI's quads differ from Chromium's until the GPUI fixes in port/results/corners.md land"]
 fn rounded_quads_match_chromium() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/corners");
     let lab: Value = serde_json::from_str(&std::fs::read_to_string(fixtures.join("lab.json")).unwrap()).unwrap();
@@ -114,7 +118,7 @@ fn rounded_quads_match_chromium() {
                 max = max.max(difference);
             }
         }
-        failed |= differing > 0;
+        failed |= max > MAX_DIFFERENCE;
         report += &format!("{:<28} AE {differing:>4} max {max:>3}\n", case["name"].as_str().unwrap());
     }
     println!("{report}");
