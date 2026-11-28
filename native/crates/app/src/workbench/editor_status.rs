@@ -537,9 +537,20 @@ impl Workbench {
             return true;
         }
         if self.editor_focus.is_focused(window) && self.tab_focus_mode() {
+            // The DOM order puts the group's title, with its active tab, before the editor.
+            match backwards {
+                true if self.editor_show_tabs() == "multiple" && !self.drawing_compact_part() => window.focus(&self.editor_tab_focus, cx),
+                true => {}
+                false => {
+                    self.status_entry_focus = None;
+                    window.focus(&self.status_bar_focus, cx);
+                }
+            }
+            return true;
+        }
+        if self.editor_tab_focus.is_focused(window) {
             if !backwards {
-                self.status_entry_focus = None;
-                window.focus(&self.status_bar_focus, cx);
+                window.focus(&self.editor_focus, cx);
             }
             return true;
         }

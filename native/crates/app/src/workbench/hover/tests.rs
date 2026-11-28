@@ -593,3 +593,50 @@ fn a_merged_view_title_is_the_tab_stop_before_its_body(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_input(window)), Some(InputId::Search(SearchField::Query)), "Tab from the title");
 }
+
+/// multiEditorTabsControl.ts: the active tab is the group title's tab stop before the editor; the arrows, Home and
+/// End open their editor and keep the focus on its tab, Enter opens it with the focus, showHover shows its hover.
+#[gpui::test]
+fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-editor-tab", cx);
+    let dir = std::env::temp_dir().join(format!("code-gpui-hover-editor-tab-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join(name), true, window, cx));
+    }
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.watch_editor_focus(window, cx);
+        window.activate_window();
+        window.focus(&workbench.editor_focus, cx);
+    });
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| {
+            let name = workbench.editors.active().unwrap().document().path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, workbench.editor_tab_focus.is_focused(window), workbench.editor_focus.is_focused(window))
+        })
+    };
+    let state_of = |name: &str, tab: bool, editor: bool| (name.to_string(), tab, editor);
+
+    cx.simulate_keystrokes("ctrl-shift-m shift-tab");
+    assert_eq!(state(cx), state_of("c.txt", true, false), "Shift+Tab from the editor");
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), state_of("b.txt", true, false));
+    cx.simulate_keystrokes("home left");
+    assert_eq!(state(cx), state_of("a.txt", true, false), "no tab before the first");
+    cx.simulate_keystrokes("end right");
+    assert_eq!(state(cx), state_of("c.txt", true, false), "no tab after the last");
+    cx.simulate_keystrokes("up");
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert!(shown(&workbench, cx).is_some_and(|text| text.contains("b.txt")), "{:?}", shown(&workbench, cx));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), state_of("b.txt", true, false), "the hover gives the tab its focus back");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), state_of("b.txt", false, true), "Tab goes on to the editor");
+    cx.simulate_keystrokes("shift-tab enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    assert_eq!(state(cx), state_of("b.txt", false, true), "Enter opens the editor with the focus");
+    std::fs::remove_dir_all(dir).unwrap();
+}

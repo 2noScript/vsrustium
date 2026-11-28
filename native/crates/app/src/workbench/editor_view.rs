@@ -447,7 +447,52 @@ impl Workbench {
 
     /// editorTabsControl.ts `getHoverTitle`: the long title, with a preview note on a preview editor's tab.
     fn tab_hover(&self, index: usize) -> impl IntoElement {
-        self.editor_title_hover(("tab-hover", index), &self.editors.editors[index])
+        self.editor_title_hover(self.tab_hover_id(index), &self.editors.editors[index])
+    }
+
+    /// Each group's tabs paint their own targets: `showHover` finds the focused tab's by its id.
+    fn tab_hover_id(&self, index: usize) -> gpui::ElementId {
+        gpui::ElementId::NamedInteger(format!("tab-hover-{}", self.editors.id).into(), index as u64)
+    }
+
+    /// The focused tab's hover target, the active group's active tab's.
+    pub(super) fn focused_editor_tab_hover(&self, window: &Window) -> Option<gpui::ElementId> {
+        let index = self.editors.active_index().filter(|_| self.editor_tab_focus.is_focused(window))?;
+        Some(self.tab_hover_id(index))
+    }
+
+    /// The active tab takes the focus with workbench.css's 1px `focusBorder` outline; handleClickOrTouch blurs the
+    /// tab, so a press leaves the focus where it is.
+    fn focusable_editor_tab(&self, tab: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let focus = self.editor_tab_focus.clone();
+        let border = self.theme.color("focusBorder");
+        let outline = canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            if let Some(border) = border.filter(|_| focus.is_focused(window)) {
+                window.paint_quad(gpui::outline(bounds, border, gpui::BorderStyle::Solid));
+            }
+        });
+        tab.track_focus(&self.editor_tab_focus)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_key_down(cx.listener(Self::editor_tab_key_down))
+            .child(outline.absolute().size_full())
+    }
+
+    /// multiEditorTabsControl.ts keyboard accessibility: Left and Up open the previous editor, Right and Down the
+    /// next, Home and End the first and last, keeping the focus on their tab (`focusTabControl`).
+    fn editor_tab_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.editors.active_index().filter(|_| !event.keystroke.modifiers.modified()) else { return };
+        let last = self.editors.editors.len() - 1;
+        let target = match event.keystroke.key.as_str() {
+            "left" | "up" => active.checked_sub(1),
+            "right" | "down" => Some(active + 1).filter(|next| *next <= last),
+            "home" => Some(0),
+            "end" => Some(last),
+            _ => None,
+        };
+        let Some(target) = target else { return };
+        cx.stop_propagation();
+        self.editors.activate(target);
+        self.editors_changed(cx);
     }
 
     /// A tab's or an Open Editors row's hover: the editor's `getTitle(Verbosity.LONG)`.
@@ -593,7 +638,11 @@ impl Workbench {
             // In a tab the badge sits right before the action's padding, without the list rows' 16px end margin.
             .children(badge.map(|badge| badge.mt(px(3.5)).mr(px(0.)).line_height(px(24.))))
             .map(|tab| self.tab_drag_and_drop(tab, self.editors.id, index, cx))
-            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
+            .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                // Enter or Space on the focused tab opens its editor with the focus.
+                if event.is_keyboard() {
+                    return workbench.focus_group(workbench.editors.id, window, cx);
+                }
                 workbench.editors.activate(index);
                 if event.click_count() == 2 {
                     workbench.editors.pin(index);
@@ -611,6 +660,7 @@ impl Workbench {
                 }
             }))
             .child(self.tab_hover(index))
+            .when(active && !self.editor_groups.drawing_inactive, |tab| self.focusable_editor_tab(tab, cx))
             // connectedEditorTabs.css: an inactive tab's close action is transparent until the tab is hovered.
             .group(tab_group.clone())
             .when(!compact, |tab| {

@@ -399,7 +399,7 @@ impl Workbench {
     /// as their own element in the port.
     fn focused_hover_target(&self, window: &Window) -> Option<(ElementId, bool)> {
         let status_entry = || self.focused_status_entry_bounds(window).and_then(|bounds| self.painted_hover_within(bounds));
-        if let Some(id) = self.accessible_view_focused_hover(window).or_else(|| self.timeline_focused_hover(window)).or_else(|| self.banner_focused_hover(window)).or_else(status_entry).or_else(|| self.focused_action_bar_item(window).and_then(|bounds| self.painted_hover_within(bounds))) {
+        if let Some(id) = self.accessible_view_focused_hover(window).or_else(|| self.timeline_focused_hover(window)).or_else(|| self.banner_focused_hover(window)).or_else(|| self.focused_editor_tab_hover(window)).or_else(status_entry).or_else(|| self.focused_action_bar_item(window).and_then(|bounds| self.painted_hover_within(bounds))) {
             return Some((id, true));
         }
         // settingsWidgets.ts rows: `setupDelayedHover`.
