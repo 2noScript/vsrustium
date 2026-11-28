@@ -773,8 +773,8 @@ impl Workbench {
         // A code editor of the tab without the focus (code_editors.rs) lays out, scrolls and takes presses as itself.
         let drawn = self.editors.drawn;
         let model_id = editor.model_id;
-        // diffEditorItemTemplate.ts: a multi diff file's editor has no scrollbars, ruler or shadow
-        // (`handleMouseWheel: false`), the list scrolls it.
+        // diffEditorItemTemplate.ts: a multi diff file's editor has no scrollbars or shadow, only the decorations
+        // ruler (`handleMouseWheel: false`), the list scrolls it.
         let in_multi_diff = self.editors.multi_diff_side(model_id).is_some();
         self.editor_accessibility(div().id(("text-area", editor.model_id as usize)), editor, window)
             .debug_selector(move || format!("text-area-{model_id}"))
@@ -933,7 +933,7 @@ impl Workbench {
                             cx.notify();
                         })),
                     )
-                    .when(!in_cell && !in_multi_diff, |area| area.child(self.overview_ruler(editor).absolute().top_0().right_0().h_full()))
+                    .when(!in_cell, |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
                     .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(VERTICAL_SCROLLBAR_WIDTH)).on_mouse_down(
@@ -2147,7 +2147,9 @@ impl Workbench {
         let [(marker_info_lines, marker_info), (marker_warning_lines, marker_warning), (marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
         let quick_diff = self.quick_diff_ruler_lines(editor);
         let decoration_marks = self.text_decoration_ruler_marks(editor);
-        let border = self.theme.color("editorOverviewRuler.border");
+        // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
+        let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
+        let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;
         let zones: Vec<(usize, f32)> = editor.view_zones.iter().map(|zone| (zone.anchor.map_or(0, |anchor| anchor.line + usize::from(!zone.before)), zone.height)).collect();
@@ -2165,7 +2167,10 @@ impl Workbench {
                 let canvas_height = (f32::from(bounds.size.height) * scale).floor();
                 let viewport_height = f32::from(bounds.size.height);
                 // scrollBeyondLastLine: the last line can scroll to the top of the viewport.
-                let scroll_height = line_top(line_count) + viewport_height - line_height;
+                let scroll_height = match in_multi_diff {
+                    true => line_top(line_count).max(viewport_height),
+                    false => line_top(line_count) + viewport_height - line_height,
+                };
                 let ratio = canvas_height / scroll_height;
                 let lanes = RulerLanes::new(canvas_width);
                 let min_height = (6. * scale).floor();
@@ -2194,7 +2199,8 @@ impl Workbench {
                         let mut y2 = ((line_top(*end_line) + line_height) * ratio).floor();
                         if y2 - y1 < min_height {
                             let half = (min_height / 2.).floor();
-                            let center = ((y1 + y2) / 2.).floor().clamp(half, canvas_height - half);
+                            // A multi diff side shorter than a mark (collapsed: 0px) still lays out its ruler.
+                            let center = ((y1 + y2) / 2.).floor().clamp(half, (canvas_height - half).max(half));
                             (y1, y2) = (center - half, center + half);
                         }
                         previous = match previous {
@@ -2233,7 +2239,7 @@ impl Workbench {
                 let half = (height / 2.).floor();
                 let mut previous: Option<(f32, f32, Rgba)> = None;
                 for (line, color) in cursors.iter().filter_map(|(line, color)| Some((*line, (*color)?))) {
-                    let y1 = (line_top(line) * ratio).floor().clamp(half, canvas_height - half) - half;
+                    let y1 = (line_top(line) * ratio).floor().clamp(half, (canvas_height - half).max(half)) - half;
                     let y2 = y1 + height;
                     previous = match previous {
                         Some((start, end, previous_color)) if y1 <= end + 1. && previous_color == color => Some((start, end.max(y2), color)),
