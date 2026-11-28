@@ -2,8 +2,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
-/// codicons.ts: the icons the workbench registers as another codicon's glyph.
-const DERIVED: [(&str, &str); 18] = [
+/// codicons.ts: the icons the workbench registers as another codicon's glyph, by its id or by its code point
+/// (`register('drop-down-button', 0xeab4)`, chevron-down's; mapping.json lists none of these).
+const DERIVED: [(&str, &str); 24] = [
+    ("drop-down-button", "chevron-down"),
+    ("symbol-customcolor", "symbol-color"),
+    ("workspace-unspecified", "workspace-unknown"),
+    ("git-fetch", "repo-fetch"),
+    ("lightbulb-sparkle-autofix", "lightbulb-sparkle"),
+    ("debug-breakpoint-pending", "issue-draft"),
     ("dialog-error", "error"),
     ("dialog-warning", "warning"),
     ("dialog-info", "info"),
@@ -57,8 +64,6 @@ fn read_aliases(mapping: &Path, icons: &Path) -> HashMap<String, String> {
             }
         }
     }
-    // codicons.ts registers 'git-fetch' again at 0xec1d, repo-fetch's glyph, over codiconsLibrary.ts's 0xecb2.
-    aliases.insert("git-fetch".into(), "repo-fetch".into());
     aliases
 }
 
@@ -79,5 +84,40 @@ mod tests {
         assert_eq!(super::icon_ids("folding-manual-collapsed"), ["folding-manual-collapsed", "folding-collapsed", "chevron-right"]);
         assert_eq!(super::icon_ids("gear"), ["gear"]);
         assert_eq!(super::icon_ids("debug-start"), ["debug-start"]);
+    }
+
+    /// Every codicon and registered icon upstream knows draws the SVG of the code point codicon.css gives it, as
+    /// `Workbench::turned_icon` resolves it. Extension `$(id)`s go the same way; an unregistered one (copilot's
+    /// `$(symbol)`) has no glyph upstream either.
+    #[test]
+    fn every_icon_id_draws_the_svg_of_its_code_point() {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let mut code_points = std::collections::BTreeMap::new();
+        let register = regex::Regex::new(r"register\('([\w-]+)', (?:0x([0-9a-fA-F]+)|'([\w-]+)')\)").unwrap();
+        for file in ["src/vs/base/common/codiconsLibrary.ts", "src/vs/base/common/codicons.ts"] {
+            let source = std::fs::read_to_string(app_root.join(file)).unwrap();
+            for captures in register.captures_iter(&source) {
+                let code_point = match (captures.get(2), captures.get(3)) {
+                    (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16).unwrap(),
+                    (_, Some(alias)) => code_points[alias.as_str()],
+                    _ => unreachable!(),
+                };
+                code_points.insert(captures[1].to_owned(), code_point);
+            }
+        }
+        let registry: std::collections::HashMap<String, String> = serde_json::from_str(include_str!("icon_registry.json")).unwrap();
+        let mapping: std::collections::HashMap<u32, Vec<String>> =
+            serde_json::from_str(&std::fs::read_to_string(app_root.join("node_modules/@vscode/codicons/src/template/mapping.json")).unwrap()).unwrap();
+        let mut wrong = Vec::new();
+        for id in code_points.keys().chain(registry.keys()) {
+            let codicon = *super::icon_ids(id).last().unwrap();
+            let path = super::svg_path(&app_root, crate::symbol_icons::svg_name(codicon));
+            let file = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if !path.exists() || !mapping[&code_points[codicon]].contains(&file) {
+                wrong.push(format!("{id}: {file}"));
+            }
+        }
+        assert!(code_points.len() > 600, "{} codicons", code_points.len());
+        assert_eq!(wrong, Vec::<String>::new());
     }
 }
