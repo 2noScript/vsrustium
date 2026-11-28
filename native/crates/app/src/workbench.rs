@@ -1179,9 +1179,14 @@ impl Workbench {
             (false, true) => 32.,
             (false, false) => 28.,
         };
-        // titlebarpart.css: the items center in the bar above its 1px border, 1.5px higher in a 32px bar than in a 35px one.
+        // titlebarpart.css: the items center in the bar above its 1px border, 1.5px higher in a 32px bar than in a 35px one;
+        // the plain window title is a 22px line, 0.5px higher than the 24px command center's middle.
         let lift = (35. - height) / 2.;
-        let center = div().absolute().top(px(6.5 - lift)).w_full().h(px(24.)).flex().justify_center().items_center().opacity(opacity).child(title);
+        let (top, line) = match command_center_visible {
+            true => (6.5 - lift, 24.),
+            false => (6.5 - lift + 0.5, 22.),
+        };
+        let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().opacity(opacity).child(title);
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
         let layout_actions = [
             ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
