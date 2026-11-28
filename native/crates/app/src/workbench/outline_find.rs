@@ -25,10 +25,8 @@ pub(super) struct OutlineFind {
     previous_pattern: String,
     /// The Fuzzy Match toggle; unset follows `workbench.list.defaultFindMatchType`.
     fuzzy: Option<bool>,
-    /// The row `focusNext(0, true)` moved the tree's focus to, selected once the tree takes the keyboard focus.
-    pub focused: Option<String>,
-    /// outlinePane.ts "expand all nodes when filtering": the expansion and selection before the filter expanded all.
-    saved: Option<(HashSet<(u32, String)>, Option<String>)>,
+    /// outlinePane.ts "expand all nodes when filtering": the expansion, focus and selection before the filter expanded all.
+    saved: Option<(HashSet<(u32, String)>, Option<String>, Vec<String>)>,
 }
 
 /// The find pattern the rows are matched against, while the widget is open with one.
@@ -48,7 +46,6 @@ impl OutlineFind {
             open: false,
             previous_pattern: String::new(),
             fuzzy: None,
-            focused: None,
             saved: None,
         }
     }
@@ -165,11 +162,7 @@ impl Workbench {
         true
     }
 
-    /// The tree takes the keyboard focus; the row the find focused is the one the keys move from.
     fn focus_outline_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(focused) = self.outline_pane.find.focused.take() {
-            self.outline_pane.selected = Some(focused);
-        }
         window.focus(&self.outline_pane.focus.clone(), cx);
     }
 
@@ -180,22 +173,27 @@ impl Workbench {
         let filter_mode = self.outline_pane.view_state.filter_on_type;
         let saved = self.outline_pane.find.saved.is_some();
         if filter_mode && query.is_some() && !saved {
-            self.outline_pane.find.saved = Some((self.outline_pane.toggled.clone(), self.outline_pane.selected.clone()));
+            let pane = &self.outline_pane;
+            self.outline_pane.find.saved = Some((pane.toggled.clone(), pane.focused.clone(), pane.selected.clone()));
             self.set_outline_all_expanded(true, cx);
         } else if query.is_none() && saved {
-            let (toggled, selected) = self.outline_pane.find.saved.take().expect("checked above");
+            let (toggled, focused, selected) = self.outline_pane.find.saved.take().expect("checked above");
             self.outline_pane.toggled = toggled;
+            self.outline_pane.focused = focused;
             self.outline_pane.selected = selected;
         }
-        self.outline_pane.find.focused = None;
         let Some(query) = query else { return cx.notify() };
         let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return };
         let rows = self.outline_rows(*model_id, outline);
         // `focusNext(0, true)`: from the focused row, the first one whose label matches.
-        let start = self.outline_pane.selected.as_deref().and_then(|selected| rows.iter().position(|row| row.id == selected)).unwrap_or(0);
+        let start = self.outline_pane.focused.as_deref().and_then(|focused| rows.iter().position(|row| row.id == focused)).unwrap_or(0);
         let first_match = (0..rows.len()).map(|offset| (start + offset) % rows.len()).find(|&index| query.matches(rows[index].label()).is_some());
-        // shortcut: the focused row is not scrolled into view (`reveal(element, 0.5)`); the tree has no scroll handle yet.
-        self.outline_pane.find.focused = first_match.map(|index| rows[index].id.to_string());
+        let count = rows.len();
+        // abstractTree.ts `FindController.applyPattern`: without a match the focus stays where it is.
+        if let Some(index) = first_match {
+            self.outline_pane.focused = Some(rows[index].id.to_string());
+            self.reveal_outline_index(index, count, true);
+        }
         cx.notify();
     }
 
@@ -234,6 +232,21 @@ impl Workbench {
         if find_focused {
             context.insert("inputFocus".into(), json!(true));
         }
+        // listService.ts `WorkbenchListHasSelectionOrFocus` and the `WorkbenchTreeElement*` keys of the focused row.
+        let pane = &self.outline_pane;
+        context.insert("listHasSelectionOrFocus".into(), json!(pane.focused.is_some() || !pane.selected.is_empty()));
+        let Status::Ready { model_id, outline, .. } = &pane.status else { return };
+        if self.active_notebook_editor().is_some() {
+            return;
+        }
+        let rows = self.outline_rows(*model_id, outline);
+        let Some(index) = pane.focused.as_deref().and_then(|focused| rows.iter().position(|row| row.id == focused)) else { return };
+        let row = &rows[index];
+        let expanded = self.outline_row_expanded(*model_id, row.id);
+        context.insert("treeElementCanCollapse".into(), json!(row.has_children && expanded));
+        context.insert("treeElementCanExpand".into(), json!(row.has_children && !expanded));
+        context.insert("treeElementHasChild".into(), json!(rows.get(index + 1).is_some_and(|child| child.depth > row.depth)));
+        context.insert("treeElementHasParent".into(), json!(row.depth > 0));
     }
 
     /// The list commands of the focused Outline tree, run as the keys the tree takes.
@@ -250,7 +263,49 @@ impl Workbench {
             "list.collapse" => "left",
             "list.select" => "enter",
             "list.toggleExpand" => "space",
-            // shortcut: page moves, multi-select, collapse all and hover do nothing; port them with the tree's focus trait.
+            "list.focusPageDown" => "pagedown",
+            "list.focusPageUp" => "pageup",
+            "list.collapseAll" => {
+                self.set_outline_all_expanded(false, cx);
+                return true;
+            }
+            "list.focusParent" => {
+                self.focus_outline_parent(cx);
+                return true;
+            }
+            "list.collapseAllToFocus" => {
+                self.collapse_outline_focus_deep(cx);
+                return true;
+            }
+            // `selectElement(accessor, true)`: Space's select on a leaf, the focus kept in the tree.
+            "list.selectAndPreserveFocus" => {
+                let Some(focused) = self.outline_pane.focused.clone() else { return true };
+                self.outline_pane.selected = vec![focused.clone()];
+                self.reveal_outline_symbol(&focused, false, window, cx);
+                cx.notify();
+                return true;
+            }
+            "list.showHover" => {
+                self.show_outline_focus_hover(window, cx);
+                return true;
+            }
+            "list.clear" => {
+                self.outline_pane.selected.clear();
+                self.outline_pane.focused = None;
+                cx.notify();
+                return true;
+            }
+            "list.toggleSelection" => {
+                let Some(focused) = self.outline_pane.focused.clone() else { return true };
+                let selected = &mut self.outline_pane.selected;
+                match selected.iter().position(|id| *id == focused) {
+                    Some(index) => drop(selected.remove(index)),
+                    None => selected.push(focused),
+                }
+                cx.notify();
+                return true;
+            }
+            // The multi-select commands need `listSupportsMultiselect`, which the Outline tree never sets.
             _ => return true,
         };
         self.outline_key_down(key, window, cx);

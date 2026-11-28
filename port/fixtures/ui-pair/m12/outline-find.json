@@ -18,5 +18,13 @@
 	{ "shot": "outline-filter" },
 	{ "type": "x" },
 	{ "wait": 1000 },
-	{ "shot": "outline-no-results" }
+	{ "shot": "outline-no-results" },
+	{ "key": "delete" },
+	{ "wait": 1000 },
+	{ "key": "return" },
+	{ "wait": 800 },
+	{ "shot": "outline-tree-focus" },
+	{ "key": "down" },
+	{ "wait": 800 },
+	{ "shot": "outline-focus-moved" }
 ]

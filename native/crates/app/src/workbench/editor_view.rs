@@ -2344,7 +2344,7 @@ struct LineColors {
     selection: Rgba,
 }
 
-fn label_width(text: &str, window: &Window) -> f32 {
+pub(super) fn label_width(text: &str, window: &Window) -> f32 {
     let run = window.text_style().to_run(text.len());
     f32::from(window.text_system().shape_line(text.to_owned().into(), px(13.), &[run], None).width)
 }

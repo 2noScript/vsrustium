@@ -35,6 +35,8 @@ const SCROLL_STEP: f32 = 10.;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ListId {
     Explorer,
+    /// The Outline view's tree, a notebook's outline included.
+    Outline,
     Search,
     KeybindingsTable,
     /// The settings editor's `.settings-tree-container`.
@@ -125,6 +127,7 @@ impl Workbench {
     pub(super) fn list_scroller(&self, list: ListId) -> ListScroller {
         match list {
             ListId::Explorer => ListScroller::Div(self.explorer.scroll.clone()),
+            ListId::Outline => ListScroller::Div(self.outline_pane.scroll.clone()),
             ListId::Search => ListScroller::Div(self.search.scroll.0.borrow().base_handle.clone()),
             ListId::KeybindingsTable => ListScroller::List(self.keybindings_editor.list.clone()),
             ListId::SettingsTree => ListScroller::List(self.settings_editor.tree.clone()),
@@ -162,6 +165,8 @@ impl Workbench {
             Some(ListId::Search)
         } else if self.explorer.focus.is_focused(window) {
             Some(ListId::Explorer)
+        } else if self.outline_pane.focus.is_focused(window) {
+            Some(ListId::Outline)
         } else if self.notebook_views.list_focus.is_focused(window) {
             self.active_notebook_tab().map(|(tab, _)| ListId::Notebook(tab))
         } else {

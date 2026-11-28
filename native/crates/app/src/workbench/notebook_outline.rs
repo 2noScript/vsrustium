@@ -91,7 +91,9 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        Some(div().id("notebook-outline-tree").track_focus(&self.outline_pane.focus).size_full().overflow_y_scroll().line_height(px(ROW_HEIGHT)).children(elements).into_any_element())
+        let tree = div().id("notebook-outline-tree").track_focus(&self.outline_pane.focus).size_full().overflow_y_scroll().track_scroll(&self.outline_pane.scroll).line_height(px(ROW_HEIGHT)).children(elements);
+        // shortcut: no sticky rows over a notebook's outline, `tree_depths` has none for it; add them with its rows.
+        Some(div().relative().size_full().child(tree).child(self.list_scroll_layer(super::list_scroll::ListId::Outline, cx)).into_any_element())
     }
 
     /// outlinePane.ts `updateAllCollapsedCtx` while a notebook editor is active: every top entry is a leaf or collapsed.
