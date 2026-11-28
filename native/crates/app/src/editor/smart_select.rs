@@ -108,6 +108,13 @@ impl OpenEditor {
         }
         all
     }
+
+    /// `BracketSelectionRangeProvider` alone at `position` (1-based column), inner first, as wordDistance.ts asks it.
+    pub fn bracket_selection_ranges(&self, languages: &Languages, position: Position) -> Vec<Span> {
+        let lines = &self.document().lines;
+        let brackets = self.document().tokens.pairs(languages, lines, &self.document().language_id).brackets;
+        bracket_ranges(lines, &char_brackets(lines, &brackets), position)
+    }
 }
 
 /// The ranges around `position`, inner first, each holding the one before, with the lines' leading and trailing
