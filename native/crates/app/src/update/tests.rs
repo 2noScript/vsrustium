@@ -107,7 +107,7 @@ fn serve(replies: &'static [&'static str]) -> (String, std::sync::mpsc::Receiver
 }
 
 fn service_with(config: Result<Config, DisablementReason>, cx: &mut gpui::TestAppContext) -> (Entity<UpdateService>, std::rc::Rc<std::cell::RefCell<Vec<State>>>) {
-    let service = cx.new(|_| UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0 });
+    let service = cx.new(|_| UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, metered: false, deferred: false });
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|cx| cx.subscribe(&service, move |_, state: &State, _| seen.borrow_mut().push(state.clone())).detach());
@@ -200,6 +200,71 @@ fn the_release_channel_picks_the_feed_from_the_next_check(cx: &mut gpui::TestApp
     });
     cx.run_until_parked();
     assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/download/pre-release/darwin-arm64-prerelease.json", "/latest/download/darwin-arm64.json"]);
+}
+
+#[gpui::test]
+fn a_metered_connection_defers_the_automatic_check_until_it_is_not_metered(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("metered-check");
+    let (url, paths) = serve(&["HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"]);
+    let (service, events) = service_with(Ok(config(url, &bundle)), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("default", "latest", cx);
+        service.set_metered(true, cx);
+        service.check_for_updates(false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(service.read_with(cx, |service, _| (service.state().type_name(), service.deferred)), ("idle", true));
+    assert_eq!(paths.try_iter().count(), 0);
+    service.update(cx, |service, cx| service.set_metered(false, cx));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/latest/download/darwin-arm64.json"]);
+    assert!(events.borrow().contains(&State::CheckingForUpdates { explicit: false }));
+}
+
+#[gpui::test]
+fn an_update_found_on_a_metered_connection_waits_for_download(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("metered-download");
+    let body = String::from_utf8(release("bbbb", "1.149.0", 2_000)).unwrap();
+    let reply: &'static str = Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str());
+    let (url, _) = serve(Box::leak(Box::new([reply])));
+    let (service, events) = service_with(Ok(config(url, &bundle)), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.check_for_updates(false, cx);
+        // The connection turns metered while the feed is fetched.
+        service.set_metered(true, cx);
+    });
+    cx.run_until_parked();
+    let available = service.read_with(cx, |service, _| (service.state().type_name(), service.deferred));
+    assert_eq!(available, ("available for download", true));
+    service.update(cx, |service, cx| {
+        service.download_update(false, cx);
+        assert_eq!(service.state().type_name(), "available for download", "an automatic download waits");
+        service.download_update(true, cx);
+        assert_eq!(service.state().type_name(), "downloading", "Download Update (1) downloads on a metered connection");
+    });
+    let State::AvailableForDownload { update } = &events.borrow()[2] else { panic!("{:?}", events.borrow()) };
+    assert_eq!(update.product_version, "1.149.0");
+}
+
+#[gpui::test]
+fn a_deferred_download_starts_once_the_connection_is_not_metered(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("metered-resume");
+    let (service, _) = service_with(Ok(config("http://127.0.0.1:9/feed.json".into(), &bundle)), cx);
+    let update = Update { version: "bbbb".into(), product_version: "1.149.0".into(), timestamp: 2_000, url: "http://127.0.0.1:9/a.zip".into(), sha256hash: "ab".repeat(32) };
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.set_metered(true, cx);
+        service.state = State::AvailableForDownload { update };
+        service.deferred = true;
+        service.set_metered(false, cx);
+        assert_eq!(service.state().type_name(), "available for download", "update.mode manual resumes nothing");
+        service.mode = Some("default".into());
+        service.set_metered(true, cx);
+        service.set_metered(false, cx);
+        assert_eq!(service.state().type_name(), "downloading");
+    });
 }
 
 #[gpui::test]

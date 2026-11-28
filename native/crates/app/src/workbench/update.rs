@@ -25,6 +25,10 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register("update.downloadNow", |_, _, _, cx| {
+            crate::update::service(cx).update(cx, |service, cx| service.download_update(true, cx));
+            Outcome::done()
+        });
         // The disabled menu items' commands, and applyUpdate, which does nothing on macOS.
         for id in ["update.checking", "update.downloading", "update.install", "update.installUpdate"] {
             self.commands.register(id, |_, _, _, _| Outcome::done());
@@ -74,7 +78,7 @@ impl Workbench {
     pub(super) fn update_badge(&self) -> Option<(Badge, String)> {
         let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
         match &self.update_state {
-            State::Downloaded { .. } | State::Ready { .. } => Some((Badge::Number(1), format!("New {name} update available."))),
+            State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => Some((Badge::Number(1), format!("New {name} update available."))),
             State::CheckingForUpdates { .. } => Some((Badge::Progress, format!("Checking for {name} updates..."))),
             State::Downloading { .. } => Some((Badge::Progress, format!("Downloading {name} update..."))),
             _ => None,
@@ -194,6 +198,7 @@ mod tests {
             let steps = [
                 (State::Idle { error: None, not_available: false }, "Check for Updates...", None),
                 (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((Badge::Progress, format!("Checking for {name} updates...")))),
+                (State::AvailableForDownload { update: update.clone() }, "Download Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
                 (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2) }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
                 (State::Ready { update: update.clone(), app: "/tmp/VSRustium.app".into() }, "Restart to Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
             ];

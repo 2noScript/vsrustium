@@ -335,10 +335,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::GlobalActivity, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
     (MenuId::GlobalActivity, None, "workbench.action.openSnippets", "Snippets", "2_configuration", 5., None, None),
     (MenuId::GlobalActivity, Some(MenuId::ThemesSubMenu), "", "Themes", "2_configuration", 7., None, None),
-    // update.ts `appendUpdateMenuItems`; Download Update (1), Installing Update... and Cancelling Update... are for
-    // states macOS does not reach in the port (crate::update::State).
+    // update.ts `appendUpdateMenuItems`; Installing Update... and Cancelling Update... are for states macOS does not
+    // reach in the port (crate::update::State).
     (MenuId::GlobalActivity, None, "update.check", "Check for Updates...", "7_update", 0., Some("updateState == 'idle'"), None),
     (MenuId::GlobalActivity, None, "update.checking", "Checking for Updates...", "7_update", 0., Some("updateState == 'checking for updates'"), Some("false")),
+    (MenuId::GlobalActivity, None, "update.downloadNow", "Download Update (1)", "7_update", 0., Some("updateState == 'available for download'"), None),
     (MenuId::GlobalActivity, None, "update.downloading", "Downloading Update...", "7_update", 0., Some("updateState == 'downloading'"), Some("false")),
     (MenuId::GlobalActivity, None, "update.install", "Install Update... (1)", "7_update", 0., Some("updateState == 'downloaded'"), None),
     (MenuId::GlobalActivity, None, "update.restart", "Restart to Update (1)", "7_update", 2., Some("updateState == 'ready'"), None),

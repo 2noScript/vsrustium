@@ -18,8 +18,7 @@ const FIRST_CHECK: Duration = Duration::from_secs(30);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
-/// update.ts `State` of the darwin flow. Not reached on macOS: `Updating` (Windows), `AvailableForDownload` (Linux,
-/// and macOS on a metered connection, whose deferral the port leaves out), `Overwriting` and `Cancelling`.
+/// update.ts `State` of the darwin flow. Not reached on macOS: `Updating` (Windows), `Overwriting` and `Cancelling`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Uninitialized,
@@ -27,6 +26,8 @@ pub enum State {
     /// `error` and `not_available` are one-time: the state keeps neither after its event.
     Idle { error: Option<String>, not_available: bool },
     CheckingForUpdates { explicit: bool },
+    /// An update found on a metered connection, downloaded when asked or once the connection is not metered.
+    AvailableForDownload { update: Update },
     Downloading { update: Update, explicit: bool, downloaded_bytes: u64, total_bytes: Option<u64> },
     Downloaded { update: Update },
     /// `app` is the verified bundle in the staging folder.
@@ -42,6 +43,7 @@ impl State {
             State::Disabled(_) => "disabled",
             State::Idle { .. } => "idle",
             State::CheckingForUpdates { .. } => "checking for updates",
+            State::AvailableForDownload { .. } => "available for download",
             State::Downloading { .. } => "downloading",
             State::Downloaded { .. } => "downloaded",
             State::Ready { .. } => "ready",
@@ -170,6 +172,10 @@ pub struct UpdateService {
     channel: String,
     /// Bumped to cancel the scheduled checks.
     schedule: u64,
+    /// `meteredConnectionService.isConnectionMetered`, which the windows report.
+    metered: bool,
+    /// An automatic check or download skipped on a metered connection, resumed once it is not metered.
+    deferred: bool,
 }
 
 impl EventEmitter<State> for UpdateService {}
@@ -193,7 +199,7 @@ pub fn service(cx: &mut App) -> Entity<UpdateService> {
             })
             .detach();
         }
-        UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0 }
+        UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, metered: false, deferred: false }
     });
     cx.set_global(GlobalUpdateService(entity.clone()));
     entity
@@ -209,6 +215,7 @@ impl UpdateService {
             eprintln!("[update] update#setState {}", state.type_name());
         }
         self.state = state.clone();
+        self.deferred = false;
         cx.emit(state);
         cx.notify();
         if let State::Idle { .. } = self.state {
@@ -243,17 +250,52 @@ impl UpdateService {
         if matches!(self.state, State::Disabled(_) | State::Uninitialized) {
             self.set_state(State::Idle { error: None, not_available: false }, cx);
         }
-        match mode {
-            "manual" => {}
-            "start" => self.schedule_check(false, cx),
-            _ => self.schedule_check(true, cx),
+        if mode == "manual" {
+            return;
+        }
+        if self.deferred && !self.metered {
+            self.resume_automatic_updates(cx);
+            return;
+        }
+        self.schedule_check(FIRST_CHECK, mode != "start", cx);
+    }
+
+    /// `onDidChangeIsConnectionMetered`: a connection no longer metered resumes what it deferred.
+    pub fn set_metered(&mut self, metered: bool, cx: &mut Context<Self>) {
+        if self.metered == metered {
+            return;
+        }
+        self.metered = metered;
+        if !metered {
+            self.resume_automatic_updates(cx);
         }
     }
 
-    fn schedule_check(&mut self, repeat: bool, cx: &mut Context<Self>) {
+    /// `resumeAutomaticUpdates`: a deferred download starts; from Idle, a check now, and hourly after it with
+    /// `update.mode: default`.
+    fn resume_automatic_updates(&mut self, cx: &mut Context<Self>) {
+        let mode = self.mode.clone().unwrap_or_default();
+        if self.config.is_err() || matches!(mode.as_str(), "" | "none" | "manual") {
+            return;
+        }
+        if let State::AvailableForDownload { .. } = self.state {
+            if self.deferred {
+                self.download_update(false, cx);
+            }
+            return;
+        }
+        if !matches!(self.state, State::Idle { .. }) || (mode == "start" && !self.deferred) {
+            return;
+        }
+        self.deferred = false;
+        self.schedule += 1;
+        self.schedule_check(Duration::ZERO, mode == "default", cx);
+    }
+
+    fn schedule_check(&mut self, first: Duration, repeat: bool, cx: &mut Context<Self>) {
         let id = self.schedule;
         cx.spawn(async move |this, cx| {
-            let mut wait = FIRST_CHECK;
+            let mut wait = first;
             loop {
                 cx.background_executor().timer(wait).await;
                 let current = this.update(cx, |this, cx| {
@@ -272,9 +314,15 @@ impl UpdateService {
         .detach();
     }
 
-    /// `checkForUpdates`: only from Idle. A newer build starts downloading at once, as Squirrel does.
+    /// `checkForUpdates`: only from Idle, and an automatic one not on a metered connection. A newer build starts
+    /// downloading at once, as Squirrel does.
     pub fn check_for_updates(&mut self, explicit: bool, cx: &mut Context<Self>) {
         let (State::Idle { .. }, Ok(config)) = (&self.state, &self.config) else { return };
+        if !explicit && self.metered {
+            eprintln!("[update] update#checkForUpdates - skipping automatic check because connection is metered");
+            self.deferred = true;
+            return;
+        }
         let (config, channel) = (config.clone(), self.channel.clone());
         self.set_state(State::CheckingForUpdates { explicit }, cx);
         let found = cx.background_spawn(async move { find_update(&config, &channel) });
@@ -285,7 +333,7 @@ impl UpdateService {
                     return;
                 }
                 match found {
-                    Ok(Some(update)) => this.download(update, explicit, cx),
+                    Ok(Some(update)) => this.found_update(update, explicit, cx),
                     Ok(None) => this.set_state(State::Idle { error: None, not_available: explicit }, cx),
                     Err(error) => this.on_error(error, cx),
                 }
@@ -307,6 +355,31 @@ impl UpdateService {
             let _ = std::fs::remove_dir_all(&config.staging);
         }
         self.set_state(State::Idle { error: message, not_available: false }, cx);
+    }
+
+    /// The connection turned metered during an automatic check: `deferAutomaticDownload`, as the darwin flow's
+    /// check without download (`checkForUpdateNoDownload`).
+    fn found_update(&mut self, update: Update, explicit: bool, cx: &mut Context<Self>) {
+        if explicit || !self.metered {
+            self.download(update, explicit, cx);
+            return;
+        }
+        eprintln!("[update] update#deferAutomaticDownload - deferring download because connection is metered");
+        self.set_state(State::AvailableForDownload { update }, cx);
+        self.deferred = true;
+    }
+
+    /// `downloadUpdate` (Download Update (1), the title bar entry): only from AvailableForDownload, and an automatic
+    /// one not on a metered connection.
+    pub fn download_update(&mut self, explicit: bool, cx: &mut Context<Self>) {
+        let State::AvailableForDownload { update } = &self.state else { return };
+        if !explicit && self.metered {
+            eprintln!("[update] update#downloadUpdate - skipping download because connection is metered");
+            self.deferred = true;
+            return;
+        }
+        let update = update.clone();
+        self.download(update, explicit, cx);
     }
 
     fn download(&mut self, update: Update, explicit: bool, cx: &mut Context<Self>) {
