@@ -878,19 +878,20 @@ impl Workbench {
                         if !inactive {
                             window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                         }
-                        // As an inactive group's guard: moves over an unfocused code editor do not reach the focused one; they
-                        // go to its own hover (contentHoverController.ts runs per editor).
-                        if let Some(id) = drawn {
-                            let hovered = scrolled.clone();
+                        // Moves over an unfocused code editor or another group's do not reach the focused one; they go to
+                        // its own hover (contentHoverController.ts runs per editor).
+                        if inactive {
+                            let (hovered, id) = (scrolled.clone(), drawn.unwrap_or(model_id));
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                                 if phase != DispatchPhase::Capture || event.pressed_button.is_some() {
                                     return;
                                 }
-                                let over = bounds.contains(&event.position);
-                                hovered.update(cx, |workbench, cx| workbench.code_editor_mouse_moved(id, over.then_some(bounds.origin), event, window, cx));
-                                if over {
-                                    cx.stop_propagation();
+                                if !bounds.contains(&event.position) {
+                                    hovered.update(cx, |workbench, cx| workbench.code_editor_mouse_moved(id, None, event, window, cx));
+                                    return;
                                 }
+                                hovered.update(cx, |workbench, cx| workbench.group_laid_out(group, |workbench| workbench.code_editor_mouse_moved(id, Some(bounds.origin), event, window, cx)));
+                                cx.stop_propagation();
                             });
                         }
                         if middle_scrolling && scrolled.update(cx, |workbench, cx| workbench.middle_scroll_frame(cx)) {
@@ -955,8 +956,8 @@ impl Workbench {
                     .children(middle_scroll_dot)
                     .children(self.empty_editor_hint(editor, metrics.content_left(), cx))
                     .children(self.sticky_scroll_widget(editor, metrics, window, cx))
-                    // Messages and the overlay widgets are the focused editor's; the hover is any code editor's of the tab.
-                    .when(!inactive || drawn.is_some(), |shifted| shifted.children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx)))
+                    // Messages and the overlay widgets are the focused editor's; the hover is any code editor's.
+                    .children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .when(!inactive, |shifted| {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -1973,33 +1974,29 @@ impl Workbench {
     }
 
     /// The model line and visible column under `position` in the active editor laid out with its text area at
-    /// `origin`, as that line's row takes it; `None` off the text.
-    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> Option<(usize, f32)> {
-        let editor = self.editors.active()?;
+    /// `origin`, as that line's row takes it (view zones and wrapped segments counted), kept inside the text; and
+    /// whether `position` is on the text, not the margin or below the last line.
+    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> (usize, f32, bool) {
+        let editor = self.editors.active().expect("a laid out code editor is active");
         let metrics = self.editor_metrics(editor, window);
         let x = f32::from(position.x - origin.x) - metrics.content_left();
         let view_line = editor.view_line_at(f32::from(position.y - origin.y) + editor.scroll.top, self.editors.viewport);
-        if x < 0. || view_line >= editor.view_line_count() {
-            return None;
-        }
-        let segment = editor.segment(view_line);
+        let last_line = editor.view_line_count() - 1;
+        let segment = editor.segment(view_line.min(last_line));
         let layout = editor.line_layout(segment.line);
         let (start, end) = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
-        let x = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
-        Some((segment.line, layout.model_visible(x)))
+        let column = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
+        (segment.line, layout.model_visible(column), x >= 0. && view_line <= last_line)
     }
 
     /// A press for the active editor drawn by `embedded_code_editor` with its text box at `origin`: the line and
     /// column under the pointer take it as the line's own press would.
     pub(super) fn click_active_editor_at(&mut self, origin: gpui::Point<Pixels>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.code_editor_focus_moved();
-        let Some(editor) = self.editors.active() else { return };
-        let metrics = self.editor_metrics(editor, window);
-        let last_line = editor.view_line_count() - 1;
-        let view_line = ((f32::from(event.position.y - origin.y) + editor.scroll.top) / metrics.line_height).max(0.) as usize;
-        let line = editor.model_line(view_line.min(last_line));
-        let x = ((f32::from(event.position.x - origin.x) - metrics.content_left() + editor.scroll.left) / metrics.char_width).max(0.);
-        let visible = editor.line_layout(line).model_visible(x);
+        if self.editors.active().is_none() {
+            return;
+        }
+        let (line, visible, _) = self.active_editor_text_at(origin, event.position, window);
         self.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
         cx.notify();
     }
