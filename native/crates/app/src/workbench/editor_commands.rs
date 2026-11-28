@@ -113,7 +113,10 @@ impl Workbench {
                             "redo" => Some(crate::undo_redo::Direction::Redo),
                             _ => None,
                         };
-                        direction.and_then(|direction| workbench.workspace_undo(direction, window, cx)).unwrap_or_else(|| workbench.run_on_active_editor(command, cx))
+                        match direction {
+                            Some(direction) => workbench.text_undo(direction, window, cx),
+                            None => workbench.run_on_active_editor(command, cx),
+                        }
                     }
                 },
                 // The implementations' priorities: DOM input 1000, explorer 110, custom editor 105.
@@ -140,7 +143,8 @@ impl Workbench {
         for &id in commands::IDS {
             // multicursor.ts FocusNextCursor/FocusPreviousCursor do nothing in a read-only editor.
             let writes = matches!(id, "editor.action.focusNextCursor" | "editor.action.focusPreviousCursor");
-            self.commands.register(id, move |workbench, _, _, cx| {
+            let constraints: &[crate::commands::Constraint] = if matches!(id, "editor.unfold" | "editor.fold") { &[folding_arguments] } else { &[] };
+            self.commands.register_with_constraints(id, constraints, move |workbench, _, _, cx| {
                 if workbench.editors.active().is_some() && !(writes && workbench.active_editor_readonly().is_some()) {
                     workbench.run_editor_command(id, "keyboard", cx);
                 }
@@ -653,6 +657,13 @@ impl Workbench {
         };
         self.editor_command_ran(change, selections_before, cx)
     }
+}
+
+/// folding.ts `foldingArgumentsConstraint`: an object whose `levels`, `direction` and `selectionLines` have their types.
+fn folding_arguments(args: &Value) -> bool {
+    let Some(args) = args.as_object() else { return false };
+    let wrong = |key: &str, right: fn(&Value) -> bool| args.get(key).is_some_and(|value| !right(value));
+    !wrong("levels", Value::is_number) && !wrong("direction", Value::is_string) && !wrong("selectionLines", |lines| lines.as_array().is_some_and(|lines| lines.iter().all(Value::is_number)))
 }
 
 #[cfg(test)]

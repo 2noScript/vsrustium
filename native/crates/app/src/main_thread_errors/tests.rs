@@ -8,7 +8,10 @@ use exthost::session::{ForwardedRequest, OBSERVED_REQ};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+use crate::extension_enablement::EnablementState;
 use crate::host_sync::HostSync;
+use crate::notifications::Run;
+use exthost::gallery::GalleryExtension;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
@@ -86,8 +89,59 @@ fn activation_errors_notify_while_an_extension_is_developed(cx: &mut TestAppCont
         workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
     });
     observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed(Value::Null));
-    observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed(json!({ "dependency": "pub.missing" })));
-    assert_eq!(messages(&workbench, cx), ["Cannot activate the 'My Ext' extension because it depends on an unknown 'pub.missing' extension.", "activate threw"]);
+    assert_eq!(messages(&workbench, cx), ["activate threw"]);
+}
+
+/// mainThreadExtensionService.ts `_handleMissingInstalledDependency` and `_handleMissingNotInstalledDependency`.
+#[gpui::test]
+fn missing_dependencies_offer_reload_enable_or_install(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = open(cx, "dependency");
+    let actions = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let item = workbench.notifications.model.items.first().unwrap();
+            (item.message.raw.clone(), item.primary.iter().map(|action| (action.label.clone(), action.run.clone())).collect::<Vec<_>>())
+        })
+    };
+    let failed = json!([{ "value": "pub.ext" }, { "$isError": true, "message": "missing" }, { "dependency": "pub.dep" }]);
+    let dependency = || ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: json!({ "name": "dep", "displayName": "The Dep" }) };
+    workbench.update(cx, |workbench, _| {
+        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
+        workbench.extensions_viewlet.installed.push(dependency());
+    });
+    observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed.clone());
+    assert_eq!(
+        actions(&workbench, cx),
+        (
+            "Cannot activate the 'My Ext' extension because it depends on the 'The Dep' extension, which is not loaded. Would you like to reload the window to load the extension?".into(),
+            vec![("Reload Window".into(), Run::Command("workbench.action.reloadWindow".into(), vec![]))]
+        )
+    );
+
+    workbench.update(cx, |workbench, cx| {
+        drop(workbench.set_extension_enablement(&["pub.dep".into()], EnablementState::DisabledGlobally, cx));
+        // The enablement change rescans the installed list from disk, where the test extension is not.
+        workbench.extensions_viewlet.installed.push(dependency());
+    });
+    observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed);
+    assert_eq!(
+        actions(&workbench, cx),
+        (
+            "Cannot activate the 'My Ext' extension because it depends on the 'The Dep' extension which is disabled. Would you like to enable the extension and reload the window?".into(),
+            vec![("Enable and Reload".into(), Run::Command("_mainThreadExtensionService.enableAndReload".into(), vec![json!("pub.dep"), json!(false)]))]
+        )
+    );
+
+    let found = GalleryExtension { id: "pub.other".into(), display_name: "Other".into(), publisher_display_name: "Pub".into(), ..GalleryExtension::default() };
+    workbench.update(cx, |workbench, _| workbench.notify_missing_dependency("My Ext", "pub.other", Some(&found)));
+    assert_eq!(
+        actions(&workbench, cx),
+        (
+            "Cannot activate the 'My Ext' extension because it depends on the 'Other' extension from 'Pub', which is not installed. Would you like to install the extension and reload the window?".into(),
+            vec![("Install and Reload".into(), Run::Command("_mainThreadExtensionService.installAndReload".into(), vec![json!("pub.other")]))]
+        )
+    );
+    workbench.update(cx, |workbench, _| workbench.notify_missing_dependency("My Ext", "pub.unknown", None));
+    assert_eq!(actions(&workbench, cx), ("Cannot activate the 'My Ext' extension because it depends on an unknown 'pub.unknown' extension.".into(), vec![]));
 }
 
 #[gpui::test]

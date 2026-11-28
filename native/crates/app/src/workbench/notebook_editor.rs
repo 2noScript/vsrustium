@@ -1520,10 +1520,13 @@ impl Workbench {
         let mut stamps = Vec::new();
         let structural = if redo { model.redo.last() } else { model.undo.last() };
         stamps.extend(structural.map(|entry| (entry.stamp, None)));
+        let direction = if redo { crate::undo_redo::Direction::Redo } else { crate::undo_redo::Direction::Undo };
+        let undo_redo = self.editors.undo_redo.borrow();
         for cell in &model.cells {
-            let (undo, redone) = self.cell_model(&cell.uri).map(OpenEditor::undo_stamps).unwrap_or_default();
-            stamps.extend(if redo { redone } else { undo }.map(|stamp| (stamp, Some(cell.handle))));
+            let Some(key) = self.cell_model(&cell.uri).map(|editor| editor.document().uri_string()) else { continue };
+            stamps.extend(undo_redo.closest_order(&key, direction).map(|stamp| (stamp, Some(cell.handle))));
         }
+        drop(undo_redo);
         let Some((_, target)) = pick(&mut stamps) else { return Some(crate::commands::Outcome::done()) };
         match target {
             Some(handle) => {

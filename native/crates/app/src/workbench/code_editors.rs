@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, Bounds, Context, IntoElement, Window};
 
 use super::Workbench;
+use super::find_widget::FindWidget;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{OpenEditor, Viewport};
 
@@ -23,6 +24,21 @@ pub(super) struct CodeEditors {
     wanted: RefCell<HashSet<(u32, u32)>>,
     /// The ones drawn for the body that draws now, by model id.
     drawn: RefCell<HashMap<u32, AnyElement>>,
+    /// The code editor whose find widget is `Workbench::find`, and the other code editors' widgets (findController.ts:
+    /// a controller and widget per editor).
+    find_owner: Option<(u32, Instance)>,
+    finds: HashMap<(u32, Instance), FindWidget>,
+}
+
+/// A code editor of a group: the one of its text editor pane, whose models change with the tab; a diff or a merge
+/// editor pane's; or one a tab stacks (a multi diff file side, a notebook cell, a playground snippet), by model id.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Instance {
+    Text,
+    DiffOriginal,
+    DiffModified,
+    MergeResult,
+    Stacked(u32),
 }
 
 struct Area {
@@ -51,6 +67,7 @@ impl Workbench {
             self.editors.focus_diff_side(original);
         }
         self.code_editor_focus_moved();
+        self.find_editor_changed();
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }
@@ -65,11 +82,60 @@ impl Workbench {
         let area = self.code_editors.parked.remove(&(group, model_id)).unwrap_or_else(|| self.new_area());
         let focused = self.swap_area(area);
         self.editors.drawn = Some(model_id);
+        self.find_editor_changed();
         let result = run(self);
         self.editors.drawn = None;
+        self.find_editor_changed();
         let area = self.swap_area(focused);
         self.code_editors.parked.insert((group, model_id), area);
         result
+    }
+
+    /// Parks the find widget of the code editor that was active and brings in the active one's; the find and replace
+    /// histories stay (`FindWidgetSearchHistory.getOrCreate`: one per window).
+    pub(super) fn bind_find_widget(&mut self) {
+        let owner = self.active_code_editor_instance();
+        if owner == self.code_editors.find_owner {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.code_editors.find_owner, owner);
+        let incoming = match owner.and_then(|owner| self.code_editors.finds.remove(&owner)) {
+            Some(parked) => parked,
+            // The widget no code editor had yet (none open) becomes this one's.
+            None if previous.is_none() => return,
+            None => self.find.sibling(),
+        };
+        let mut outgoing = std::mem::replace(&mut self.find, incoming);
+        std::mem::swap(&mut self.find.find_history, &mut outgoing.find_history);
+        std::mem::swap(&mut self.find.replace_history, &mut outgoing.replace_history);
+        if let Some(previous) = previous {
+            self.code_editors.finds.insert(previous, outgoing);
+        }
+        // A closed group's and a closed stacked editor's widgets go (`FindController.dispose`).
+        let group = self.editors.id;
+        let (editors, groups) = (&self.editors, &mut self.code_editors.finds);
+        groups.retain(|(owner_group, instance), _| match *owner_group == group {
+            true => !matches!(instance, Instance::Stacked(id) if editors.editor_by_id(*id).is_none()),
+            false => editors.group(*owner_group).is_some(),
+        });
+    }
+
+    fn active_code_editor_instance(&self) -> Option<(u32, Instance)> {
+        let tab = self.editors.active_tab()?;
+        let editor = self.editors.active()?;
+        let instance = if let Some(diff) = self.editors.diffs.get(&tab.model_id) {
+            match diff.original_editor.as_ref().is_some_and(|original| original.model_id == editor.model_id) {
+                true => Instance::DiffOriginal,
+                false => Instance::DiffModified,
+            }
+        } else if self.editors.merges.contains_key(&tab.model_id) {
+            Instance::MergeResult
+        } else if editor.model_id == tab.model_id {
+            Instance::Text
+        } else {
+            Instance::Stacked(editor.model_id)
+        };
+        Some((self.editors.id, instance))
     }
 
     /// The viewport unfocused code editor `model_id` of the group was last laid out in.
@@ -120,11 +186,6 @@ impl Workbench {
             self.code_editors.drawn.borrow_mut().insert(id, area);
         }
         self.editor_groups.drawing_inactive = was_inactive;
-    }
-
-    /// Whether the active group's body asked for unfocused code editor `model_id` last frame.
-    pub(super) fn code_editor_shown(&self, model_id: u32) -> bool {
-        self.code_editors.wanted.borrow().contains(&(self.editors.id, model_id))
     }
 
     /// The body drew: what it did not place is dropped.

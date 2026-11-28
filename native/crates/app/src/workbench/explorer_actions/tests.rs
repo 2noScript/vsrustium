@@ -443,6 +443,26 @@ fn opening_a_file_reveals_it_unless_auto_reveal_is_off_or_excludes_it(cx: &mut T
     std::fs::remove_dir_all(&user).unwrap();
 }
 
+/// explorerView.ts `selectActiveFile` reveals `getCanonicalUri(activeEditor, PRIMARY)`: the modified side of a diff,
+/// whichever side has the focus, and nothing for a multi diff editor.
+#[gpui::test]
+fn a_diff_reveals_its_modified_side_and_a_multi_diff_nothing(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-reveal-diffs", cx);
+    std::fs::write(dir.join("sub/b.txt"), "b").unwrap();
+    let uri = |path: &str| serde_json::json!({ "scheme": "file", "path": dir.join(path) });
+    let options = serde_json::json!({ "title": "Changes", "resources": [{ "originalUri": uri("sub/b.txt"), "modifiedUri": uri("a.txt") }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(focused(&workbench, cx), None, "a multi diff editor has no resource");
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![uri("a.txt"), uri("sub/b.txt"), serde_json::json!("a.txt ↔ b.txt")], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| workbench.editors.focus_diff_side(true));
+    run(&workbench, "workbench.files.action.showActiveFileInExplorer", cx);
+    assert_eq!(focused(&workbench, cx), Some(dir.join("sub/b.txt")), "a diff reveals its modified side");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[gpui::test]
 fn view_title_and_file_actions_collapse_reveal_and_copy_the_active_file(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("explorer-title-actions", cx);

@@ -104,6 +104,7 @@ impl Workbench {
                 cx.set_global(LastClosedWindow(Some(state)));
             }
             workbench.lifecycle.window_closed = true;
+            workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             window.remove_window();
         });
@@ -117,6 +118,7 @@ impl Workbench {
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
                     // storageService's `onWillSaveState` on shutdown: a webview's state changes without an editor change.
                     workbench.save_editor_part_state();
+                    workbench.save_suggest_memory();
                     then(workbench, window, cx)
                 });
             }
@@ -195,6 +197,9 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
     }
     cx.update(|_, cx| {
         save_windows_state(cx);
+        for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+            let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
+        }
         cx.quit();
     })
     .is_ok()

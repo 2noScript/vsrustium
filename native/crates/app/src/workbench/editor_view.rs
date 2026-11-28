@@ -111,7 +111,7 @@ impl Workbench {
                 // mergeEditor.ts: the merge editor has no breadcrumbs.
                 _ if self.editors.active_merge().is_some() => part,
                 _ if compact || self.setting("breadcrumbs.enabled") == json!(false) => part,
-                _ => part.child(self.breadcrumbs(editor, cx).opacity(self.unfocused_editor_opacity(window))),
+                _ => part.child(self.breadcrumbs(self.active_text_editor_control().unwrap_or(editor), cx).opacity(self.unfocused_editor_opacity(window))),
             })
             .map(|part| match self.editors.active_diff() {
                 Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
@@ -773,8 +773,8 @@ impl Workbench {
         // A code editor of the tab without the focus (code_editors.rs) lays out, scrolls and takes presses as itself.
         let drawn = self.editors.drawn;
         let model_id = editor.model_id;
-        // diffEditorItemTemplate.ts: a multi diff file's editor has no scrollbars, ruler or shadow
-        // (`handleMouseWheel: false`), the list scrolls it.
+        // diffEditorItemTemplate.ts: a multi diff file's editor has no scrollbars or shadow, only the decorations
+        // ruler (`handleMouseWheel: false`), the list scrolls it.
         let in_multi_diff = self.editors.multi_diff_side(model_id).is_some();
         self.editor_accessibility(div().id(("text-area", editor.model_id as usize)), editor, window)
             .debug_selector(move || format!("text-area-{model_id}"))
@@ -878,19 +878,20 @@ impl Workbench {
                         if !inactive {
                             window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                         }
-                        // As an inactive group's guard: moves over an unfocused code editor do not reach the focused one; they
-                        // go to its own hover (contentHoverController.ts runs per editor).
-                        if let Some(id) = drawn {
-                            let hovered = scrolled.clone();
+                        // Moves over an unfocused code editor or another group's do not reach the focused one; they go to
+                        // its own hover (contentHoverController.ts runs per editor).
+                        if inactive {
+                            let (hovered, id) = (scrolled.clone(), drawn.unwrap_or(model_id));
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                                 if phase != DispatchPhase::Capture || event.pressed_button.is_some() {
                                     return;
                                 }
-                                let over = bounds.contains(&event.position);
-                                hovered.update(cx, |workbench, cx| workbench.code_editor_mouse_moved(id, over.then_some(bounds.origin), event, window, cx));
-                                if over {
-                                    cx.stop_propagation();
+                                if !bounds.contains(&event.position) {
+                                    hovered.update(cx, |workbench, cx| workbench.code_editor_mouse_moved(id, None, event, window, cx));
+                                    return;
                                 }
+                                hovered.update(cx, |workbench, cx| workbench.group_laid_out(group, |workbench| workbench.code_editor_mouse_moved(id, Some(bounds.origin), event, window, cx)));
+                                cx.stop_propagation();
                             });
                         }
                         if middle_scrolling && scrolled.update(cx, |workbench, cx| workbench.middle_scroll_frame(cx)) {
@@ -940,7 +941,7 @@ impl Workbench {
                             cx.notify();
                         })),
                     )
-                    .when(!in_cell && !in_multi_diff, |area| area.child(self.overview_ruler(editor).absolute().top_0().right_0().h_full()))
+                    .when(!in_cell, |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
                     .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(VERTICAL_SCROLLBAR_WIDTH)).on_mouse_down(
@@ -955,8 +956,8 @@ impl Workbench {
                     .children(middle_scroll_dot)
                     .children(self.empty_editor_hint(editor, metrics.content_left(), self.editors.viewport.width + metrics.content_left() + minimap_width, window, cx))
                     .children(self.sticky_scroll_widget(editor, metrics, window, cx))
-                    // Messages and the overlay widgets are the focused editor's; the hover is any code editor's of the tab.
-                    .when(!inactive || drawn.is_some(), |shifted| shifted.children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx)))
+                    // Messages and the overlay widgets are the focused editor's; the hover is any code editor's.
+                    .children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .when(!inactive, |shifted| {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -967,10 +968,11 @@ impl Workbench {
             )
             // Thread widgets are view zones: they show in an editor without the focus too (a diff's other side).
             .children(self.comment_thread_widgets(editor, metrics.content_left(), metrics.char_width, window, cx))
-            // Overlay widgets: placed from the editor's right edge whichever side the minimap is on.
+            // Overlay widgets: placed from the editor's right edge whichever side the minimap is on. Each code editor
+            // keeps its own find widget open (findController.ts); the other overlays are the focused editor's.
+            .children(self.find_widget(self.editors.viewport.width + metrics.content_left() + minimap_width, metrics.content_left(), minimap_width, window, cx))
             .when(!inactive, |area| {
-                area.children(self.find_widget(self.editors.viewport.width + metrics.content_left() + minimap_width, metrics.content_left(), minimap_width, window, cx))
-                    .children(self.parameter_hints_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
+                area.children(self.parameter_hints_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.lightbulb_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.paste_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.inline_progress_widget(editor, metrics.content_left(), metrics.char_width, cx))
@@ -1975,33 +1977,29 @@ impl Workbench {
     }
 
     /// The model line and visible column under `position` in the active editor laid out with its text area at
-    /// `origin`, as that line's row takes it; `None` off the text.
-    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> Option<(usize, f32)> {
-        let editor = self.editors.active()?;
+    /// `origin`, as that line's row takes it (view zones and wrapped segments counted), kept inside the text; and
+    /// whether `position` is on the text, not the margin or below the last line.
+    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> (usize, f32, bool) {
+        let editor = self.editors.active().expect("a laid out code editor is active");
         let metrics = self.editor_metrics(editor, window);
         let x = f32::from(position.x - origin.x) - metrics.content_left();
         let view_line = editor.view_line_at(f32::from(position.y - origin.y) + editor.scroll.top, self.editors.viewport);
-        if x < 0. || view_line >= editor.view_line_count() {
-            return None;
-        }
-        let segment = editor.segment(view_line);
+        let last_line = editor.view_line_count() - 1;
+        let segment = editor.segment(view_line.min(last_line));
         let layout = editor.line_layout(segment.line);
         let (start, end) = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
-        let x = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
-        Some((segment.line, layout.model_visible(x)))
+        let column = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
+        (segment.line, layout.model_visible(column), x >= 0. && view_line <= last_line)
     }
 
     /// A press for the active editor drawn by `embedded_code_editor` with its text box at `origin`: the line and
     /// column under the pointer take it as the line's own press would.
     pub(super) fn click_active_editor_at(&mut self, origin: gpui::Point<Pixels>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.code_editor_focus_moved();
-        let Some(editor) = self.editors.active() else { return };
-        let metrics = self.editor_metrics(editor, window);
-        let last_line = editor.view_line_count() - 1;
-        let view_line = ((f32::from(event.position.y - origin.y) + editor.scroll.top) / metrics.line_height).max(0.) as usize;
-        let line = editor.model_line(view_line.min(last_line));
-        let x = ((f32::from(event.position.x - origin.x) - metrics.content_left() + editor.scroll.left) / metrics.char_width).max(0.);
-        let visible = editor.line_layout(line).model_visible(x);
+        if self.editors.active().is_none() {
+            return;
+        }
+        let (line, visible, _) = self.active_editor_text_at(origin, event.position, window);
         self.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
         cx.notify();
     }
@@ -2180,8 +2178,11 @@ impl Workbench {
         let [(info_lines, info_color), (error_lines, error_color)] = self.keybinding_ruler_marks(editor);
         let [(marker_info_lines, marker_info), (marker_warning_lines, marker_warning), (marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
         let quick_diff = self.quick_diff_ruler_lines(editor);
+        let [(resolved_lines, resolved), (unresolved_lines, unresolved), (draft_lines, draft)] = self.comment_ruler_lines(editor);
         let decoration_marks = self.text_decoration_ruler_marks(editor);
-        let border = self.theme.color("editorOverviewRuler.border");
+        // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
+        let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
+        let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;
         let zones: Vec<(usize, f32)> = editor.view_zones.iter().map(|zone| (zone.anchor.map_or(0, |anchor| anchor.line + usize::from(!zone.before)), zone.height)).collect();
@@ -2199,7 +2200,10 @@ impl Workbench {
                 let canvas_height = (f32::from(bounds.size.height) * scale).floor();
                 let viewport_height = f32::from(bounds.size.height);
                 // scrollBeyondLastLine: the last line can scroll to the top of the viewport.
-                let scroll_height = line_top(line_count) + viewport_height - line_height;
+                let scroll_height = match in_multi_diff {
+                    true => line_top(line_count).max(viewport_height),
+                    false => line_top(line_count) + viewport_height - line_height,
+                };
                 let ratio = canvas_height / scroll_height;
                 let lanes = RulerLanes::new(canvas_width);
                 let min_height = (6. * scale).floor();
@@ -2215,6 +2219,9 @@ impl Workbench {
                     (&marker_info_lines, marker_info, (lanes.right_x, lanes.right_width)),
                     (&marker_warning_lines, marker_warning, (lanes.right_x, lanes.right_width)),
                     (&marker_error_lines, marker_error, (lanes.right_x, lanes.right_width)),
+                    (&resolved_lines, resolved, center),
+                    (&unresolved_lines, unresolved, center),
+                    (&draft_lines, draft, center),
                     (&highlight_lines, highlight, center),
                     (&read_lines, read_color, center),
                     (&write_lines, write_color, center),
@@ -2228,7 +2235,8 @@ impl Workbench {
                         let mut y2 = ((line_top(*end_line) + line_height) * ratio).floor();
                         if y2 - y1 < min_height {
                             let half = (min_height / 2.).floor();
-                            let center = ((y1 + y2) / 2.).floor().clamp(half, canvas_height - half);
+                            // A multi diff side shorter than a mark (collapsed: 0px) still lays out its ruler.
+                            let center = ((y1 + y2) / 2.).floor().clamp(half, (canvas_height - half).max(half));
                             (y1, y2) = (center - half, center + half);
                         }
                         previous = match previous {
@@ -2267,7 +2275,7 @@ impl Workbench {
                 let half = (height / 2.).floor();
                 let mut previous: Option<(f32, f32, Rgba)> = None;
                 for (line, color) in cursors.iter().filter_map(|(line, color)| Some((*line, (*color)?))) {
-                    let y1 = (line_top(line) * ratio).floor().clamp(half, canvas_height - half) - half;
+                    let y1 = (line_top(line) * ratio).floor().clamp(half, (canvas_height - half).max(half)) - half;
                     let y2 = y1 + height;
                     previous = match previous {
                         Some((start, end, previous_color)) if y1 <= end + 1. && previous_color == color => Some((start, end.max(y2), color)),
@@ -2298,19 +2306,21 @@ impl Workbench {
         // editorStatus.ts `updateColumnSelectionModeElement`, `updateTabFocusModeElement` and `updateInputModeElement`: prominent entries.
         let mut items = Vec::new();
         if self.editors.active().is_some() && self.setting("editor.columnSelection") == true {
-            items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection"));
+            items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
         }
         if self.tab_focus_mode() {
-            items.push(("Tab Moves Focus".to_string(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode"));
+            items.push(("Tab Moves Focus".to_string(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode", "status.editor.tabFocusMode"));
         }
         if self.overtype {
-            items.push(("OVR".to_string(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode"));
+            items.push(("OVR".to_string(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode", "status.editor.inputMode"));
         }
         let prominent_items = items.len();
         // A webview, extension, walkthrough or multi diff editor shows no editor status entries.
         // editorStatusBar.ts `ActiveCellStatus`: a notebook editor shows its active cell (an interactive window's
         // focused input is its own editor).
         let interactive_input = self.editors.active().is_some_and(|active| self.is_interactive_input(active));
+        // editorStatusBar.ts `NotebookIndentationStatus`: a notebook's indentation is an entry of its own.
+        let notebook_indentation = |(label, tooltip, command, _)| (label, tooltip, command, "notebook.status.indentation");
         let notebook_cell = self.active_notebook_editor().filter(|_| !interactive_input).and_then(|editor| Some((editor.focus, self.host.notebooks.model(&editor.notebook)?.cells.len())));
         if let Some((input, cells)) = self.repl_input_status(window) {
             // Seen in the reference with the REPL input focused: its end of line only, between the indentation and
@@ -2321,10 +2331,10 @@ impl Workbench {
                 Some((editor, index, count)) => {
                     if let Some(editor) = editor {
                         let [_, indentation, ..] = Self::editor_status_entries(editor, &self.languages);
-                        items.push(indentation);
+                        items.push(notebook_indentation(indentation));
                     }
                     items.push(eol);
-                    items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell"));
+                    items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
                 }
             }
         } else if let Some((index, count)) = notebook_cell {
@@ -2339,10 +2349,10 @@ impl Workbench {
             items.extend(selection.into_iter().chain(indentation));
             if let Some(editor) = self.editors.active().filter(|editor| editor.document().scheme == crate::notebook::CELL_SCHEME && self.active_cell_has_editor()) {
                 let [_, indentation, ..] = Self::editor_status_entries(editor, &self.languages);
-                items.push(indentation);
+                items.push(notebook_indentation(indentation));
             }
             items.extend(encoding.into_iter().chain(eol).chain(language));
-            items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell"));
+            items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
         } else if let Some((input, notebook)) = self.editors.active().filter(|_| interactive_input).zip(self.active_notebook_editor()) {
             // An interactive window with its input focused: the input's entries (its `activeCodeEditor`), with the
             // notebook's indentation and active cell entries once it has a cell.
@@ -2352,28 +2362,31 @@ impl Workbench {
             let active_cell = self.host.notebooks.model(&notebook.notebook).and_then(|model| model.cells.get(notebook.focus)).and_then(|cell| self.cell_model(&cell.uri));
             if let Some(cell) = active_cell {
                 let [_, cell_indentation, ..] = Self::editor_status_entries(cell, &self.languages);
-                items.push(cell_indentation);
+                items.push(notebook_indentation(cell_indentation));
             }
             items.extend([encoding, eol, language]);
             if cells > 0 {
-                items.push((format!("Cell {} of {cells}", notebook.focus.min(cells - 1) + 1), "", "notebook.centerActiveCell"));
+                items.push((format!("Cell {} of {cells}", notebook.focus.min(cells - 1) + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
             }
         } else if let Some(editor) = self.editors.active().filter(|editor| editor.document().open_error.is_some()) {
             // editorStatus.ts `updateMetadataElement`: a binary editor's size; a placeholder has no text editor entries.
             if let Some(crate::editor::OpenError::Binary(size)) = editor.document().open_error {
-                items.push((super::media_preview::format_size(size), "", ""));
+                items.push((super::media_preview::format_size(size), "", "", "status.editor.info"));
             }
-        } else if let Some(editor) = self.editors.active().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
+        } else if let Some(editor) = self.active_text_editor_control().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
-            items.extend(Self::editor_status_entries(editor, &self.languages));
+            let [selection, indentation, encoding, eol, language] = Self::editor_status_entries(editor, &self.languages);
+            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput is null: no encoding entry.
+            let encoding = self.editors.active_multi_diff().is_none().then_some(encoding);
+            items.extend([selection, indentation].into_iter().chain(encoding).chain([eol, language]));
         }
         items.extend(self.media_preview_status_entries());
         let prominent = (self.theme.color("statusBarItem.prominentBackground"), self.color("statusBarItem.prominentForeground"));
         // A search editor's and a notebook editor's input support neither encodings nor language changes
         // (toEditorWithEncodingSupport, toEditorWithLanguageSupport).
         let fixed_input = self.editors.active().is_some_and(|editor| editor.document().scheme == SEARCH_EDITOR_SCHEME) || self.active_notebook_editor().is_some();
-        let items: Vec<_> = items.into_iter().filter(|(_, _, command)| !fixed_input || !matches!(*command, "workbench.action.editor.changeEncoding" | "workbench.action.editor.changeLanguageMode")).collect();
-        let language_index = items.iter().position(|(_, _, command)| *command == "workbench.action.editor.changeLanguageMode");
+        let items: Vec<_> = items.into_iter().filter(|(_, _, command, _)| !fixed_input || !matches!(*command, "workbench.action.editor.changeEncoding" | "workbench.action.editor.changeLanguageMode")).collect();
+        let language_index = items.iter().position(|(_, _, command, _)| *command == "workbench.action.editor.changeLanguageMode");
         // languageStatus.ts: the combined entry sits left of the language entry, the pinned ones right of it.
         let (combined, pinned) = match language_index {
             Some(_) => self.language_status_items(foreground, cx),
@@ -2384,12 +2397,13 @@ impl Workbench {
         let (margin, padding) = self.status_item_spacing();
         // modernUI statusBar.css: in compact density a `.compact-left` label keeps the 4px padding and drops its left margin.
         let (compact_right_margin, compact_padding) = if self.compact_density() { (margin, padding) } else { (5., 3.) };
-        let items = items.into_iter().enumerate().map(|(index, (label, tooltip, command))| {
+        let items = items.into_iter().enumerate().map(|(index, (label, tooltip, command, id))| {
             let compact = compact_language && Some(index) == language_index;
             // The media preview's dimensions and file size entries have neither tooltip nor command.
             let hover = (!tooltip.is_empty()).then(|| self.hover_target(tooltip, super::hover::HoverContent::Text(tooltip.into()), super::hover::HoverOptions::status_bar()));
             let item = div()
                 .id(("editor-status", index))
+                .debug_selector(move || format!("editor-status-{command}"))
                 .relative()
                 .h_full()
                 .flex_none()
@@ -2407,25 +2421,38 @@ impl Workbench {
                         super::quick_access::show_failure(command.to_owned(), outcome, window, cx);
                     }))
                 });
+            let name = super::status_entries::editor_status_entry_name(id);
             if index >= prominent_items {
-                return item.into_any_element();
+                return (id.to_owned(), name.to_owned(), item.into_any_element());
             }
             // `.prominent-kind` colors the container around the label's 3px margins, with modernUI statusBar.css
             // cornerRadius.small (4px).
-            div().h_full().flex_none().rounded(px(4.)).text_color(prominent.1).when_some(prominent.0, |container, background| container.bg(background)).child(item).into_any_element()
+            let item = div().h_full().flex_none().rounded(px(4.)).text_color(prominent.1).when_some(prominent.0, |container, background| container.bg(background)).child(item);
+            (id.to_owned(), name.to_owned(), item.into_any_element())
         });
-        let mut items: Vec<gpui::AnyElement> = items.collect();
+        let mut items: Vec<(String, String, gpui::AnyElement)> = items.collect();
         if let Some(language_index) = language_index {
-            items.splice(language_index + 1..language_index + 1, self.language_detection_status_item(foreground, cx).into_iter().chain(pinned));
+            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), "Language Detection".to_owned(), item));
+            items.splice(language_index + 1..language_index + 1, detection.into_iter().chain(pinned));
             if let Some(combined) = combined {
-                items.insert(language_index, combined);
+                items.insert(language_index, ("status.languageStatus".to_owned(), "Editor Language Status".to_owned(), combined));
             }
         }
+        let items: Vec<_> = items.into_iter().filter_map(|(id, name, item)| self.status_bar_entry(&id, &name, None, item, cx)).collect();
         div().h_full().flex().text_color(foreground).children(items)
     }
 
-    /// editorStatus.ts entries of the editor: text, tooltip and command.
-    fn editor_status_entries(editor: &OpenEditor, languages: &crate::languages::Languages) -> [(String, &'static str, &'static str); 5] {
+    /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff
+    /// editor's modified side, also while its original side has the focus.
+    fn active_text_editor_control(&self) -> Option<&OpenEditor> {
+        match self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
+            Some(modified) => Some(modified),
+            None => self.editors.active(),
+        }
+    }
+
+    /// editorStatus.ts entries of the editor: text, tooltip, command and status bar id.
+    fn editor_status_entries(editor: &OpenEditor, languages: &crate::languages::Languages) -> [(String, &'static str, &'static str, &'static str); 5] {
         let document = &editor.document();
         let Indentation { tab_size, insert_spaces, .. } = document.indentation;
         let indent_size = document.indentation.indent_size();
@@ -2437,11 +2464,11 @@ impl Workbench {
         let encoding = SUPPORTED_ENCODINGS.iter().find(|supported| supported.id == document.encoding).map_or(document.encoding.as_str(), |supported| supported.label_short);
         let eol = if document.eol == "\r\n" { "CRLF" } else { "LF" };
         [
-            (selection_label(editor), "Go to Line/Column", "workbench.action.gotoLine"),
-            (indentation, "Select Indentation", super::editor_status::CHANGE_INDENTATION),
-            (encoding.into(), "Select Encoding", "workbench.action.editor.changeEncoding"),
-            (eol.into(), "Select End of Line Sequence", "workbench.action.editor.changeEOL"),
-            (languages.name(&document.language_id).to_string(), "Select Language Mode", "workbench.action.editor.changeLanguageMode"),
+            (selection_label(editor), "Go to Line/Column", "workbench.action.gotoLine", "status.editor.selection"),
+            (indentation, "Select Indentation", super::editor_status::CHANGE_INDENTATION, "status.editor.indentation"),
+            (encoding.into(), "Select Encoding", "workbench.action.editor.changeEncoding", "status.editor.encoding"),
+            (eol.into(), "Select End of Line Sequence", "workbench.action.editor.changeEOL", "status.editor.eol"),
+            (languages.name(&document.language_id).to_string(), "Select Language Mode", "workbench.action.editor.changeLanguageMode", "status.editor.mode"),
         ]
     }
 }

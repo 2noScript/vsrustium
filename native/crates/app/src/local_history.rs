@@ -288,7 +288,7 @@ fn hash_hex(value: &str) -> String {
 }
 
 /// extpath.ts `randomPath(undefined, undefined, length)`.
-fn random_name(length: usize) -> String {
+pub(crate) fn random_name(length: usize) -> String {
     const PATH_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     (0..length)
         .map(|_| {

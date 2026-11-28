@@ -176,7 +176,9 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
     let workspace = folder.map(|folder| config::workspace::Workspace::folder(folder.to_path_buf()));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
-        let profile = crate::user_data_profile::ProfileState::resolve(&user.join("data"), &user.join("extensions"), workspace.as_ref(), None, false, false);
+        let mut profiles = crate::user_data_profile::UserDataProfilesService::load(&user.join("data"), &user.join("extensions"));
+        let profile = profiles.resolve(workspace.as_ref(), None, false, false);
+        cx.set_global(profiles);
         let mut workbench = Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.set_user_data_profiles(profile, cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"), cx);

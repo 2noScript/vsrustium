@@ -6,13 +6,17 @@ use std::cmp::Ordering;
 use serde_json::Value;
 
 use crate::editor::Position;
+use word_distance::WordDistance;
 use crate::filters::{FuzzyScore, FuzzyScoreOptions, any_score, fuzzy_score, fuzzy_score_graceful_aggressive};
 
+pub mod memory;
+pub mod word_distance;
 #[cfg(test)]
 mod tests;
 
 /// `CompletionItemKind.Property`, `Text`, `Snippet`.
 pub const KIND_PROPERTY: u64 = 9;
+pub const KIND_KEYWORD: u64 = 17;
 pub const KIND_TEXT: u64 = 18;
 pub const KIND_SNIPPET: u64 = 28;
 /// `CompletionItemTag.Deprecated`.
@@ -59,6 +63,8 @@ pub struct CompletionItem {
     /// The word the item was scored against.
     pub word: String,
     pub index: usize,
+    /// wordDistance.ts `distance`, 0 without `editor.suggest.localityBonus`.
+    pub distance: usize,
 }
 
 impl CompletionItem {
@@ -122,6 +128,7 @@ impl CompletionItem {
             score: FuzzyScore::default_score(),
             word: String::new(),
             index: 0,
+            distance: 0,
         }
     }
 
@@ -201,13 +208,14 @@ pub struct CompletionModel {
     filter_graceful: bool,
     snippet_sort: SnippetSort,
     fuzzy_options: FuzzyScoreOptions,
+    word_distance: Option<WordDistance>,
     /// `stats.pLabelLen`: the 85th percentile of the filtered label lengths.
     pub label_length_percentile: usize,
 }
 
 impl CompletionModel {
-    pub fn new(items: Vec<CompletionItem>, column: usize, line_context: LineContext, filter_graceful: bool, snippet_sort: SnippetSort, fuzzy_options: FuzzyScoreOptions) -> Self {
-        Self { items, column, line_context, filtered: Vec::new(), refilter: Refilter::All, filter_graceful, snippet_sort, fuzzy_options, label_length_percentile: 0 }
+    pub fn new(items: Vec<CompletionItem>, column: usize, line_context: LineContext, filter_graceful: bool, snippet_sort: SnippetSort, fuzzy_options: FuzzyScoreOptions, word_distance: Option<WordDistance>) -> Self {
+        Self { items, column, line_context, filtered: Vec::new(), refilter: Refilter::All, filter_graceful, snippet_sort, fuzzy_options, word_distance, label_length_percentile: 0 }
     }
 
     pub fn line_context(&self) -> &LineContext {
@@ -305,6 +313,7 @@ impl CompletionModel {
                 }
             }
             item.index = index;
+            item.distance = self.word_distance.as_ref().map_or(0, |distance| distance.distance(leading.len(), item.position, &item));
             label_lengths.push(item.label.chars().count());
             target.push(item);
         }
@@ -319,7 +328,7 @@ impl CompletionModel {
 }
 
 /// `_compareCompletionItems` with `_compareCompletionItemsSnippetsUp/Down`: snippets first or last, then score,
-/// then the order the providers gave (distance is 0 without `editor.suggest.localityBonus`).
+/// then distance, then the order the providers gave.
 fn compare_items(a: &CompletionItem, b: &CompletionItem, snippet_sort: SnippetSort) -> Ordering {
     if a.kind != b.kind && snippet_sort != SnippetSort::Inline {
         let snippets_first = snippet_sort == SnippetSort::Top;
@@ -330,7 +339,7 @@ fn compare_items(a: &CompletionItem, b: &CompletionItem, snippet_sort: SnippetSo
             return if snippets_first { Ordering::Greater } else { Ordering::Less };
         }
     }
-    b.score.score.cmp(&a.score.score).then(a.index.cmp(&b.index))
+    b.score.score.cmp(&a.score.score).then(a.distance.cmp(&b.distance)).then(a.index.cmp(&b.index))
 }
 
 /// suggest.ts `getSuggestionComparator` with `defaultComparator`: sort text, then label, then kind; snippets first
@@ -350,8 +359,7 @@ pub fn compare_provided(a: &CompletionItem, b: &CompletionItem, snippet_sort: Sn
     by_sort_text.then_with(by_label).then(a.kind.cmp(&b.kind))
 }
 
-/// `Memory.select` of `editor.suggestSelection: first`: the first preselected item among the top-scored ones, else
-/// the first.
+/// `Memory.select`: the first preselected item among the top-scored ones, else the first.
 pub fn select_first(items: &[CompletionItem]) -> usize {
     let Some(top) = items.first().map(|item| item.score.score) else { return 0 };
     items.iter().take_while(|item| item.score.score == top).position(|item| item.preselect).unwrap_or(0)

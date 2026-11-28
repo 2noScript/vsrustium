@@ -59,13 +59,14 @@ impl Workbench {
     pub(crate) fn start_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let handle = args[0].as_u64().unwrap_or_default();
         let options = &args[1];
+        self.hold_active_during_progress(handle, cx);
         let (priority, delayed) = match options["location"].as_u64() {
             Some(LOCATION_NOTIFICATION) => (Priority::Default, false),
             // Window progress from the API has no command, so it is a silent notification first shown in the status bar.
             Some(LOCATION_WINDOW) => (Priority::Silent, true),
             // progressService.ts `withPaneCompositeProgress` and `withViewProgress`: the activity bar badge.
             _ => {
-                self.start_activity_progress(handle, &options["location"], options["delay"].as_u64(), window, cx);
+                self.start_activity_progress(handle, &options["location"], options["delay"].as_u64(), options["total"].as_f64(), window, cx);
                 return Outcome::done();
             }
         };
@@ -97,6 +98,7 @@ impl Workbench {
     /// `$progressReport(handle, { message, increment })`.
     pub(crate) fn report_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let handle = args[0].as_u64().unwrap_or_default();
+        self.report_activity_progress(handle, &args[1], cx);
         let Some(task) = self.notifications.progress.get_mut(&handle) else { return Outcome::done() };
         let message = args[1]["message"].as_str().filter(|message| !message.is_empty()).map(str::to_owned);
         if message.is_some() {
@@ -111,6 +113,7 @@ impl Workbench {
     /// without a delay; a shown window progress entry stays `WINDOW_DELAY` at least.
     pub(crate) fn end_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let handle = args[0].as_u64().unwrap_or_default();
+        self.release_progress_activity(handle, cx);
         self.end_activity_progress(handle, window, cx);
         let Some(task) = self.notifications.progress.get_mut(&handle) else { return Outcome::done() };
         task.ended = true;
@@ -241,6 +244,7 @@ impl Workbench {
         };
         Some(StatusEntry {
             entry_id: "status.progress".into(),
+            extension_id: None,
             id: "status.progress".into(),
             name: "Progress Message".into(),
             text,

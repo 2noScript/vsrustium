@@ -172,6 +172,12 @@ impl FindController {
         }
     }
 
+    pub fn edited_elsewhere(&mut self, editor: &mut OpenEditor, viewport: Viewport) {
+        if let Some(model) = &mut self.model {
+            model.edited_elsewhere(editor, &mut self.state, viewport);
+        }
+    }
+
     pub fn close_find_widget(&mut self, editor: &mut OpenEditor, viewport: Viewport) {
         self.change(editor, viewport, NewFindState { is_revealed: Some(false), search_scope: Some(None), ..Default::default() }, false);
     }

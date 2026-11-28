@@ -18,7 +18,9 @@ use crate::commands::Outcome;
 use crate::editor::{EditReason, OpenEditor, Position, Selection, utf16_column, word_at};
 use crate::filters::FuzzyScoreOptions;
 use crate::language_features::Candidate;
-use crate::suggest::{CompletionItem, CompletionModel, INSERT_AS_SNIPPET, KIND_TEXT, LineContext, SnippetSort, compare_provided, select_first};
+use crate::suggest::memory::Memory;
+use crate::suggest::word_distance::WordDistance;
+use crate::suggest::{CompletionItem, CompletionModel, INSERT_AS_SNIPPET, KIND_TEXT, LineContext, SnippetSort, compare_provided};
 
 /// The handle of the main thread's word based provider (editorWorkerService.ts `WordBasedCompletionItemProvider`).
 pub(super) const WORD_BASED_PROVIDER: u64 = u64::MAX;
@@ -44,6 +46,9 @@ pub(super) struct Suggest {
     pub(super) widget: super::suggest_widget::WidgetState,
     /// The commit characters of the focused item (`CommitCharacterController._active`).
     commit_characters: Vec<char>,
+    /// suggestMemory.ts `SuggestMemoryService._strategy` and `_persistSoon`.
+    memory: Option<Memory>,
+    persist_memory: Option<Task<()>>,
 }
 
 #[derive(Clone)]
@@ -404,9 +409,13 @@ impl Workbench {
         let context = Self::line_context(editor);
         let filter_graceful = self.suggest_setting(editor, "editor.suggest.filterGraceful") != Value::Bool(false);
         let fuzzy_options = FuzzyScoreOptions { first_match_can_be_weak: self.suggest_setting(editor, "editor.suggest.matchOnWordStartOnly") == Value::Bool(false), ..FuzzyScoreOptions::default() };
+        let word_distance = match self.suggest_setting(editor, "editor.suggest.localityBonus") == Value::Bool(true) {
+            true => WordDistance::new(&editor.document().lines, position, editor.bracket_selection_ranges(&self.languages, Position::new(position.line, position.column + 1))),
+            false => None,
+        };
         let session = self.suggest.session.as_mut().expect("checked above");
         let line_context = LineContext { leading_line_content: context.leading_line_content.clone(), character_count_delta: context.column as isize - session.context.column as isize };
-        session.model = Some(CompletionModel::new(items, session.context.column, line_context, filter_graceful, snippet_sort, fuzzy_options));
+        session.model = Some(CompletionModel::new(items, session.context.column, line_context, filter_graceful, snippet_sort, fuzzy_options, word_distance));
         self.suggest_new_context(context, cx);
     }
 
@@ -478,11 +487,16 @@ impl Workbench {
 
     /// The controller's `onDidSuggest`: `editor.suggest.selectionMode` and the memory pick the focused item.
     fn suggest_did_suggest(&mut self, frozen: bool, cx: &mut Context<Self>) {
+        self.load_suggest_memory();
         let Some(editor) = self.editors.active() else { return };
         let selection_mode = self.suggest_setting(editor, "editor.suggest.selectionMode");
+        let head = editor.selection().head;
+        let (language, line) = (editor.document().language_id.clone(), editor.document().lines[head.line].clone());
         let session = self.suggest.session.as_mut().expect("a session suggests");
         let options = session.options.clone();
-        let index = select_first(session.model.as_mut().expect("a model suggests").items());
+        session.model.as_mut().expect("a model suggests").items();
+        let items = session.model.as_ref().expect("a model suggests").filtered();
+        let index = self.suggest.memory.as_ref().expect("suggest_memory loaded it").select(&language, &line, head.column, items);
         let no_focus = options.auto
             && match selection_mode.as_str().unwrap_or("always") {
                 "never" => true,
@@ -491,6 +505,56 @@ impl Workbench {
                 _ => false,
             };
         self.show_suggestions(index, frozen, options.auto, no_focus, cx);
+    }
+
+    /// suggestMemory.ts `_withStrategy`: the memory of the active editor's `editor.suggestSelection`; a changed mode
+    /// stores the old memory and reads the new one.
+    fn load_suggest_memory(&mut self) {
+        let Some(editor) = self.editors.active() else { return };
+        let mode = self.suggest_setting(editor, "editor.suggestSelection");
+        let mode = mode.as_str().unwrap_or("first");
+        if self.suggest.memory.as_ref().is_some_and(|memory| memory.name() == mode) {
+            return;
+        }
+        self.save_suggest_memory();
+        let mut memory = Memory::new(mode);
+        if let Some(raw) = self.suggest_memory_storage().lock().unwrap().get(&memory_key(&memory)) {
+            memory.from_json(raw);
+        }
+        self.suggest.memory = Some(memory);
+    }
+
+    /// `SuggestMemoryService.memorize` at the cursor, stored 500 ms later.
+    fn memorize_suggestion(&mut self, item: &CompletionItem, cx: &mut Context<Self>) {
+        self.load_suggest_memory();
+        let Some(editor) = self.editors.active() else { return };
+        let head = editor.selection().head;
+        let line = &editor.document().lines[head.line];
+        self.suggest.memory.as_mut().expect("loaded above").memorize(&editor.document().language_id, line, head.column, item);
+        self.suggest.persist_memory = Some(cx.spawn(async |workbench, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let _ = workbench.update(cx, |workbench, _| workbench.save_suggest_memory());
+        }));
+    }
+
+    /// `_saveState`, also on shutdown (`onWillSaveState`). `first` has nothing to store and deletes the key, as
+    /// `store` of `undefined` does.
+    pub(super) fn save_suggest_memory(&mut self) {
+        let Some(memory) = self.suggest.memory.as_mut() else { return };
+        let key = memory_key(memory);
+        let raw = memory.to_json();
+        let storage = self.suggest_memory_storage();
+        let mut storage = storage.lock().unwrap();
+        match raw {
+            Some(raw) => storage.set(&key, raw),
+            None => storage.delete(&key),
+        }
+    }
+
+    /// `editor.suggest.shareSuggestSelections`: the profile's storage, else the workspace's.
+    fn suggest_memory_storage(&self) -> std::sync::Arc<std::sync::Mutex<storage::Storage>> {
+        let share = self.settings.lock().unwrap().get_value(Some("editor.suggest.shareSuggestSelections"), &Overrides::default()) == Some(Value::Bool(true));
+        if share { self.profile_storage.clone() } else { self.workspace_storage.clone() }
     }
 
     /// The widget's `onDidFocus` for the controller: the commit characters of the focused item.
@@ -571,6 +635,7 @@ impl Workbench {
         let Some(item) = session.model.as_mut().and_then(|model| model.items().get(index).cloned()) else { return };
         let line_suffix = session.line_suffix;
         let clipboard = session.options.clipboard.clone().or_else(|| cx.read_from_clipboard().and_then(|clipboard| clipboard.text()));
+        self.memorize_suggestion(&item, cx);
         let Some(editor) = self.editors.active_mut() else { return };
         if !flags.no_before_undo_stop {
             editor.push_undo_stop();
@@ -774,6 +839,10 @@ fn line_words(line: &str) -> Vec<String> {
         }
     }
     words
+}
+
+fn memory_key(memory: &Memory) -> String {
+    format!("suggest/memories/{}", memory.name())
 }
 
 fn snippet_sort(value: &Value) -> SnippetSort {

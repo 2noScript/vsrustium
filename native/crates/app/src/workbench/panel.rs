@@ -401,6 +401,12 @@ impl Workbench {
             None => (self.empty_pane_message(drop_feedback).into_any_element(), None),
         };
         let content_bounds = self.composite_bar(part).content_bounds.clone();
+        // part.css: the composite progress bar at the title's bottom 2px; a merged view's own bar sits there too.
+        let merged_view = active.and_then(|container| match self.views_in(container).iter().filter(|view| self.movable_view_shown(view)).collect::<Vec<_>>()[..] {
+            [view] => Some(view.id),
+            _ => None,
+        });
+        let progress_bars = active.into_iter().chain(merged_view).filter_map(|scope| self.scoped_progress_bar(scope)).map(|bar| bar.top(px(-2.)));
         self.pane_composite_card(part, background)
             .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
                 let over = event.bounds.contains(&event.event.position);
@@ -417,7 +423,7 @@ impl Workbench {
             .child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx).on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
                 workbench.drop_view_on_location(dragged.id, part, cx);
             })))
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars))
     }
 
     /// The container's content and title actions: a single view merged into it (its body, its actions in the

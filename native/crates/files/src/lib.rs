@@ -6,6 +6,7 @@ pub mod disk;
 pub mod encoding;
 pub mod glob;
 pub mod operations;
+pub mod user_data;
 pub mod watcher;
 
 /// `FileType` of platform/files/common/files.ts.

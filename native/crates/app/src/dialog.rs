@@ -29,10 +29,16 @@ pub enum InTests {
 /// With `window.dialogStyle: custom` the workbench's custom dialog shows it instead (dialog.contribution.ts).
 #[allow(clippy::too_many_arguments)]
 pub fn show_message_box(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<&str>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
+    show_message_box_with_checkbox(window, in_tests, level, message, detail, buttons, checkbox.map(|label| (label, false)), cx)
+}
+
+/// `show_message_box` with the checkbox's label and its state when the box opens.
+#[allow(clippy::too_many_arguments)]
+pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     let (sender, receiver) = oneshot::channel();
     let ns_window = app_kit_window(window);
     let workbench = crate::workbench::auxiliary_windows::window_workbench(window, cx);
-    let (message, detail, checkbox) = (message.to_owned(), detail.map(str::to_owned), checkbox.map(str::to_owned));
+    let (message, detail, checkbox) = (message.to_owned(), detail.map(str::to_owned), checkbox.map(|(label, checked)| (label.to_owned(), checked)));
     let buttons: Vec<String> = buttons.iter().map(|button| button.to_string()).collect();
     // Begun after this update returns: the sheet takes the key window and GPUI's handlers must not run re-entrantly,
     // and the workbench the caller updates can be read for its dialog style only then.
@@ -53,13 +59,13 @@ pub fn show_message_box(window: &Window, in_tests: InTests, level: PromptLevel, 
             return;
         }
         let Some(ns_window) = ns_window else { return };
-        begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox.as_deref(), sender);
+        begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox, sender);
     })
     .detach();
     receiver
 }
 
-fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[String], checkbox: Option<&str>, sender: oneshot::Sender<(usize, bool)>) {
+fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[String], checkbox: Option<(String, bool)>, sender: oneshot::Sender<(usize, bool)>) {
     let sender = Cell::new(Some(sender));
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
     let alert = NSAlert::new(mtm);
@@ -80,10 +86,13 @@ fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, de
             button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
         }
     }
-    let suppression = checkbox.map(|checkbox| {
+    let suppression = checkbox.map(|(label, checked)| {
         alert.setShowsSuppressionButton(true);
         let suppression = alert.suppressionButton().expect("an alert showing its suppression button has one");
-        suppression.setTitle(&NSString::from_str(checkbox));
+        suppression.setTitle(&NSString::from_str(&label));
+        if checked {
+            suppression.setState(NSControlStateValueOn);
+        }
         suppression
     });
     let count = buttons.len();
