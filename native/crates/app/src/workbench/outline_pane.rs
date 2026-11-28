@@ -172,11 +172,11 @@ impl Workbench {
         let elements: Vec<AnyElement> = rows
             .iter()
             .enumerate()
-            .map(|(index, row)| div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), window, cx)).children(guides.row(index, inset)).into_any_element())
+            .map(|(index, row)| div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset)).into_any_element())
             .collect();
         let list = super::list_scroll::ListId::Outline;
         let sticky = if self.outline_pane.find.is_open() { Vec::new() } else { self.tree_sticky_rows(list, &rows.iter().map(|row| row.depth).collect::<Vec<_>>()) };
-        let sticky_elements = sticky.iter().map(|sticky_row| self.outline_row(model_id, &rows[sticky_row.index], sticky_row.index, focused, focused_row == Some(rows[sticky_row.index].id), query.as_ref(), window, cx)).collect();
+        let sticky_elements = sticky.iter().map(|sticky_row| self.outline_row(model_id, &rows[sticky_row.index], sticky_row.index, focused, focused_row == Some(rows[sticky_row.index].id), query.as_ref(), cx)).collect();
         let sticky_container = self.tree_sticky_container(list, &sticky, sticky_elements, cx);
         let tree = div()
             .id("outline-tree")
@@ -245,7 +245,7 @@ impl Workbench {
     }
 
     /// `DocumentSymbolRenderer`: twistie, colored symbol icon, name and detail, and the problem badge.
-    fn outline_row(&self, model_id: u32, row: &Row, index: usize, tree_focused: bool, row_focused: bool, query: Option<&super::outline_find::OutlineQuery>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn outline_row(&self, model_id: u32, row: &Row, index: usize, tree_focused: bool, row_focused: bool, query: Option<&super::outline_find::OutlineQuery>, cx: &mut Context<Self>) -> AnyElement {
         let highlights = query.and_then(|query| query.matches(row.label())).unwrap_or_default();
         let id = row.id.to_string();
         let selected = self.outline_pane.selected.iter().any(|id| id == row.id);
@@ -264,7 +264,7 @@ impl Workbench {
         };
         let content = match (row.group, row.element) {
             (Some(label), _) => div().child(self.find_highlighted_text(label.to_string(), &highlights)),
-            (None, Some(element)) => self.outline_element_label(element, &highlights, row_focused || selected, (tree_focused && selected).then(|| self.list_selection_icon_color()), window),
+            (None, Some(element)) => self.outline_element_label(element, &highlights, row_focused || selected, (tree_focused && selected).then(|| self.list_selection_icon_color())),
             (None, None) => div(),
         };
         let (selection, selection_foreground) = match tree_focused {
@@ -306,7 +306,7 @@ impl Workbench {
 
     /// `icon_color` overrides the symbol color on a selected row of the focused tree; iconlabel.css shows the detail
     /// at full opacity on a focused or selected row.
-    fn outline_element_label(&self, element: &OutlineElement, highlights: &[std::ops::Range<usize>], focused_or_selected: bool, icon_color: Option<gpui::Rgba>, window: &Window) -> Div {
+    fn outline_element_label(&self, element: &OutlineElement, highlights: &[std::ops::Range<usize>], focused_or_selected: bool, icon_color: Option<gpui::Rgba>) -> Div {
         let symbol = &element.symbol;
         let codicon = crate::symbol_icons::codicon(symbol.kind);
         let icon_color = icon_color.or_else(|| crate::symbol_icons::color_key(codicon).and_then(|key| self.theme.color(key))).unwrap_or(self.color("foreground"));
@@ -322,8 +322,7 @@ impl Workbench {
         });
         let deprecated = symbol.tags.contains(&DEPRECATED);
         let label = symbol.name.replace('\n', "⏎");
-        // GPUI rounds a text box up to whole px, Chromium places the detail after the name's exact width.
-        let name = div().flex_none().w(px(super::editor_view::label_width(&label, window))).when_some(label_color, |name, color| name.text_color(color)).when(deprecated, |name| name.line_through().opacity(0.66)).child(self.find_highlighted_text(label, highlights));
+        let name = div().flex_none().when_some(label_color, |name, color| name.text_color(color)).when(deprecated, |name| name.line_through().opacity(0.66)).child(self.find_highlighted_text(label, highlights));
         let detail = (!symbol.detail.is_empty()).then(|| super::icon_label::label_description().debug_selector(|| "outline-detail".into()).opacity(if focused_or_selected { 1. } else { 0.7 }).min_w_0().overflow_hidden().text_ellipsis().child(symbol.detail.clone()));
         // iconLabel.ts `setupHover` on `.monaco-icon-label`, the name and detail without the symbol icon.
         let hover = self.hover_target(gpui::SharedString::from(format!("outline-hover-{}", element.id)), HoverContent::Text(outline_element_title(element)), HoverOptions::mouse());

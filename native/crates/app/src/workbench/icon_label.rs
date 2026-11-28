@@ -19,4 +19,20 @@ mod tests {
         assert_eq!(style.text.font_size, Some(px(11.7).into()));
         assert_eq!(style.inset.top, Some(px(0.5).into()), "on the name's baseline");
     }
+
+    struct Row;
+
+    impl gpui::Render for Row {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            div().flex().child(div().w(px(10.3)).h(px(1.))).child(label_description().debug_selector(|| "description".into()).w(px(1.)).h(px(1.)))
+        }
+    }
+
+    #[gpui::test]
+    fn the_description_sits_at_the_exact_sum_of_name_and_margin(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Row);
+        cx.run_until_parked();
+        // 10.3 + 5.85 = 16.15px snaps to 32 device px at 2x; rounding each length first gave 21 + 12 = 33.
+        assert_eq!(f32::from(cx.debug_bounds("description").unwrap().origin.x), 16.);
+    }
 }

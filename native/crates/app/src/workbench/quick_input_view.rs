@@ -808,10 +808,6 @@ impl Workbench {
         // listWidget.ts: a focused row's `.codicon` takes quickInputList.focusIconForeground; unset by default, so it inherits the row color.
         let icon_color = if focused { self.theme.color("quickInputList.focusIconForeground").or(foreground) } else { None }.unwrap_or(self.foreground_or("icon.foreground"));
         let highlight = self.color(if focused { "quickInputList.focusHighlightForeground" } else { "list.highlightForeground" });
-        let description = row.item.description.as_ref().filter(|description| !description.is_empty());
-        // GPUI rounds each authored length to a device pixel: the name's width and the description's 5.85px margin
-        // (0.5em of 11.7px) are one length, so the description lands within 0.25px of the reference's.
-        let label_width = highlighted_label_width(&row.item.label, &row.label_highlights, row.item.italic, 16., window) + if description.is_some() { 5.85 } else { 0. };
         let label_box = div()
             .flex_1()
             .min_w_0()
@@ -843,10 +839,10 @@ impl Workbench {
                         Some(icon.mr(px(6.)))
                     }))
                     // A long description is cut, not the name (monaco-icon-label-container's overflow).
-                    .child(div().debug_selector(|| "quick-input-label".into()).flex_none().w(px(label_width)).when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).child(self.highlighted_label(&row.item.label, &row.label_highlights, highlight, 16., icon_color)))
-                    .children(description.map(|description| {
-                        // monaco-icon-label: .label-description at 0.9em, 0.7 opacity; its margin is in the name's width.
-                        super::icon_label::label_description().debug_selector(|| "quick-input-description".into()).ml_0().min_w_0().overflow_hidden().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
+                    .child(div().debug_selector(|| "quick-input-label".into()).flex_none().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).child(self.highlighted_label(&row.item.label, &row.label_highlights, highlight, 16., icon_color)))
+                    .children(row.item.description.as_ref().filter(|description| !description.is_empty()).map(|description| {
+                        // monaco-icon-label: .label-description at 0.9em, 0.7 opacity, 0.5em of its own 11.7px after the name.
+                        super::icon_label::label_description().debug_selector(|| "quick-input-description".into()).min_w_0().overflow_hidden().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
                     })),
             )
             .children(row.item.detail.as_ref().filter(|detail| !detail.is_empty()).map(|detail| {
@@ -991,17 +987,33 @@ impl Workbench {
 
     /// A `HighlightedLabel` with `supportIcons`: `$(name)` draws a codicon, matches are bold in the highlight color.
     pub(super) fn highlighted_label(&self, text: &str, highlights: &[Range<usize>], color: Rgba, icon_size: f32, icon_color: Rgba) -> Div {
+        let chars: Vec<char> = text.chars().collect();
         let mut line = div().flex().items_center().min_w_0();
-        for part in label_parts(text, highlights) {
-            line = match part {
-                LabelPart::Icon(name) => line.child(self.icon(&name, icon_size, icon_size, icon_color)),
-                LabelPart::Text(segment, bold) => {
-                    let highlights = bold.into_iter().map(|range| (range, HighlightStyle { color: Some(color.into()), font_weight: Some(FontWeight::BOLD), ..Default::default() }));
-                    line.child(StyledText::new(segment).with_highlights(highlights))
-                }
-            };
+        let mut segment = String::new();
+        let mut segment_highlights = Vec::new();
+        let mut index = 0;
+        let flush = |line: Div, segment: &mut String, segment_highlights: &mut Vec<(Range<usize>, HighlightStyle)>| {
+            if segment.is_empty() {
+                return line;
+            }
+            let styled = StyledText::new(std::mem::take(segment)).with_highlights(std::mem::take(segment_highlights));
+            line.child(styled)
+        };
+        while index < chars.len() {
+            if let Some((name, length)) = icon_at(&chars[index..]) {
+                line = flush(line, &mut segment, &mut segment_highlights);
+                line = line.child(self.icon(&name, icon_size, icon_size, icon_color));
+                index += length;
+                continue;
+            }
+            let start = segment.len();
+            segment.push(chars[index]);
+            if highlights.iter().any(|range| range.contains(&index)) {
+                segment_highlights.push((start..segment.len(), HighlightStyle { color: Some(color.into()), font_weight: Some(FontWeight::BOLD), ..Default::default() }));
+            }
+            index += 1;
         }
-        line
+        flush(line, &mut segment, &mut segment_highlights)
     }
 
     /// A `.monaco-text-button` label with `supportIcons`. button.css: the button is a flex box, so the whitespace
@@ -1143,76 +1155,6 @@ pub(super) fn icon_at(chars: &[char]) -> Option<(String, usize)> {
     let name = inner.split('~').next().unwrap_or_default();
     let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     valid.then(|| (name.to_owned(), close + 1))
-}
-
-enum LabelPart {
-    Icon(String),
-    /// A text run and its matched (bold) byte ranges.
-    Text(String, Vec<Range<usize>>),
-}
-
-/// Splits a `supportIcons` label at its `$(name)` icons; `highlights` are char indices into `text`.
-fn label_parts(text: &str, highlights: &[Range<usize>]) -> Vec<LabelPart> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut parts = Vec::new();
-    let mut segment = String::new();
-    let mut bold = Vec::new();
-    let mut index = 0;
-    while index < chars.len() {
-        if let Some((name, length)) = icon_at(&chars[index..]) {
-            if !segment.is_empty() {
-                parts.push(LabelPart::Text(std::mem::take(&mut segment), std::mem::take(&mut bold)));
-            }
-            parts.push(LabelPart::Icon(name));
-            index += length;
-            continue;
-        }
-        let start = segment.len();
-        segment.push(chars[index]);
-        if highlights.iter().any(|range| range.contains(&index)) {
-            bold.push(start..segment.len());
-        }
-        index += 1;
-    }
-    if !segment.is_empty() {
-        parts.push(LabelPart::Text(segment, bold));
-    }
-    parts
-}
-
-/// The unrounded width of a `highlighted_label` in 13px text. GPUI rounds a text element's width up to a whole
-/// point; the browser places what follows the label (the description) at the exact width.
-pub(super) fn highlighted_label_width(text: &str, highlights: &[Range<usize>], italic: bool, icon_size: f32, window: &Window) -> f32 {
-    let mut base = window.text_style();
-    if italic {
-        base.font_style = gpui::FontStyle::Italic;
-    }
-    let mut width = 0.;
-    for part in label_parts(text, highlights) {
-        let (segment, bold) = match part {
-            LabelPart::Icon(_) => {
-                width += icon_size;
-                continue;
-            }
-            LabelPart::Text(segment, bold) => (segment, bold),
-        };
-        let mut runs = Vec::new();
-        let mut end = 0;
-        for range in bold {
-            if range.start > end {
-                runs.push(base.to_run(range.start - end));
-            }
-            let mut run = base.to_run(range.len());
-            run.font.weight = FontWeight::BOLD;
-            runs.push(run);
-            end = range.end;
-        }
-        if segment.len() > end {
-            runs.push(base.to_run(segment.len() - end));
-        }
-        width += f32::from(window.text_system().shape_line(segment.into(), px(13.), &runs, None).width);
-    }
-    width
 }
 
 #[cfg(test)]
