@@ -45,6 +45,16 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
    of the file the list shows (diffEditorItemTemplate.ts `render`: editor height and scroll top from the list), the
    modified side editable; edits recompute the file's diff.
 
+## Status
+
+- Done: the focus pointer for the diff editor's original side (`DiffInput.original_focused`, `EditorGroup::focus_diff_side`,
+  `active_diff_modified_mut`); the pane stays hand drawn, with plain selection and cursor (port/notes.md, Diff editor).
+- Open: the drawing seam above. The render chain below `editor_group_body` is `&self` (`notebook_editor_body`,
+  `cell_editor`, `snippet_editor`, `multi_diff_list`), so drawing an unfocused instance through `text_area` needs either
+  those functions on `&mut self` (clone the cell and file data they borrow) or the instance's viewport and bounds
+  readable through a `Cell` while it draws. Multi diff files also need their own `OpenEditor`s per side, attached as
+  `EditorGroup::attach_side_editors` does for a diff, before typing can reach them.
+
 ## Gaps kept named
 
 - Find: one find widget per group, drawn in the focused instance; upstream each editor keeps its own open widget.
