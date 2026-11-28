@@ -984,6 +984,7 @@ impl Workbench {
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, _, cx| {
                 workbench.text_drag_modifiers_changed(event.modifiers, cx);
                 workbench.content_hover_modifiers_changed(event.modifiers, cx);
+                workbench.inline_completions_modifiers_changed(event.modifiers.shift, cx);
                 workbench.links_modifiers_changed(event.modifiers, cx);
                 workbench.definition_link_modifiers_changed(event.modifiers, cx);
                 workbench.inlay_hints_modifiers_changed(event.modifiers, cx);
