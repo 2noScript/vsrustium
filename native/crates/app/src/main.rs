@@ -160,14 +160,6 @@ use main_thread::{HostRequest, WorkbenchMainThread};
 use theme::load_theme;
 use workbench::Workbench;
 
-/// The flags followed by a value; the other arguments without `--` are the folder and the file.
-pub const VALUE_FLAGS: [&str; 12] = ["--enable-proposed-api", "--profile", "--user-data-dir", "--shared-data-dir", "--extensions-dir", "--locale", "--screenshot", "--screenshot-keys", "--screenshot-input", "--theme", "--open-url", "--export-default-keybindings"];
-
-/// The indexes of the folder and file arguments: those that are neither a flag nor a flag's value.
-pub(crate) fn positional_indexes(args: &[String]) -> Vec<usize> {
-    (1..args.len()).filter(|&index| !args[index].starts_with("--") && !VALUE_FLAGS.contains(&args[index - 1].as_str())).collect()
-}
-
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
