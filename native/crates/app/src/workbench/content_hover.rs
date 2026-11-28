@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use config::configuration::Overrides;
-use gpui::{Bounds, Context, FocusHandle, Modifiers, MouseMoveEvent, Pixels, Point, Task, Window};
+use gpui::{Bounds, Context, FocusHandle, Modifiers, MouseMoveEvent, Pixels, Point, ScrollHandle, Task, Window, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -57,6 +57,8 @@ pub(super) struct ContentHover {
     focus_on_show: bool,
     /// contentHoverRendered.ts `_createListenersForPart`: per rendered part (the status bar last), its `tabIndex = 0`.
     pub(super) part_focus: Vec<FocusHandle>,
+    /// The scrollable element of the hover's contents.
+    pub(super) scroll: ScrollHandle,
 }
 
 /// `HoverRangeAnchor` on one model line: the chars `start..end`, or the empty range at a position.
@@ -187,6 +189,13 @@ pub(super) struct HoverSettings {
 
 /// markdownHoverParticipant.ts `createLoadingMessage`.
 const LOADING_ORDINAL: usize = 2000;
+
+/// contentHoverWidget.ts `HORIZONTAL_SCROLLING_BY`.
+const HORIZONTAL_SCROLLING_BY: f32 = 30.;
+
+/// The scroll position (`scrollLeft`, `scrollTop`) a hover scroll action asks for, from the current one, the
+/// visible height and the largest position.
+type HoverScrollTo = fn(Point<f32>, f32, Point<f32>) -> Point<f32>;
 
 impl Workbench {
     pub(super) fn hover_settings(&self, editor: &OpenEditor) -> HoverSettings {
@@ -390,6 +399,26 @@ impl Workbench {
             }
             crate::commands::Outcome::done()
         });
+        // hoverActions.ts ScrollUpHoverAction to GoToBottomHoverAction, with the `hoverFocused` precondition, and
+        // contentHoverWidget.ts's scrolling by the editor's line height, 30px across, the visible height, or to an end.
+        let scrolls: [(&str, HoverScrollTo); 8] = [
+            ("editor.action.scrollUpHover", |scroll, _, _| Point::new(scroll.x, scroll.y - crate::editor::LINE_HEIGHT)),
+            ("editor.action.scrollDownHover", |scroll, _, _| Point::new(scroll.x, scroll.y + crate::editor::LINE_HEIGHT)),
+            ("editor.action.scrollLeftHover", |scroll, _, _| Point::new(scroll.x - HORIZONTAL_SCROLLING_BY, scroll.y)),
+            ("editor.action.scrollRightHover", |scroll, _, _| Point::new(scroll.x + HORIZONTAL_SCROLLING_BY, scroll.y)),
+            ("editor.action.pageUpHover", |scroll, height, _| Point::new(scroll.x, scroll.y - height)),
+            ("editor.action.pageDownHover", |scroll, height, _| Point::new(scroll.x, scroll.y + height)),
+            ("editor.action.goToTopHover", |scroll, _, _| Point::new(scroll.x, 0.)),
+            ("editor.action.goToBottomHover", |scroll, _, max| Point::new(scroll.x, max.y)),
+        ];
+        for (command, scroll_to) in scrolls {
+            self.commands.register(command, move |workbench, _, window, cx| {
+                if workbench.content_hover_focused(window) {
+                    workbench.scroll_content_hover(scroll_to, cx);
+                }
+                crate::commands::Outcome::done()
+            });
+        }
         self.commands.register("editor.action.hideHover", |workbench, _, _, cx| {
             workbench.hide_content_hover(cx);
             crate::commands::Outcome::done()
@@ -408,6 +437,15 @@ impl Workbench {
                 crate::commands::Outcome::done()
             });
         }
+    }
+
+    /// scrollableElement.ts `setScrollPosition`. GPUI offsets are negative, and its layout clamps them.
+    fn scroll_content_hover(&self, scroll_to: HoverScrollTo, cx: &mut Context<Self>) {
+        let scroll = &self.content_hover.scroll;
+        let (offset, max) = (scroll.offset().map(f32::from), scroll.max_offset().map(f32::from));
+        let target = scroll_to(Point::new(-offset.x, -offset.y), f32::from(scroll.bounds().size.height), max);
+        scroll.set_offset(Point::new(px(-target.x), px(-target.y)));
+        cx.notify();
     }
 
     /// contentHoverRendered.ts `focusedHoverPartIndex`.

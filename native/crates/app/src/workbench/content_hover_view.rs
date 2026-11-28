@@ -232,7 +232,7 @@ impl Workbench {
             // hoverContribution.ts: `.hover-row:not(:first-child):not(:empty)` has a top border at half alpha.
             column = column.child(row.when(index > 0, |row| row.border_t_1().border_color(separator)));
         }
-        let contents = div().id("content-hover-contents").overflow_y_scroll().child(column);
+        let contents = div().id("content-hover-contents").overflow_y_scroll().track_scroll(&self.content_hover.scroll).child(column);
         match height {
             Some(height) => contents.h(px(height)),
             None => contents.max_h(px(max_height)),

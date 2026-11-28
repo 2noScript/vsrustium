@@ -405,3 +405,31 @@ fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
     assert_eq!(answer_hover_handles(&messages, hover, cx), [rendered_part_handle(&workbench, 0, cx)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// hoverActions.ts scroll actions on a focused hover (default-macos.json `when: editorHoverFocused`): a line,
+/// a page, the ends, and nothing past them; Left and Right scroll a hover that does not overflow across not at all.
+#[gpui::test]
+fn the_keys_scroll_a_focused_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-scroll");
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![json!({ "focus": true })], window, cx));
+    cx.run_until_parked();
+    let long = (0..80).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n\n");
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    answer_hovers(&messages, json!({ "contents": [{ "value": long }], "range": range }), cx);
+    let (height, max) = workbench.read_with(cx, |workbench, _| {
+        let scroll = &workbench.content_hover.scroll;
+        (f32::from(scroll.bounds().size.height), f32::from(scroll.max_offset().y))
+    });
+    assert!(max > 2. * height, "the hover overflows: {max} past {height}");
+    let keybindings = dir.join("User/keybindings.json");
+    workbench.update(cx, |workbench, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings, cx));
+    let mut tops = Vec::new();
+    for keys in ["down", "pagedown", "right", "end", "up", "home", "up", "left"] {
+        cx.simulate_keystrokes(keys);
+        let offset = workbench.read_with(cx, |workbench, _| workbench.content_hover.scroll.offset());
+        tops.push((-f32::from(offset.x), -f32::from(offset.y)));
+    }
+    let line = crate::editor::LINE_HEIGHT;
+    assert_eq!(tops, [(0., line), (0., line + height), (0., line + height), (0., max), (0., max - line), (0., 0.), (0., 0.), (0., 0.)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
