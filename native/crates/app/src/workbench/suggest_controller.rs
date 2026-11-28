@@ -137,7 +137,7 @@ impl Workbench {
             self.suggest.request = None;
             self.suggest.commit_characters.clear();
             if !retrigger {
-                self.hide_suggest_widget();
+                self.hide_suggest_widget(cx);
             }
             cx.notify();
         }
@@ -495,8 +495,9 @@ impl Workbench {
         let session = self.suggest.session.as_mut().expect("a session suggests");
         let options = session.options.clone();
         session.model.as_mut().expect("a model suggests").items();
-        let items = session.model.as_ref().expect("a model suggests").filtered();
-        let index = self.suggest.memory.as_ref().expect("suggest_memory loaded it").select(&language, &line, head.column, items);
+        let items = self.suggest_items();
+        // `_selectors`: the inline completions' preselector (priority 100) before the memory's.
+        let index = self.inline_completion_preselect(items).unwrap_or_else(|| self.suggest.memory.as_ref().expect("suggest_memory loaded it").select(&language, &line, head.column, items));
         let no_focus = options.auto
             && match selection_mode.as_str().unwrap_or("always") {
                 "never" => true,
@@ -558,8 +559,22 @@ impl Workbench {
     }
 
     /// The widget's `onDidFocus` for the controller: the commit characters of the focused item.
-    pub(super) fn suggest_item_focused(&mut self, item: Option<&CompletionItem>) {
+    pub(super) fn suggest_item_focused(&mut self, item: Option<&CompletionItem>, cx: &mut Context<Self>) {
         self.suggest.commit_characters = item.map(|item| item.commit_characters.clone()).unwrap_or_default();
+        self.inline_completions_suggest_changed(cx);
+    }
+
+    /// `getOverwriteInfo`: the chars before and after the cursor the item replaces, as `editor.suggest.insertMode` or,
+    /// when `alternative`, the other mode says.
+    pub(super) fn suggest_overwrite(&self, item: &CompletionItem, alternative: bool) -> (isize, isize) {
+        let editor = self.editors.active().expect("suggest runs in the active editor");
+        let replace = (self.suggest_setting(editor, "editor.suggest.insertMode") == "replace") != alternative;
+        let head = editor.selection().head;
+        let line_suffix = self.suggest.session.as_ref().expect("a suggest session has the item").line_suffix;
+        let overwrite_before = item.position.column as isize - item.edit_start.column as isize + head.column as isize - item.position.column as isize;
+        let suffix_delta = if head.line == item.position.line { (editor.document().lines[head.line].chars().count() as isize - line_suffix as isize - head.column as isize).max(0) } else { 0 };
+        let end = if replace { item.edit_replace_end } else { item.edit_insert_end };
+        (overwrite_before, end.column as isize - item.position.column as isize + suffix_delta)
     }
 
     /// `SuggestModel.createSuggestFilter`: the kinds `editor.suggest.show*` and `editor.snippetSuggestions: none` hide.
@@ -630,23 +645,17 @@ impl Workbench {
     /// `_insertSuggestion`: the item's text (a snippet, or escaped into one) replaces the overwritten chars around each
     /// cursor, its additional edits apply now or once resolved, and its command runs.
     pub(super) fn insert_suggestion(&mut self, index: usize, flags: InsertFlags, window: &mut Window, cx: &mut Context<Self>) {
-        let insert_mode = self.editors.active().map(|editor| self.suggest_setting(editor, "editor.suggest.insertMode")).unwrap_or_default();
         let Some(session) = self.suggest.session.as_mut() else { return };
         let Some(item) = session.model.as_mut().and_then(|model| model.items().get(index).cloned()) else { return };
-        let line_suffix = session.line_suffix;
         let clipboard = session.options.clipboard.clone().or_else(|| cx.read_from_clipboard().and_then(|clipboard| clipboard.text()));
         self.memorize_suggestion(&item, cx);
+        self.inline_completions_suggest_accepted(&item);
+        let (overwrite_before, overwrite_after) = self.suggest_overwrite(&item, flags.alternative_overwrite);
         let Some(editor) = self.editors.active_mut() else { return };
         if !flags.no_before_undo_stop {
             editor.push_undo_stop();
         }
-        // getOverwriteInfo
-        let replace = (insert_mode == "replace") != flags.alternative_overwrite;
         let head = editor.selection().head;
-        let overwrite_before = item.position.column as isize - item.edit_start.column as isize + head.column as isize - item.position.column as isize;
-        let suffix_delta = if head.line == item.position.line { (editor.document().lines[head.line].chars().count() as isize - line_suffix as isize - head.column as isize).max(0) } else { 0 };
-        let end = if replace { item.edit_replace_end } else { item.edit_insert_end };
-        let overwrite_after = end.column as isize - item.position.column as isize + suffix_delta;
         let mut change = None;
         let sync_edits = item.additional_text_edits.as_array().cloned();
         if let Some(edits) = &sync_edits {

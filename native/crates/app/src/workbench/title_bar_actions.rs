@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::contextkey;
-use crate::menus::{Entry, MenuAction, MenuId, MenuItem, TITLE_BAR_TOGGLES, menu_actions};
+use crate::menus::{EDITOR_ACTIONS_TOGGLE, Entry, MenuAction, MenuId, MenuItem, TITLE_BAR_TOGGLES, menu_actions};
 
 const REVEAL_PATH_COMMAND: &str = "workbench.action.revealPathInFinder";
 /// The command center's one item, `CommandCenterCenter`.
@@ -36,6 +36,22 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        // Hiding keeps the location in profile storage; showing again with tabs moves the actions to the title bar.
+        self.commands.register(EDITOR_ACTIONS_TOGGLE, |workbench, _, _, cx| {
+            const LOCATION: &str = "workbench.editor.editorActionsLocation";
+            let location = workbench.setting(LOCATION);
+            if location != "hidden" {
+                workbench.update_setting(LOCATION, json!("hidden"));
+                workbench.profile_storage.lock().unwrap().set(LOCATION, location.as_str().unwrap_or("default").to_owned());
+            } else {
+                let stored = workbench.profile_storage.lock().unwrap().get(LOCATION).map(str::to_owned);
+                let restored = if workbench.setting("workbench.editor.showTabs") != "none" { "titleBar".to_owned() } else { stored.unwrap_or_else(|| "default".into()) };
+                workbench.update_setting(LOCATION, json!(restored));
+                workbench.profile_storage.lock().unwrap().delete(LOCATION);
+            }
+            cx.notify();
+            Outcome::done()
+        });
     }
 
     /// The title bar's `contextmenu` listener: `menu` is `TitleBarTitleContext` over the title, else `TitleBarContext`.

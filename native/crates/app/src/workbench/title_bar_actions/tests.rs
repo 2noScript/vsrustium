@@ -154,3 +154,42 @@ fn the_command_center_label_is_a_22px_line(cx: &mut TestAppContext) {
     let label = cx.debug_bounds("command-center-label").expect("the command center's label");
     assert_eq!(label.size.height, px(22.));
 }
+
+/// titlebarActions.ts `ToggleEditorActions`: shown while the editor actions can sit in the title bar; hiding keeps
+/// the location in profile storage, showing restores it without tabs and picks the title bar with them.
+#[gpui::test]
+fn the_editor_actions_toggle_restores_the_hidden_location(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-editor-actions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.editorActionsLocation": "titleBar" }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let menu = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_title_bar_context_menu(crate::menus::MenuId::TitleBarContext, point(px(300.), px(15.)), window, cx));
+        let titles = menu_titles(&workbench, cx);
+        cx.simulate_keystrokes("escape");
+        titles
+    };
+    let toggle = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(crate::menus::EDITOR_ACTIONS_TOGGLE, Vec::new(), window, cx)));
+        workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editor.editorActionsLocation"))
+    };
+    let set = |key: &str, value: Value, cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.update_setting(key, value));
+
+    assert!(menu(cx).contains(&"Editor Actions [x]".to_string()));
+    assert_eq!(toggle(cx), json!("hidden"));
+    assert!(menu(cx).contains(&"Editor Actions".to_string()));
+    assert_eq!(toggle(cx), json!("titleBar"), "with tabs the actions go to the title bar");
+
+    set("workbench.editor.showTabs", json!("none"), cx);
+    set("workbench.editor.editorActionsLocation", json!("default"), cx);
+    assert_eq!(toggle(cx), json!("hidden"));
+    assert_eq!(toggle(cx), json!("default"), "without tabs the stored location comes back");
+    set("workbench.editor.showTabs", json!("multiple"), cx);
+    assert!(!menu(cx).iter().any(|title| title.starts_with("Editor Actions")), "tabs with the default location hold the actions");
+    std::fs::remove_dir_all(dir).unwrap();
+}

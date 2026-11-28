@@ -27,42 +27,88 @@ impl Workbench {
         self.commands.register("workbench.action.configureEditor", |workbench, _, window, cx| {
             workbench.execute_command("workbench.action.openSettings", vec![json!({ "jsonEditor": false, "query": "workbench.editor" })], window, cx)
         });
+        // layoutActions.ts `ConfigureEditorTabsAction`.
+        self.commands.register("workbench.action.configureEditorTabs", |workbench, _, window, cx| {
+            workbench.execute_command("workbench.action.openSettings", vec![json!({ "jsonEditor": false, "query": "workbench.editor tab" })], window, cx)
+        });
+        // layoutActions.ts `AbstractSetShowTabsAction` and the editor actions position actions: each writes one setting.
+        let setters = [
+            ("workbench.action.hideEditorTabs", "workbench.editor.showTabs", "none"),
+            ("workbench.action.showMultipleEditorTabs", "workbench.editor.showTabs", "multiple"),
+            ("workbench.action.showEditorTab", "workbench.editor.showTabs", "single"),
+            ("workbench.action.zenHideEditorTabs", "zenMode.showTabs", "none"),
+            ("workbench.action.zenShowMultipleEditorTabs", "zenMode.showTabs", "multiple"),
+            ("workbench.action.zenShowEditorTab", "zenMode.showTabs", "single"),
+            ("workbench.action.editorActionsTitleBar", "workbench.editor.editorActionsLocation", "titleBar"),
+            ("workbench.action.editorActionsDefault", "workbench.editor.editorActionsLocation", "default"),
+            ("workbench.action.hideEditorActions", "workbench.editor.editorActionsLocation", "hidden"),
+            ("workbench.action.showEditorActions", "workbench.editor.editorActionsLocation", "default"),
+        ];
+        for (id, setting, value) in setters {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                workbench.update_setting(setting, json!(value));
+                cx.notify();
+                Outcome::done()
+            });
+        }
     }
 
     /// The editor title's More Actions... (`ToolBar`'s `...`): `MenuId.EditorTitle` but its `navigation` group, a
     /// merge editor's layout items first, right aligned below the button (editorTabsControl.ts `AnchorAlignment.RIGHT`).
-    pub(super) fn editor_title_more_button(&self, color: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// In the title bar (`in_title_bar`) it is the title toolbar's overflow, which adds the layout control's secondary
+    /// items.
+    pub(super) fn editor_title_more_button(&self, color: Rgba, in_title_bar: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let open = self.context_menu.is_some() && self.editor_groups.title_menu_group == Some(self.editors.id);
         self.icon("ellipsis", 22., 16., color)
-            .id("editor-title-more")
+            .id(if in_title_bar { "title-bar-more" } else { "editor-title-more" })
+            .debug_selector(move || if in_title_bar { "title-bar-more" } else { "editor-title-more" }.into())
             .rounded(px(5.))
             .when(open, |icon| icon.bg(self.color("toolbar.activeBackground")))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.show_editor_title_menu(bounds.get(), window, cx);
+                workbench.show_editor_title_menu(bounds.get(), in_title_bar, window, cx);
             }))
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .child(self.hover_target("editor-title-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::mouse()))
     }
 
-    pub(super) fn show_editor_title_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_editor_title_menu(&mut self, anchor: Bounds<Pixels>, in_title_bar: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut context = self.key_context(window);
         context.insert("isSessionsWindow".into(), json!(false));
+        let mut actions = Vec::new();
+        // titlebarPart.ts `createActionToolBarMenus`: the title bar has no editor actions without an active editor.
+        if !in_title_bar || self.editors.active_index().is_some() {
+            actions = self.editor_title_secondary_actions(&context);
+        }
+        // layoutActions.ts `CustomizeLayoutAction`: in `MenuId.LayoutControlMenu`'s `1_layout` group while the editor
+        // actions are in the title bar.
+        if in_title_bar && self.setting("workbench.layoutControl.enabled") != json!(false) {
+            if !actions.is_empty() {
+                actions.push(MenuAction::Separator);
+            }
+            actions.push(MenuAction::Command { id: "workbench.action.customizeLayout".into(), title: "Customize Layout...".into(), enabled: true, checked: false, alt: None });
+        }
+        let args = self.editors.active().map(document_uri).into_iter().collect();
+        self.show_dropdown_menu_actions(actions, &context, anchor, args, window, cx);
+        self.editor_groups.title_menu_group = Some(self.editors.id);
+    }
+
+    /// editorGroupView.ts `createEditorActions`' secondary actions: a merge editor's layout items, `MenuId.EditorTitle`
+    /// but its `navigation` group, and "Reopen Editor With" last while another editor type can open the resource.
+    fn editor_title_secondary_actions(&mut self, context: &std::collections::HashMap<String, Value>) -> Vec<MenuAction> {
         let mut actions = match self.editors.active_merge() {
             Some(_) => self.merge_more_actions(),
             None => Vec::new(),
         };
-        let generic = crate::menus::menu_group_actions(&self.menus, MenuId::EditorTitle, &context, |group| group != "navigation");
+        let generic = crate::menus::menu_group_actions(&self.menus, MenuId::EditorTitle, context, |group| group != "navigation");
         if !actions.is_empty() && !generic.is_empty() {
             actions.push(MenuAction::Separator);
         }
         actions.extend(generic);
-        // editorGroupView.ts `createEditorActions`: "Reopen Editor With" ends the menu while another editor type can
-        // open the active editor's resource.
         if let Some(types) = self.available_editor_types(&[]) {
             if !actions.is_empty() {
                 actions.push(MenuAction::Separator);
@@ -70,9 +116,7 @@ impl Workbench {
             let reopen_with = self.editor_type_actions(types);
             actions.push(MenuAction::Submenu { title: "Reopen Editor With".into(), actions: reopen_with, checked: false });
         }
-        let args = self.editors.active().map(document_uri).into_iter().collect();
-        self.show_dropdown_menu_actions(actions, &context, anchor, args, window, cx);
-        self.editor_groups.title_menu_group = Some(self.editors.id);
+        actions
     }
 
     /// editorGroupView.ts `onShowContainerContextMenu`: `MenuId.EmptyEditorGroupContext` of an empty group, which
@@ -82,6 +126,14 @@ impl Workbench {
         self.editors_changed(cx);
         let context = self.key_context(window);
         self.show_context_menu(MenuId::EmptyEditorGroupContext, &context, point_anchor(pointer), vec![json!({ "groupId": group })], window, cx);
+    }
+
+    /// multiEditorTabsControl.ts: a right press in the tabs container off a tab shows `MenuId.EditorTabsBarContext`
+    /// with the group as its context; focus goes to the editor, as the tab's menu does.
+    pub(super) fn show_tabs_bar_context_menu(&mut self, group: u32, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let context = self.key_context(window);
+        window.focus(&self.editor_focus, cx);
+        self.show_context_menu(MenuId::EditorTabsBarContext, &context, point_anchor(pointer), vec![json!({ "groupId": group })], window, cx);
     }
 
     /// `ContextMenuController._onContextMenu`: focus the editor, put the cursor at the pointer unless a selection

@@ -63,9 +63,18 @@ fn provide(receiver: &Receiver<HostMessage>, items: Value, cx: &mut VisualTestCo
 
 /// `provide` with a whole list, each answer under a new pid.
 fn provide_list(receiver: &Receiver<HostMessage>, list: Value, cx: &mut VisualTestContext) -> Vec<(Value, Value)> {
-    static PID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    cx.executor().advance_clock(Duration::from_millis(1000));
+    wait(cx, 1000);
+    answer(receiver, list, cx)
+}
+
+fn wait(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor().advance_clock(Duration::from_millis(ms));
     cx.run_until_parked();
+}
+
+/// Answers the `$provideInlineCompletions` calls made so far with `list`, without waiting.
+fn answer(receiver: &Receiver<HostMessage>, list: Value, cx: &mut VisualTestContext) -> Vec<(Value, Value)> {
+    static PID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let mut calls = Vec::new();
     for message in receiver.try_iter().filter(|message| message.method == "$provideInlineCompletions") {
         calls.push((message.args[2].clone(), message.args[3].clone()));
@@ -131,19 +140,20 @@ fn accepting_applies_the_additional_text_edits(cx: &mut TestAppContext) {
 /// undefined when onDidChange fires without hint": the provider alone is asked again, at the moved cursor.
 #[gpui::test]
 fn a_provider_change_asks_it_again_with_its_change_hint(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver) = open_with_provider(cx, "inline-change-hint", "foo");
-    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
-    let items = json!([{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }]);
-    let first = provide(&receiver, items.clone(), cx);
-    assert_eq!(first.len(), 1);
-    assert!(first[0].1.get("changeHint").is_none(), "{:?}", first[0].1);
-    run(&workbench, cx, "cursorLeft");
-    for (hint, expected) in [(json!({ "data": { "reason": "modelUpdated", "version": 42 } }), Some(json!({ "data": { "reason": "modelUpdated", "version": 42 } }))), (Value::Null, None)] {
+    let hint = json!({ "data": { "reason": "modelUpdated", "version": 42 } });
+    for (name, hint, expected) in [("inline-change-hint", hint.clone(), Some(hint)), ("inline-no-change-hint", Value::Null, None)] {
+        let (workbench, cx, receiver) = open_with_provider(cx, name, "foo");
+        run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+        let items = json!([{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }]);
+        let first = provide(&receiver, items.clone(), cx);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].1.get("changeHint").is_none(), "{:?}", first[0].1);
+        run(&workbench, cx, "cursorLeft");
         workbench.update_in(cx, |workbench, window, cx| {
             let request = ForwardedRequest { req: 1, proxy: "MainThreadLanguageFeatures", method: "$emitInlineCompletionsChange".into(), args: vec![json!(PROVIDER), hint] };
             _ = workbench.handle_host_request(request, window, cx);
         });
-        let calls = provide(&receiver, items.clone(), cx);
+        let calls = provide(&receiver, items, cx);
         assert_eq!(calls.len(), 1);
         assert_eq!((calls[0].0.clone(), calls[0].1["triggerKind"].clone(), calls[0].1.get("changeHint").cloned()), (json!({ "lineNumber": 1, "column": 3 }), json!(0), expected));
     }
@@ -322,4 +332,284 @@ fn accepting_a_line_takes_its_line_break(cx: &mut TestAppContext) {
     provide(&receiver, json!([{ "insertText": "foobar\nbaz", "range": range(1, 1, 1, 4), "idx": 0 }]), cx);
     run(&workbench, cx, "editor.action.inlineSuggest.acceptNextLine");
     assert_eq!(view(&workbench, cx), "foobar\n[baz]");
+}
+
+const COMPLETIONS: u64 = 11;
+
+/// suggestWidgetModel.test.ts `provider`: suggests "hello" over the word at the cursor, `.` triggers and commits it.
+fn open_with_suggest<'a>(cx: &'a mut TestAppContext, name: &str, settings: &[(&str, Value)]) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
+    let (workbench, cx, receiver) = open_with_provider(cx, name, "");
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.register("$registerCompletionsProvider", vec![json!(COMPLETIONS), json!("*"), json!(["."]), json!(false)]);
+        for (key, value) in settings {
+            workbench.update_setting(key, value.clone());
+        }
+    });
+    (workbench, cx, receiver)
+}
+
+/// Waits out the delays and answers the completion requests with `hello` and the inline ones with `inline_items`,
+/// until none comes; returns the inline requests' contexts.
+fn answer_suggest(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<HostMessage>, inline_items: &Value, cx: &mut VisualTestContext) -> Vec<Value> {
+    answer_suggest_with(workbench, receiver, &[json!({ "a": "hello" })], inline_items, cx)
+}
+
+/// `answer_suggest` with `suggestions`, each over the word at the cursor unless it has its range (`j`).
+fn answer_suggest_with(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<HostMessage>, suggestions: &[Value], inline_items: &Value, cx: &mut VisualTestContext) -> Vec<Value> {
+    let mut contexts = Vec::new();
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        cx.run_until_parked();
+        let messages: Vec<HostMessage> = receiver.try_iter().filter(|message| message.method == "$provideCompletionItems" || message.method == "$provideInlineCompletions").collect();
+        if messages.is_empty() {
+            return contexts;
+        }
+        for message in messages {
+            let answer = match message.method {
+                "$provideInlineCompletions" => {
+                    contexts.push(message.args[3].clone());
+                    json!({ "items": inline_items, "pid": contexts.len() })
+                }
+                _ => {
+                    let (line, head) = workbench.read_with(cx, |workbench, _| {
+                        let editor = workbench.editors.active().unwrap();
+                        (editor.document().lines[0].clone(), editor.selection().head.column)
+                    });
+                    let word = crate::editor::word_at(&line, head).unwrap_or(head..head);
+                    let word_range = range(1, word.start as u64 + 1, 1, word.end as u64 + 1);
+                    let mut items = Vec::new();
+                    for suggestion in suggestions {
+                        let mut item = json!({ "b": crate::suggest::KIND_TEXT, "h": suggestion["a"], "k": ".", "j": word_range });
+                        item.as_object_mut().unwrap().extend(suggestion.as_object().unwrap().clone());
+                        items.push(item);
+                    }
+                    json!({ "a": range(1, head as u64 + 1, 1, head as u64 + 1), "b": items })
+                }
+            };
+            let _ = message.reply.expect("a call").send(Ok(answer));
+        }
+        cx.run_until_parked();
+    }
+}
+
+/// suggestWidgetModel.test.ts "Active" stays unported: upstream skips it, its fix causes microsoft/vscode#166023.
+/// "Ghost Text": with `editor.suggest.preview` the focused suggest item shows as ghost text.
+#[gpui::test]
+fn the_focused_suggest_item_previews_as_ghost_text(cx: &mut TestAppContext) {
+    let quick = json!({ "other": "on", "comments": "off", "strings": "off" });
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-preview", &[("editor.suggest.preview", json!(true)), ("editor.quickSuggestions", quick)]);
+    type_text(&workbench, cx, "h");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    answer_suggest(&workbench, &receiver, &json!([]), cx);
+    assert_eq!(view(&workbench, cx), "h[ello]");
+    type_text(&workbench, cx, ".");
+    answer_suggest(&workbench, &receiver, &json!([]), cx);
+    assert_eq!(view(&workbench, cx), "hello.[hello]");
+    run(&workbench, cx, "hideSuggestWidget");
+    assert_eq!(view(&workbench, cx), "hello.");
+}
+
+/// "offWhenInlineCompletions: conflicting inline completion does not render over the suggest widget".
+#[gpui::test]
+fn an_inline_completion_that_conflicts_with_the_suggest_item_does_not_show(cx: &mut TestAppContext) {
+    let quick = json!({ "other": "offWhenInlineCompletions", "comments": "off", "strings": "off" });
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-conflict", &[("editor.quickSuggestions", quick)]);
+    type_text(&workbench, cx, "h");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+    answer_suggest(&workbench, &receiver, &json!([{ "insertText": "hi there", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.inline_completions.suggest_item.is_some()));
+    assert_eq!(view(&workbench, cx), "h");
+}
+
+/// `_computeAugmentation`: the providers hear the suggest item, and an inline completion that continues it shows
+/// with it, the rest as preview.
+#[gpui::test]
+fn an_inline_completion_that_continues_the_suggest_item_shows_with_it(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-augment", &[]);
+    type_text(&workbench, cx, "h");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    let contexts = answer_suggest(&workbench, &receiver, &json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert_eq!(contexts.last().unwrap()["selectedSuggestionInfo"], json!({ "range": range(1, 1, 1, 2), "text": "hello", "completionKind": crate::suggest::KIND_TEXT, "isSnippetText": false }));
+    assert_eq!(view(&workbench, cx), "h[ello][ world]");
+    let preview: Vec<bool> = workbench.read_with(cx, |workbench, _| workbench.inline_completions.ghosts[0].parts.iter().map(|part| part.preview).collect());
+    assert_eq!(preview, [false, true]);
+    // `handleSuggestAccepted`: accepting the suggest item reports the part of the inline completion it took.
+    run(&workbench, cx, "acceptSelectedSuggestion");
+    let accepted: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$handleInlineCompletionPartialAccept").map(|message| json!([message.args[0], message.args[3], message.args[4]])).collect();
+    assert_eq!(accepted, [json!([PROVIDER, 4, { "kind": 2, "acceptedLength": 5 }])]);
+}
+
+/// `_selectors`: the suggest widget focuses the item the shown inline completion continues, over the first one.
+#[gpui::test]
+fn the_suggest_widget_focuses_the_item_the_inline_completion_continues(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-preselect", &[]);
+    type_text(&workbench, cx, "h");
+    provide(&receiver, json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert_eq!(view(&workbench, cx), "h[ello world]");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    answer_suggest_with(&workbench, &receiver, &[json!({ "a": "hallo" }), json!({ "a": "hello" })], &json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert_eq!(view(&workbench, cx), "h[ello][ world]");
+}
+
+/// `isShiftKeyPressed`: holding Shift previews the suggest item's replace edit instead of its insert edit.
+#[gpui::test]
+fn shift_previews_the_other_of_insert_and_replace(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-shift", &[("editor.suggest.preview", json!(true)), ("editor.quickSuggestions", json!(false))]);
+    type_text(&workbench, cx, "hlo");
+    run(&workbench, cx, "cursorLeft");
+    run(&workbench, cx, "cursorLeft");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    answer_suggest_with(&workbench, &receiver, &[json!({ "a": "hello", "j": { "insert": range(1, 1, 1, 2), "replace": range(1, 1, 1, 4) } })], &json!([]), cx);
+    assert_eq!(view(&workbench, cx), "h[ello]lo");
+    workbench.update(cx, |workbench, cx| workbench.inline_completions_modifiers_changed(true, cx));
+    assert_eq!(view(&workbench, cx), "h[el]lo");
+}
+
+/// inlineCompletions.test.ts "Emits empty response telemetry after instantiation service disposal" stays unported:
+/// the port has no telemetry. "Does not trigger automatically if disabled".
+#[gpui::test]
+fn a_disabled_feature_does_not_ask_while_typing(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-disabled", "");
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.inlineSuggest.enabled", json!(false)));
+    type_text(&workbench, cx, "foo");
+    assert!(provide(&receiver, json!([{ "insertText": "foobar", "idx": 0 }]), cx).is_empty());
+    assert_eq!(view(&workbench, cx), "foo");
+}
+
+/// "Ghost text is shown after trigger".
+#[gpui::test]
+fn ghost_text_shows_after_a_trigger(cx: &mut TestAppContext) {
+    let items = json!([{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }]);
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-shown-after-trigger", "foo");
+    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+    assert_eq!(asked(&provide(&receiver, items.clone(), cx)), [(1, 4, 1)]);
+    assert_eq!(view(&workbench, cx), "foo[bar]");
+}
+
+/// "Ghost text is shown automatically when configured".
+#[gpui::test]
+fn ghost_text_shows_while_typing(cx: &mut TestAppContext) {
+    let items = json!([{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }]);
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-shown-automatically", "");
+    type_text(&workbench, cx, "foo");
+    assert_eq!(asked(&provide(&receiver, items, cx)), [(1, 4, 0)]);
+    assert_eq!(view(&workbench, cx), "foo[bar]");
+}
+
+/// "Ghost text is updated automatically".
+#[gpui::test]
+fn ghost_text_follows_typing_and_the_next_answer(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-updated", "");
+    type_text(&workbench, cx, "foo");
+    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+    assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }]), cx)), [(1, 4, 1)]);
+    assert_eq!(view(&workbench, cx), "foo[bar]");
+    type_text(&workbench, cx, "b");
+    assert_eq!(view(&workbench, cx), "foob[ar]");
+    type_text(&workbench, cx, "i");
+    assert_eq!(view(&workbench, cx), "foobi");
+    assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "foobizz", "range": range(1, 1, 1, 6), "idx": 0 }]), cx)), [(1, 6, 0)]);
+    assert_eq!(view(&workbench, cx), "foobi[zz]");
+}
+
+/// "Unindent whitespace", "Unindent tab" and "No unindent after indentation": an item replacing indentation shows
+/// after it and accepting replaces it; after other text it does not show.
+#[gpui::test]
+fn an_item_over_indentation_unindents_it(cx: &mut TestAppContext) {
+    for (name, typed, edit_column, shown, accepted) in [("inline-unindent", "  ", 2, Some("  [foo]"), " foo"), ("inline-unindent-tab", "\t\t", 2, Some("\t\t[foo]"), "\tfoo"), ("inline-no-unindent", "buzz  ", 6, None, "buzz  ")] {
+        let (workbench, cx, receiver) = open_with_provider(cx, name, "");
+        type_text(&workbench, cx, typed);
+        provide(&receiver, json!([]), cx);
+        run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+        let column = typed.len() as u64 + 1;
+        assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "foo", "range": range(1, edit_column, 1, edit_column + 1), "idx": 0 }]), cx)), [(1, column, 1)]);
+        assert_eq!(view(&workbench, cx), shown.unwrap_or(typed), "{name}");
+        run(&workbench, cx, "editor.action.inlineSuggest.commit");
+        assert_eq!(text(&workbench, cx), accepted, "{name}");
+    }
+}
+
+/// "Next/previous": showing the next item asks explicitly once, then cycles through the items both ways.
+#[gpui::test]
+fn next_and_previous_cycle_through_the_items(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-next-previous", "");
+    type_text(&workbench, cx, "foo");
+    assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "foobar1", "range": range(1, 1, 1, 4), "idx": 0 }]), cx)), [(1, 4, 0)]);
+    assert_eq!(view(&workbench, cx), "foo[bar1]");
+    let items = json!(["foobar1", "foobizz2", "foobuzz3"].iter().enumerate().map(|(idx, text)| json!({ "insertText": text, "range": range(1, 1, 1, 4), "idx": idx })).collect::<Vec<_>>());
+    run(&workbench, cx, "editor.action.inlineSuggest.showNext");
+    assert_eq!(asked(&provide(&receiver, items.clone(), cx)), [(1, 4, 1)]);
+    let mut views = vec![view(&workbench, cx)];
+    for command in ["showNext", "showNext", "showPrevious", "showPrevious", "showPrevious"] {
+        run(&workbench, cx, &format!("editor.action.inlineSuggest.{command}"));
+        assert!(provide(&receiver, items.clone(), cx).is_empty());
+        views.push(view(&workbench, cx));
+    }
+    assert_eq!(views, ["foo[bizz2]", "foo[buzz3]", "foo[bar1]", "foo[buzz3]", "foo[bizz2]", "foo[bar1]"]);
+}
+
+/// "Calling the provider is debounced" and "Backspace is debounced": keys 40ms apart, or backspaces 5ms apart,
+/// ask once, 50ms after the last.
+#[gpui::test]
+fn typing_and_deleting_ask_once_after_the_debounce(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-debounce", "");
+    for typed in ["f", "o", "o"] {
+        type_text(&workbench, cx, typed);
+        wait(cx, 40);
+    }
+    assert!(answer(&receiver, json!({ "items": [] }), cx).is_empty());
+    wait(cx, 400);
+    assert_eq!(asked(&answer(&receiver, json!({ "items": [{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }] }), cx)), [(1, 4, 0)]);
+    for _ in 0..2 {
+        for _ in 0..3 {
+            run(&workbench, cx, "deleteLeft");
+            wait(cx, 5);
+        }
+        type_text(&workbench, cx, "bar");
+    }
+    assert!(answer(&receiver, json!({ "items": [] }), cx).is_empty());
+    wait(cx, 400);
+    assert_eq!(asked(&answer(&receiver, json!({ "items": [] }), cx)), [(1, 4, 0)]);
+}
+
+/// "No race conditions": an answer to a request typing outdated does not show.
+#[gpui::test]
+fn an_answer_for_older_text_does_not_show(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-race", "");
+    type_text(&workbench, cx, "h");
+    provide(&receiver, json!([]), cx);
+    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+    wait(cx, 1000);
+    let outdated: Vec<HostMessage> = receiver.try_iter().filter(|message| message.method == "$provideInlineCompletions").collect();
+    assert_eq!(outdated.len(), 1);
+    type_text(&workbench, cx, "ello");
+    for message in outdated {
+        let _ = message.reply.expect("a call").send(Ok(json!({ "items": [{ "insertText": "helloworld", "range": range(1, 1, 1, 2), "idx": 0 }], "pid": 1 })));
+    }
+    cx.run_until_parked();
+    assert_eq!(view(&workbench, cx), "hello");
+    assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "helloworld", "range": range(1, 1, 1, 6), "idx": 0 }]), cx)), [(1, 6, 0)]);
+    assert_eq!(view(&workbench, cx), "hello[world]");
+}
+
+/// "Do not reuse cache from previous session (#132516)": an item for the line above does not show on the next one.
+#[gpui::test]
+fn an_item_for_another_line_is_not_reused(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-no-cache-reuse", "");
+    type_text(&workbench, cx, "hello\n");
+    run(&workbench, cx, "cursorLeft");
+    type_text(&workbench, cx, "x");
+    run(&workbench, cx, "deleteLeft");
+    assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "helloworld", "range": range(1, 1, 1, 6), "idx": 0 }]), cx)), [(1, 6, 0)]);
+    assert_eq!(view(&workbench, cx), "hello[world]\n");
+    run(&workbench, cx, "cursorDown");
+    type_text(&workbench, cx, "hello");
+    wait(cx, 40);
+    assert!(answer(&receiver, json!({ "items": [] }), cx).is_empty());
+    assert_eq!(view(&workbench, cx), "hello\nhello");
+    type_text(&workbench, cx, "w");
+    run(&workbench, cx, "deleteLeft");
+    assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "helloworld", "range": range(2, 1, 2, 6), "idx": 0 }]), cx)), [(2, 6, 0)]);
+    assert_eq!(view(&workbench, cx), "hello\nhello[world]");
 }
