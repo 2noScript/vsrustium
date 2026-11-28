@@ -25,6 +25,16 @@ const ANSI_COLORS: [(&str, [&str; 4]); 16] = [
     ("terminal.ansiBrightWhite", ["#e5e5e5", "#a5a5a5", "#ffffff", "#a5a5a5"]),
 ];
 
+/// terminalColorRegistry.ts `registerColor` defaults of a `terminal.ansi*` key.
+pub fn ansi_default(key: &str) -> Option<[&'static str; 4]> {
+    ANSI_COLORS.iter().find(|(ansi, _)| *ansi == key).map(|(_, defaults)| *defaults)
+}
+
+/// terminalIcon.ts `getStandardColors`: the `ansiColorMap` keys but the bright ones; each has a registry default.
+pub fn standard_colors() -> Vec<&'static str> {
+    ANSI_COLORS.iter().map(|(key, _)| *key).filter(|key| !key.to_lowercase().contains("bright")).collect()
+}
+
 /// The colors `XtermTerminal.getXtermTheme` hands xterm.js.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalColors {

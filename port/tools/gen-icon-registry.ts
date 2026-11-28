@@ -7,10 +7,13 @@ import { vscodeSrc } from './vscode-src.ts';
 
 const codiconIds = new Map<string, string>();
 const defaults: Record<string, string> = {};
+// codiconsUtil.ts `_codiconFontCharacters`: each id's code point, a re-registered id keeping its first position.
+const fontCharacters = new Map<string, string>();
 for (const file of ['src/vs/base/common/codiconsLibrary.ts', 'src/vs/base/common/codicons.ts']) {
 	const source = await Bun.file(join(vscodeSrc, file)).text();
-	for (const [, name, id, , alias] of source.matchAll(/(\w+): register\('([\w-]+)', (0x[0-9a-fA-F]+|'([\w-]+)')\)/g)) {
+	for (const [, name, id, code, alias] of source.matchAll(/(\w+): register\('([\w-]+)', (0x[0-9a-fA-F]+|'([\w-]+)')\)/g)) {
 		codiconIds.set(name, id);
+		fontCharacters.set(id, alias ? fontCharacters.get(alias)! : code);
 		if (alias) {
 			defaults[id] = alias;
 		}
@@ -47,3 +50,15 @@ for (const { id, target } of calls) {
 const sorted = Object.fromEntries(Object.entries(defaults).sort(([a], [b]) => a.localeCompare(b)));
 await Bun.write('native/crates/app/src/icon_registry.json', JSON.stringify(sorted, null, '\t') + '\n');
 console.log(`${Object.keys(sorted).length} icons, ${skipped} registerIcon calls without a resolvable default`);
+
+// iconPicker.ts `pickIcons`: the codicons but `blank`, the first id of each font character.
+const seen = new Set<string>();
+const picker: string[] = [];
+for (const [id, code] of fontCharacters) {
+	if (id !== 'blank' && !seen.has(code)) {
+		seen.add(code);
+		picker.push(id);
+	}
+}
+await Bun.write('native/crates/app/src/icon_picker.json', JSON.stringify(picker, null, '\t') + '\n');
+console.log(`${picker.length} picker icons`);

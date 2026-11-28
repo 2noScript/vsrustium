@@ -105,6 +105,7 @@ pub enum MenuId {
     EditorContent,
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
+    TerminalTabContext,
     CommentThreadTitle,
     CommentThreadActions,
     CommentTitle,
@@ -404,6 +405,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.selectAll", "Select All", "3_edit", 3., None, None),
+    (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "9_config", 0., None, None),
     // terminalMenus.ts: the TerminalInstanceContext items of the commands the port has, the menu of the panel's terminal.
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.killViewOrEditor", "Kill Terminal", "7_kill", 0., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.copySelection", "Copy", "3_edit", 1., None, None),
@@ -411,6 +413,16 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.selectAll", "Select All", "3_edit", 3., None, None),
+    // terminalMenus.ts: the TerminalTabContext items of the commands the port has; the tab list selects one row, so the
+    // Join (not tabsSingularSelection) and Unsplit items stay out with their commands.
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.splitActiveTab", "Split Terminal", "1_create", 1., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveToEditor", "Move Terminal into Editor Area", "1_create", 2., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveIntoNewWindow", "Move Terminal into New Window", "1_create", 2., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.renameActiveTab", "Rename...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeIconActiveTab", "Change Icon...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeColorActiveTab", "Change Color...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.killActiveTab", "Kill Terminal", "7_kill", 0., None, None),
     // editor.contribution.ts: the EditorTitleContext items of the commands the port has.
     (MenuId::EditorTitleContext, None, "workbench.action.closeActiveEditor", "Close", "1_close", 10., Some("!activeEditorCannotClose"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.closeOtherEditors", "Close Others", "1_close", 20., None, Some("groupEditorsCount != '1'")),
@@ -439,6 +451,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.createTerminalEditorSameGroup", "New Terminal", "1_zzz_file", 30., Some("terminalProcessSupported"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.terminal.moveToTerminalPanel", "Move Terminal into Panel", "2_files", 0., Some("resourceScheme == 'vscode-terminal' && !layoutMode"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.terminal.rename", "Rename...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.changeColor", "Change Color...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.changeIcon", "Change Icon...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorUp", "Split Up", "2_split", 10., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorDown", "Split Down", "2_split", 20., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorLeft", "Split Left", "2_split", 30., None, None),

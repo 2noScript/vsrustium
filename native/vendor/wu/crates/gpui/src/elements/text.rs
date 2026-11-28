@@ -760,7 +760,7 @@ impl TextLayout {
                 for line in &lines {
                     let line_size = line.size(line_height);
                     size.height += line_size.height;
-                    size.width = size.width.max(line_size.width).ceil();
+                    size.width = layout_unit_ceil(size.width.max(line_size.width));
                 }
 
                 element_state.0.borrow_mut().replace(TextLayoutInner {
@@ -1273,6 +1273,12 @@ impl IntoElement for InteractiveText {
     fn into_element(self) -> Self::Element {
         self
     }
+}
+
+/// Chromium sizes inline text in LayoutUnits, 1/64 px: rounding up to one keeps the shaped line within its box, so
+/// it does not wrap again at that width, without the up to 1px a whole pixel adds before the next element.
+fn layout_unit_ceil(width: Pixels) -> Pixels {
+    crate::px((f32::from(width) * 64.).ceil() / 64.)
 }
 
 #[cfg(test)]

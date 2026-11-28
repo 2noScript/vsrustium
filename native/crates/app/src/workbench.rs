@@ -465,6 +465,7 @@ pub struct Workbench {
     /// StorageScope.WORKSPACE of the opened folder, shared with the extension host's MainThreadStorage.
     workspace_storage: Arc<Mutex<Storage>>,
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
+    icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
@@ -767,6 +768,7 @@ impl Workbench {
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
             user_data_profiles: Default::default(),
+            icon_select: Default::default(),
             part_grid: part_grid::PartGrid::default(),
             zen_mode: Default::default(),
             activities: Default::default(),
@@ -960,6 +962,7 @@ impl Workbench {
             workbench.store_explorer_view_state();
             workbench.store_editor_view_states();
             workbench.save_editor_part_state();
+            workbench.persist_terminal_state();
             workbench.store_editor_resolver_cache();
             async {}
         })

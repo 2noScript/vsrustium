@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::super::Workbench;
 use super::super::notebooks::{NotebookInput, NotebookRestore};
+use super::super::terminal_editor::{TERMINAL_EDITOR_INPUT, TERMINAL_EDITOR_SCHEME};
 use super::super::webview_panels::WEBVIEW_INPUT;
 use super::MAIN_PART;
 use crate::editor_grid::{EditorGrid, Orientation, SerializedNode};
@@ -90,6 +91,10 @@ impl Workbench {
                     "file" => json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": exthost::scan::file_uri(&document.path) }).to_string() }),
                     // `EditorWalkThroughInputSerializer.serialize` is ''.
                     super::super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => json!({ "id": PLAYGROUND_INPUT, "value": "" }),
+                    TERMINAL_EDITOR_SCHEME => match self.serialized_terminal_editor(editor) {
+                        Some(terminal) => terminal,
+                        None => continue,
+                    },
                     "untitled" if untitled => {
                         let resource = json!({ "$mid": 1, "scheme": "untitled", "path": document.path.to_string_lossy() });
                         json!({ "id": UNTITLED_EDITOR_INPUT, "value": json!({ "resourceJSON": resource, "modeId": document.language_id }).to_string() })
@@ -175,6 +180,10 @@ impl Workbench {
                 // Its text comes from its backup (backup_tracker.rs `restore_backups`).
                 (Some(UNTITLED_EDITOR_INPUT), Some(path)) => crate::editor::TextDocument::untitled(&path, "", value["modeId"].as_str(), &self.languages, &self.settings.lock().unwrap()),
                 (Some(PLAYGROUND_INPUT), _) => self.new_playground_document(),
+                (Some(TERMINAL_EDITOR_INPUT), _) => match self.revive_terminal_editor(&value) {
+                    Some(document) => document,
+                    None => continue,
+                },
                 (Some(WEBVIEW_INPUT), _) => match self.restore_webview_editor(&value) {
                     Some(document) => document,
                     None => continue,

@@ -173,7 +173,7 @@ impl Workbench {
         if first >= last {
             return None;
         }
-        let origin = grid::grid_origin(*pane) - pane.origin;
+        let origin = grid::grid_origin(*pane, instance) - pane.origin;
         let guide = gpui::div()
             .absolute()
             .left(origin.x - px(20.) + px(3.))
@@ -198,7 +198,7 @@ impl Workbench {
         if first >= last {
             return None;
         }
-        let origin = grid::grid_origin(*pane) - pane.origin;
+        let origin = grid::grid_origin(*pane, instance) - pane.origin;
         let color = self.color("focusBorder");
         let outlined = std::time::Instant::now() < highlight.outline_until;
         let element = gpui::div()
@@ -235,7 +235,7 @@ impl Workbench {
         }
         let (Some(instance), Some(pane), Some(metrics)) = (self.terminal_view.instance(id), self.terminal_view.pane_bounds.get(&id), self.terminal_view.metrics.as_ref()) else { return Vec::new() };
         let rows = instance.term.screen_lines() as i64;
-        let origin = grid::grid_origin(*pane) - pane.origin;
+        let origin = grid::grid_origin(*pane, instance) - pane.origin;
         let viewport_y = instance.term.history_size() as i64 - instance.term.grid().display_offset() as i64;
         // `updateLayout`: smaller than the default font scales the decoration down, never up.
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;

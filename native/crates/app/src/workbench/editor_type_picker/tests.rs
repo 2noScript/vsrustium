@@ -147,3 +147,18 @@ fn an_extension_editor_names_its_extension() {
     assert_eq!(label_with_source("Markdown Preview", "Markdown Language Features"), "Markdown Preview - Markdown Language Features");
     assert_eq!(label_with_source("Markdown Preview", "Built-in"), "Markdown Preview");
 }
+
+// The chevron sits 2px after the label in Chromium, which keeps text widths in 1/64px units: a whole-pixel ceil
+// pushed it up to 1px further.
+#[gpui::test]
+fn the_chevron_follows_the_label_without_whole_pixel_rounding(cx: &mut TestAppContext) {
+    use gpui::{AvailableSpace, IntoElement, ParentElement, Styled, canvas, div, point, px, size};
+    let cx = cx.add_empty_window();
+    let chevron_x = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
+    let captured = chevron_x.clone();
+    cx.draw(point(px(0.), px(0.)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), |_, _| {
+        div().flex().child(div().text_size(px(11.)).child("Text")).child(canvas(move |bounds, _, _| captured.set(bounds.origin.x), |_, _, _, _| {}).size(px(1.))).into_any_element()
+    });
+    // The test text system shapes 0.6em per glyph: 4 * 6.6 = 26.4, then layout snaps up to the 2x device pixel.
+    assert_eq!(chevron_x.get(), px(26.5));
+}

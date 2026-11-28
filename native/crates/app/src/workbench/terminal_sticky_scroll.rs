@@ -67,7 +67,8 @@ impl Workbench {
         let sticky = self.terminal_sticky_scroll(id)?;
         let pane = *self.terminal_view.pane_bounds.get(&id)?;
         let metrics = self.terminal_view.metrics.as_ref()?;
-        let overlay = grid::sticky_scroll_bounds(pane, &sticky, metrics, self.terminal_scrollbar_width());
+        let instance = self.terminal_view.instance(id)?;
+        let overlay = grid::sticky_scroll_bounds(pane, instance, &sticky, metrics, self.terminal_scrollbar_width());
         let local = Bounds::new(overlay.origin - pane.origin, overlay.size);
         let (reveal_start, reveal_end) = sticky.reveal;
         Some(
