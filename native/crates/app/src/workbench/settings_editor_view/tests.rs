@@ -37,7 +37,17 @@ fn settings_editor_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, 
 fn the_rows_take_chromiums_heights(cx: &mut TestAppContext) {
     let (_workbench, cx) = settings_editor_window(cx);
     let heights = ["settings-group-0", "setting-item-1", "setting-item-2", "setting-item-3"].map(|name| cx.debug_bounds(name).unwrap().size.height);
-    assert_eq!(heights, [gpui::px(42.), gpui::px(106.), gpui::px(98.), gpui::px(107.)]);
+    let chromium = [42., 105.61, 97.82, 106.61];
+    assert!(heights.iter().zip(chromium).all(|(height, chromium)| (f32::from(*height) - chromium).abs() < 0.5), "{heights:?}");
+}
+
+/// inputBox.css: Editor: Font Size's input is 25px tall, its text 7px in (a 1px border, 6px of padding).
+#[gpui::test]
+fn the_number_input_takes_input_box_css(cx: &mut TestAppContext) {
+    let (_workbench, cx) = settings_editor_window(cx);
+    let input = cx.debug_bounds("setting-text-editor.fontSize").unwrap();
+    let text = cx.debug_bounds("setting-text-value-editor.fontSize").unwrap();
+    assert_eq!((input.size.height, text.origin.x - input.origin.x), (gpui::px(25.), gpui::px(7.)));
 }
 
 /// suggestEnabledInput.ts `getSuggestEnabledInputOptions`: the search box's editor draws its text at 13px.

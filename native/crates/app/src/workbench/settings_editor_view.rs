@@ -1627,15 +1627,16 @@ impl Workbench {
         };
         let text = match editing {
             Some(_) => self.input_text(InputId::SettingsValue, InputLook { password: false, placeholder: None, focused }, cx).into_any_element(),
-            None => div().truncate().child(text_of(&editor.inspections[index].value)).into_any_element(),
+            None => div().debug_selector(|| format!("setting-text-value-{}", editor.model.settings[index].key)).truncate().child(text_of(&editor.inspections[index].value)).into_any_element(),
         };
         let input = div()
             .id(("setting-text", index))
+            .debug_selector(|| format!("setting-text-{}", editor.model.settings[index].key))
             .when(number, |input| input.min_w(px(200.)))
             .when(!number, |input| input.w(px(420.)))
-            // inputBox.css: 4px padding around a `line-height: normal` 15px line, in a 1px border.
+            // inputBox.css: 4px padding around a `line-height: normal` 15px line, in a 1px border; 6px at the sides.
             .h(px(25.))
-            .px(px(4.))
+            .px(px(6.))
             .flex()
             .items_center()
             .rounded(px(2.))
