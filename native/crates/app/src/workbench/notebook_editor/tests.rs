@@ -843,3 +843,35 @@ fn the_mouse_over_an_unfocused_cell_shows_its_hover(cx: &mut TestAppContext) {
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert!(workbench.content_hover.shown.is_none(), "leaving the cell hides its hover"));
 }
+
+/// A press on an unfocused cell lands where its wrapped view line shows the text, as the line's own press would.
+#[gpui::test]
+fn a_click_on_a_wrapped_line_of_an_unfocused_cell_places_the_cursor_there(cx: &mut TestAppContext) {
+    let cells = json!([
+        { "cellKind": 2, "language": "python", "source": "a = 1", "outputs": [], "metadata": {} },
+        // Three model lines keep the box three lines high; the first wraps.
+        { "cellKind": 2, "language": "python", "source": format!("{}\nb\nc", "x".repeat(400)), "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("editor.wordWrap", json!("on")));
+    for _ in 0..2 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let (handle, model_id) = workbench.read_with(cx, |workbench, _| {
+        let cell = &workbench.host.notebooks.models[0].cells[1];
+        (cell.handle, workbench.cell_model(&cell.uri).unwrap().model_id)
+    });
+    let (content_left, char_width, line_height, second_start) = workbench.update_in(cx, |workbench, window, _| {
+        let editor = workbench.editors.editor_by_id(model_id).unwrap();
+        let metrics = workbench.editor_metrics(editor, window);
+        (metrics.content_left(), metrics.char_width, metrics.line_height, editor.segment(1).start)
+    });
+    assert!(second_start > 0, "the cell's line wraps");
+    let bounds = cx.debug_bounds(Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str())).unwrap();
+    cx.simulate_click(bounds.origin + gpui::point(gpui::px(content_left + 2.25 * char_width), gpui::px(line_height * 1.5)), gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 1);
+        assert_eq!(workbench.editors.active().unwrap().selection().head, crate::editor::Position::new(0, second_start + 2));
+    });
+}
