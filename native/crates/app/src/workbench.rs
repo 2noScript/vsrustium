@@ -496,8 +496,6 @@ pub struct Workbench {
     resource_to_compare: Option<crate::diff_editor::Side>,
     /// fileActions.ts `CompareWithClipboardAction.SCHEME_COUNTER`.
     clipboard_compare_count: u32,
-    /// The multi-file text edits of `workspace.applyEdit`, the newest last.
-    workspace_text_edits: Vec<bulk_undo::WorkspaceTextEdit>,
     /// The APPLICATION_SHARED storage: trust and the recently opened list.
     pub shared_storage: Arc<Mutex<Storage>>,
     /// The recently opened list as last read, which the menu bar shows.
@@ -801,7 +799,6 @@ impl Workbench {
             workspace_trust: Default::default(),
             resource_to_compare: None,
             clipboard_compare_count: 0,
-            workspace_text_edits: Vec::new(),
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
             recently_opened: Default::default(),
             dialogs: Vec::new(),
