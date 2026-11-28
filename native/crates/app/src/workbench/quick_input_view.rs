@@ -413,11 +413,11 @@ impl Workbench {
         Some(element)
     }
 
-    /// The `::before` layer of frostedGlass.css: the surface color at 92% over a 12px blur of what is behind it,
-    /// inside a 1px border with `radius` corners.
+    /// The `::before` layer of frostedGlass.css: the surface color at `frosted_glass_opacity` over a 12px blur of what
+    /// is behind it, inside a 1px border with `radius` corners.
     pub(super) fn frosted_glass(&self, surface: &str, radius: f32) -> impl IntoElement {
         let mut color = self.color(surface);
-        color.a *= 0.92;
+        color.a *= self.frosted_glass_opacity();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -429,6 +429,12 @@ impl Workbench {
         )
         .absolute()
         .inset_0()
+    }
+
+    /// frostedGlass.contribution.ts `getOpacity`: `workbench.modernUIFrostedGlassOpacity` percent, 80 by default,
+    /// clamped to 50..100.
+    pub(super) fn frosted_glass_opacity(&self) -> f32 {
+        self.setting("workbench.modernUIFrostedGlassOpacity").as_f64().map_or(80., |value| value.clamp(50., 100.)) as f32 / 100.
     }
 
     /// Records the widget's bounds and, while it is dragged, follows the pointer anywhere in the window.
