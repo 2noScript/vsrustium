@@ -170,7 +170,13 @@ fn read_colors(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &m
 
 impl Theme {
     /// The theme's color, else the registry default; `None` where upstream resolves to no color.
+    /// The alpha has two decimals, as `Color.toString` writes it into the workbench's `--vscode-*` variables, and
+    /// then 8 bits, as Blink paints it.
     pub fn color(&self, key: &str) -> Option<Rgba> {
+        self.resolve(key).map(|color| Rgba { a: ((color.a * 100.).round() / 100. * 255.).round() / 255., ..color })
+    }
+
+    fn resolve(&self, key: &str) -> Option<Rgba> {
         match self.custom_colors.get(key) {
             Some(Some(color)) => return Some(*color),
             Some(None) => {}
@@ -190,7 +196,7 @@ impl Theme {
             // `parseColorValue`: a `#` value is a color, anything else the id of another color.
             return match defaults[index].as_deref()? {
                 hex if hex.starts_with('#') => parse_hex(hex),
-                id => self.color(id),
+                id => self.resolve(id),
             };
         }
         self.evaluate(&registry_default(key, self.kind))
@@ -280,14 +286,14 @@ impl Theme {
             ThemeKind::HighContrastDark => "#000000",
             ThemeKind::Dark => "#252526",
         };
-        Some(make_opaque(self.color(key)?, parse_hex(workbench).expect("a hex color")))
+        Some(make_opaque(self.resolve(key)?, parse_hex(workbench).expect("a hex color")))
     }
 
     fn evaluate(&self, value: &ColorValue) -> Option<Rgba> {
         match value {
             ColorValue::None => None,
             ColorValue::Hex(hex) => Some(parse_hex(hex).expect("registry hex")),
-            ColorValue::Key(key) => self.color(key),
+            ColorValue::Key(key) => self.resolve(key),
             ColorValue::Transparent(inner, factor) => self.evaluate(inner).map(|color| Rgba { a: color.a * factor, ..color }),
             ColorValue::Opacity(inner, opacity) => self.evaluate(inner).map(|color| Rgba { a: *opacity, ..color }),
             ColorValue::Darken(inner, factor) => self.evaluate(inner).map(|color| darken(color, *factor)),
@@ -1042,7 +1048,8 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "editorWidget.foreground" => (Key("foreground"), Key("foreground"), Key("foreground")),
         "quickInput.background" => (Key("editorWidget.background"), Key("editorWidget.background"), Key("editorWidget.background")),
         "quickInput.foreground" => (Key("editorWidget.foreground"), Key("editorWidget.foreground"), Key("editorWidget.foreground")),
-        "quickInputTitle.background" => (Hex("#FFFFFF1B"), Hex("#0000000F"), Hex("#000000")),
+        // Upstream alpha 0.105, which `toFixed(2)` writes as 0.1.
+        "quickInputTitle.background" => (Hex("#FFFFFF1A"), Hex("#0000000F"), Hex("#000000")),
         "widget.border" => (None, None, Key("contrastBorder")),
         "input.background" => (Hex("#3C3C3C"), Hex("#FFFFFF"), Hex("#000000")),
         "input.foreground" => (Key("foreground"), Key("foreground"), Key("foreground")),
@@ -1469,7 +1476,7 @@ mod tests {
             ("Default High Contrast", "window.activeBorder", "#6fc3dfff"),
             ("Default High Contrast", "commandCenter.border", "#6fc3dfff"),
             ("Default High Contrast", "statusBar.noFolderForeground", "#ffffffff"),
-            ("Dark Modern", "modernActivityBarItem.activeBackground", "#ffffff22"),
+            ("Dark Modern", "modernActivityBarItem.activeBackground", "#ffffff21"),
             ("Dark Modern", "modernActivityBarItem.activeForeground", "#ccccccff"),
             ("Light Modern", "sideBarSectionHeader.border", "#e5e5e5ff"),
             ("Default High Contrast", "contrastActiveBorder", "#f38518ff"),
@@ -1479,8 +1486,8 @@ mod tests {
             ("Dark Modern", "editor.lineHighlightBorder", "#282828ff"),
             ("Dark Modern", "editor.wordHighlightTextBackground", "#575757b8"),
             ("Dark Modern", "editor.findMatchBackground", "#9e6a03ff"),
-            ("Dark Modern", "editor.findMatchHighlightBackground", "#ea5c0055"),
-            ("Dark Modern", "editor.rangeHighlightBackground", "#ffffff0b"),
+            ("Dark Modern", "editor.findMatchHighlightBackground", "#ea5c0054"),
+            ("Dark Modern", "editor.rangeHighlightBackground", "#ffffff0a"),
             ("Default High Contrast", "editor.findMatchBorder", "#f38518ff"),
             ("Default High Contrast", "editor.rangeHighlightBorder", "#f38518ff"),
             ("Dark Modern", "editorOverviewRuler.wordHighlightTextForeground", "#a0a0a0cc"),
@@ -1494,7 +1501,7 @@ mod tests {
             ("Default High Contrast", "editorOverviewRuler.border", "#7f7f7f4d"),
             ("Default High Contrast", "editorLineNumber.foreground", "#ffffffff"),
             ("Default High Contrast", "breadcrumb.foreground", "#ffffffcc"),
-            ("Dark Modern", "editorOverviewRuler.findMatchForeground", "#d186167e"),
+            ("Dark Modern", "editorOverviewRuler.findMatchForeground", "#d186167d"),
             ("Dark Modern", "editorOverviewRuler.errorForeground", "#ff1212b3"),
             ("Dark Modern", "editorOverviewRuler.infoForeground", "#59a4f9ff"),
             ("Default High Contrast", "editorOverviewRuler.infoForeground", "#59a4f9cc"),
@@ -1578,8 +1585,7 @@ mod tests {
                 let Some(color) = theme.color(color_id) else { continue };
                 let variable = format!("--vscode-{}", color_id.replace('.', "-"));
                 let expected = reference.get(&variable).and_then(Value::as_str).and_then(parse_css_color);
-                // rgba() prints the alpha with two decimals, so it may be one step of 255 off.
-                let same = expected.is_some_and(|expected| hex(expected)[..7] == hex(color)[..7] && (expected.a - color.a).abs() <= 1.5 / 255.);
+                let same = expected.is_some_and(|expected| hex(expected) == hex(color));
                 if !same {
                     let expected = expected.map(hex);
                     mismatches.push(format!("{id} {color_id}: port {} reference {expected:?}", hex(color)));

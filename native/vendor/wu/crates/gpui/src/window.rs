@@ -8444,18 +8444,19 @@ mod tests {
                 3.0 => (3, 1),
                 scale => panic!("unexpected scale {scale}"),
             };
+            // Origins round half up (floor(x + 0.5)), strokes half toward zero.
             let snap = |quarters: i32| {
+                let divisor = 4 * denominator;
+                ScaledPixels((2 * quarters * numerator + divisor).div_euclid(2 * divisor) as f32)
+            };
+            let stroke = |quarters: i32| {
                 let scaled = quarters * numerator;
                 let divisor = 4 * denominator;
-                let rounded =
-                    scaled.abs() / divisor + i32::from(2 * (scaled.abs() % divisor) > divisor);
-                ScaledPixels((scaled.signum() * rounded) as f32)
-            };
-            let stroke = |quarters| {
+                let rounded = scaled / divisor + i32::from(2 * (scaled % divisor) > divisor);
                 if quarters == 0 {
                     ScaledPixels(0.)
                 } else {
-                    snap(quarters).max(ScaledPixels(1.))
+                    ScaledPixels(rounded as f32).max(ScaledPixels(1.))
                 }
             };
 
