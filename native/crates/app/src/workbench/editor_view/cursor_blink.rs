@@ -40,6 +40,45 @@ pub(in crate::workbench) struct CursorLook {
 
 const SOLID: CursorLook = CursorLook { opacity: 1., scale_y: 1. };
 
+/// The names of editorOptions.ts's (1.147.0) options read from the `editor` settings: a change to one is the view's
+/// `onConfigurationChanged`, which restarts the blinking (viewCursors.ts).
+pub(in crate::workbench) const EDITOR_OPTION_NAMES: [&str; 171] = [
+    "acceptSuggestionOnCommitCharacter", "acceptSuggestionOnEnter", "accessibilityPageSize", "accessibilitySupport",
+    "allowOverflow", "allowVariableFonts", "allowVariableFontsInAccessibilityMode", "allowVariableLineHeights",
+    "ariaLabel", "ariaRequired", "autoClosingBrackets", "autoClosingComments", "autoClosingDelete",
+    "autoClosingOvertype", "autoClosingQuotes", "autoIndent", "autoIndentOnPaste", "autoIndentOnPasteWithinString",
+    "automaticLayout", "autoSurround", "bracketPairColorization", "codeLens", "codeLensFontFamily", "codeLensFontSize",
+    "colorDecorators", "colorDecoratorsActivatedOn", "colorDecoratorsLimit", "columnSelection", "comments",
+    "contextmenu", "copyWithSyntaxHighlighting", "cursorBlinking", "cursorHeight", "cursorSmoothCaretAnimation",
+    "cursorStyle", "cursorSurroundingLines", "cursorSurroundingLinesStyle", "cursorWidth", "defaultColorDecorators",
+    "definitionLinkOpensInPeek", "disableLayerHinting", "disableMonospaceOptimizations", "domReadOnly",
+    "doubleClickSelectsBlock", "dragAndDrop", "dropIntoEditor", "editContext", "emptySelectionClipboard",
+    "experimentalGpuAcceleration", "experimentalWhitespaceRendering", "extraEditorClassName", "fastScrollSensitivity",
+    "find", "fixedOverflowWidgets", "folding", "foldingHighlight", "foldingImportsByDefault", "foldingMaximumRegions",
+    "foldingStrategy", "fontFamily", "fontLigatures", "fontSize", "fontVariations", "fontWeight", "formatOnPaste",
+    "formatOnType", "fullwidthCharacterWidth", "glyphMargin", "gotoLocation", "guides", "hideCursorInOverviewRuler",
+    "hover", "inDiffEditor", "inertialScroll", "inlayHints", "inlineCompletionsAccessibilityVerbose", "inlineSuggest",
+    "letterSpacing", "lightbulb", "lineDecorationsWidth", "lineHeight", "lineNumbers", "lineNumbersMinChars",
+    "linkedEditing", "links", "markdownImages", "matchBrackets", "minimap", "mouseMiddleClickAction", "mouseStyle",
+    "mouseWheelScrollSensitivity", "mouseWheelZoom", "multiCursorLimit", "multiCursorMergeOverlapping",
+    "multiCursorModifier", "multiCursorPaste", "occurrencesHighlight", "occurrencesHighlightDelay",
+    "occurrencesHighlightFromAllProviders", "overtypeCursorStyle", "overtypeOnPaste", "overviewRulerBorder",
+    "overviewRulerLanes", "padding", "parameterHints", "pasteAs", "peekWidgetDefaultFocus", "placeholder",
+    "quickSuggestions", "quickSuggestionsDelay", "readOnly", "readOnlyMessage", "renameOnType",
+    "renderControlCharacters", "renderFinalNewline", "renderLineHighlight", "renderLineHighlightOnlyWhenFocus",
+    "renderRichScreenReaderContent", "renderValidationDecorations", "renderWhitespace", "revealHorizontalRightPadding",
+    "roundedSelection", "rulers", "screenReaderAnnounceInlineSuggestion", "scrollbar", "scrollBeyondLastColumn",
+    "scrollBeyondLastLine", "scrollOnMiddleClick", "scrollPredominantAxis", "selectedTextMatchMode",
+    "selectionClipboard", "selectionHighlight", "selectionHighlightMaxLength", "selectionHighlightMultiline",
+    "selectOnLineNumbers", "showDeprecated", "showFoldingControls", "showUnused", "smartSelect", "smoothScrolling",
+    "snippetSuggestions", "stickyScroll", "stickyTabStops", "stopRenderingLineAfter", "suggest", "suggestFontSize",
+    "suggestLineHeight", "suggestOnTriggerCharacters", "suggestSelection", "tabCompletion", "tabFocusMode", "tabIndex",
+    "trimWhitespaceOnDelete", "unfoldOnClickAfterEndOfLine", "unicodeHighlight", "unusualLineTerminators",
+    "useShadowDOM", "useTabStops", "wordBreak", "wordSegmenterLocales", "wordSeparators", "wordWrap",
+    "wordWrapBreakAfterCharacters", "wordWrapBreakBeforeCharacters", "wordWrapColumn", "wordWrapIndicator",
+    "wordWrapOverride1", "wordWrapOverride2", "wrapOnEscapedLineFeeds", "wrappingIndent", "wrappingStrategy",
+];
+
 impl Workbench {
     /// The focused `editor`'s cursors in this frame, `None` while hidden. `editor.cursorBlinking` "blink" toggles them
     /// every 500ms (`_cursorFlatBlinkInterval`); "smooth", "phase" and "expand" run their CSS animation 500ms after the

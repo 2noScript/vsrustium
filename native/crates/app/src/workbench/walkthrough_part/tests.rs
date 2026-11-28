@@ -246,6 +246,32 @@ fn the_focused_snippet_cursor_blinks_and_shows_after_a_move(cx: &mut TestAppCont
     assert!(!hidden(cx), "the focus coming back shows the cursor");
 }
 
+/// viewCursors.ts `onConfigurationChanged`: a change to an editor option shows the cursors again; another setting
+/// (`files.autoSave` is no editorOptions.ts option) leaves the blinking.
+#[gpui::test]
+fn an_editor_option_change_shows_the_blinking_cursor(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench(cx);
+    let first = workbench.read_with(cx, |workbench, _| workbench.snippet_models()[0].document().path.clone());
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_snippet(first, window, cx));
+    cx.run_until_parked();
+    let hidden = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.cursor_blink.borrow().hidden);
+    let change = |key: &str, value: serde_json::Value, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            let before = workbench.model_creation_options();
+            let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+            workbench.configuration_changed(&change, before, cx);
+        });
+        cx.run_until_parked();
+    };
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(hidden(cx));
+    change("files.autoSave", json!("afterDelay"), cx);
+    assert!(hidden(cx), "files.autoSave is no editor option");
+    change("editor.fontSize", json!(20), cx);
+    assert!(!hidden(cx), "editor.fontSize restarts the blinking shown");
+}
+
 #[test]
 fn kb_macros_become_shortcuts_or_unbound() {
     let label = |command: &str| (command == "editor.action.rename").then(|| "F2".to_owned());
