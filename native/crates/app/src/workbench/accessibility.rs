@@ -37,7 +37,7 @@ pub struct AccessibilityState {
     /// The live region's message and a counter that gives each message its own node, so a repeat is read again.
     alert: Option<(String, u64)>,
     /// The same for aria.ts `status`, read politely.
-    status: Option<(String, u64)>,
+    pub(super) status: Option<(String, u64)>,
     /// editorTextPropertySignalsContribution.ts per model: the cursor last seen, `lastLine`,
     /// `ignoredLineSignalsForCurrentLine` (by line signal), the version seen with the time it changed (`didType`),
     /// the signal timeouts, and what each watched property had at the cursor (at the position, on the line).

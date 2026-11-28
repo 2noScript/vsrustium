@@ -57,9 +57,15 @@ impl Workbench {
         // Busy until the providers answer.
         let Some(symbols) = self.quick_access.symbols.as_ref().and_then(|state| state.symbols.as_ref()) else { return Some((Vec::new(), Vec::new(), true)) };
         let filter = value[PREFIX.len()..].trim();
-        let (entries, accepts) = symbol_entries(symbols, filter);
+        let (mut entries, accepts) = symbol_entries(symbols, filter);
         if accepts.is_empty() {
             return Some(label_pick(if filter.is_empty() { "No editor symbols" } else { "No matching editor symbols" }));
+        }
+        let button = self.open_to_side_button();
+        for entry in &mut entries {
+            if let Entry::Item(item) = entry {
+                item.buttons = vec![button.clone()];
+            }
         }
         Some((entries, accepts.into_iter().map(Accept::Symbol).collect(), false))
     }
@@ -89,11 +95,11 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `gotoLocation`: the cursor at the symbol's selection start, revealed in the center.
-    pub(in crate::workbench) fn go_to_symbol(&mut self, target: &SymbolTarget, in_background: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `gotoLocation`: the cursor at the symbol's selection start, revealed in the center, or to the side.
+    pub(in crate::workbench) fn go_to_symbol(&mut self, target: &SymbolTarget, in_background: bool, force_side_by_side: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let position = position_of(editor, target.selection);
-        self.go_to_position(position, in_background, window, cx);
+        self.go_to_location(position, in_background, force_side_by_side, window, cx);
     }
 
     /// `onDidChangeActive`: the active pick's symbol revealed in the center and its lines highlighted.

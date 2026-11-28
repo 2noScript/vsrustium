@@ -201,11 +201,7 @@ impl Workbench {
     /// `createAnythingPick`: the file icon, the Open to the Side button, and for a history entry the remove button,
     /// kept visible as a dirty dot.
     fn file_pick_entry(&self, pick: &FilePick, handle: i64, in_history: bool) -> Entry {
-        let (codicon, tooltip) = match self.setting("workbench.editor.openSideBySideDirection") == "down" {
-            true => ("split-vertical", "Open to the Bottom"),
-            false => ("split-horizontal", "Open to the Side"),
-        };
-        let mut buttons = vec![Button { handle: 0, codicon: Some(codicon.into()), tooltip: Some(tooltip.into()), ..Button::default() }];
+        let mut buttons = vec![self.open_to_side_button()];
         if in_history {
             let dirty = self.editors.find(&pick.path).is_some_and(|index| self.editors.editors[index].is_dirty());
             let codicon = if dirty { "circle-filled" } else { "close" };
@@ -222,6 +218,15 @@ impl Workbench {
             description_highlights: pick.description_highlights.clone(),
             ..Item::default()
         })
+    }
+
+    /// The pick button that opens to the side, after `workbench.editor.openSideBySideDirection`.
+    pub(super) fn open_to_side_button(&self) -> Button {
+        let (codicon, tooltip) = match self.setting("workbench.editor.openSideBySideDirection") == "down" {
+            true => ("split-vertical", "Open to the Bottom"),
+            false => ("split-horizontal", "Open to the Side"),
+        };
+        Button { handle: 0, codicon: Some(codicon.into()), tooltip: Some(tooltip.into()), ..Button::default() }
     }
 
     /// `createFileQueryCache`: one search lists the workspace files and the opened files outside it, then the picks
