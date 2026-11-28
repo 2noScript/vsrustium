@@ -123,6 +123,36 @@ fn a_disposed_registration_brings_back_the_one_under_it() {
     assert_eq!(commands.ids().count(), 0);
 }
 
+// commands.test.ts 'command with description': an argument its constraint rejects fails before the handler runs.
+#[gpui::test]
+fn an_argument_that_fails_its_constraint_fails_the_command(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let run = |id: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| match workbench.execute_command(id, args, window, cx) {
+            Outcome::Ready(result) => result.map_err(|error| error["message"].clone()),
+            Outcome::Pending(_) => panic!("{id} answers at once"),
+        })
+    };
+    workbench.update(cx, |workbench, _| {
+        workbench.commands.register_with_constraints("test3", &[Value::is_number], |_, _, _, _| Outcome::Ready(Ok(json!(true))));
+    });
+    let rejected = json!("argument does not match one of these constraints: arg instanceof constraint, arg.constructor === constraint, nor constraint(arg) === true");
+    assert_eq!(run("test3", vec![json!("string")], cx), Err(rejected.clone()));
+    assert_eq!(run("test3", vec![json!(1)], cx), Ok(json!(true)));
+    assert_eq!(run("test3", vec![], cx), Ok(json!(true)), "only the arguments given are checked");
+
+    let uri = json!({ "scheme": "file", "path": "/a.txt" });
+    assert_eq!(run("editor.action.goToLocations", vec![uri.clone(), json!({ "lineNumber": 1 }), json!([])], cx), Err(rejected.clone()));
+    assert_eq!(run("editor.action.peekLocations", vec![uri, json!({ "lineNumber": 1, "column": 1 }), json!({})], cx), Err(rejected.clone()));
+    assert_eq!(run("editor.unfold", vec![json!({ "levels": "2" })], cx), Err(rejected.clone()));
+    assert_eq!(run("editor.unfold", vec![json!({ "levels": 2, "direction": "up", "selectionLines": [0] })], cx), Ok(Value::Null));
+    assert_eq!(run("workbench.action.editor.changeLanguageMode", vec![json!(1)], cx), Err(rejected.clone()));
+    assert_eq!(run("workbench.extensions.installExtension", vec![json!(1)], cx), Err(rejected));
+}
+
 // commandService.test.ts 'activateOnCommand' and 'fwd activation error'.
 #[gpui::test]
 fn execute_command_activates_on_command_and_forwards_its_error(cx: &mut TestAppContext) {

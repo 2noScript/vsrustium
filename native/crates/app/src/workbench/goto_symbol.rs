@@ -105,6 +105,9 @@ const ALIASES: [(&str, &str); 4] = [
     ("editor.action.showReferences", "editor.action.peekLocations"),
 ];
 
+/// goToCommands.ts `goToLocations` and `peekLocations` metadata: `uri`, `position` and `locations`.
+const LOCATIONS_ARGS: &[crate::commands::Constraint] = &[crate::commands::is_uri, crate::commands::is_position, Value::is_array];
+
 #[derive(Default)]
 pub(super) struct GotoSymbol {
     /// `symbol-navigate-action-highlight`: the model, the range, and the serial its 350ms timer clears.
@@ -134,8 +137,8 @@ impl Workbench {
             let recursive: &'static str = format!("_execute{id}Provider_recursive").leak();
             self.commands.register(recursive, move |workbench, args, _, cx| workbench.execute_location_provider(kind, &args, cx));
         }
-        self.commands.register("editor.action.goToLocations", |workbench, args, window, cx| workbench.go_to_locations(&args, window, cx));
-        self.commands.register("editor.action.peekLocations", |workbench, args, window, cx| {
+        self.commands.register_with_constraints("editor.action.goToLocations", LOCATIONS_ARGS, |workbench, args, window, cx| workbench.go_to_locations(&args, window, cx));
+        self.commands.register_with_constraints("editor.action.peekLocations", LOCATIONS_ARGS, |workbench, args, window, cx| {
             let mut args = args;
             args.resize(4, Value::Null);
             args.extend([Value::Null, json!(true)]);
