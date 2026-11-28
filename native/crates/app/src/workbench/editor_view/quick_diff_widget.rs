@@ -441,7 +441,7 @@ impl Workbench {
     /// shows that one's closest change.
     fn quick_diff_picker(&self, label: &str, providers: Vec<usize>, shown: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
-        let foreground = self.foreground_or("select.foreground");
+        let foreground = self.foreground_or("dropdown.foreground");
         let key = self.editors.active().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
         let tracked = bounds.clone();
         div()
@@ -459,8 +459,8 @@ impl Workbench {
             .cursor_pointer()
             .text_size(px(11.))
             .whitespace_nowrap()
-            .bg(self.color("select.background"))
-            .border_color(self.color("select.border"))
+            .bg(self.color("dropdown.background"))
+            .border_color(self.color("dropdown.border"))
             .text_color(foreground)
             .child(label.to_string())
             .child(self.icon("chevron-down", 16., 16., foreground).absolute().right(px(3.)))

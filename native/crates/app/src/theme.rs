@@ -1212,9 +1212,9 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "settings.checkboxBackground" => (Key("checkbox.background"), Key("checkbox.background"), Key("checkbox.background")),
         "settings.checkboxForeground" => (Key("checkbox.foreground"), Key("checkbox.foreground"), Key("checkbox.foreground")),
         "settings.checkboxBorder" => (Key("checkbox.border"), Key("checkbox.border"), Key("checkbox.border")),
-        "settings.dropdownBackground" => (Key("select.background"), Key("select.background"), Key("select.background")),
-        "settings.dropdownForeground" => (Key("select.foreground"), Key("select.foreground"), Key("select.foreground")),
-        "settings.dropdownBorder" => (Key("select.border"), Key("select.border"), Key("select.border")),
+        "settings.dropdownBackground" => (Key("dropdown.background"), Key("dropdown.background"), Key("dropdown.background")),
+        "settings.dropdownForeground" => (Key("dropdown.foreground"), Key("dropdown.foreground"), Key("dropdown.foreground")),
+        "settings.dropdownBorder" => (Key("dropdown.border"), Key("dropdown.border"), Key("dropdown.border")),
         "settings.textInputBackground" | "settings.numberInputBackground" => (Key("input.background"), Key("input.background"), Key("input.background")),
         "settings.textInputForeground" | "settings.numberInputForeground" => (Key("input.foreground"), Key("input.foreground"), Key("input.foreground")),
         "settings.textInputBorder" | "settings.numberInputBorder" => (Key("input.border"), Key("input.border"), Key("input.border")),
@@ -1345,9 +1345,9 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "settings.checkboxBackground" => Key("checkbox.background"),
         "settings.checkboxForeground" => Key("checkbox.foreground"),
         "settings.checkboxBorder" => Key("checkbox.border"),
-        "settings.dropdownBackground" => Key("select.background"),
-        "settings.dropdownForeground" => Key("select.foreground"),
-        "settings.dropdownBorder" => Key("select.border"),
+        "settings.dropdownBackground" => Key("dropdown.background"),
+        "settings.dropdownForeground" => Key("dropdown.foreground"),
+        "settings.dropdownBorder" => Key("dropdown.border"),
         "settings.textInputBackground" | "settings.numberInputBackground" => Key("input.background"),
         "settings.textInputForeground" | "settings.numberInputForeground" => Key("input.foreground"),
         "settings.textInputBorder" | "settings.numberInputBorder" => Key("input.border"),
@@ -1465,6 +1465,14 @@ mod tests {
         assert_eq!(dark_plus.color("titleBar.inactiveForeground").map(hex).as_deref(), Some("#cccccc99"));
         assert_eq!(dark_plus.opaque_on_workbench("titleBar.inactiveForeground").map(hex).as_deref(), Some("#898989ff"));
         assert_eq!(builtin_theme("Default High Contrast").color("titleBar.inactiveForeground"), None);
+    }
+
+    /// settingsEditorColorRegistry.ts: the enum control takes selectForeground and selectBorder, `dropdown.*`.
+    #[test]
+    fn the_settings_dropdown_colors_default_to_the_dropdown_colors() {
+        let dark_plus = builtin_theme("Dark+");
+        assert_eq!(dark_plus.color("settings.dropdownForeground").map(hex).as_deref(), Some("#f0f0f0ff"));
+        assert_eq!(dark_plus.color("settings.dropdownBorder").map(hex).as_deref(), Some("#3c3c3cff"));
     }
 
     // Expected values: the reference workbench's --vscode-* variables per theme (port/results/pixels.md method).
