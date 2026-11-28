@@ -370,26 +370,28 @@ fn answer_suggest_with(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<
                     contexts.push(message.args[3].clone());
                     json!({ "items": inline_items, "pid": contexts.len() })
                 }
-                _ => {
-                    let (line, head) = workbench.read_with(cx, |workbench, _| {
-                        let editor = workbench.editors.active().unwrap();
-                        (editor.document().lines[0].clone(), editor.selection().head.column)
-                    });
-                    let word = crate::editor::word_at(&line, head).unwrap_or(head..head);
-                    let word_range = range(1, word.start as u64 + 1, 1, word.end as u64 + 1);
-                    let mut items = Vec::new();
-                    for suggestion in suggestions {
-                        let mut item = json!({ "b": crate::suggest::KIND_TEXT, "h": suggestion["a"], "k": ".", "j": word_range });
-                        item.as_object_mut().unwrap().extend(suggestion.as_object().unwrap().clone());
-                        items.push(item);
-                    }
-                    json!({ "a": range(1, head as u64 + 1, 1, head as u64 + 1), "b": items })
-                }
+                _ => completion_list(workbench, suggestions, cx),
             };
             let _ = message.reply.expect("a call").send(Ok(answer));
         }
         cx.run_until_parked();
     }
+}
+
+fn completion_list(workbench: &gpui::Entity<Workbench>, suggestions: &[Value], cx: &mut VisualTestContext) -> Value {
+    let (line, head) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (editor.document().lines[0].clone(), editor.selection().head.column)
+    });
+    let word = crate::editor::word_at(&line, head).unwrap_or(head..head);
+    let word_range = range(1, word.start as u64 + 1, 1, word.end as u64 + 1);
+    let mut items = Vec::new();
+    for suggestion in suggestions {
+        let mut item = json!({ "b": crate::suggest::KIND_TEXT, "h": suggestion["a"], "k": ".", "j": word_range });
+        item.as_object_mut().unwrap().extend(suggestion.as_object().unwrap().clone());
+        items.push(item);
+    }
+    json!({ "a": range(1, head as u64 + 1, 1, head as u64 + 1), "b": items })
 }
 
 /// suggestWidgetModel.test.ts "Active" stays unported: upstream skips it, its fix causes microsoft/vscode#166023.
@@ -450,6 +452,37 @@ fn the_suggest_widget_focuses_the_item_the_inline_completion_continues(cx: &mut 
     run(&workbench, cx, "editor.action.triggerSuggest");
     answer_suggest_with(&workbench, &receiver, &[json!({ "a": "hallo" }), json!({ "a": "hello" })], &json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
     assert_eq!(view(&workbench, cx), "h[ello][ world]");
+}
+
+/// `InlineCompletionsSource`'s two lists: the shown inline completion does not augment the suggest item; only the
+/// answer to the request with the suggest item does, and closing the widget seeds the ghost text with it.
+#[gpui::test]
+fn only_the_answer_with_the_suggest_item_augments_it(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_suggest(cx, "suggest-two-lists", &[]);
+    type_text(&workbench, cx, "h");
+    provide(&receiver, json!([{ "insertText": "hello world", "range": range(1, 1, 1, 2), "idx": 0 }]), cx);
+    assert_eq!(view(&workbench, cx), "h[ello world]");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        wait(cx, 1000);
+        for message in receiver.try_iter() {
+            match message.method {
+                "$provideCompletionItems" => _ = message.reply.expect("a call").send(Ok(completion_list(&workbench, &[json!({ "a": "hello" })], cx))),
+                "$provideInlineCompletions" => held.push(message),
+                _ => {}
+            }
+        }
+    }
+    assert!(!held.is_empty() && held.iter().all(|message| !message.args[3]["selectedSuggestionInfo"].is_null()));
+    assert_eq!(view(&workbench, cx), "h");
+    for message in held {
+        _ = message.reply.expect("a call").send(Ok(json!({ "items": [{ "insertText": "hello there", "range": range(1, 1, 1, 2), "idx": 0 }], "pid": 90 })));
+    }
+    cx.run_until_parked();
+    assert_eq!(view(&workbench, cx), "h[ello][ there]");
+    run(&workbench, cx, "hideSuggestWidget");
+    assert_eq!(view(&workbench, cx), "h[ello there]");
 }
 
 /// `isShiftKeyPressed`: holding Shift previews the suggest item's replace edit instead of its insert edit.
