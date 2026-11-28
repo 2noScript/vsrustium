@@ -61,6 +61,16 @@ impl Readonly {
 /// `sessionReadonlyOverrides`: by scheme and path, `true` read-only and `false` writeable.
 pub(super) type SessionOverrides = HashMap<(String, PathBuf), bool>;
 
+/// `applyReadonly`: sets (`Some`) or resets (`None`) the override; answers whether it changed, which is when
+/// `onDidChangeReadonly` fires. The custom reasons and resource arrays have only removed callers (chat, inline
+/// chat, the issue reporter).
+fn apply_readonly(overrides: &mut SessionOverrides, resource: (String, PathBuf), readonly: Option<bool>) -> bool {
+    match readonly {
+        Some(readonly) => overrides.insert(resource, readonly) != Some(readonly),
+        None => overrides.remove(&resource).is_some(),
+    }
+}
+
 impl Workbench {
     pub(super) fn register_readonly_commands(&mut self) {
         for (id, state) in [
@@ -79,11 +89,9 @@ impl Workbench {
         let Some(editor) = self.editors.active().filter(|editor| editor.document().scheme != "untitled") else { return Outcome::done() };
         let resource = (editor.document().scheme.clone(), editor.document().path.clone());
         let state = state.unwrap_or_else(|| Some(self.readonly(&resource.0, &resource.1).is_none()));
-        match state {
-            Some(readonly) => self.readonly_overrides.insert(resource, readonly),
-            None => self.readonly_overrides.remove(&resource),
-        };
-        cx.notify();
+        if apply_readonly(&mut self.readonly_overrides, resource, state) {
+            cx.notify();
+        }
         Outcome::done()
     }
 

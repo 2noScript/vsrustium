@@ -425,7 +425,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed)
+        let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
+        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref())
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
     let load_settings = |extensions: &[ScannedExtension]| {

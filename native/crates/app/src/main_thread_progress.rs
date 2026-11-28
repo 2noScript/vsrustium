@@ -243,6 +243,7 @@ impl Workbench {
         };
         Some(StatusEntry {
             entry_id: "status.progress".into(),
+            extension_id: None,
             id: "status.progress".into(),
             name: "Progress Message".into(),
             text,

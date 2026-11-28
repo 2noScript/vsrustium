@@ -174,6 +174,7 @@ impl Workbench {
         }
         let entry = crate::main_thread_status_bar::StatusEntry {
             entry_id: DEBUG_STATUS_ID.into(),
+            extension_id: None,
             id: DEBUG_STATUS_ID.into(),
             name: "Debug".into(),
             text: format!("$(debug-alt-small) {text}"),

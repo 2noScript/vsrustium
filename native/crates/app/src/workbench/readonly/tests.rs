@@ -131,3 +131,21 @@ fn the_message_goes_above_the_cursor_unless_the_window_top_is_too_close() {
     // 15px from the window's right edge: 300 + 1000 + 200 passes 1185.
     assert_eq!(layout_in_page(1000., 100., 18., 200., editor, window), MessageLayout { left: 685., top: 68., below: false });
 }
+
+/// filesConfigurationService.test.ts: "updateReadonly only notifies when the session override changes" and
+/// "multiple single updateReadonly calls fire onDidChangeReadonly multiple times".
+#[test]
+fn update_readonly_notifies_only_when_the_session_override_changes() {
+    let mut overrides = super::SessionOverrides::new();
+    let file = |name: &str| ("file".to_owned(), PathBuf::from(format!("/test/{name}")));
+    let mut events = 0;
+    let mut counts = Vec::new();
+    for readonly in [None, Some(true), Some(true), Some(false), Some(false), None, None] {
+        events += usize::from(super::apply_readonly(&mut overrides, file("file.txt"), readonly));
+        counts.push(events);
+    }
+    assert_eq!(counts, [0, 1, 1, 2, 2, 3, 3]);
+
+    let changed = ["file1.txt", "file2.txt", "file3.txt"].map(|name| super::apply_readonly(&mut overrides, file(name), Some(true)));
+    assert_eq!(changed, [true; 3]);
+}

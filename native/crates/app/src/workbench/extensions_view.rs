@@ -14,6 +14,7 @@ use gpui::{Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHand
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::extension_bisect::BisectState;
 use super::input_box_view::InputView;
 use super::search_view::SideBarView;
 use crate::commands::Outcome;
@@ -218,6 +219,8 @@ pub struct ExtensionsViewlet {
     pub disable_all_in_env: bool,
     /// The extension under development (`--extensionDevelopmentPath`).
     pub development: Vec<String>,
+    /// The extension bisect this window started in, read once as `ExtensionBisectService` does.
+    pub bisect: Option<BisectState>,
     /// Downloaded gallery icons by URL; `None` while loading or after a failure.
     pub icons: HashMap<String, Option<Arc<Image>>>,
     /// The focused and the selected row: pane index and row.
@@ -246,6 +249,7 @@ impl ExtensionsViewlet {
             disabled_in_env: Vec::new(),
             disable_all_in_env: false,
             development: Vec::new(),
+            bisect: None,
             icons: HashMap::new(),
             focused: None,
             selected: None,
@@ -261,23 +265,26 @@ impl ExtensionsViewlet {
     }
 }
 
-/// The ids main.rs leaves out of the host at startup: what the user disabled, globally or in this workspace.
-pub fn disabled_at_startup(extensions: &[ScannedExtension], profile: &mut storage::Storage, workspace: Option<&mut storage::Storage>, development: &[String]) -> Vec<String> {
+/// The ids main.rs leaves out of the host at startup: what the user disabled, globally or in this workspace, and
+/// what a running extension bisect disables.
+pub fn disabled_at_startup(extensions: &[ScannedExtension], profile: &mut storage::Storage, workspace: Option<&mut storage::Storage>, development: &[String], bisect: Option<&BisectState>) -> Vec<String> {
     let enablement = Enablement { profile, workspace };
-    let inputs = enablement_inputs(extensions, &[], false, development);
+    let inputs = enablement_inputs(extensions, &[], false, development, bisect);
     (0..inputs.len()).filter(|&index| !enablement.state(&inputs, index).is_enabled()).map(|index| extensions[index].id.clone()).collect()
 }
 
-fn enablement_inputs<'a>(extensions: &'a [ScannedExtension], disabled_in_env: &[String], disable_all: bool, development: &[String]) -> Vec<EnablementInput<'a>> {
+fn enablement_inputs<'a>(extensions: &'a [ScannedExtension], disabled_in_env: &[String], disable_all: bool, development: &[String], bisect: Option<&BisectState>) -> Vec<EnablementInput<'a>> {
     extensions
         .iter()
         .map(|extension| {
             let id = &extension.id;
             let is_builtin = extension.description["isBuiltin"] == true;
+            // `isDisabledByBisect` gives the same DisabledByEnvironment state.
+            let disabled_by_bisect = bisect.is_some_and(|bisect| bisect.is_disabled(id));
             EnablementInput {
                 identifier: identifier(extension),
                 manifest: &extension.description,
-                disabled_in_env: disabled_in_env.iter().any(|disabled| disabled.eq_ignore_ascii_case(id)) || (disable_all && !is_builtin),
+                disabled_in_env: disabled_by_bisect || disabled_in_env.iter().any(|disabled| disabled.eq_ignore_ascii_case(id)) || (disable_all && !is_builtin),
                 enabled_in_env: development.iter().any(|developed| developed.eq_ignore_ascii_case(id)),
                 is_valid: true,
             }
@@ -296,7 +303,9 @@ impl Workbench {
         viewlet.builtins = builtins;
         viewlet.user = Some(user);
         viewlet.development = development;
+        viewlet.bisect = BisectState::read(&self.application_storage.lock().unwrap());
         self.rescan_installed_extensions();
+        self.show_extension_bisect_prompt();
         self.eventually_check_for_updates(true, cx);
         self.schedule_workspace_recommendations_prompt(cx);
     }
@@ -316,7 +325,7 @@ impl Workbench {
     /// The `Extension`s of the installed list (`extensionsWorkbenchService.local`) with their enablement and runtime state.
     pub fn local_extensions(&self) -> Vec<Extension> {
         let viewlet = &self.extensions_viewlet;
-        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development);
+        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref());
         let mut profile = self.profile_storage.lock().unwrap();
         let mut workspace = self.workspace_storage.lock().unwrap();
         let enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace) };
@@ -347,6 +356,17 @@ impl Workbench {
                 }
             })
             .collect()
+    }
+
+    /// `canChangeEnablement` of an installed extension.
+    pub(crate) fn can_change_enablement(&self, id: &str) -> bool {
+        let viewlet = &self.extensions_viewlet;
+        let Some(index) = viewlet.installed.iter().position(|extension| extension.id.eq_ignore_ascii_case(id)) else { return false };
+        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref());
+        let mut profile = self.profile_storage.lock().unwrap();
+        let mut workspace = self.workspace_storage.lock().unwrap();
+        let enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace) };
+        enablement.cannot_change(&inputs, index).is_none()
     }
 
     /// A gallery result as the view shows it: the installed copy's state when it is installed.
@@ -499,6 +519,17 @@ impl Workbench {
                     workbench.open_gallery_extension_editor(id, window, cx);
                     Outcome::done()
                 }
+            }
+        });
+        // extensions.contribution.ts `MANAGE_EXTENSION_COMMAND_ID`: an installed extension only.
+        self.commands.register("_extensions.manage", |workbench, args, window, cx| {
+            let id = args.first().and_then(Value::as_str).unwrap_or_default();
+            match workbench.find_extension(id) {
+                Some(extension) => {
+                    workbench.open_extension_editor(extension, false, window, cx);
+                    Outcome::done()
+                }
+                None => Outcome::error(format!("Extension '{id}' not found.")),
             }
         });
         self.commands.register("workbench.extensions.action.copyExtension", |workbench, args, _, cx| {
@@ -877,9 +908,9 @@ impl Workbench {
 
     /// `setEnablement` and the extension service's delta: enabled extensions start, disabled ones stop unless they
     /// already activated.
-    pub(super) fn set_extension_enablement(&mut self, ids: &[String], state: EnablementState, cx: &mut Context<Self>) -> Outcome {
+    pub(crate) fn set_extension_enablement(&mut self, ids: &[String], state: EnablementState, cx: &mut Context<Self>) -> Outcome {
         let viewlet = &self.extensions_viewlet;
-        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development);
+        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref());
         let changed: Result<Vec<usize>, String> = {
             let mut profile = self.profile_storage.lock().unwrap();
             let mut workspace = self.workspace_storage.lock().unwrap();

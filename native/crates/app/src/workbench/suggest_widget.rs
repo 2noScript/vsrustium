@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, ScrollWheelEvent, StyledText, Task, Window, deferred, div, point, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, SharedString, canvas, StyledText, Task, Window, deferred, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -11,6 +11,8 @@ use super::editor_message::horizontal_in_page;
 use super::suggest_controller::InsertFlags;
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position, visible_column};
 use crate::filters::create_matches;
+use crate::keybindings;
+use crate::menus::{MenuAction, MenuId, menu_group_actions};
 use crate::suggest::CompletionItem;
 use crate::symbol_icons::completion_kind_icon;
 
@@ -22,8 +24,15 @@ const RADIUS: f32 = 8.;
 const VISIBLE_ITEMS: usize = 12;
 const DEFAULT_WIDTH: f32 = 430.;
 const VERTICAL_PADDING: f32 = 22.;
+const HORIZONTAL_PADDING: f32 = 14.;
 /// suggestWidget.ts `_persistedSize`'s neighbour: whether the docs are expanded, in the profile storage.
 const EXPAND_DOCS_KEY: &str = "expandSuggestionDocs";
+/// `PersistedWidgetSize`'s key for a code editor that is not embedded.
+const SIZE_KEY: &str = "suggestWidget.size/vs.editor.ICodeEditor/false";
+/// sash.ts `size`, centered on the widget's edges.
+const SASH_SIZE: f32 = 4.;
+/// `minSize`'s width.
+const MIN_WIDTH: f32 = 220.;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub(super) enum State {
@@ -51,6 +60,32 @@ pub(super) struct WidgetState {
     /// `expandSuggestionDocs` of the profile storage, read on the first show.
     pub details: bool,
     details_read: bool,
+    /// `element.size` without the borders: the persisted size on show, then what a sash drag makes it.
+    size: Option<(f32, f32)>,
+    resize: Option<Resize>,
+}
+
+/// `ResizeState` of a sash drag, with the limits `_layout` gave the element.
+struct Resize {
+    /// The north, east and south sashes; above the line the widget grows north, below it south.
+    north: bool,
+    east: bool,
+    south: bool,
+    pointer: gpui::Point<f32>,
+    start: (f32, f32),
+    persisted: Option<(f32, f32)>,
+    persist_width: bool,
+    persist_height: bool,
+    above: bool,
+    limits: SizeLimits,
+}
+
+/// `_layout`'s `maxSize` and `minSize` heights and `defaultSize`, without the borders.
+#[derive(Clone, Copy)]
+struct SizeLimits {
+    max: (f32, f32),
+    min_height: f32,
+    default: (f32, f32),
 }
 
 impl Workbench {
@@ -119,8 +154,19 @@ impl Workbench {
             widget.details_read = true;
             widget.details = self.profile_storage.lock().unwrap().get(EXPAND_DOCS_KEY) == Some("true");
         }
+        let restored = persisted_size(&self.profile_storage.lock().unwrap());
         let widget = &mut self.suggest.widget;
         widget.state = state;
+        widget.resize = None;
+        if state == State::Hidden {
+            // `hideWidget`: a persisted height under 4.3 items grows back to it.
+            let min_persisted_height = (LINE_HEIGHT * 4.3).ceil();
+            if let Some((width, _)) = restored.filter(|(_, height)| *height < min_persisted_height) {
+                store_size(&mut self.profile_storage.lock().unwrap(), (width, min_persisted_height));
+            }
+        } else {
+            widget.size = restored;
+        }
         if matches!(state, State::Hidden | State::Loading | State::Empty) {
             widget.focused = None;
             widget.resolving = None;
@@ -234,6 +280,11 @@ impl Workbench {
             }
             crate::commands::Outcome::done()
         });
+        // `resetWidgetSize`.
+        self.commands.register("editor.action.resetSuggestSize", |workbench, _, _, _| {
+            workbench.profile_storage.lock().unwrap().delete(SIZE_KEY);
+            crate::commands::Outcome::done()
+        });
         self.commands.register("focusSuggestion", |workbench, _, _, cx| {
             if workbench.suggest_items().len() > 0 {
                 workbench.focus_suggestion(Some(0), cx);
@@ -295,16 +346,30 @@ impl Workbench {
         let item_height = LINE_HEIGHT;
         let count = self.suggest_items().len();
         let message = matches!(state, State::Loading | State::Empty);
-        // The persisted 430px width is the list's; the 1px borders come on top (432px measured in 1.147.0).
-        let (width, height) = match message {
-            true => (DEFAULT_WIDTH / 2. + 2., item_height + 2.),
-            false => (DEFAULT_WIDTH + 2., count.min(VISIBLE_ITEMS) as f32 * item_height + 2.),
-        };
+        let status_bar_height = if !message && self.suggest_setting(editor, "editor.suggest.showStatusBar") == Value::Bool(true) { item_height } else { 0. };
         let cursor_bottom = editor_bounds.origin.y + line_top + LINE_HEIGHT;
-        let max_below = (window_size.height - cursor_bottom - VERTICAL_PADDING).min(height);
-        let max_above = (editor_bounds.origin.y + line_top - VERTICAL_PADDING).min(height);
-        let above = !message && height > max_below && max_above > max_below;
-        let height = if above { height.min(max_above.max(item_height + 2.)) } else { height.min(max_below.max(item_height + 2.)) };
+        let space_below = window_size.height - cursor_bottom - VERTICAL_PADDING;
+        let space_above = editor_bounds.origin.y + line_top - VERTICAL_PADDING;
+        // The persisted 430px width is the list's; the 1px borders come on top (432px measured in 1.147.0).
+        let default_size = (DEFAULT_WIDTH, status_bar_height + VISIBLE_ITEMS as f32 * item_height);
+        let (width, height, above, limits) = if message {
+            (DEFAULT_WIDTH / 2. + 2., item_height + 2., false, None)
+        } else {
+            let (wanted_width, wanted_height) = self.suggest.widget.size.unwrap_or(default_size);
+            let max_width = window_size.width - 2. - 2. * HORIZONTAL_PADDING;
+            let full = status_bar_height + count as f32 * item_height + 2.;
+            let min_height = item_height + status_bar_height + 2.;
+            let (max_below, max_above) = (space_below.min(full), space_above.min(full));
+            let height = (wanted_height + 2.).max(min_height).min(max_above.max(max_below));
+            // `lockPreference` while a sash drags.
+            let above = match &self.suggest.widget.resize {
+                Some(resize) => resize.above,
+                None => height > max_below && max_above > max_below,
+            };
+            let max_height = if above { max_above } else { max_below }.max(min_height);
+            let limits = SizeLimits { max: (max_width, max_height - 2.), min_height: min_height - 2., default: default_size };
+            (wanted_width.min(max_width) + 2., height.min(max_height), above, Some(limits))
+        };
         let top = if above { line_top - height } else { line_top + LINE_HEIGHT };
         // suggestWidget.ts `beforeRender`: the layout's width adds `horizontalPadding` (14px) to the drawn one.
         let left = horizontal_in_page(left, width + 14., editor_bounds, window_size);
@@ -339,14 +404,113 @@ impl Workbench {
             let text = if state == State::Loading { "Loading..." } else { "No suggestions." };
             widget = widget.flex_row().items_center().child(div().pl(px(22.)).child(text));
         } else {
-            widget = widget.child(self.suggest_rows(height - 2., cx));
+            widget = widget.child(self.suggest_rows(height - 2. - status_bar_height, cx));
+            if status_bar_height > 0. {
+                widget = widget.child(self.suggest_status_bar(item_height, window, cx));
+            }
         }
         let mut layer = div().absolute().top_0().left_0().child(widget);
+        if let Some(limits) = limits {
+            layer = layer.children(self.suggest_sashes(gpui::Bounds { origin: point(left, top), size: gpui::size(width, height) }, above, limits, cx));
+        }
         let anchor = gpui::Bounds { origin: gpui::point(left, top), size: gpui::size(width, height) };
-        if let Some(details) = self.suggest_details(anchor, editor_bounds, window_size, high_contrast, editor, char_width, cx) {
+        if let Some(details) = self.suggest_details(anchor, above, editor_bounds, window_size, high_contrast, editor, char_width, cx) {
             layer = layer.child(details);
         }
         Some(deferred(layer).with_priority(1).into_any_element())
+    }
+
+    /// ResizableHTMLElement's sashes as `_layout` enables them: east and south below the line, north and east above.
+    /// shortcut: the sash shows `sash.hoverBorder` only while it drags, not after the hover delay; add the delay timer
+    /// find_widget.rs's sash has when the suggest widget is ui-paired hovered.
+    fn suggest_sashes(&self, bounds: gpui::Bounds<f32>, above: bool, limits: SizeLimits, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let gpui::Bounds { origin, size } = bounds;
+        let half = SASH_SIZE / 2.;
+        let vertical = if above { (true, origin.y - half) } else { (false, origin.y + size.height - half) };
+        // [north, east, south] and [left, top, width, height].
+        let mut sashes: Vec<([bool; 3], [f32; 4], gpui::CursorStyle)> = vec![([false, true, false], [origin.x + size.width - half, origin.y, SASH_SIZE, size.height], gpui::CursorStyle::ResizeLeftRight)];
+        sashes.push(([vertical.0, false, !vertical.0], [origin.x, vertical.1, size.width, SASH_SIZE], gpui::CursorStyle::ResizeUpDown));
+        let corner = if above { gpui::CursorStyle::ResizeUpRightDownLeft } else { gpui::CursorStyle::ResizeUpLeftDownRight };
+        sashes.push(([vertical.0, true, !vertical.0], [origin.x + size.width - half, vertical.1, SASH_SIZE, SASH_SIZE], corner));
+        let dragging = self.suggest.widget.resize.is_some();
+        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
+        let workbench = cx.entity();
+        let mut elements = Vec::new();
+        for (index, ([north, east, south], [left, top, width, height], cursor)) in sashes.into_iter().enumerate() {
+            let resize = self.suggest.widget.resize.as_ref().filter(|resize| [resize.north, resize.east, resize.south] == [north, east, south]);
+            let sash = div()
+                .id(("suggest-sash", index))
+                .debug_selector(move || format!("suggest-sash-{}{}{}", if north { "n" } else { "" }, if east { "e" } else { "" }, if south { "s" } else { "" }))
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .cursor(cursor)
+                .occlude()
+                .when(resize.is_some() && index < 2, |sash| sash.bg(highlight))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    workbench.start_suggest_resize([north, east, south], above, (size.width - 2., size.height - 2.), event.position.map(f32::from), limits, cx);
+                }))
+                .when(dragging && index == 0, |sash| {
+                    let workbench = workbench.clone();
+                    sash.child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| {
+                                let moved = workbench.clone();
+                                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                                    moved.update(cx, |workbench, cx| workbench.drag_suggest_sash(event.position.map(f32::from), false, cx));
+                                });
+                                let released = workbench.clone();
+                                window.on_mouse_event(move |event: &MouseUpEvent, _, _, cx| {
+                                    released.update(cx, |workbench, cx| workbench.drag_suggest_sash(event.position.map(f32::from), true, cx));
+                                });
+                            },
+                        )
+                        .size_0(),
+                    )
+                });
+            elements.push(sash.into_any_element());
+        }
+        elements
+    }
+
+    /// `onDidWillResize`: the drag starts from the size as drawn and the persisted one.
+    fn start_suggest_resize(&mut self, [north, east, south]: [bool; 3], above: bool, start: (f32, f32), pointer: gpui::Point<f32>, limits: SizeLimits, cx: &mut Context<Self>) {
+        let persisted = persisted_size(&self.profile_storage.lock().unwrap());
+        self.suggest.widget.size = Some(start);
+        self.suggest.widget.resize = Some(Resize { north, east, south, above, pointer, start, persisted, persist_width: false, persist_height: false, limits });
+        cx.notify();
+    }
+
+    /// `onDidResize`: the size follows the pointer within the limits; on release a width or height that moved more
+    /// than half an item is stored, the other keeps its persisted (or default) value.
+    fn drag_suggest_sash(&mut self, pointer: gpui::Point<f32>, done: bool, cx: &mut Context<Self>) {
+        let Some(resize) = self.suggest.widget.resize.as_mut() else { return };
+        let SizeLimits { max, min_height, default } = resize.limits;
+        let mut size = resize.start;
+        if resize.east {
+            size.0 = (resize.start.0 + pointer.x - resize.pointer.x).clamp(MIN_WIDTH, max.0.max(MIN_WIDTH));
+        }
+        let dy = pointer.y - resize.pointer.y;
+        if resize.north || resize.south {
+            let height = if resize.north { resize.start.1 - dy } else { resize.start.1 + dy };
+            size.1 = height.clamp(min_height, max.1.max(min_height));
+        }
+        resize.persist_width |= resize.east;
+        resize.persist_height |= resize.north || resize.south;
+        self.suggest.widget.size = Some(size);
+        if done {
+            let threshold = (LINE_HEIGHT / 2.).round();
+            let fallback = resize.persisted.unwrap_or(default);
+            let width = if resize.persist_width && (resize.start.0 - size.0).abs() > threshold { size.0 } else { fallback.0 };
+            let height = if resize.persist_height && (resize.start.1 - size.1).abs() > threshold { size.1 } else { fallback.1 };
+            self.suggest.widget.resize = None;
+            store_size(&mut self.profile_storage.lock().unwrap(), (width, height));
+        }
+        cx.notify();
     }
 
     /// `suggestWidgetVisible`'s details: shown with the docs expanded and a focused item that has any.
@@ -359,17 +523,16 @@ impl Workbench {
     }
 
     /// suggestWidgetDetails.ts: the detail in the editor font and the documentation, 330px wide, beside the list
-    /// (`_placeAtAnchor`: east if it fits, else west, else south) at its top. `anchor` is the list in text area
-    /// coordinates. shortcut: no north placement or bottom alignment above the line, and no resize sash; port them
-    /// with the details' measured height.
-    fn suggest_details(&self, anchor: gpui::Bounds<f32>, editor_bounds: gpui::Bounds<f32>, window_size: gpui::Size<f32>, high_contrast: bool, editor: &OpenEditor, char_width: f32, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    /// (`_placeAtAnchor`: east if it fits, else west, else south, or north when the list is above the line) at its
+    /// top. `anchor` is the list in text area coordinates. shortcut: no bottom alignment beside a list above the line,
+    /// and no resize sash; port them with the details' measured height.
+    fn suggest_details(&self, anchor: gpui::Bounds<f32>, above: bool, editor_bounds: gpui::Bounds<f32>, window_size: gpui::Size<f32>, high_contrast: bool, editor: &OpenEditor, char_width: f32, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.suggest_details_visible() {
             return None;
         }
         let item = self.focused_suggestion()?;
         let border = if high_contrast { 2. } else { 1. };
         const WIDTH: f32 = 330.;
-        const HORIZONTAL_PADDING: f32 = 14.;
         let page_left = editor_bounds.origin.x + anchor.origin.x;
         let east = window_size.width - (page_left + anchor.size.width + border + HORIZONTAL_PADDING);
         let west = page_left - border - HORIZONTAL_PADDING;
@@ -380,6 +543,9 @@ impl Workbench {
         } else {
             (anchor.origin.x, anchor.origin.y + anchor.size.height - border)
         };
+        // North: `top = anchorBox.top - height + borderWidth`, so the bottom edge sits a border below the list's top;
+        // the layer has no height, so a negative `bottom` puts it there whatever the details measure.
+        let north = above && east < WIDTH && west < WIDTH;
         let detail = item.detail.as_deref().filter(|detail| !detail.is_empty() && *detail != item.label).map(|detail| detail.chars().take(100_000).collect::<String>());
         let has_docs = !item.documentation.is_null();
         let docs = match &item.documentation {
@@ -394,9 +560,10 @@ impl Workbench {
         let close = self.icon("close", LINE_HEIGHT, 14., self.foreground_or("editorSuggestWidget.foreground"));
         let details = div()
             .id("suggest-details")
+            .debug_selector(|| "suggest-details".into())
             .absolute()
             .left(px(left))
-            .top(px(top))
+            .map(|details| if north { details.bottom(px(-(anchor.origin.y + border))) } else { details.top(px(top)) })
             .w(px(WIDTH))
             .max_h(px(LINE_HEIGHT * 12.))
             .overflow_hidden()
@@ -426,6 +593,53 @@ impl Workbench {
                     .children(docs),
             );
         Some(details)
+    }
+
+    /// suggestWidgetStatus.ts: the `suggestWidgetStatusbarMenu` actions, group `left` on the left and the rest on the
+    /// right, as `TextOnlyMenuEntryActionViewItem`s: `title (keybinding)` with Enter as ⏎, joined by commas.
+    fn suggest_status_bar(&self, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+        let context = self.key_context(window);
+        let bar = |left: bool, cx: &mut Context<Self>| {
+            let actions = menu_group_actions(&self.menus, MenuId::SuggestWidgetStatusBar, &context, |group| (group == "left") == left);
+            let mut commands = Vec::new();
+            for action in actions {
+                if let MenuAction::Command { id, title, .. } = action {
+                    let keybinding = self.keybindings.resolver.lookup_primary_keybinding(&id, &context).map(|item| keybindings::label(&item.keybinding));
+                    let label = match keybinding {
+                        Some(keybinding) => format!("{title} ({})", enter_and_escape_symbols(&keybinding)),
+                        None => title,
+                    };
+                    commands.push((id, label));
+                }
+            }
+            let count = commands.len();
+            let items = commands.into_iter().enumerate().map(|(index, (id, label))| {
+                let label = if index + 1 < count { format!("{label},") } else { label };
+                div().id(SharedString::from(format!("suggest-status-{id}-{index}"))).when(index + 1 < count, |item| item.mr(px(EDITOR_FONT_SIZE * 0.8 * 0.3))).cursor_pointer().child(label).on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    cx.stop_propagation();
+                    drop(workbench.execute_command(&id, vec![], window, cx));
+                }))
+            });
+            div().flex().items_center().when(left, |bar| bar.pr(px(8.))).children(items)
+        };
+        let (left, right) = (bar(true, cx), bar(false, cx));
+        div()
+            .debug_selector(|| "suggest-status-bar".into())
+            .flex()
+            .flex_none()
+            .justify_between()
+            .items_center()
+            .w_full()
+            .h(px(height))
+            .px(px(4.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(EDITOR_FONT_SIZE * 0.8))
+            .border_t_1()
+            .border_color(self.color("editorSuggestWidget.border"))
+            .text_color(self.color("editorSuggestWidgetStatus.foreground"))
+            .child(left)
+            .child(right)
     }
 
     fn suggest_rows(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -523,6 +737,23 @@ impl Workbench {
 /// suggestWidgetDetails.ts `auto-wrap`: a detail without indented lines is laid out as `white-space: normal` with
 /// `word-break: break-all` (runs of whitespace collapse, lines break after `columns` characters); one with them keeps
 /// its lines as `pre-wrap`.
+/// `PersistedWidgetSize.restore`: a stored `{ width, height }`.
+fn persisted_size(storage: &storage::Storage) -> Option<(f32, f32)> {
+    let value: Value = serde_json::from_str(storage.get(SIZE_KEY)?).ok()?;
+    Some((value["width"].as_f64()? as f32, value["height"].as_f64()? as f32))
+}
+
+fn store_size(storage: &mut storage::Storage, (width, height): (f32, f32)) {
+    storage.set(SIZE_KEY, json!({ "width": width, "height": height }).to_string());
+}
+
+/// `TextOnlyMenuEntryActionViewItem._symbolPrintEnter`.
+fn enter_and_escape_symbols(keybinding: &str) -> String {
+    static ENTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\benter\b").unwrap());
+    static ESCAPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bEscape\b").unwrap());
+    ESCAPE.replace_all(&ENTER.replace_all(keybinding, "\u{23CE}"), "Esc").into_owned()
+}
+
 fn break_all(detail: &str, columns: usize) -> Vec<String> {
     let lines: Vec<&str> = detail.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
     if lines.iter().skip(1).any(|line| line.starts_with(char::is_whitespace)) {
