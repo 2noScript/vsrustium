@@ -36,14 +36,13 @@ pub struct AccessibleViewState {
     shown: Option<Shown>,
     pub focus: FocusHandle,
     toolbar_focus: FocusHandle,
-    previous_focus: Option<FocusHandle>,
     /// `_lastProviderPosition`: where the cursor was when each provider's view closed.
     last_positions: HashMap<&'static str, Position>,
 }
 
 impl AccessibleViewState {
     pub fn new(cx: &mut Context<Workbench>) -> Self {
-        AccessibleViewState { shown: None, focus: cx.focus_handle(), toolbar_focus: cx.focus_handle(), previous_focus: None, last_positions: HashMap::new() }
+        AccessibleViewState { shown: None, focus: cx.focus_handle(), toolbar_focus: cx.focus_handle(), last_positions: HashMap::new() }
     }
 }
 
@@ -282,9 +281,6 @@ impl Workbench {
             _ => self.accessibility.view.last_positions.get(provider.id()).copied(),
         };
         let position = position.filter(|position| position.line < lines.len()).map(|position| Position::new(position.line, position.column.min(cursor::line_len(&lines, position.line)))).unwrap_or_default();
-        if self.accessibility.view.shown.is_none() {
-            self.accessibility.view.previous_focus = window.focused(cx);
-        }
         self.accessibility.view.shown = Some(Shown { provider, help, view_help, lines, selection: Selection::caret(position), leftover: 0, top_line: 0, left_column: 0, unassigned, assigned, toolbar_index: 0 });
         if let Provider::ExtensionHelp(view) = provider {
             self.application_storage.lock().unwrap().set(&format!("{SHOWN_STORAGE_PREFIX}{view}"), "true".into());
@@ -604,13 +600,7 @@ impl Workbench {
             // `BaseHoverAccessibleViewProvider.onClose`: the focus back on the part, or on the hover.
             Provider::Hover(Some(index)) if index < self.content_hover.part_focus.len() => window.focus(&self.content_hover.part_focus[index], cx),
             Provider::Hover(_) => self.focus_content_hover(window, cx),
-            // `showAndFocusLastHover`; a workbench hover takes no focus, so the focus goes back where it was.
-            Provider::ExtensionHover => {
-                self.show_last_hover(window, cx);
-                if let Some(previous) = &self.accessibility.view.previous_focus {
-                    window.focus(previous, cx);
-                }
-            }
+            Provider::ExtensionHover => self.show_last_hover(window, cx),
             Provider::Comments => match self.comment_editor().map(|editor| editor.model_id) {
                 Some(model_id) => self.focus_code_editor(model_id, window, cx),
                 None => window.focus(&self.editor_focus, cx),
@@ -619,7 +609,6 @@ impl Workbench {
             Provider::ExtensionHelp(view) if self.tree_views.views.iter().any(|contributed| contributed.id == view) => self.open_tree_view(view, true, window, cx),
             Provider::ExtensionHelp(view) => self.open_webview_view(view, false, window, cx),
         }
-        self.accessibility.view.previous_focus = None;
     }
 
     /// `shouldKeepOpenOnEditorMouseMoveOrLeave`, which the hover's view and help set while they show.

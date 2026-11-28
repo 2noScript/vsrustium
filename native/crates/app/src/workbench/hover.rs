@@ -314,12 +314,26 @@ impl Workbench {
         })
     }
 
-    /// hoverService.ts `showAndFocusLastHover`: the last hover again, at once.
+    /// hoverService.ts `showAndFocusLastHover`: the last hover again, at once, with the focus in it
+    /// (`HoverContextViewDelegate.render`).
     pub(super) fn show_last_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(last) = self.hovers.last.clone() else { return };
         self.hovers.target = Some(last);
         self.hovers.dismissed = false;
         self.show_hover(false, window, cx);
+        if self.hovers.shown.is_some() {
+            window.focus(&self.workbench_hover_focus, cx);
+        }
+    }
+
+    /// hoverWidget.ts: Escape in the focused hover disposes it. `showAndFocusLastHover` skips
+    /// `lastFocusedElementBeforeOpen`, so the focus has nowhere to go back to.
+    pub(super) fn workbench_hover_key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if key != "escape" || self.hovers.shown.is_none() || !self.workbench_hover_focus.is_focused(window) {
+            return;
+        }
+        self.dismiss_hover(cx);
+        window.blur(cx);
     }
 
     /// hoverService.ts `_keyDown` and `_keyUp` of Alt: Alt locks the shown hover; releasing it hides the hover
@@ -405,6 +419,7 @@ impl Workbench {
         let gear = self.app_root.join("node_modules/@vscode/codicons/src/icons/gear.svg");
         let panel = div()
             .id("workbench-hover")
+            .track_focus(&self.workbench_hover_focus)
             .absolute()
             .left(px(layout.origin.x))
             .top(px(layout.origin.y))

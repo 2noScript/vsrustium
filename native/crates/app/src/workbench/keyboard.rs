@@ -221,6 +221,7 @@ impl Workbench {
         if keystroke.key == "escape" && self.content_hover_focused(window) {
             self.hide_content_hover(cx);
         }
+        self.workbench_hover_key_down(&keystroke.key, window, cx);
         match resolution {
             Resolution::MoreChordsNeeded => {
                 cx.stop_propagation();

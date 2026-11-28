@@ -527,8 +527,8 @@ fn the_hover_help_lists_the_focused_parts_verbosity_actions(cx: &mut TestAppCont
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// `ExtHoverAccessibleView`: Alt+F2 with a workbench hover shown reads it in place of the hover, and Escape shows
-/// the hover again (`showAndFocusLastHover`).
+/// `ExtHoverAccessibleView`: Alt+F2 with a workbench hover shown reads it in place of the hover, Escape shows
+/// the hover again with the focus in it (`showAndFocusLastHover`), and Escape there hides it.
 #[gpui::test]
 fn the_accessible_view_reads_a_workbench_hover(cx: &mut TestAppContext) {
     let (workbench, cx, dir, _) = open(cx, "accessible-workbench-hover");
@@ -543,6 +543,14 @@ fn the_accessible_view_reads_a_workbench_hover(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(accessible_view(&workbench, cx).is_none());
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("Some [docs](https://example.com)"));
-    assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the focus goes back to the text");
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.workbench_hover_focus.is_focused(window)), "the hover takes the focus");
+    assert_eq!(focus_keys(&workbench, cx), [false, false, false]);
+    // With Escape bound, the hover's own keydown listener still hides it.
+    std::fs::write(dir.join("keybindings.json"), r#"[{ "key": "escape", "command": "notifications.hideToasts" }]"#).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)), None);
+    assert!(accessible_view(&workbench, cx).is_none());
+    assert!(workbench.update_in(cx, |_, window, cx| window.focused(cx).is_none()), "no element before the hover to go back to");
     std::fs::remove_dir_all(dir).unwrap();
 }

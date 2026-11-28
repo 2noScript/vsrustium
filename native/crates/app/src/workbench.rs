@@ -420,6 +420,8 @@ pub struct Workbench {
     status_bar_focus: FocusHandle,
     /// contentHoverWidget.ts: the hover's container is focusable (`tabIndex = 0`) inside the editor's DOM node.
     content_hover_focus: FocusHandle,
+    /// hoverWidget.ts: the workbench hover's container is focusable (`tabIndex = 0`).
+    workbench_hover_focus: FocusHandle,
     /// `editor.tabFocusMode` when Toggle Tab Key Moves Focus last ran, and the mode it set.
     tab_focus_toggle: Option<(bool, bool)>,
     /// inputMode.ts `InputMode` is `overtype` instead of `insert`: one mode for every editor, starting in insert.
@@ -755,6 +757,7 @@ impl Workbench {
             banner: banner::Banner::new(cx),
             status_bar_focus: cx.focus_handle(),
             content_hover_focus: cx.focus_handle(),
+            workbench_hover_focus: cx.focus_handle(),
             tab_focus_toggle: None,
             overtype: false,
             editor_focus_listeners: Vec::new(),
