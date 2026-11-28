@@ -87,14 +87,20 @@ pub struct Registry {
 
 /// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
 const CORE_SETTINGS: &str = include_str!("../core-settings.json");
+/// VSRustium's own settings, in the same shape.
+const PORT_SETTINGS: &str = include_str!("../port-settings.json");
 
 impl Registry {
     /// The core settings and the language defaults of editor/common/languages/modesRegistry.ts.
     pub fn core() -> Registry {
         let mut registry = Registry::default();
-        let Value::Object(settings) = serde_json::from_str(CORE_SETTINGS).expect("core-settings.json is JSON") else {
+        let Value::Object(mut settings) = serde_json::from_str(CORE_SETTINGS).expect("core-settings.json is JSON") else {
             unreachable!("core-settings.json holds an object")
         };
+        let Value::Object(port) = serde_json::from_str(PORT_SETTINGS).expect("port-settings.json is JSON") else {
+            unreachable!("port-settings.json holds an object")
+        };
+        settings.extend(port);
         for (key, schema) in settings {
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
             let restricted = schema["restricted"].as_bool().unwrap_or(false);
@@ -510,6 +516,7 @@ mod tests {
         assert_eq!(registry.property("editor.tabSize").unwrap().default, json!(4));
         assert_eq!(registry.property("workbench.colorTheme").unwrap().default, json!("Dark 2026"));
         assert_eq!(registry.property("[yaml]").unwrap().default, json!({ "editor.insertSpaces": true, "editor.tabSize": 2 }));
+        assert_eq!(registry.property("window.appIcon").unwrap().default, json!("default"), "a port setting");
     }
 
     /// configurations.test.ts `DefaultConfiguration` cases without events: the port builds the registry once per

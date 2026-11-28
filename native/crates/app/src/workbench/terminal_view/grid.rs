@@ -399,7 +399,8 @@ fn paint_scrollbar(bounds: Bounds<Pixels>, rows: usize, history: usize, display_
     let first_row = (history - display_offset) as f32;
     let top = (track - slider_height) * first_row / history as f32;
     let slider = Bounds::new(point(bounds.right() - px(look.scrollbar_width), bounds.origin.y + px(top)), size(px(look.scrollbar_width), px(slider_height)));
-    window.paint_quad(fill(slider, look.scrollbar_slider));
+    // roundedCorners.css: Modern UI rounds the xterm slider 4px too.
+    window.paint_quad(fill(slider, look.scrollbar_slider).corner_radii(px(4.)));
 }
 
 /// xterm.js OverviewRulerRenderer: a left and top border, then each mark a third of the ruler wide at its line,

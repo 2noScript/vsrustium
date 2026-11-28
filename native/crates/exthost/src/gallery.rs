@@ -25,8 +25,6 @@ const WEB_EXTENSION_TAG: &str = "__web_extension";
 /// zip.ts `CorruptZipMessage`.
 const CORRUPT_ZIP_MESSAGE: &str = "end of central directory record signature not found";
 
-/// product.json `nameLong`.
-const PRODUCT_NAME: &str = "Code - OSS";
 /// `getExtensionBlockedMessage` for a gallery block.
 const BLOCKED_MESSAGE: &str = "This extension has been blocked by the Extension Marketplace and must not be used.";
 
@@ -340,14 +338,14 @@ impl Gallery {
         }
         let all = &extension.all_target_platforms;
         if !all.iter().any(|platform| is_target_platform_compatible(platform, all, CURRENT_TARGET_PLATFORM)) {
-            bail!("The '{}' extension is not available in {PRODUCT_NAME} for the {} platform.", extension.id, target_platform_label(CURRENT_TARGET_PLATFORM));
+            bail!("The '{}' extension is not available in {} for the {} platform.", extension.id, crate::product_name(), target_platform_label(CURRENT_TARGET_PLATFORM));
         }
         let compatible = self.compatible_version(&extension, version.is_some(), pre_release)?;
         let Some(compatible) = compatible else {
             if !pre_release && extension.has_pre_release_version && extension.is_pre_release_version {
                 bail!("Can't install release version of '{}' extension because it has no release version.", extension.display_name_or_id());
             }
-            bail!("Can't install '{}' extension because it is not compatible with the current version of {PRODUCT_NAME} (version {}).", extension.id, self.product_version);
+            bail!("Can't install '{}' extension because it is not compatible with the current version of {} (version {}).", extension.id, crate::product_name(), self.product_version);
         };
         if compatible.blocked {
             bail!("{BLOCKED_MESSAGE}");

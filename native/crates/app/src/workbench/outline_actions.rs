@@ -209,7 +209,7 @@ impl Workbench {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         self.icon(icon, 22., 16., foreground)
             .id(gpui::SharedString::from(format!("outline-action-{icon}")))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
             .child(self.hover_target(gpui::SharedString::from(format!("outline-action-hover-{icon}")), HoverContent::Text(title), HoverOptions::action_item()))

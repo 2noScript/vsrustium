@@ -5,6 +5,7 @@
 
 #[cfg_attr(not(test), expect(dead_code, reason = "the code action menu of milestone 13 is its first desktop caller"))]
 mod action_list;
+mod app_icon;
 mod accessibility_signals;
 mod anything_quick_access;
 mod backups;
@@ -12,6 +13,8 @@ mod brackets;
 mod bulk_edit_preview;
 mod clipboard;
 mod codicons;
+#[cfg(test)]
+mod corner_lab;
 mod command_palette;
 mod commands;
 mod custom_tree;
@@ -183,6 +186,13 @@ fn main() -> anyhow::Result<()> {
     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
     product::load(&app_root, app_root.ends_with("Contents/Resources/app"));
     encoding_guess::set_app_root(&app_root);
+    // argv.ts `buildVersionMessage`: version, commit and process.arch; upstream prints no product name here.
+    if args.iter().any(|arg| arg == "--version" || arg == "-v") {
+        let product = |key: &str| product::get(key).as_str().map(str::to_owned);
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        println!("{}\n{}\n{arch}", product("version").unwrap_or_else(|| "Unknown version".into()), product("commit").unwrap_or_else(|| "Unknown commit".into()));
+        return Ok(());
+    }
     let socket = launch::socket_path(&user_data);
     if args.iter().any(|arg| arg == "--status" || arg == "-s") {
         diagnostics::print_status(&socket);
@@ -489,6 +499,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 perf::mark("code/didCreateWorkbench");
                 perf::mark("code/didCreateWorkbenchContributions/2");
                 cx.observe_window_appearance(window, |workbench, _, cx| workbench.host_color_scheme_changed(cx)).detach();
+                workbench.sync_app_icon();
                 let window_logs = exthost::session::window_logs_path(&user_data);
                 workbench.register_window_log(window_logs.join("renderer.log"));
                 let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
