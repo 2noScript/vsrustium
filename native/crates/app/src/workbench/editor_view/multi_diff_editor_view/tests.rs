@@ -161,3 +161,24 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     assert_eq!(state["items"][0]["collapsed"], false);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Each side of each file is a code editor with its own comments controller: every side's commenting ranges are
+/// asked for, so the original side reserves its comment lane too.
+#[gpui::test]
+fn every_file_side_asks_for_its_commenting_ranges(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-commenting", cx);
+    let (a, b, c) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")), file_uri(&dir.join("c.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }, { "modifiedUri": c }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.handle_comments_request("$registerCommentController", &[json!(1), json!("review"), json!("Review"), json!("test.ext")], window, cx);
+        workbench.handle_comments_request("$updateCommentingRanges", &[json!(1)], window, cx);
+    });
+    cx.run_until_parked();
+    let asked: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$provideCommentingRanges").map(|message| message.args[1]["path"].clone()).collect();
+    for side in [a, b, c] {
+        assert!(asked.contains(&side["path"]), "{asked:?} has {side}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

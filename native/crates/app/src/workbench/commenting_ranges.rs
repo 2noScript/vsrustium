@@ -128,6 +128,10 @@ impl Workbench {
         if let Some(diff) = self.editors.active_diff() {
             uris.push(crate::editor::uri_value(&diff.original.scheme, &diff.original.path));
         }
+        // Each side of each multi diff file is a code editor with its own comments controller upstream.
+        for file in self.editors.active_multi_diff().into_iter().flat_map(|input| &input.files) {
+            uris.extend([&file.original, &file.modified].into_iter().flatten().map(|side| crate::editor::uri_value(&side.scheme, &side.path)));
+        }
         let controllers: Vec<u64> = self.comments.controllers.iter().filter(|controller| controller.has_commenting_ranges).map(|controller| controller.handle).collect();
         if controllers.is_empty() {
             self.comments.commenting.ranges.clear();
