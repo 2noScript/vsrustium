@@ -84,9 +84,15 @@ impl Workbench {
         let max_height = (editor_bounds.size.height / 4.).max(250.).min(if above { space_above } else { space_below });
         let high_contrast = self.theme.kind.is_high_contrast();
         let widget_bounds = self.content_hover.widget_bounds.clone();
+        let natural_width = self.content_hover.natural_width.clone();
+        let set_width = natural_width.get();
         let measure = canvas(
             move |bounds, window, _| {
                 let bounds: Bounds<f32> = bounds.map(f32::from);
+                if natural_width.get().is_none() {
+                    natural_width.set(Some(bounds.size.width));
+                    window.refresh();
+                }
                 if widget_bounds.get().map(|old| old.size) != Some(bounds.size) {
                     window.refresh();
                 }
@@ -102,6 +108,8 @@ impl Workbench {
             .left(px(left))
             .top(px(top))
             .max_w(px(max_width))
+            // `handleContentsChanged` sets the contents to their rounded `offsetWidth` + 2, inside the 1px border.
+            .when_some(set_width, |widget, width| widget.w(px(width.round() + 4.)))
             .border_1()
             .border_color(self.color("editorHoverWidget.border"))
             .rounded(px(RADIUS))
