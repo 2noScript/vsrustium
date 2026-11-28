@@ -420,3 +420,46 @@ fn the_status_bar_keys_move_an_entry_focus_with_its_hover(cx: &mut TestAppContex
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (None, false), "the editor has the focus");
 }
+
+/// activitybarPart.ts `focusActivityBar` and actionbar.ts: the first view container takes the focus, Up and Down
+/// move it and loop around, Home and End jump, Enter opens the focused container; showHover shows its hover.
+#[gpui::test]
+fn the_activity_bar_items_take_the_keyboard_focus_with_their_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-activity-bar", cx);
+    let focused = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| {
+            let handles = workbench.action_bars.handles.borrow();
+            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
+        })
+    };
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+
+    run("workbench.action.focusActivityBar", cx);
+    assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.explorer"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.search"));
+    cx.simulate_keystrokes("up up");
+    let last = focused(cx);
+    assert!(last.as_deref().is_some_and(|last| last.starts_with("activity:") && last != "activity:workbench.view.explorer"), "before the first the last: {last:?}");
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.explorer"), "past the last the first");
+    cx.simulate_keystrokes("end home");
+    assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.explorer"));
+    cx.simulate_keystrokes("down tab");
+    assert_eq!(focused(cx).as_deref(), Some("global-activity:manage"), "Tab reaches the global bar");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.search"), "Shift+Tab gives the bar its last item back");
+    cx.simulate_keystrokes("home");
+
+    run("workbench.action.showHover", cx);
+    assert!(shown(&workbench, cx).is_some_and(|text| text.starts_with("Explorer")), "{:?}", shown(&workbench, cx));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.explorer"), "the hover gives the item its focus back");
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.search"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), crate::workbench::search_view::SideBarView::Search);
+}
