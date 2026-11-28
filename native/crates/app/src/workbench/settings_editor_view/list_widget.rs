@@ -285,7 +285,7 @@ impl Workbench {
             }))
             .children(cells)
             .when(selected || hovered, |row| row.child(div().absolute().right_0().top_0().flex().children(actions)))
-            .child(self.hover_target(("setting-list-row-hover", row), super::super::hover::HoverContent::Text(title), super::super::hover::HoverOptions::mouse()))
+            .child(self.hover_target(gpui::SharedString::from(format!("setting-list-row-hover-{index}-{row}")), super::super::hover::HoverContent::Text(title), super::super::hover::HoverOptions::mouse()))
             .into_any_element()
     }
 
@@ -471,6 +471,15 @@ impl Workbench {
         let editor = &mut self.settings_editor;
         let row = editor.rows.iter().position(|row| matches!(row, Row::Setting(setting, _) if *setting == index));
         editor.focused = row.or(editor.focused);
+    }
+
+    /// The selected row's hover id while the rows have the focus (`rowElement.focus()`).
+    pub(in crate::workbench) fn list_widget_focused_hover(&self, window: &Window) -> Option<gpui::ElementId> {
+        let state = &self.settings_editor.list;
+        if !state.focus.is_focused(window) {
+            return None;
+        }
+        Some(gpui::SharedString::from(format!("setting-list-row-hover-{}-{}", state.setting?, state.selected?)).into())
     }
 
     fn select_list_row(&mut self, index: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {

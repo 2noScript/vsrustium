@@ -554,3 +554,29 @@ fn the_accessible_view_reads_a_workbench_hover(cx: &mut TestAppContext) {
     assert!(workbench.update_in(cx, |_, window, cx| window.focused(cx).is_none()), "no element before the hover to go back to");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `workbench.action.showHover` in the accessible view's toolbar: the focused action's managed hover, focused with
+/// trapFocus; Tab stays in it and Escape gives the focus back to the toolbar.
+#[gpui::test]
+fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "accessible-view-show-hover");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let bounds = Bounds { origin: point(gpui::px(100.), gpui::px(100.)), size: size(gpui::px(50.), gpui::px(20.)) };
+        workbench.show_managed_hover("target", crate::workbench::hover::HoverContent::Text("Some docs".into()), crate::workbench::hover::HoverOptions::instant(), bounds, window, cx);
+    });
+    run_command(&workbench, "editor.action.accessibleView", cx);
+    let (_, _, _, toolbar) = accessible_view(&workbench, cx).expect("the view shows");
+    cx.simulate_keystrokes("shift-tab");
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| (workbench.hovers.shown_text().map(str::to_owned), workbench.workbench_hover_focus.is_focused(window), workbench.accessibility.view.toolbar_focus.is_focused(window)))
+    };
+    assert_eq!(state(cx), (None, false, true));
+    run_command(&workbench, "workbench.action.showHover", cx);
+    assert_eq!(state(cx), (Some(toolbar[0].0.clone()), true, false));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), (Some(toolbar[0].0.clone()), true, false), "trapFocus keeps Tab in the hover");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (None, false, true));
+    assert!(accessible_view(&workbench, cx).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}

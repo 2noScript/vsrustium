@@ -752,6 +752,19 @@ impl Workbench {
         bar
     }
 
+    /// The focused toolbar item's hover id: `command_button`'s, else `timeline_icon_button`'s.
+    pub(super) fn timeline_focused_hover(&self, window: &Window) -> Option<gpui::ElementId> {
+        if !self.timeline.toolbar_focus.is_focused(window) {
+            return None;
+        }
+        let (icon, _, run) = self.timeline_toolbar(window).into_iter().nth(self.timeline.toolbar_index)?;
+        let id = match (icon, run) {
+            (None, ToolbarRun::Command(command)) => format!("command-button-hover-{command}"),
+            (icon, _) => format!("timeline-action-hover-{}", icon.unwrap_or("ellipsis")),
+        };
+        Some(SharedString::from(id).into())
+    }
+
     /// `.pane:focus-within` of the tree or the toolbar.
     pub(super) fn timeline_focus_within(&self, window: &Window) -> bool {
         self.timeline.focus.is_focused(window) || self.timeline.toolbar_focus.is_focused(window)

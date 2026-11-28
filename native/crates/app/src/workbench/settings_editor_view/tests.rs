@@ -118,6 +118,33 @@ fn typed_at_opens_the_search_suggestions_and_enter_inserts_the_selected_one(cx: 
     assert_eq!(search(&workbench, cx), "font @feature:chat @:", "escape closes the widget before it clears the search");
 }
 
+/// settingsWidgets.ts rows use `setupDelayedHover`: Cmd+K Cmd+I on the focused row shows its hover focused, without
+/// trapFocus, so Tab hides it and Escape leaves the focus nowhere. The command runs directly: modalEditorPart.ts
+/// keeps its key from a modal editor unless `workbench.editor.useModal` is `all`.
+#[gpui::test]
+fn show_hover_on_a_focused_list_row_shows_its_delayed_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("files.exclude");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let index = workbench.settings_editor.model.settings.iter().position(|setting| setting.key == "files.exclude").expect("the setting");
+        workbench.focus_list_widget(index, window, cx);
+    });
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| (workbench.hovers.shown_text().map(str::to_owned), workbench.workbench_hover_focus.is_focused(window)));
+    let show_hover = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    show_hover(cx);
+    assert_eq!(state(cx), (Some("Exclude files matching `**/.git`".to_owned()), true));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), (None, false), "no trapFocus: Tab hides the hover");
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.settings_editor.list.focus.clone(), cx));
+    show_hover(cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (None, false));
+    assert!(workbench.update_in(cx, |_, window, cx| window.focused(cx).is_none()), "no lastFocusedElementBeforeOpen without trapFocus");
+}
+
 #[test]
 fn filter_toggles_add_and_remove_their_word() {
     assert_eq!(apply_filter_action("", "modifiedSettingsSearch"), "@modified");

@@ -101,6 +101,12 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The close button's hover id while it has the focus (its `ActionViewItem`).
+    pub(super) fn banner_focused_hover(&self, window: &Window) -> Option<gpui::ElementId> {
+        let item = self.banner_item()?;
+        (self.banner.focus.is_focused(window) && self.banner.focused_action == Some(item.actions.len())).then(|| "banner.close".into())
+    }
+
     /// `focusNextAction` and `focusPreviousAction`: through the action links and the close button, wrapping.
     fn move_banner_focus(&mut self, next: bool, cx: &mut Context<Self>) {
         let Some(item) = self.banner_item() else { return };

@@ -536,6 +536,7 @@ pub struct Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
+        self.hovers.forget_painted_targets();
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
         self.follow_marker_navigation_cursor();
@@ -906,6 +907,7 @@ impl Workbench {
         workbench.register_side_by_side_commands();
         workbench.register_editor_message_commands();
         workbench.register_content_hover_commands();
+        workbench.register_hover_commands();
         workbench.register_suggest();
         workbench.register_settings_suggest_commands();
         workbench.register_parameter_hints();

@@ -221,7 +221,10 @@ impl Workbench {
         if keystroke.key == "escape" && self.content_hover_focused(window) {
             self.hide_content_hover(cx);
         }
-        self.workbench_hover_key_down(&keystroke.key, window, cx);
+        if self.workbench_hover_key_down(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         match resolution {
             Resolution::MoreChordsNeeded => {
                 cx.stop_propagation();
@@ -253,7 +256,7 @@ impl Workbench {
                 self.dismiss_hover(cx);
             }
             // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets.
-            _ => self.dismiss_hover(cx),
+            _ => self.hide_hover_on_key_down(window, cx),
         }
     }
 

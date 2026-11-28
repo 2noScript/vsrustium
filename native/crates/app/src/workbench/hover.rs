@@ -2,10 +2,13 @@
 //! `HoverWidget` in a context view, placed by its `layout` and drawn as hover.css, hoverWidget.css and the
 //! Modern UI frosted glass draw it. Targets add `hover_target` as a child; the editor hover reuses the widget.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, DispatchPhase, ElementId, HitboxBehavior, Hsla, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, DispatchPhase, ElementId, FocusHandle, HitboxBehavior, Hsla, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
     TextRun, Window, canvas, div, point, prelude::*, px, rgba,
 };
 
@@ -145,6 +148,10 @@ struct ShownHover {
     text: String,
     fade_in: bool,
     serial: usize,
+    /// `IHoverOptions.trapFocus`: Tab stays in the hover.
+    trap_focus: bool,
+    /// hoverService.ts `lastFocusedElementBeforeOpen`, recorded for a trapFocus hover.
+    return_focus: Option<FocusHandle>,
 }
 
 #[derive(Default)]
@@ -165,6 +172,8 @@ pub struct Hovers {
     mouse_in_hover: bool,
     /// hoverService.ts `_lastHoverOptions`.
     last: Option<HoverTarget>,
+    /// The targets the last frame painted, for `_showAndFocusHoverForActiveElement`.
+    painted: Rc<RefCell<HashMap<ElementId, HoverTarget>>>,
 }
 
 impl Hovers {
@@ -181,16 +190,23 @@ impl Hovers {
     pub fn sticky_shown(&self, id: &str) -> bool {
         self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky && shown.target.id == ElementId::from(id.to_owned()))
     }
+
+    /// Called as the workbench renders: the frame about to paint records its targets again.
+    pub fn forget_painted_targets(&self) {
+        self.painted.borrow_mut().clear();
+    }
 }
 
 impl Workbench {
     /// `setupManagedHover`: an overlay over its parent that shows the hover while the pointer rests on the parent.
     pub(super) fn hover_target(&self, id: impl Into<ElementId>, content: HoverContent, options: HoverOptions) -> impl IntoElement {
         let id = id.into();
+        let painted = self.hovers.painted.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let target = HoverTarget { id: id.clone(), content: content.clone(), options, bounds, mouse_x: None };
+                painted.borrow_mut().insert(id.clone(), target.clone());
                 let pressed = hitbox.clone();
                 // Capture phase, as the reference's listeners: a target's own handlers may stop the event.
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -301,7 +317,7 @@ impl Workbench {
             return;
         }
         self.hovers.last = Some(target.clone());
-        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count });
+        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None });
         cx.notify();
     }
 
@@ -326,14 +342,67 @@ impl Workbench {
         }
     }
 
-    /// hoverWidget.ts: Escape in the focused hover disposes it. `showAndFocusLastHover` skips
-    /// `lastFocusedElementBeforeOpen`, so the focus has nowhere to go back to.
-    pub(super) fn workbench_hover_key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if key != "escape" || self.hovers.shown.is_none() || !self.workbench_hover_focus.is_focused(window) {
+    pub(super) fn register_hover_commands(&mut self) {
+        self.commands.register("workbench.action.showHover", |workbench, _, window, cx| {
+            workbench.show_and_focus_hover_for_active_element(window, cx);
+            crate::commands::Outcome::done()
+        });
+    }
+
+    /// hoverService.ts `_showAndFocusHoverForActiveElement`: the focused element's hover at once, with the focus in it.
+    /// A managed hover (`ActionViewItem`) traps the focus and gives it back to the element; a delayed one does
+    /// neither, and shows nothing when its hover already shows (`showInstantHover`'s identity check).
+    fn show_and_focus_hover_for_active_element(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, managed)) = self.focused_hover_target(window) else { return };
+        let Some(target) = self.hovers.painted.borrow().get(&id).cloned() else { return };
+        if !managed && self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id == id) {
             return;
         }
+        // `trapFocus || isScreenReaderOptimized()` records the element; only `trapFocus` adds the tab loop.
+        let return_focus = window.focused(cx).filter(|_| managed || self.is_screen_reader_optimized());
+        self.hovers.target = Some(target);
+        self.hovers.dismissed = false;
+        self.show_hover(false, window, cx);
+        let Some(shown) = self.hovers.shown.as_mut() else { return };
+        shown.trap_focus = managed;
+        shown.return_focus = return_focus;
+        window.focus(&self.workbench_hover_focus, cx);
+    }
+
+    /// The focused element's hover target and whether it is a managed hover. Only these targets take the focus
+    /// as their own element in the port.
+    fn focused_hover_target(&self, window: &Window) -> Option<(ElementId, bool)> {
+        if let Some(id) = self.accessible_view_focused_hover(window).or_else(|| self.timeline_focused_hover(window)).or_else(|| self.banner_focused_hover(window)) {
+            return Some((id, true));
+        }
+        // settingsWidgets.ts rows: `setupDelayedHover`.
+        Some((self.list_widget_focused_hover(window)?, false))
+    }
+
+    /// A key in the focused hover: hoverWidget.ts's Escape hides it, and a trapFocus hover keeps Tab and
+    /// Shift+Tab (its container is its only tab stop in the port, as the content hover's). True when handled.
+    pub(super) fn workbench_hover_key_down(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = self.hovers.shown.as_ref().filter(|_| self.workbench_hover_focus.is_focused(window)) else { return false };
+        let modifiers = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "escape" => self.hide_hover_on_key_down(window, cx),
+            "tab" => return shown.trap_focus && !(modifiers.control || modifiers.platform || modifiers.alt),
+            _ => {}
+        }
+        false
+    }
+
+    /// hoverService.ts `_keyDown` with hideOnKeyDown and the hover's `onDispose`: the hover hides, and the focus goes
+    /// back to `lastFocusedElementBeforeOpen`, or to nothing when the hover had it.
+    pub(super) fn hide_hover_on_key_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let return_focus = self.hovers.shown.as_ref().and_then(|shown| shown.return_focus.clone());
+        let focused = self.workbench_hover_focus.is_focused(window);
         self.dismiss_hover(cx);
-        window.blur(cx);
+        match return_focus {
+            Some(element) => window.focus(&element, cx),
+            None if focused => window.blur(cx),
+            None => {}
+        }
     }
 
     /// hoverService.ts `_keyDown` and `_keyUp` of Alt: Alt locks the shown hover; releasing it hides the hover

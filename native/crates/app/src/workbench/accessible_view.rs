@@ -35,7 +35,7 @@ const SHOWN_STORAGE_PREFIX: &str = "ACCESSIBLE_VIEW_SHOWN_";
 pub struct AccessibleViewState {
     shown: Option<Shown>,
     pub focus: FocusHandle,
-    toolbar_focus: FocusHandle,
+    pub toolbar_focus: FocusHandle,
     /// `_lastProviderPosition`: where the cursor was when each provider's view closed.
     last_positions: HashMap<&'static str, Position>,
 }
@@ -897,6 +897,12 @@ impl Workbench {
 
     /// The context view of accessibility.css `.accessible-view`: the title bar with its toolbar over the read-only
     /// editor, at the quick pick's top. With `accessibility.hideAccessibleView` it sits off screen, still read.
+    /// The focused toolbar action's hover id (its `ActionViewItem`).
+    pub(super) fn accessible_view_focused_hover(&self, window: &Window) -> Option<gpui::ElementId> {
+        let shown = self.accessibility.view.shown.as_ref()?;
+        self.accessibility.view.toolbar_focus.is_focused(window).then(|| ("accessible-view-action-hover", shown.toolbar_index).into())
+    }
+
     pub(super) fn accessible_view_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let shown = self.accessibility.view.shown.as_ref()?;
         let (width, height) = self.accessible_view_size(window);

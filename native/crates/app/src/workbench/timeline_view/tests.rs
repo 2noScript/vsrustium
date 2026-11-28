@@ -273,6 +273,35 @@ fn shift_tab_reaches_the_title_toolbar_then_the_header(cx: &mut TestAppContext) 
     assert_eq!(toolbar(cx), (true, 0), "Tab from the header focuses the toolbar");
 }
 
+/// hoverService.ts `_showAndFocusHoverForActiveElement` on an action: Cmd+K Cmd+I focuses its managed hover,
+/// `trapFocus` keeps Tab in it, and Escape gives the focus back to the action.
+#[gpui::test]
+fn show_hover_focuses_the_focused_actions_hover_and_escape_returns_to_it(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("timeline-show-hover", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        register_git(workbench, false, cx);
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        workbench.update_timeline(cx);
+    });
+    cx.run_until_parked();
+    let mut requests = timeline_requests(&receiver);
+    answer(requests.last_mut().unwrap(), json!([{ "handle": "git|1", "label": "alpha", "timestamp": 3 }]));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.timeline.focus.clone(), cx));
+    cx.simulate_keystrokes("down shift-tab");
+    let state = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            (workbench.hovers.shown_text().map(str::to_owned), workbench.workbench_hover_focus.is_focused(window), workbench.timeline.toolbar_focus.is_focused(window))
+        })
+    };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert_eq!(state(cx), (Some("Pin Current Timeline".to_owned()), true, false));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), (Some("Pin Current Timeline".to_owned()), true, false), "trapFocus keeps Tab in the hover");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (None, false, true), "Escape focuses the action again");
+}
+
 /// actionViewItems.ts stops a mouse down on an action: the click runs it, the header and toolbar keep no focus.
 #[gpui::test]
 fn a_click_on_a_header_action_does_not_focus_the_header(cx: &mut TestAppContext) {

@@ -33,8 +33,17 @@ fn a_folder_in_the_installation_folder_shows_the_warning_until_closed(cx: &mut T
         _ = workbench.execute_command("workbench.banner.focusPreviousAction", vec![], window, cx);
         assert_eq!(workbench.banner.focused_action, Some(0), "no links: the close button");
         assert!(workbench.banner.focus.is_focused(window));
-        workbench.close_banner("appRootWarning.banner", None, cx);
     });
+    cx.run_until_parked();
+    // hoverService.ts `_showAndFocusHoverForActiveElement`: the close button's managed hover, focused; Escape returns.
+    let hover = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| (workbench.hovers.shown_text().map(str::to_owned), workbench.workbench_hover_focus.is_focused(window), workbench.banner.focus.is_focused(window)))
+    };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", vec![], window, cx)));
+    assert_eq!(hover(cx), (Some("Close Banner".to_owned()), true, false));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(hover(cx), (None, false, true));
+    workbench.update(cx, |workbench, cx| workbench.close_banner("appRootWarning.banner", None, cx));
     assert_eq!(item(&workbench, cx), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
