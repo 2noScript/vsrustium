@@ -1155,7 +1155,7 @@ impl Workbench {
                         .line_height(px(18.))
                         .whitespace_nowrap()
                         // gettingStarted.ts gives the step's Button `supportIcons`.
-                        .child(self.highlighted_label(label, &[], foreground, 16., foreground))
+                        .child(self.button_label(label, foreground))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             workbench.keep_welcome_page(window, cx);

@@ -1010,6 +1010,27 @@ impl Workbench {
         flush(line, &mut segment, &mut segment_highlights)
     }
 
+    /// A `.monaco-text-button` label with `supportIcons`. button.css: the button is a flex box, so the whitespace
+    /// around an icon collapses, and `.codicon` takes `margin: 0 0.2em` of the 13px font.
+    pub(super) fn button_label(&self, text: &str, color: Rgba) -> Div {
+        let chars: Vec<char> = text.chars().collect();
+        let mut line = div().flex().items_center().min_w_0();
+        let mut segment = String::new();
+        let mut index = 0;
+        while index < chars.len() {
+            let Some((name, length)) = icon_at(&chars[index..]) else {
+                segment.push(chars[index]);
+                index += 1;
+                continue;
+            };
+            line = line.when(!segment.trim().is_empty(), |line| line.child(segment.trim().to_owned()));
+            segment.clear();
+            line = line.child(self.icon(&name, 16., 16., color).mx(px(2.6)));
+            index += length;
+        }
+        line.when(!segment.trim().is_empty(), |line| line.child(segment.trim().to_owned()))
+    }
+
     /// The `.monaco-keybinding` of a row: a box per key, chords apart.
     /// quickInput.css: a focused row's keys take the row's color (`color: inherit`); on a focused or hovered row
     /// their border is that color at 30% outside high contrast themes.

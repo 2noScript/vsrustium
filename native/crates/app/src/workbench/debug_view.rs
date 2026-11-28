@@ -183,7 +183,7 @@ impl Workbench {
                 .text_color(foreground)
                 .cursor_pointer()
                 .hover(move |button| button.bg(hover))
-                .child(self.highlighted_label(label, &[], foreground, 16., foreground))
+                .child(self.button_label(label, foreground))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     let (id, args) = command_link(&command);
                     workbench.execute_command(&id, args, window, cx);

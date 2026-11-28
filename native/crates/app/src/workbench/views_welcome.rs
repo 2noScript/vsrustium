@@ -152,7 +152,7 @@ impl Workbench {
                 .bg(self.color("button.background"))
                 .text_color(foreground)
                 .when_some(self.theme.color("button.border"), |button, border| button.border_1().border_color(border))
-                .child(self.highlighted_label(label, &[], foreground, 16., foreground))
+                .child(self.button_label(label, foreground))
                 .when(!enabled, |button| button.opacity(0.4))
                 .when(enabled, |button| {
                     button.cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(move |workbench, _, window, cx| {
