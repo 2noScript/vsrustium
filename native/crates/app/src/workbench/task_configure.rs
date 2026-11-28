@@ -265,7 +265,7 @@ impl Workbench {
     fn open_tasks_json_at(&mut self, path: PathBuf, element: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let content = std::fs::read_to_string(&path).unwrap_or_default();
         let selection = entry_selection(&content, element, self.setting("editor.tabSize").as_u64().unwrap_or(4) as usize);
-        self.open_file(path, false, window, cx);
+        self.open_tasks_file(path, false, window, cx);
         let Some((start, end)) = selection else { return };
         let viewport = self.editors.viewport;
         let Some(editor) = self.editors.active_mut() else { return };

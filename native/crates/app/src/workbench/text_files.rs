@@ -352,8 +352,7 @@ impl Workbench {
         self.host.send_saved(&self.editors, model, became_clean);
         // storedFileWorkingCopy.ts saves only a dirty model, and only those saves reach the history tracker.
         if on_disk(scheme) && was_dirty {
-            // shortcut: a `vscode-userdata` model's history is kept under its file URI, as the local history views read only those; key it by its own URI once they take any scheme.
-            self.add_local_history_entry(path, cx);
+            self.add_local_history_entry(scheme, path, cx);
         }
         cx.notify();
         true

@@ -258,7 +258,9 @@ impl Session {
         // MainThreadEditorTabs sends the model on construction; an empty window has one active group with no tabs.
         self.notify("ExtHostEditorTabs", "$acceptEditorTabModel", vec![json!([{ "isActive": true, "viewColumn": 0, "groupId": 0, "tabs": [] }])]);
         if self.files.is_some() {
-            self.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": "file", "path": "/dummy" }), json!(files::disk::CAPABILITIES)]);
+            for scheme in ["file", files::user_data::SCHEME] {
+                self.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(files::disk::CAPABILITIES)]);
+            }
         }
         let delta = json!({
             "versionId": 1, "toRemove": [], "toAdd": [], "addActivationEvents": {}, "myToRemove": [], "myToAdd": [],

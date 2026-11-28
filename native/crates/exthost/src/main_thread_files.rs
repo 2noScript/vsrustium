@@ -12,6 +12,7 @@ use config::configuration::Overrides;
 use config::service::Settings;
 use files::disk::Disk;
 use files::operations::{FileOperation, SourceTarget, UndoInfo, WorkingCopyFiles};
+use files::user_data::FileUserDataProvider;
 use files::watcher::{Change, ChangeType, Watcher};
 use files::{FileError, FileSystem, Mode, Resource, Stat};
 use serde_json::{Value, json};
@@ -29,7 +30,8 @@ const WORKSPACE_WATCH: u64 = u64::MAX;
 /// slow remote provider needs more.
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(300);
 
-type Events = (Option<u64>, Vec<Change>);
+/// The correlated session, if any, the scheme the changes are reported under, and the disk changes.
+type Events = (Option<u64>, &'static str, Vec<Change>);
 
 #[derive(Clone, Copy)]
 struct ExtensionProvider {
@@ -39,7 +41,8 @@ struct ExtensionProvider {
 
 pub struct MainThreadFiles {
     watcher: Watcher,
-    /// Correlated extension watchers each get their own, so their events carry the session.
+    /// Correlated extension watchers and `vscode-userdata` watchers each get their own, so their events carry the
+    /// session and the scheme.
     correlated: HashMap<u64, Watcher>,
     sender: Sender<Events>,
     receiver: Receiver<Events>,
@@ -60,7 +63,7 @@ impl MainThreadFiles {
         let (sender, receiver) = channel();
         let workspace_sender = sender.clone();
         let mut watcher = Watcher::new(move |changes| {
-            let _ = workspace_sender.send((None, changes));
+            let _ = workspace_sender.send((None, "file", changes));
         })?;
         for (index, (folder, excludes)) in folders.iter().enumerate() {
             watcher.watch(WORKSPACE_WATCH - index as u64, folder, true, excludes)?;
@@ -89,8 +92,12 @@ impl MainThreadFiles {
     /// The `$onFileEvent` arguments of the disk changes seen since the last call.
     pub fn take_events(&mut self) -> Vec<Value> {
         let mut events = Vec::new();
-        while let Ok((session, changes)) = self.receiver.try_recv() {
-            let uris = |kind| changes.iter().filter(|change| change.kind == kind).map(|change| file_uri(&change.path)).collect::<Vec<_>>();
+        while let Ok((session, scheme, changes)) = self.receiver.try_recv() {
+            let to_uri = |change: &Change| match scheme {
+                files::user_data::SCHEME => uri(&files::user_data::to_user_data_resource(&Resource::file(change.path.to_string_lossy()))),
+                _ => file_uri(&change.path),
+            };
+            let uris = |kind| changes.iter().filter(|change| change.kind == kind).map(to_uri).collect::<Vec<_>>();
             let mut event = json!({ "created": uris(ChangeType::Added), "changed": uris(ChangeType::Updated), "deleted": uris(ChangeType::Deleted) });
             if let Some(session) = session {
                 event["session"] = json!(session);
@@ -213,7 +220,7 @@ fn watch(fs: &mut Providers, watch_session: u64, uri: &Value, options: &Value, c
     if resource.scheme == "vscode" {
         return;
     }
-    if resource.scheme != "file" {
+    if resource.scheme != "file" && resource.scheme != files::user_data::SCHEME {
         let handle = files(fs.session).providers[&resource.scheme].handle;
         files(fs.session).provider_watches.insert(watch_session, handle);
         let mut options = options.clone();
@@ -224,13 +231,16 @@ fn watch(fs: &mut Providers, watch_session: u64, uri: &Value, options: &Value, c
     let path = PathBuf::from(&resource.path);
     let excludes: Vec<String> = options["excludes"].as_array().into_iter().flatten().filter_map(|pattern| pattern.as_str().map(str::to_owned)).collect();
     let main_thread = files(fs.session);
-    let watched = if correlate && !recursive {
+    // FileUserDataProvider.watch: the disk changes reach the watcher as `vscode-userdata` changes.
+    let scheme = if resource.scheme == files::user_data::SCHEME { files::user_data::SCHEME } else { "file" };
+    let watched = if (correlate && !recursive) || scheme == files::user_data::SCHEME {
         let sender = main_thread.sender.clone();
+        let session = correlate.then_some(watch_session);
         Watcher::new(move |changes| {
-            let _ = sender.send((Some(watch_session), changes));
+            let _ = sender.send((session, scheme, changes));
         })
         .and_then(|mut watcher| {
-            watcher.watch(watch_session, &path, false, &excludes)?;
+            watcher.watch(watch_session, &path, recursive, &excludes)?;
             main_thread.correlated.insert(watch_session, watcher);
             Ok(())
         })
@@ -251,7 +261,8 @@ fn uri(resource: &Resource) -> Value {
     json!({ "$mid": 1, "scheme": resource.scheme, "authority": resource.authority, "path": resource.path, "query": resource.query })
 }
 
-/// The file service's providers: the disk for `file`, `ExtHostFileSystem` for the schemes extensions registered.
+/// The file service's providers: the disk for `file`, FileUserDataProvider for `vscode-userdata`, the settings for
+/// `vscode`, `ExtHostFileSystem` for the schemes extensions registered.
 pub struct Providers<'a> {
     pub session: &'a mut Session,
 }
@@ -282,6 +293,10 @@ impl Providers<'_> {
     fn remote_done(&mut self, method: &str, resource: &Resource, args: Vec<Arg>) -> files::Result<()> {
         self.remote(method, resource, args).map(|_| ())
     }
+
+    fn user_data(&mut self) -> FileUserDataProvider {
+        FileUserDataProvider::new(files(self.session).settings.lock().unwrap().user_home())
+    }
 }
 
 impl FileSystem for Providers<'_> {
@@ -289,7 +304,7 @@ impl FileSystem for Providers<'_> {
     /// for them only while the scheme has no provider yet.
     fn capabilities(&mut self, scheme: &str) -> Option<u32> {
         let registered = |main_thread: &MainThreadFiles| match scheme {
-            "file" => Some(files::disk::CAPABILITIES),
+            "file" | files::user_data::SCHEME => Some(files::disk::CAPABILITIES),
             "vscode" => Some(settings_file_system::CAPABILITIES),
             _ => main_thread.providers.get(scheme).map(|provider| provider.capabilities),
         };
@@ -309,6 +324,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == "file" {
             return Disk.stat(resource);
         }
+        if resource.scheme == files::user_data::SCHEME {
+            return self.user_data().stat(resource);
+        }
         if resource.scheme == "vscode" {
             return settings_file_system::stat(&files(self.session).settings.lock().unwrap(), resource);
         }
@@ -320,6 +338,9 @@ impl FileSystem for Providers<'_> {
     fn read_dir(&mut self, resource: &Resource) -> files::Result<Vec<(String, u32)>> {
         if resource.scheme == "file" {
             return Disk.read_dir(resource);
+        }
+        if resource.scheme == files::user_data::SCHEME {
+            return self.user_data().read_dir(resource);
         }
         if resource.scheme == "vscode" {
             return Ok(Vec::new());
@@ -336,6 +357,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == "file" {
             return Disk.read_file(resource);
         }
+        if resource.scheme == files::user_data::SCHEME {
+            return self.user_data().read_file(resource);
+        }
         if resource.scheme == "vscode" {
             return settings_file_system::read_file(&files(self.session).settings.lock().unwrap(), resource);
         }
@@ -350,6 +374,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == "file" {
             return Disk.write_file(resource, content, create, overwrite);
         }
+        if resource.scheme == files::user_data::SCHEME {
+            return self.user_data().write_file(resource, content, create, overwrite);
+        }
         let options = json!({ "create": create, "overwrite": overwrite, "unlock": false, "atomic": false });
         self.remote_done("$writeFile", resource, vec![Arg::Buffer(content.to_vec()), Arg::Json(options)])
     }
@@ -358,12 +385,18 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == "file" {
             return Disk.mkdir(resource);
         }
+        if resource.scheme == files::user_data::SCHEME {
+            return self.user_data().mkdir(resource);
+        }
         self.remote_done("$mkdir", resource, vec![])
     }
 
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> files::Result<()> {
         if resource.scheme == "file" {
             return Disk.delete(resource, recursive, use_trash);
+        }
+        if resource.scheme == files::user_data::SCHEME {
+            return self.user_data().delete(resource, recursive, use_trash);
         }
         self.remote_done("$delete", resource, vec![Arg::Json(json!({ "recursive": recursive, "useTrash": use_trash, "atomic": false }))])
     }
@@ -372,12 +405,18 @@ impl FileSystem for Providers<'_> {
         if from.scheme == "file" {
             return Disk.rename(from, to, overwrite);
         }
+        if from.scheme == files::user_data::SCHEME {
+            return self.user_data().rename(from, to, overwrite);
+        }
         self.remote_done("$rename", from, vec![Arg::Json(uri(to)), Arg::Json(json!({ "overwrite": overwrite }))])
     }
 
     fn copy(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> files::Result<()> {
         if from.scheme == "file" {
             return Disk.copy(from, to, overwrite);
+        }
+        if from.scheme == files::user_data::SCHEME {
+            return self.user_data().copy(from, to, overwrite);
         }
         self.remote_done("$copy", from, vec![Arg::Json(uri(to)), Arg::Json(json!({ "overwrite": overwrite }))])
     }
@@ -467,4 +506,27 @@ fn source_targets(files: &[SourceTarget]) -> Value {
         pairs.push(value);
     }
     Value::Array(pairs)
+}
+
+#[cfg(test)]
+mod tests {
+    use config::registry::Registry;
+
+    use super::*;
+
+    /// fileUserDataProvider.test.ts 'file added change event': a disk change under a watched user data resource
+    /// reaches the extensions as a `vscode-userdata` change.
+    #[test]
+    fn user_data_watch_events_keep_their_scheme() {
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
+        let mut main_thread = MainThreadFiles::new(&[], &[], settings).unwrap();
+        let path = PathBuf::from("/nonexistent/User/settings.json");
+        main_thread.sender.send((Some(7), files::user_data::SCHEME, vec![Change { path: path.clone(), kind: ChangeType::Added }])).unwrap();
+        main_thread.sender.send((None, "file", vec![Change { path: path.clone(), kind: ChangeType::Updated }])).unwrap();
+        let events = main_thread.take_events();
+        assert_eq!(events[0]["created"][0]["scheme"], "vscode-userdata");
+        assert_eq!(events[0]["created"][0]["path"], "/nonexistent/User/settings.json");
+        assert_eq!(events[0]["session"], 7);
+        assert_eq!(events[1]["changed"][0], file_uri(&path));
+    }
 }

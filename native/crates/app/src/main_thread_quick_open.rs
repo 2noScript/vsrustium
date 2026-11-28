@@ -47,13 +47,13 @@ pub enum Owner {
     /// `workbench.action.switchWindow`: the window of each item by handle.
     SwitchWindow(Vec<gpui::WindowHandle<crate::workbench::Workbench>>),
     /// `workbench.action.localHistory.restoreViaPicker`: the files to pick, by handle.
-    LocalHistoryFiles(Vec<std::path::PathBuf>),
+    LocalHistoryFiles(Vec<crate::local_history::Resource>),
     /// The picked file's local history entries, by handle.
-    LocalHistoryEntries(std::path::PathBuf, Vec<crate::local_history::Entry>),
+    LocalHistoryEntries(crate::local_history::Resource, Vec<crate::local_history::Entry>),
     /// `workbench.action.localHistory.create`: the input box of the new entry's source for the file.
-    LocalHistoryCreate(std::path::PathBuf),
+    LocalHistoryCreate(crate::local_history::Resource),
     /// `workbench.action.localHistory.rename`: the input box of the entry's new name, for the file and entry id.
-    LocalHistoryRename(std::path::PathBuf, String),
+    LocalHistoryRename(crate::local_history::Resource, String),
     /// A workbench `quickInputService.pick` of one item, answered with its handle or null.
     Choose(Reply),
     /// The folder pick of Configure Recommended Extensions (Workspace Folder).

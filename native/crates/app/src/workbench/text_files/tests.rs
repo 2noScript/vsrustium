@@ -164,6 +164,26 @@ fn compare_opens_the_save_conflict_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reverting_a_user_data_conflict_reopens_the_user_data_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("conflict-user-data", "{}", cx);
+    let file = dir.join("User/settings.json");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource("vscode-userdata", file.clone(), true, window, cx));
+    type_text(&workbench, "x", cx);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, "{ \"a\": 1 }").unwrap();
+    run(&workbench, "workbench.action.files.save", Vec::new(), cx);
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    run(&workbench, "workbench.files.action.resolveConflict", vec![uri.clone()], cx);
+    run(&workbench, "workbench.files.action.revertLocalChanges", vec![uri], cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.editors.active_diff().is_none(), "the conflict editor closed");
+        let document = workbench.editors.active().unwrap().document();
+        assert_eq!((document.scheme.as_str(), document.lines.join("\n")), ("vscode-userdata", "{ \"a\": 1 }".to_string()));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn save_without_formatting_skips_the_save_participants(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("without-formatting", r#"{ "files.trimTrailingWhitespace": true }"#, cx);
     let file = dir.join("a.txt");

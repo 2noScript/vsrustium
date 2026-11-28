@@ -598,7 +598,7 @@ impl Workbench {
     pub(super) fn open_task_config(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let existing = [".vscode", ".vsrustium"].iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| path.exists());
         if let Some(path) = existing {
-            return self.open_file(path, true, window, cx);
+            return self.open_tasks_file(path, true, window, cx);
         }
         self.pick_task_template(folder.join(".vscode").join("tasks.json"), window, cx);
     }
@@ -612,9 +612,16 @@ impl Workbench {
             (settings.user_files().tasks.clone(), inspected.user_local.value)
         };
         if user_tasks.is_some_and(|config| config["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty())) {
-            return self.open_file(path, false, window, cx);
+            return self.open_tasks_file(path, false, window, cx);
         }
         self.pick_task_template(path, window, cx);
+    }
+
+    /// The profile's tasks.json is a `vscode-userdata` resource (`tasksResource`), a folder's a `file` one.
+    pub(super) fn open_tasks_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let user_tasks = self.settings.lock().unwrap().user_files().tasks == path;
+        let scheme = if user_tasks { files::user_data::SCHEME } else { "file" };
+        self.open_disk_resource(scheme, path, pinned, window, cx);
     }
 
     fn pick_task_template(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -644,7 +651,7 @@ impl Workbench {
                     content = tabs_to_spaces(&content, self.setting("editor.tabSize").as_u64().unwrap_or(4) as usize);
                 }
                 match self.write_task_template(&path, &content) {
-                    Ok(()) => self.open_file(path, true, window, cx),
+                    Ok(()) => self.open_tasks_file(path, true, window, cx),
                     Err(error) => self.notify_error(format!("Unable to write {}: {error}", path.display())),
                 }
             }
@@ -820,7 +827,8 @@ mod tests {
         let written = std::fs::read_to_string(&tasks_file).unwrap();
         assert!(written.starts_with("{\n    \"version\": \"2.0.0\",\n    \"tasks\": [\n        {"), "{written}");
         workbench.update_in(cx, |workbench, window, cx| {
-            assert_eq!(workbench.editors.active().map(|editor| editor.document().path.clone()), Some(tasks_file.clone()));
+            let opened = workbench.editors.active().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
+            assert_eq!(opened, Some(("vscode-userdata".to_string(), tasks_file.clone())), "tasksResource is a user data resource");
             *workbench.settings.lock().unwrap() = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
             drop(workbench.execute_command("workbench.action.tasks.openUserTasks", Vec::new(), window, cx));
             assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::TaskTemplates(_))).is_none(), "user tasks open without a template");
