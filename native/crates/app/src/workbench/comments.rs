@@ -5,7 +5,7 @@ use gpui::{Context, FocusHandle, Window};
 use serde_json::Value;
 
 use super::Workbench;
-use super::comment_thread_widget::{Reply, ThreadWidget, same_resource};
+use super::comment_thread_widget::{Place, Reply, ThreadWidget};
 use super::input_box_view::InputView;
 use crate::commands::Outcome;
 
@@ -112,8 +112,8 @@ impl Workbench {
                 let before = thread.comments.clone();
                 thread.update(&arg(4));
                 if arg(4).get("state").is_some() {
-                    let resource = thread.resource.clone();
-                    let model_ids: Vec<u32> = self.editors.code_editors().filter(|editor| same_resource(&editor.document().uri(), &resource)).map(|editor| editor.model_id).collect();
+                    let zones = self.comments.widgets.iter().filter(|widget| (widget.controller, widget.thread) == (handle, thread_handle) && matches!(widget.place, Place::Zone(_)));
+                    let model_ids: Vec<u32> = zones.map(|widget| widget.model_id).collect();
                     self.comment_thread_mut(handle, thread_handle).expect("found above").state_styled_in.extend(model_ids);
                 }
                 self.sync_comment_edits(handle, thread_handle, &before, window, cx);

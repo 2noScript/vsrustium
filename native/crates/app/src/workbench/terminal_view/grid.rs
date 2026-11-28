@@ -92,6 +92,8 @@ pub struct Look<'a> {
     pub colors: &'a TerminalColors,
     pub metrics: &'a CellMetrics,
     pub focused: bool,
+    /// xterm `isCursorInitialized`: the cursor draws only once set.
+    pub cursor_initialized: bool,
     /// The blinking cursor's hidden phase.
     pub cursor_blink_off: bool,
     /// `terminal.integrated.cursorStyle` and `cursorStyleInactive`.
@@ -139,7 +141,7 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     let resolve = |color: Color, bold: bool| resolve_color(color, bold, content.colors, look);
     let cursor = content.cursor;
     let cursor_row = cursor.point.line.0 + offset;
-    let cursor_shown = cursor.shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off);
+    let cursor_shown = look.cursor_initialized && cursor.shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off);
     let block_cursor = look.focused && cursor_shown && cursor.shape == CursorShape::Block;
     let mut contrast_cache: HashMap<([u32; 4], [u32; 4]), Option<Rgba>> = HashMap::new();
     let mut rows_text: Vec<RowText> = (0..rows).map(|_| RowText::default()).collect();

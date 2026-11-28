@@ -549,6 +549,6 @@ fn widget_height(thread: &Thread, reply: Option<Option<u64>>, reaction_handler: 
     ((head + body + arrow + frame + 8.) / line_height).ceil() * line_height
 }
 
-pub(super) fn same_resource(uri: &Value, resource: &Value) -> bool {
+fn same_resource(uri: &Value, resource: &Value) -> bool {
     uri["path"] == resource["path"] && uri["scheme"] == resource["scheme"]
 }

@@ -1046,7 +1046,7 @@ impl Workbench {
             if let Some(change) = change {
                 content = content.child(div().absolute().inset_0().bg(self.color("mergeEditor.change.background")));
                 let word = self.color("mergeEditor.change.word.background");
-                for (left, width) in char_ranges(change, ZoneSide::Modified, line_number, text, tab_size, metrics.char_width) {
+                for (left, width) in char_ranges(change, ZoneSide::Modified, line_number, text, tab_size, metrics.char_width, false) {
                     content = content.child(div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(word));
                 }
             }

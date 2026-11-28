@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::terminal_view::{EXIT_REASON_EXTENSION, EXIT_REASON_PROCESS};
 use crate::commands::Outcome;
+use crate::host_sync::HostSync;
 use crate::terminal::environment_collection::{EnvironmentCollections, STORAGE_KEY};
 use crate::terminal::prompt_input::PromptInputState;
 use crate::terminal::shell_integration::{Command, ShellEvent};
@@ -266,12 +267,13 @@ impl Workbench {
 
     /// The callbacks a new instance reports its input through: `$acceptTerminalInteraction`, and for an
     /// extension pty `$acceptProcessInput`.
-    pub(super) fn connect_terminal_to_host(&self, instance: &mut TerminalInstance) {
+    pub(super) fn connect_terminal_to_host(host: &HostSync, instance: &mut TerminalInstance) {
         let id = instance.id;
-        let send = self.host.notifier();
+        let send = host.notifier();
         instance.on_input = Some(Box::new(move || send("ExtHostTerminalService", "$acceptTerminalInteraction", vec![json!(id)])));
+        instance.process_input = None;
         if instance.launch.extension_pty {
-            let send = self.host.notifier();
+            let send = host.notifier();
             instance.process_input = Some(Box::new(move |data: &str| send("ExtHostTerminalService", "$acceptProcessInput", vec![json!(id), json!(data)])));
         }
     }
@@ -287,29 +289,36 @@ impl Workbench {
             "cwd": launch.cwd,
             "hideFromUser": launch.hide_from_user,
         });
-        let (title, pid, cols, rows) = (instance.title(), instance.pid, instance.term.columns(), instance.term.screen_lines());
-        let extension_pty = launch.extension_pty;
+        let (title, pid) = (instance.title(), instance.pid);
         self.host.send("ExtHostTerminalService", "$acceptTerminalOpened", vec![json!(id), json!(launch.ext_host_terminal_id), json!(title), dto]);
         if let Some(pid) = pid {
             self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
         }
         self.sync_terminals_to_host();
-        if extension_pty {
-            let started = self.host.call("ExtHostTerminalService", "$startExtensionTerminal", vec![json!(id), json!({ "columns": cols, "rows": rows })]);
-            cx.spawn(async move |workbench, cx| {
-                // `ITerminalLaunchError`: the message shows in the terminal and the process counts as exited.
-                let Ok(Ok(error)) = started.await else { return };
-                let Some(message) = error["message"].as_str().map(str::to_owned) else { return };
-                let _ = workbench.update(cx, |workbench, cx| {
-                    let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
-                    if let Some(instance) = workbench.terminal_view.instance_mut(id) {
-                        instance.write_message(&message, &colors);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+        self.start_extension_terminal(id, cx);
+    }
+
+    /// `onRequestStartExtensionTerminal` of a new or reused instance whose process is an extension pty.
+    pub(super) fn start_extension_terminal(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(instance) = self.terminal_view.instance(id) else { return };
+        if !instance.launch.extension_pty {
+            return;
         }
+        let (cols, rows) = (instance.term.columns(), instance.term.screen_lines());
+        let started = self.host.call("ExtHostTerminalService", "$startExtensionTerminal", vec![json!(id), json!({ "columns": cols, "rows": rows })]);
+        cx.spawn(async move |workbench, cx| {
+            // `ITerminalLaunchError`: the message shows in the terminal and the process counts as exited.
+            let Ok(Ok(error)) = started.await else { return };
+            let Some(message) = error["message"].as_str().map(str::to_owned) else { return };
+            let _ = workbench.update(cx, |workbench, cx| {
+                let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+                if let Some(instance) = workbench.terminal_view.instance_mut(id) {
+                    instance.write_message(&message, &colors);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// `onDidDisposeInstance`: an extension pty hears its shutdown, then the host the close and the end of its

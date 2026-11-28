@@ -86,7 +86,7 @@ impl Workbench {
         let (error, path, uri) = (editor.document().open_error.clone(), editor.document().path.clone(), editor.document().uri());
         match (error, label) {
             // binaryFileEditor.ts `openInternal`: the Open With picker; its text editor reopens the file as text.
-            (Some(OpenError::Binary(_)), _) => self.show_open_with_picker(uri, super::custom_editors::TEXT_EDITOR_ID.into(), false, window, cx),
+            (Some(OpenError::Binary(_)), _) => self.show_open_with_picker(uri, super::custom_editors::TEXT_EDITOR_ID.into(), false, true, window, cx),
             (Some(OpenError::TooLarge(_)), "Open Anyway") => self.reopen_file_editor(&path, true, false, cx),
             (Some(OpenError::TooLarge(_)), _) => drop(self.execute_command("workbench.action.openSettings", vec![json!({ "query": "workbench.editorLargeFileConfirmation" })], window, cx)),
             (Some(OpenError::NotFound), _) => {

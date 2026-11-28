@@ -81,6 +81,23 @@ fn the_title_actions_sort_collapse_and_follow_the_cursor(cx: &mut TestAppContext
     };
     let run = |command: &str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
     assert_eq!(rows(cx), ["B", "  run", "a"]);
+    // outlineModel.ts `getOrCreate`: the cached outline of this version is stale once another provider registers.
+    workbench.update(cx, |workbench, cx| {
+        workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(12), json!("*"), json!("Second")]);
+        workbench.language_providers_changed(crate::workbench::document_symbols::REGISTER, cx);
+    });
+    answer(&receiver, "$provideDocumentSymbols", json!([{ "name": "c", "detail": "", "kind": 13, "range": range(4, 4), "selectionRange": range(4, 4), "children": [] }]), cx);
+    assert!(workbench.read_with(cx, |workbench, _| matches!(&workbench.outline_pane.status, Status::Ready { outline, .. } if outline.groups.len() == 2)), "both providers answered");
+    workbench.update(cx, |workbench, cx| {
+        workbench.language_features.unregister(12);
+        workbench.language_providers_changed(crate::workbench::document_symbols::REGISTER, cx);
+    });
+    answer(&receiver, "$provideDocumentSymbols", json!([
+        { "name": "a", "detail": "", "kind": 13, "range": range(4, 4), "selectionRange": range(4, 4), "children": [] },
+        { "name": "B", "detail": "", "kind": 4, "range": range(1, 3), "selectionRange": range(1, 1), "children": [
+            { "name": "run", "detail": "", "kind": 5, "range": range(2, 2), "selectionRange": range(2, 2), "children": [] },
+        ] },
+    ]), cx);
     run("outline.sortByName", cx);
     assert_eq!(rows(cx), ["a", "B", "  run"]);
     run("outline.sortByKind", cx);

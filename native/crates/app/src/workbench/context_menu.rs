@@ -388,8 +388,9 @@ impl Workbench {
             MenuAction::Command { id, title, enabled, checked, .. } => (Some(id), title, *enabled, *checked, false),
             MenuAction::Submenu { title, checked, .. } => (None, title, true, *checked, true),
             MenuAction::Separator => {
-                // `.action-label.separator`: the bar's full width, 5px margins and a 1px bottom border.
-                return div().my(px(5.)).border_b_1().border_color(self.color("menu.separatorBackground")).into_any_element();
+                // `.action-label.separator`: the bar's full width, 5px margins and a 1px bottom border. A filled box:
+                // GPUI drew a lone 1px border one device pixel thick at 2x.
+                return div().my(px(5.)).h(px(1.)).bg(self.color("menu.separatorBackground")).into_any_element();
             }
         };
         let selected = enabled && menu.levels[level].focused == Some(index);

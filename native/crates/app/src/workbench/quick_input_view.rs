@@ -198,7 +198,12 @@ impl Workbench {
         let previous = self.quick_inputs.previous_focus.take();
         if restore_focus && self.quick_inputs.focus.is_focused(window) {
             match previous {
-                Some(previous) => window.focus(&previous, cx),
+                Some(previous) => {
+                    if previous == self.editor_focus {
+                        self.editor_text_focus_returned(cx);
+                    }
+                    window.focus(&previous, cx)
+                }
                 None => window.blur(cx),
             }
         }
@@ -764,8 +769,20 @@ impl Workbench {
         }
         let rows = list(self.quick_inputs.list.clone(), cx.processor(move |workbench: &mut Workbench, position: usize, window, cx| workbench.quick_input_row(position, interactive, window, cx)))
             .size_full();
-        // .monaco-list: 7px bottom padding the rows scroll under; .monaco-scrollable-element: 6px on the sides.
-        let rows = div().h(px(height + 7.)).px(px(6.)).child(rows);
+        // .monaco-list: rows show through the 7px bottom padding, but listView.ts renders only the rows that start
+        // inside `renderHeight`: when a row starts right at its end, the padding stays empty (ref-dom, Customize Layout).
+        let render_bottom = scroll_top_px(&self.quick_inputs.list, &heights) + height;
+        let mut row_top = 0.;
+        let mut padding_empty = true;
+        for row_height in &heights {
+            if row_top < render_bottom - 0.5 && row_top + row_height > render_bottom + 0.5 {
+                padding_empty = false;
+            }
+            row_top += row_height;
+        }
+        let cover = padding_empty.then(|| div().absolute().left_0().right_0().bottom_0().h(px(7.)).bg(self.color("quickInput.background")));
+        // .monaco-scrollable-element: 6px on the sides.
+        let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover);
         div().when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
     }
 
@@ -829,6 +846,7 @@ impl Workbench {
         // quickInput.css: `.quick-input-list-entry .quick-input-list-separator` outranks the controller's pickerGroup.foreground rule.
         let separator_color = if focused { foreground.unwrap_or(self.foreground_or("quickInput.foreground")) } else { self.color("descriptionForeground") };
         let buttons_shown = focused || hovered;
+        let any_button_shown = row.item.buttons.iter().any(|button| buttons_shown || button.always_visible);
         let handle = row.item.handle;
         let entry = div()
             .relative()
@@ -849,9 +867,10 @@ impl Workbench {
             })
             .child(label_box)
             .when(!row.item.keybinding.is_empty(), |entry| entry.child(self.keybinding_label(&row.item.keybinding, focused, hovered)))
-            // The entry's right padding is 4px on 1.147, so the separator label ends 4px from the row edge.
-            .children(separator.map(|label| div().flex().items_center().ml(px(4.)).mr(px(2.)).text_size(px(11.)).text_color(separator_color).child(label)))
-            .when(row.item.buttons.iter().any(|button| buttons_shown || button.always_visible), |entry| {
+            // The separator label ends 4px from the row edge (the entry's 2px and its own), and 4px before the buttons
+            // (`.quick-input-list-separator` margin-right).
+            .children(separator.map(|label| div().flex().items_center().ml(px(4.)).mr(px(if any_button_shown { 4. } else { 2. })).text_size(px(11.)).text_color(separator_color).child(label)))
+            .when(any_button_shown, |entry| {
                 let buttons = row.item.buttons.iter().enumerate().filter(|(_, button)| buttons_shown || button.always_visible);
                 // quickInput.css puts 4px between two `.action-label.codicon` (margin-right); the last one lines up as is.
                 entry.child(div().flex().items_center().gap(px(2.)).mt(px(1.)).children(buttons.map(|(index, button)| {
@@ -1055,11 +1074,15 @@ pub(super) fn infinite_progress_bit(id: &'static str, color: Rgba) -> impl IntoE
     })
 }
 
+/// The list's scroll position in pixels, from its first shown row and the offset into it.
+fn scroll_top_px(list: &ListState, heights: &[f32]) -> f32 {
+    let current = list.logical_scroll_top();
+    heights[..current.item_ix.min(heights.len())].iter().sum::<f32>() + f32::from(current.offset_in_item)
+}
 /// `list.reveal`: scrolls a row above the viewport to its top, one below it to its bottom. The rows' heights are
 /// known here, where GPUI's `scroll_to_reveal_item` would read them from a layout that has not run for new rows.
 fn reveal_row(list: &ListState, heights: &[f32], position: usize, viewport: f32) {
-    let current = list.logical_scroll_top();
-    let current_top = heights[..current.item_ix.min(heights.len())].iter().sum::<f32>() + f32::from(current.offset_in_item);
+    let current_top = scroll_top_px(list, heights);
     let row_top: f32 = heights[..position].iter().sum();
     let row_bottom = row_top + heights[position];
     let top = if row_top < current_top {

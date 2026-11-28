@@ -52,10 +52,10 @@ fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut Tes
     assert!(zones(&workbench, cx).is_empty());
 }
 
-/// The zone widget takes the state colors for its head and body border only from a state change while its editor is
-/// open (commentThreadZoneWidget.ts `onDidChangeState`), not from the state the thread already had.
+/// The zone widget takes the state colors for its head and body border only from a state change while it shows
+/// (commentThreadZoneWidget.ts listens to `onDidChangeState` from its constructor), not from an earlier state.
 #[gpui::test]
-fn only_a_state_change_while_the_editor_is_open_styles_the_zone(cx: &mut TestAppContext) {
+fn only_a_state_change_while_the_zone_shows_styles_it(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comment-thread-state-style", "one\ntwo\n");
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
@@ -63,14 +63,17 @@ fn only_a_state_change_while_the_editor_is_open_styles_the_zone(cx: &mut TestApp
     let resource = |name: &str| json!({ "scheme": "file", "path": dir.join(name).to_string_lossy() });
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
-    for (thread, name) in [(7, "a.txt"), (8, "other.txt")] {
-        request("$createCommentThread", vec![json!(1), json!(thread), json!("t"), resource(name), range.clone(), json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
-        request("$updateCommentThread", vec![json!(1), json!(thread), json!("t"), resource(name), json!({ "state": 0 })], cx);
+    for thread in [7, 8] {
+        request("$createCommentThread", vec![json!(1), json!(thread), json!("t"), resource("a.txt"), range.clone(), json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    }
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource("a.txt"), json!({ "collapseState": 1 })], cx);
+    for thread in [7, 8] {
+        request("$updateCommentThread", vec![json!(1), json!(thread), json!("t"), resource("a.txt"), json!({ "state": 0 })], cx);
     }
     workbench.read_with(cx, |workbench, _| {
         let model_id = workbench.editors.active().unwrap().model_id;
         assert_eq!(workbench.comment_thread(1, 7).unwrap().state_styled_in, vec![model_id]);
-        assert!(workbench.comment_thread(1, 8).unwrap().state_styled_in.is_empty(), "no editor showed other.txt");
+        assert!(workbench.comment_thread(1, 8).unwrap().state_styled_in.is_empty(), "thread 8 stayed collapsed, so had no zone");
     });
 }
 

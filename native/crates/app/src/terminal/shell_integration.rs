@@ -284,6 +284,19 @@ impl ShellIntegration {
     }
 }
 
+/// `serializeVSCodeOscMessage`: a backslash as `\\`, `;` and the characters up to space as `\xab`.
+pub fn serialize_message(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for char in message.chars() {
+        match char {
+            '\\' => out.push_str("\\\\"),
+            ';' | '\0'..=' ' => out.push_str(&format!("\\x{:02x}", char as u32)),
+            char => out.push(char),
+        }
+    }
+    out
+}
+
 /// `deserializeVSCodeOscMessage`: `\\` is a backslash and `\xAB` a character.
 pub fn deserialize_message(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
@@ -381,5 +394,6 @@ mod tests {
     #[test]
     fn messages_unescape_backslashes_and_hex() {
         assert_eq!(deserialize_message(r"a\\b\x3bc\x0Ad\q"), "a\\b;c\nd\\q");
+        assert_eq!(serialize_message("echo a;b\\c"), r"echo\x20a\x3bb\\c");
     }
 }

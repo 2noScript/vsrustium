@@ -34,6 +34,8 @@ pub struct Task {
     pub detail: Option<String>,
     /// `hide`: left out of the run pickers.
     pub hide: bool,
+    /// `icon`: `{ id, color }` of its terminal, `Null` without one.
+    pub icon: Value,
     pub presentation: Value,
     pub problem_matchers: Vec<Value>,
     pub has_defined_matchers: bool,
@@ -103,6 +105,7 @@ impl Task {
             group: Some(dto["group"].clone()).filter(|group| !group.is_null()),
             detail: dto["detail"].as_str().map(str::to_owned),
             hide: dto["hide"] == true,
+            icon: Value::Null,
             presentation: dto["presentationOptions"].clone(),
             problem_matchers: dto["problemMatchers"].as_array().cloned().unwrap_or_default(),
             has_defined_matchers: dto["hasDefinedMatchers"] == true,
@@ -137,6 +140,9 @@ impl Task {
             task.detail = configuration.detail.clone();
         }
         task.hide = configuration.hide;
+        if !configuration.icon.is_null() {
+            task.icon = configuration.icon.clone();
+        }
         if !configuration.run_options.is_null() {
             task.run_options = configuration.run_options.clone();
         }
@@ -255,7 +261,8 @@ fn common_properties(external: &Value, globals: &Map<String, Value>) -> Task {
         group,
         detail: external["detail"].as_str().map(str::to_owned),
         hide: external["hide"] == true,
-        presentation: if external["presentation"].is_object() { external["presentation"].clone() } else { globals.get("presentation").cloned().unwrap_or(Value::Null) },
+        icon: external["icon"].clone(),
+        presentation: presentation_options(&external["presentation"], globals.get("presentation")),
         has_defined_matchers: !matchers.is_null(),
         problem_matchers,
         depends_on,
@@ -285,6 +292,30 @@ fn command_execution(external: &Value, task_type: &str) -> Option<Value> {
         _ if args.is_empty() && command.is_string() => json!({ "commandLine": command, "options": options }),
         _ => json!({ "command": command, "args": args, "options": options }),
     })
+}
+
+/// `PresentationOptions.from` of the task's `presentation`, then `fillProperties` from the top-level one: the
+/// enums as `RevealKind`, `RevealProblemKind` and `PanelKind` number them, as the extension host's DTO has them.
+fn presentation_options(task: &Value, globals: Option<&Value>) -> Value {
+    let mut options = Map::new();
+    for presentation in [Some(task), globals].into_iter().flatten().filter_map(Value::as_object) {
+        for (key, value) in presentation {
+            let kind = value.as_str().map(str::to_lowercase);
+            let value = match (key.as_str(), kind.as_deref()) {
+                ("reveal", Some(kind)) => json!(match kind { "silent" => 2, "never" => 3, _ => 1 }),
+                ("revealProblems", Some(kind)) => json!(match kind { "always" => 3, "never" => 1, _ => 2 }),
+                ("panel", Some(kind)) => json!(match kind { "dedicated" => 2, "new" => 3, _ => 1 }),
+                ("group", Some(_)) => value.clone(),
+                ("echo" | "focus" | "showReuseMessage" | "clear" | "close" | "preserveTerminalName", _) if value.is_boolean() => value.clone(),
+                _ => continue,
+            };
+            options.entry(key.clone()).or_insert(value);
+        }
+    }
+    match options.is_empty() {
+        true => Value::Null,
+        false => Value::Object(options),
+    }
 }
 
 fn pretty(value: &Value) -> String {
@@ -350,5 +381,13 @@ mod tests {
         let configuration = Task { definition: json!({ "type": "t", "_key": "k" }), configures: true, run_options: json!({ "instanceLimit": 2 }), ..Task::default() };
         assert!(configuration.configures_task(&provided));
         assert_eq!(provided.customize(&configuration).run_options, json!({ "instanceLimit": 2 }));
+    }
+
+    #[test]
+    fn presentation_takes_the_enums_as_numbers_and_the_globals_for_what_the_task_leaves_out() {
+        let task = json!({ "reveal": "Silent", "panel": "dedicated", "clear": true, "focus": "yes" });
+        let globals = json!({ "reveal": "never", "revealProblems": "onProblem", "showReuseMessage": false, "group": "g" });
+        assert_eq!(presentation_options(&task, Some(&globals)), json!({ "reveal": 2, "panel": 2, "clear": true, "revealProblems": 2, "showReuseMessage": false, "group": "g" }));
+        assert_eq!(presentation_options(&Value::Null, None), Value::Null);
     }
 }

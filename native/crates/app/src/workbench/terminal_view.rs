@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use self::grid::{CellMetrics, GUTTER, Look, SCROLLBAR_WIDTH, SCROLLBAR_WIDTH_MODERN};
 use super::Workbench;
 use super::panel::PanelView;
+use super::task_service::WaitOnExit;
 use crate::commands::Outcome;
 use crate::keybindings::Resolution;
 use crate::main_thread_quick_open::Owner;
@@ -460,7 +461,7 @@ impl Workbench {
             let colors = TerminalColors::new(&self.theme);
             instance.write_message(&message, &colors);
         }
-        self.connect_terminal_to_host(&mut instance);
+        Self::connect_terminal_to_host(&self.host, &mut instance);
         let view = &mut self.terminal_view;
         view.instances.push(instance);
         view.has_been_created = true;
@@ -488,6 +489,27 @@ impl Workbench {
         self.start_cursor_blink(cx);
         cx.notify();
         id
+    }
+
+    /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
+    pub(super) fn reuse_terminal(&mut self, id: u32, mut launch: ShellLaunchConfig, initial_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_terminal_launch(&mut launch);
+        let colors = TerminalColors::new(&self.theme);
+        let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+        instance.scroll(Scroll::Bottom);
+        let receiver = instance.reuse(launch, initial_text, &colors);
+        if let Some(message) = instance.spawn_error.clone() {
+            instance.write_message(&message, &colors);
+        }
+        Self::connect_terminal_to_host(&self.host, instance);
+        if let Some(pid) = instance.pid {
+            self.host.send("ExtHostTerminalService", "$acceptTerminalProcessId", vec![json!(id), json!(pid)]);
+        }
+        if let Some(receiver) = receiver {
+            self.pump_terminal_events(id, receiver, window, cx);
+        }
+        self.start_extension_terminal(id, cx);
+        cx.notify();
     }
 
     /// `getDefaultProfile` over the detected and configured profiles.
@@ -618,12 +640,20 @@ impl Workbench {
 
     /// terminalInstance.ts `_onProcessExit`: a non-zero exit shows its message, then the instance goes.
     pub(super) fn terminal_process_exited(&mut self, id: u32, code: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.task_process_exited(id, code, window, cx) {
-            // terminalTaskSystem.ts keeps the terminal for reuse, with `waitOnExit`'s message.
+        let task_wait = self.task_process_exited(id, code, window, cx);
+        if let Some(wait @ (WaitOnExit::Message(_) | WaitOnExit::Wait)) = task_wait {
             let colors = TerminalColors::new(&self.theme);
-            if let Some(instance) = self.terminal_view.instance_mut(id) {
-                instance.write_message("\r\n\x1b[0m\x1b[7m * \x1b[0m Terminal will be reused by tasks, press any key to close it. \x1b[0m", &colors);
+            let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+            // node-pty reports exit code 0 for a process a signal ended.
+            if let Some(message) = instance.exit_message(code.unwrap_or(0)) {
+                instance.process(format!("\r\n{}", crate::terminal::format_message_for_terminal(&message)).as_bytes(), &colors);
             }
+            // `taskShellIntegrationWaitOnExitSequence`: D with the exit code ends the command before the message.
+            if let WaitOnExit::Message(message) = wait {
+                let message = format!("\x1b]633;D;{}\x07{message}", code.unwrap_or(0));
+                instance.process(crate::terminal::format_message_for_terminal(&message).as_bytes(), &colors);
+            }
+            instance.waiting_on_exit = true;
             return cx.notify();
         }
         let Some(instance) = self.terminal_view.instance(id) else { return };
@@ -672,6 +702,7 @@ impl Workbench {
         self.terminal_closed(instance, exit_reason);
         // terminalTaskSystem.ts `onDisposed`: a task whose terminal goes ends with it.
         self.task_process_exited(id, None, window, cx);
+        self.forget_task_terminal(id);
         if self.terminal_view.instances.is_empty() {
             if self.setting("terminal.integrated.hideOnLastClosed") == true {
                 self.close_terminal_view(cx);
@@ -913,7 +944,7 @@ impl Workbench {
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);
         match keys::evaluate(keystroke, application_cursor, mac_option_is_meta) {
             // A task terminal whose process ended closes on any key (`waitOnExit`).
-            KeyResult::Send(_) if instance.exit_code.is_some() => {
+            KeyResult::Send(_) if instance.waiting_on_exit => {
                 let id = instance.id;
                 cx.defer_in(window, move |workbench, window, cx| workbench.dispose_terminal(id, EXIT_REASON_USER, window, cx));
             }
@@ -959,8 +990,22 @@ impl Workbench {
         };
         let show_active_terminal = tabs_enabled && shown_for("terminal.integrated.tabs.showActiveTerminal");
         let show_inline_actions = self.setting("terminal.integrated.tabs.hideCondition") != "never" && (!tabs_enabled || shown_for("terminal.integrated.tabs.showActions"));
-        let active_title = self.terminal_view.active_instance_id().and_then(|id| self.terminal_view.instance(id)).map(|instance| self.single_tab_title(instance));
+        let active = self.terminal_view.active_instance_id().and_then(|id| self.terminal_view.instance(id));
         let foreground = self.foreground_or("icon.foreground");
+        // `getSingleTabLabel`: `$(icon) title`, then the primary status's icon; the label takes its severity's color.
+        let active_title = active.map(|instance| {
+            let status = instance.primary_status();
+            let color = status.and_then(|status| self.terminal_status_color(status.severity));
+            let text_color = color.unwrap_or(self.foreground_or("foreground"));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_color(text_color)
+                .child(self.terminal_instance_icon(instance, color.unwrap_or(foreground)))
+                .child(self.single_tab_title(instance))
+                .children(status.and_then(|status| status.icon).map(|icon| self.terminal_status_icon(instance.id, icon, color.unwrap_or(foreground))))
+        });
         div()
             .flex()
             .items_center()
@@ -979,7 +1024,6 @@ impl Workbench {
                         .cursor_pointer()
                         .text_color(self.foreground_or("foreground"))
                         .hover(|tab| tab.bg(self.color("toolbar.hoverBackground")))
-                        .child(self.icon("terminal", 16., 16., foreground))
                         .child(title)
                         .on_click(cx.listener(|workbench, _, window, cx| {
                             workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
@@ -991,6 +1035,33 @@ impl Workbench {
             .when(show_inline_actions, |actions| {
                 actions.child(self.turned_action("split-horizontal", self.panel_title_icon_turns(), "workbench.action.terminal.split", true, cx)).child(self.search_action("trash", "workbench.action.terminal.kill", true, cx))
             })
+    }
+
+    /// terminalIcon.ts: the instance's codicon (`terminal` without one) in its `color` (`getColorClass`).
+    fn terminal_instance_icon(&self, instance: &TerminalInstance, foreground: gpui::Rgba) -> Div {
+        let color = instance.launch.color.as_deref().and_then(|color| self.theme.color(color)).unwrap_or(foreground);
+        self.icon(instance.launch.icon.as_deref().unwrap_or("terminal"), 16., 16., color)
+    }
+
+    /// The primary status's codicon; `~spin` turns as codicon-animations.css `codicon-modifier-spin` does (1.5s, 30 steps).
+    fn terminal_status_icon(&self, id: u32, icon: &str, color: gpui::Rgba) -> gpui::AnyElement {
+        let Some(name) = icon.strip_suffix("~spin") else { return self.icon(icon, 16., 16., color).into_any_element() };
+        use gpui::AnimationExt;
+        let path = crate::codicons::svg_path(&self.app_root, name);
+        let icon = gpui::svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)).flex_none().text_color(color);
+        let spin = icon.with_animation(("terminal-status-spin", id as usize), gpui::Animation::new(Duration::from_millis(1500)).repeat(), |icon, delta| {
+            icon.with_transformation(gpui::Transformation::rotate(gpui::percentage((delta * 30.).floor() / 30.)))
+        });
+        div().size(px(16.)).flex_none().flex().items_center().justify_center().child(spin).into_any_element()
+    }
+
+    /// terminalStatusList.ts `getColorForSeverity`: errors and warnings in the list colors.
+    fn terminal_status_color(&self, severity: u8) -> Option<gpui::Rgba> {
+        match severity {
+            3 => self.theme.color("list.errorForeground"),
+            2 => self.theme.color("list.warningForeground"),
+            _ => None,
+        }
     }
 
     /// terminalView.ts `getSingleTabTitle`: `<title> <separator> <description>`, its whitespace collapsed as HTML does.
@@ -1111,6 +1182,11 @@ impl Workbench {
         let cursor_inactive_style = self.setting("terminal.integrated.cursorStyleInactive");
         let find_matches = if self.terminal_view.active_instance_id() == Some(id) { self.terminal_view.find.matches.clone() } else { Vec::new() };
         let focused = self.terminal_view.focus.is_focused(window) && self.terminal_view.active_instance_id() == Some(id);
+        // xterm `isCursorInitialized`: no cursor until the terminal was focused, typed into or switched screens.
+        let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
+            instance.cursor_initialized |= focused || instance.term.mode().contains(TermMode::ALT_SCREEN);
+            instance.cursor_initialized
+        });
         if focused {
             // `cursorBlinking` is the default style's; a program's DECSCUSR overrides it.
             self.terminal_view.cursor_blinking = self.terminal_view.instance(id).is_some_and(|instance| instance.term.cursor_style().blinking);
@@ -1121,6 +1197,7 @@ impl Workbench {
             colors: &colors,
             metrics: &metrics,
             focused,
+            cursor_initialized,
             cursor_blink_off: self.terminal_view.cursor_blinking && self.terminal_view.cursor_blink_off,
             cursor_inactive_style: cursor_inactive_style.as_str().unwrap_or("outline"),
             cursor_width: self.setting("terminal.integrated.cursorWidth").as_f64().unwrap_or(1.) as f32,
@@ -1417,13 +1494,15 @@ impl Workbench {
                     .when(!active, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
                     .when(active, |row| row.child(div().absolute().left_0().top_0().bottom_0().w(px(1.)).bg(self.color("terminal.tab.activeBorder"))))
                     .when(!prefix.is_empty(), |row| row.child(prefix))
-                    .child(self.icon("terminal", 16., 16., foreground))
+                    .child(self.terminal_instance_icon(instance, foreground))
                     .child(
                         // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
                         div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(instance.title())).when(!description.is_empty(), |label| {
                             label.child(div().flex_none().ml(px(6.5)).opacity(0.7).text_size(px(11.7)).child(description))
                         }),
                     )
+                    // terminalTabsList.ts `getDecoration`: the primary status's icon at the row's end, in its severity's color.
+                    .children(instance.primary_status().and_then(|status| status.icon.map(|icon| self.terminal_status_icon(id, icon, self.terminal_status_color(status.severity).unwrap_or(foreground)))))
                     .when(TABS_DEFAULT_WIDTH >= TABS_ACTIONBAR_MINIMUM_WIDTH, |row| {
                         row.child(
                             // terminal.css: `.actions { display: none }`, shown on the hovered row.

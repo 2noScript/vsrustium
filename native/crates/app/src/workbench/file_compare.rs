@@ -99,7 +99,7 @@ impl Workbench {
 
     /// files.ts `getResourceForCommand`: the command's resource, else the focused Explorer row, else the active
     /// editor's.
-    fn resource_for_command(&self, args: &[Value], window: &Window) -> Option<Side> {
+    pub(super) fn resource_for_command(&self, args: &[Value], window: &Window) -> Option<Side> {
         if let Some(path) = args.first().and_then(|uri| uri["path"].as_str()) {
             let scheme = args[0]["scheme"].as_str().unwrap_or("file");
             return Some(Side { scheme: scheme.into(), path: PathBuf::from(path) });

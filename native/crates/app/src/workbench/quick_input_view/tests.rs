@@ -127,6 +127,22 @@ fn the_word_highlight_stops_while_the_quick_input_has_the_focus(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
     assert_eq!(highlights(cx), 2, "onDidFocusEditorText");
 
+    // A picked command that shows another quick input (Compare Active File With...): the editor had the focus back
+    // for a moment, so upstream's query, 50 ms later, still highlights.
+    cx.simulate_keystrokes("cmd-p");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.visible.unwrap();
+        workbench.hide_quick_input_by_id(id, window, cx);
+        drop(workbench.execute_command("workbench.files.action.compareFileWith", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(highlights(cx), 0);
+    cx.executor().advance_clock(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(highlights(cx), 2, "runDelayer");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.visible.is_some()));
+    cx.simulate_keystrokes("escape");
+
     // A picked command edits before GPUI reports the restored focus; the edit stops upstream's pending query.
     cx.simulate_keystrokes("cmd-p");
     workbench.update_in(cx, |workbench, window, cx| {

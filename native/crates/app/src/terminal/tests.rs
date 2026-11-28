@@ -44,6 +44,39 @@ fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
     assert_eq!(red.fg, alacritty_terminal::vte::ansi::Color::Named(alacritty_terminal::vte::ansi::NamedColor::Red));
 }
 
+fn run_to_exit(instance: &mut TerminalInstance, mut receiver: futures::channel::mpsc::UnboundedReceiver<PtyEvent>, colors: &colors::TerminalColors) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while instance.exit_code.is_none() && Instant::now() < deadline {
+        match receiver.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => _ = instance.process(&bytes, colors),
+            Ok(PtyEvent::Exit(code)) => instance.exited(code),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+#[test]
+fn a_reused_terminal_runs_the_next_process_below_the_last_one_and_keeps_its_name() {
+    let launch = |script: &str| ShellLaunchConfig {
+        name: Some(script.into()),
+        executable: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: std::env::temp_dir(),
+        env: HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        ..Default::default()
+    };
+    let colors = dark_colors();
+    let (mut instance, receiver) = TerminalInstance::new(1, launch("printf one"), 40, 5, Config::default());
+    run_to_exit(&mut instance, receiver.expect("the shell spawned"), &colors);
+    instance.waiting_on_exit = true;
+    let receiver = instance.reuse(launch("printf two; exit 2"), "next\r\n", &colors);
+    assert!(!instance.waiting_on_exit && instance.exit_code.is_none());
+    run_to_exit(&mut instance, receiver.expect("the shell spawned again"), &colors);
+    assert_eq!(instance.exit_code, Some(Some(2)));
+    assert_eq!([0, 1, 2].map(|line| screen_line(&instance, line)), ["one", "next", "two"]);
+    assert_eq!(instance.title(), "printf one");
+}
+
 #[test]
 fn the_environment_drops_vscode_variables_and_adds_terminal_keys() {
     let base = [("PATH", "/bin"), ("VSCODE_PID", "1"), ("VSCODE_SHELL_LOGIN", "1"), ("ELECTRON_RUN_AS_NODE", "1"), ("VSCODE_NODE_OPTIONS", "--x"), ("HOME", "/h")];
@@ -137,4 +170,38 @@ fn exit_messages_follow_parse_exit_result() {
     assert_eq!(instance.exit_message(1).as_deref(), Some("The terminal process \"/bin/zsh '-l', '-i'\" failed to launch (exit code: 1)."));
     instance.kill();
     assert_eq!(instance.exit_message(2).as_deref(), Some("The terminal process \"/bin/zsh '-l', '-i'\" terminated with exit code: 2."));
+}
+
+/// terminalTaskSystem.ts: a task terminal's initial text echoes the command, `writeln` leaves a blank line before the
+/// output, and the reuse message's D sequence ends the command the A..C sequences started, with its exit code.
+#[test]
+fn a_task_terminal_echoes_its_command_and_records_it_as_a_command() {
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), nonce: "n".into(), ..Default::default() };
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 60, 6, Config::default());
+    let colors = dark_colors();
+    let command_line = format!("{};n", shell_integration::serialize_message("echo hi"));
+    instance.process(task_initial_text(std::path::Path::new("/w"), Some("Executing task: echo hi"), Some(&command_line)).as_bytes(), &colors);
+    instance.process(b"hi\r\n", &colors);
+    instance.process(format_message_for_terminal("\x1b]633;D;0\x07Terminal will be reused").as_bytes(), &colors);
+    let lines: Vec<String> = (0..4).map(|line| screen_line(&instance, line)).collect();
+    assert_eq!(lines, [" *  Executing task: echo hi", "", "hi", " *  Terminal will be reused"]);
+    let command = &instance.commands[0];
+    assert_eq!((command.command.as_str(), command.exit_code, command.prompt_line, command.is_trusted), ("echo hi", Some(0), Some(0), true));
+}
+
+/// terminalStatusList.ts `primary`: the most severe status, a later one winning a tie unless only the earlier has an icon.
+#[test]
+fn the_primary_status_is_the_most_severe() {
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
+    let status = |id, severity, icon| TerminalStatus { id, severity, icon, tooltip: None };
+    instance.add_status(status("a", 1, Some("check")));
+    instance.add_status(status("b", 1, None));
+    assert_eq!(instance.primary_status().map(|status| status.id), Some("a"));
+    instance.add_status(status("c", 3, Some("error")));
+    assert_eq!(instance.primary_status().map(|status| status.id), Some("c"));
+    instance.add_status(status("a", 3, Some("warning")));
+    assert_eq!(instance.primary_status().map(|status| status.id), Some("a"));
+    instance.remove_status("a");
+    assert_eq!(instance.statuses.iter().map(|status| status.id).collect::<Vec<_>>(), ["b", "c"]);
 }
