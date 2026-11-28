@@ -77,9 +77,12 @@ fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppCo
     let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!((&context["activeEditor"], &context["multiDiffEditorAllCollapsed"]), (&json!("multiDiffEditor"), &json!(false)));
 
-    // Next Change walks b.txt's changes, then the added file's, and wraps.
-    let mut cursors = Vec::new();
-    for _ in 0..4 {
+    // Opening selected the first change ("Initialize first change"); Next Change walks on to b.txt's second change,
+    // then the added file's, and wraps.
+    let mut cursors = vec![workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().cursor)];
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().scroll_top), 0.);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+    for _ in 0..3 {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.goToNextChange", Vec::new(), window, cx)));
         cursors.push(workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().cursor));
     }
@@ -122,7 +125,7 @@ fn a_file_that_does_not_load_shows_the_binary_placeholder_and_reveal_scrolls_to_
     });
     assert_eq!(unloadable, [true, false]);
     assert_eq!(cursor, Some((1, 150)));
-    // Line 150 sits below the binary file (header 40, placeholder 100), so the list scrolls past it.
+    // Line 150 sits below the binary file (header 32, placeholder 100, padding 8), so the list scrolls past it.
     assert!(scroll_top > 140., "scrolled to {scroll_top}");
     std::fs::remove_dir_all(dir).unwrap();
 }
