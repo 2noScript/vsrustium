@@ -46,6 +46,7 @@ struct ViewContribution {
     id: String,
     name: String,
     collapsed: bool,
+    accessibility_help_content: Option<String>,
 }
 
 impl Workbench {
@@ -85,7 +86,7 @@ impl Workbench {
     }
 
     /// `viewsService.openView`: a pane not resolved yet takes the focus once its webview exists.
-    fn open_webview_view(&mut self, view_id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_webview_view(&mut self, view_id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.webview_views.panes.entry(view_id.to_owned()).or_default();
         pane.collapsed = Some(false);
         let handle = pane.handle.clone();
@@ -146,6 +147,16 @@ impl Workbench {
         self.host.send("ExtHostWebviewViews", "$resolveWebviewView", vec![json!(handle), json!(contribution.id), title, parsed]);
     }
 
+    /// The webview view whose webview has the keyboard: its pane is the focused view.
+    pub(super) fn focused_webview_view(&self) -> Option<&'static str> {
+        let panel = self.webview_panels.panels.iter().find(|panel| panel.scheme == WEBVIEW_VIEW_SCHEME && panel.focused)?;
+        Some(super::tree_view::static_id(&panel.view_type))
+    }
+
+    pub(super) fn webview_view_accessibility_help_content(&self, view: &str) -> Option<String> {
+        webview_view_contributions(&self.extensions).into_iter().find(|contribution| contribution.id == view)?.accessibility_help_content
+    }
+
     /// The view ids whose pane body shows, as the paths of their webview panel entries.
     pub(super) fn visible_webview_views(&self) -> Vec<PathBuf> {
         self.webview_views.panes.iter().filter(|(_, pane)| pane.visible).map(|(id, _)| PathBuf::from(id)).collect()
@@ -200,7 +211,7 @@ fn webview_view_contributions(extensions: &[ScannedExtension]) -> Vec<ViewContri
             if view["type"] != "webview" {
                 continue;
             }
-            contributions.push(ViewContribution { id: id.to_owned(), name: name.to_owned(), collapsed: true });
+            contributions.push(ViewContribution { id: id.to_owned(), name: name.to_owned(), collapsed: true, accessibility_help_content: super::tree_view::accessibility_help_content(extension, view) });
         }
     }
     contributions

@@ -255,8 +255,11 @@ impl Workbench {
         }
     }
 
-    fn view_accessibility_help_content(&self, view: &str) -> Option<&str> {
-        self.tree_views.views.iter().find(|contributed| contributed.id == view)?.accessibility_help_content.as_deref()
+    fn view_accessibility_help_content(&self, view: &str) -> Option<String> {
+        match self.tree_views.views.iter().find(|contributed| contributed.id == view) {
+            Some(contributed) => contributed.accessibility_help_content.clone(),
+            None => self.webview_view_accessibility_help_content(view),
+        }
     }
 
     fn notification_focused(&self, window: &Window) -> Option<u64> {
@@ -308,7 +311,7 @@ impl Workbench {
             (Provider::ExtensionHover, _) => self.last_hover_text(window)?,
             (Provider::Comments, _) => super::commenting_ranges::COMMENTS_ACCESSIBILITY_HELP.join("\n"),
             (Provider::Notification(key), _) => self.notification_accessible_content(key)?,
-            (Provider::ExtensionHelp(view), _) => self.view_accessibility_help_content(view)?.to_owned(),
+            (Provider::ExtensionHelp(view), _) => self.view_accessibility_help_content(view)?,
         };
         if !help {
             return Some((content, Vec::new(), Vec::new()));
@@ -610,7 +613,8 @@ impl Workbench {
             }
             Provider::Comments => window.focus(&self.comments.reply_focus, cx),
             Provider::Terminal(_) | Provider::TerminalHelp(_) => window.focus(&self.terminal_view.focus, cx),
-            Provider::ExtensionHelp(view) => self.open_tree_view(view, true, window, cx),
+            Provider::ExtensionHelp(view) if self.tree_views.views.iter().any(|contributed| contributed.id == view) => self.open_tree_view(view, true, window, cx),
+            Provider::ExtensionHelp(view) => self.open_webview_view(view, false, window, cx),
         }
         self.accessibility.view.previous_focus = None;
     }
@@ -1202,6 +1206,58 @@ mod tests {
         workbench.update(cx, |workbench, _| workbench.set_tree_views(&[extension(json!([]))]));
         focus_view(cx);
         cx.simulate_keystrokes("alt-f1");
+        assert_eq!(state(cx).0.unwrap().0, Provider::Editor);
+    }
+
+    /// A webview view whose webview has the keyboard is the `focusedView`: Alt+F1 shows its `accessibilityHelpContent`,
+    /// and after `did-blur` the editor's help.
+    #[gpui::test]
+    fn alt_f1_in_a_webview_view_shows_its_accessibility_help_content(cx: &mut gpui::TestAppContext) {
+        use std::path::Path;
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let view = json!({ "id": "test.web", "name": "Web", "type": "webview", "accessibilityHelpContent": "Read the page." });
+        let description = json!({ "enabledApiProposals": ["contribAccessibilityHelpContent"], "contributes": { "views": { "explorer": [view] } } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description }];
+            workbench.register_webview_view_commands();
+            workbench
+        });
+        cx.update(|window, _| window.activate_window());
+        let run = |cx: &mut gpui::VisualTestContext, command: &str, args: Vec<Value>| {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, args, window, cx)));
+            cx.update(|window, cx| drop(window.draw(cx)));
+            cx.run_until_parked();
+        };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_views_request("$registerWebviewViewProvider", &[json!({ "id": "test.views" }), json!("test.web"), json!({})], window, cx)));
+        run(cx, "workbench.view.explorer", Vec::new());
+        run(cx, "test.web.focus", Vec::new());
+        let post = |cx: &mut gpui::VisualTestContext, channel: &str| {
+            let events = workbench.update_in(cx, |workbench, window, cx| workbench.webview_events(window, cx));
+            events.unbounded_send(crate::webview::WebviewEvent { id: "webview-view-1".into(), channel: channel.into(), data: Value::Null }).unwrap();
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, _| {
+                let shown = workbench.accessibility.view.shown.as_ref().map(|shown| (shown.provider, shown.lines.clone()));
+                (shown, workbench.key_context(window)["focusedView"].clone())
+            })
+        };
+
+        post(cx, "did-focus");
+        assert_eq!(state(cx), (None, json!("test.web")));
+        run(cx, "editor.action.accessibilityHelp", Vec::new());
+        let (provider, lines) = state(cx).0.expect("the help shows");
+        assert_eq!(provider, Provider::ExtensionHelp("test.web"));
+        assert!(lines.iter().any(|line| line == "Read the page."), "{lines:#?}");
+        cx.simulate_keystrokes("escape");
+        assert!(state(cx).0.is_none());
+
+        post(cx, "did-blur");
+        assert_eq!(state(cx).1, json!(""));
+        run(cx, "editor.action.accessibilityHelp", Vec::new());
         assert_eq!(state(cx).0.unwrap().0, Provider::Editor);
     }
 

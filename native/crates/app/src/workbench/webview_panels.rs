@@ -77,6 +77,8 @@ pub(super) struct WebviewPanel {
     pub(super) carousel: Option<Vec<PathBuf>>,
     find_visible: bool,
     find_focused: bool,
+    /// webviewElement.ts `_focused`: between the host page's `did-focus` and `did-blur`.
+    pub(super) focused: bool,
     /// Restored from the editor state (`LazilyResolvedWebviewEditorInput`): `$deserializeWebviewPanel` waits for
     /// the editor to show and a serializer of its view type.
     revive: bool,
@@ -487,7 +489,9 @@ impl Workbench {
                 let enable_command_uris = panel.content_options["enableCommandUris"].clone();
                 self.open_webview_link(data["uri"].as_str().unwrap_or_default(), &enable_command_uris, window, cx);
             }
+            "did-blur" => panel.focused = false,
             "did-focus" => {
+                panel.focused = true;
                 // The webview has the keyboard; GPUI's elements lose the focus, as the iframe's focus blurs them.
                 if let Some(webview) = &panel.webview {
                     webview.take_keyboard();
@@ -760,6 +764,7 @@ impl WebviewPanel {
             carousel: None,
             find_visible: false,
             find_focused: false,
+            focused: false,
             revive: false,
         }
     }
