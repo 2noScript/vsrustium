@@ -154,7 +154,7 @@ impl Workbench {
         let close = self
             .icon("close", 22., 16., foreground)
             .id("banner.close")
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .when(focused == Some(item.actions.len()), |button| button.border_1().border_color(focus_border))

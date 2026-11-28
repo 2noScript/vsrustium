@@ -117,7 +117,7 @@ impl Workbench {
                 .absolute()
                 .left(px(layout::CODE_CELL_LEFT_MARGIN + layout::CELL_RUN_GUTTER - 32.))
                 .top(px(top + 7.))
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

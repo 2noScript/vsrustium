@@ -798,7 +798,7 @@ impl Workbench {
                 self.icon(action.icon, 22., 16., icon_color)
                     .id(("accessible-view-action", index))
                     .cursor_pointer()
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .border_1()
                     .border_color(if focused { focus_border } else { gpui::transparent_black().into() })
                     .role(Role::Button)

@@ -46,9 +46,6 @@ pub struct DisabledMenuCommand {
 /// still go through the workbench's own resolver first.
 const MENU_KEY_EQUIVALENT: &str = "menubar_key_equivalent";
 
-/// `productService.nameLong`.
-pub const NAME_LONG: &str = "VSRustium";
-
 /// What the menu bar shows: the top-level menus with mnemonics dropped, and each command's primary keybinding.
 #[derive(Debug, PartialEq)]
 pub struct Menubar {
@@ -200,7 +197,8 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
         KeyBinding::new("cmd-h", Hide, Some(MENU_KEY_EQUIVALENT)),
         KeyBinding::new("alt-cmd-h", HideOthers, Some(MENU_KEY_EQUIVALENT)),
     ];
-    let mut app_items = vec![native_command("workbench.action.showAboutDialog", &format!("About {NAME_LONG}"), true, false, menubar, &mut key_equivalents)];
+    let name = crate::product::name_long();
+    let mut app_items = vec![native_command("workbench.action.showAboutDialog", &format!("About {name}"), true, false, menubar, &mut key_equivalents)];
     if let Some((_, preferences)) = menubar.menus.iter().find(|(title, _)| title == "Preferences") {
         app_items.push(MenuItem::separator());
         app_items.push(MenuItem::submenu(Menu::new("Preferences").items(native_items(preferences, menubar, &mut key_equivalents))));
@@ -209,13 +207,13 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
     app_items.extend([
         MenuItem::os_submenu("Services", SystemMenuType::Services),
         MenuItem::separator(),
-        MenuItem::action(format!("Hide {NAME_LONG}"), Hide),
+        MenuItem::action(format!("Hide {name}"), Hide),
         MenuItem::action("Hide Others", HideOthers),
         MenuItem::action("Show All", ShowAll),
         MenuItem::separator(),
-        native_command("workbench.action.quit", &format!("Quit {NAME_LONG}"), true, false, menubar, &mut key_equivalents),
+        native_command("workbench.action.quit", &format!("Quit {name}"), true, false, menubar, &mut key_equivalents),
     ]);
-    let mut menus = vec![Menu::new(NAME_LONG).items(app_items)];
+    let mut menus = vec![Menu::new(name).items(app_items)];
     // menubar.ts `setMacWindowMenu`: fix_up_app_kit_menus adds the AppKit role items around these.
     let window_menu = |key_equivalents: &mut Vec<KeyBinding>| {
         Menu::new("Window").window_menu(true).items([

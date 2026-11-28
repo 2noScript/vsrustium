@@ -54,7 +54,7 @@ fn installs_a_vsix_into_the_profile() {
 fn refuses_an_incompatible_engine() {
     let fixture = Fixture::new("engine");
     let Err(error) = fixture.extensions.install_vsix(&fixture.vsix("1.0.0", "^1.200.0")) else { panic!("installed") };
-    assert_eq!(error.to_string(), "Unable to install extension 'port.sample' as it is not compatible with VS Code '1.147.0'.");
+    assert_eq!(error.to_string(), "Unable to install extension 'port.sample' as it is not compatible with VSRustium '1.147.0'.");
     assert!(!fixture.extensions.folder.join("port.sample-1.0.0").exists());
 }
 
