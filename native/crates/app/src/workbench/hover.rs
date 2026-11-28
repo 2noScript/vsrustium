@@ -369,10 +369,17 @@ impl Workbench {
         window.focus(&self.workbench_hover_focus, cx);
     }
 
+    /// The target the last frame painted inside `bounds`, the focused item's: the item's hover.
+    pub(super) fn painted_hover_within(&self, bounds: Bounds<Pixels>) -> Option<ElementId> {
+        let painted = self.hovers.painted.borrow();
+        painted.values().find(|target| bounds.contains(&target.bounds.center())).map(|target| target.id.clone())
+    }
+
     /// The focused element's hover target and whether it is a managed hover. Only these targets take the focus
     /// as their own element in the port.
     fn focused_hover_target(&self, window: &Window) -> Option<(ElementId, bool)> {
-        if let Some(id) = self.accessible_view_focused_hover(window).or_else(|| self.timeline_focused_hover(window)).or_else(|| self.banner_focused_hover(window)) {
+        let status_entry = || self.focused_status_entry_bounds(window).and_then(|bounds| self.painted_hover_within(bounds));
+        if let Some(id) = self.accessible_view_focused_hover(window).or_else(|| self.timeline_focused_hover(window)).or_else(|| self.banner_focused_hover(window)).or_else(status_entry) {
             return Some((id, true));
         }
         // settingsWidgets.ts rows: `setupDelayedHover`.
