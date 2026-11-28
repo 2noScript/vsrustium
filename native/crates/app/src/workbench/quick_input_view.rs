@@ -566,6 +566,7 @@ impl Workbench {
         let (left, right): (Vec<&Button>, Vec<&Button>) = input.buttons.iter().filter(|button| button.location.is_none_or(|location| location <= 1)).partition(|button| button.handle == -1);
         let title = input.title_text();
         div()
+            .debug_selector(|| "quick-input-title".into())
             .relative()
             .flex()
             .items_center()
