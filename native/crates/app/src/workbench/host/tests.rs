@@ -41,6 +41,8 @@ fn switch_window_lists_the_windows_and_closes_one_from_its_row(cx: &mut TestAppC
     assert_eq!(active, [2]);
     current.update_in(vcx, |workbench, window, cx| workbench.switch_window_event(id, Event::TriggerItemButton(2, 0, None), window, cx));
     vcx.run_until_parked();
+    let rows = current.read_with(vcx, |workbench, _| workbench.quick_inputs.current().map(|input| input.order.len()));
+    assert_eq!(rows, Some(2), "`context.removeItem` drops the closed window's row");
     let open: Vec<_> = vcx.windows().into_iter().map(|window| window.window_id()).collect();
     assert!(!open.contains(&last_window.window_id()), "the last window closed");
     assert_eq!(open.len(), 2);
