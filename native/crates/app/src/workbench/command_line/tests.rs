@@ -48,9 +48,10 @@ fn the_command_line_sorts_folders_files_and_the_wait_marker() {
         std::fs::write(dir.join(file), "").unwrap();
     }
 
-    let opened = command_line(&["folder", "a.txt", "missing.txt", "-r", "--wait", "--waitMarkerFilePath", "/tmp/marker"], &dir);
+    let opened = command_line(&["folder", "a.txt", "missing.txt", "missing.code-workspace", "-r", "--wait", "--waitMarkerFilePath", "/tmp/marker"], &dir);
     assert_eq!(opened.workspaces, vec![dir.join("folder")]);
-    assert_eq!(opened.files.open.iter().map(|file| file.path.clone()).collect::<Vec<_>>(), vec![dir.join("a.txt")]);
+    let files = ["a.txt", "missing.txt", "missing.code-workspace"].map(|file| dir.join(file));
+    assert_eq!(opened.files.open.iter().map(|file| file.path.clone()).collect::<Vec<_>>(), files);
     assert_eq!(opened.files.wait_marker, Some(PathBuf::from("/tmp/marker")));
     assert!(opened.reuse_window);
 
@@ -109,9 +110,28 @@ fn the_wait_marker_is_deleted_when_the_window_closes(cx: &mut TestAppContext) {
     let marker = dir.join("marker");
     std::fs::write(&marker, "").unwrap();
     // windowsMainService.ts: a `--wait` with nothing to open waits for the window.
-    open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "missing.txt"], &dir));
+    open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy()], &dir));
     assert!(marker.exists());
 
     run(&workbench, cx, "workbench.action.closeWindow");
+    assert!(!marker.exists());
+}
+
+#[gpui::test]
+fn a_missing_file_opens_untitled_and_is_created_on_save(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("missing", cx);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "new.txt"], &dir));
+    let opened = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (editor.document().scheme.clone(), editor.document().path.clone(), editor.text_model().associated_file)
+    });
+    assert_eq!(opened, ("untitled".to_string(), dir.join("new.txt"), true));
+
+    run(&workbench, cx, "workbench.action.files.save");
+    assert!(dir.join("new.txt").exists());
+    assert!(marker.exists(), "the saved file is still open");
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
     assert!(!marker.exists());
 }

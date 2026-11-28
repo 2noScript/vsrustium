@@ -160,14 +160,6 @@ use main_thread::{HostRequest, WorkbenchMainThread};
 use theme::load_theme;
 use workbench::Workbench;
 
-/// The flags followed by a value; the other arguments without `--` are the folder and the file.
-pub const VALUE_FLAGS: [&str; 12] = ["--enable-proposed-api", "--profile", "--user-data-dir", "--shared-data-dir", "--extensions-dir", "--locale", "--screenshot", "--screenshot-keys", "--screenshot-input", "--theme", "--open-url", "--export-default-keybindings"];
-
-/// The indexes of the folder and file arguments: those that are neither a flag nor a flag's value.
-pub(crate) fn positional_indexes(args: &[String]) -> Vec<usize> {
-    (1..args.len()).filter(|&index| !args[index].starts_with("--") && !VALUE_FLAGS.contains(&args[index - 1].as_str())).collect()
-}
-
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
@@ -432,10 +424,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // The extensions the user disabled stay out of the host and the registries (extensionEnablementService.ts).
     let developed: Vec<String> = extensions.iter().filter(|extension| extension.description["isUnderDevelopment"] == true).map(|extension| extension.id.clone()).collect();
     let installed = extensions.clone();
+    // Read before locking storage.profile: for the default profile application_storage is the same mutex.
+    let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        let bisect = workbench::extension_bisect::BisectState::read(&application_storage.lock().unwrap());
         workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref())
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));

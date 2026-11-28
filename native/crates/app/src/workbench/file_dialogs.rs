@@ -56,7 +56,7 @@ impl Workbench {
     }
 
     /// `preferredHome`: an absolute `files.dialog.defaultPath` that exists, else the user home.
-    fn preferred_home(&self) -> PathBuf {
+    pub(super) fn preferred_home(&self) -> PathBuf {
         let configured = self.setting("files.dialog.defaultPath");
         if let Some(configured) = configured.as_str().map(PathBuf::from).filter(|path| path.is_absolute() && path.exists()) {
             return configured;
@@ -68,7 +68,7 @@ impl Workbench {
     pub(super) fn pick_file_to_save(&mut self, default: PathBuf, cx: &mut Context<Self>) -> oneshot::Receiver<Option<PathBuf>> {
         let filters = save_filters(&self.languages, &default);
         let dialog = FileDialog { title: Some("Save As".into()), filters, default_path: Some(default), ..FileDialog::default() };
-        let picked = file_dialog::show_save_dialog(dialog, cx);
+        let picked = self.show_save_panel(dialog, cx);
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
             let picked = picked.await.ok().flatten();
@@ -100,7 +100,20 @@ impl Workbench {
             dialog.button_label = Some("Open".into());
             dialog.filters = vec![(WORKSPACE_FILTER.0.into(), vec![WORKSPACE_FILTER.1.into()])];
         }
-        file_dialog::show_open_dialog(dialog, cx)
+        if !self.uses_simple_file_dialog() {
+            return file_dialog::show_open_dialog(dialog, cx);
+        }
+        // The `*Simplified` picks: one resource, their own titles and workspace filter name.
+        let title = match pick {
+            Pick::FileFolder => "Open File or Folder",
+            _ => title,
+        };
+        let filters = match pick {
+            Pick::Workspace => vec![("Workspace".into(), vec![WORKSPACE_FILTER.1.into()])],
+            _ => Vec::new(),
+        };
+        let dialog = FileDialog { title: Some(title.into()), multiple: false, button_label: None, filters, ..dialog };
+        self.simple_file_dialog(dialog, false, cx)
     }
 
     /// `$showOpenDialog`: the picked file URIs, `undefined` when nothing was picked.
@@ -126,13 +139,31 @@ impl Workbench {
                 false => self.default_file_path(),
             });
         }
-        file_dialog::show_open_dialog(dialog, cx)
+        match self.uses_simple_file_dialog() {
+            true => self.simple_file_dialog(dialog, false, cx),
+            false => file_dialog::show_open_dialog(dialog, cx),
+        }
     }
 
     /// fileDialogService.ts `showSaveDialog`, at the default file path unless `dialog` names one.
     pub(super) fn show_save_dialog(&mut self, mut dialog: FileDialog, cx: &mut Context<Self>) -> oneshot::Receiver<Option<PathBuf>> {
         dialog.default_path.get_or_insert_with(|| self.default_file_path());
-        file_dialog::show_save_dialog(dialog, cx)
+        self.show_save_panel(dialog, cx)
+    }
+
+    /// The native save panel, or the simple dialog when `shouldUseSimplified`.
+    fn show_save_panel(&mut self, dialog: FileDialog, cx: &mut Context<Self>) -> oneshot::Receiver<Option<PathBuf>> {
+        if !self.uses_simple_file_dialog() {
+            return file_dialog::show_save_dialog(dialog, cx);
+        }
+        let picked = self.simple_file_dialog(dialog, true, cx);
+        let (sender, receiver) = oneshot::channel();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = sender.send(picked.await.ok().and_then(|paths| paths.into_iter().next()));
+            })
+            .detach();
+        receiver
     }
 
     /// `$showSaveDialog`: the picked file URI, `undefined` when cancelled.

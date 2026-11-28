@@ -36,7 +36,8 @@ fn install_links_the_command_to_the_apps_script() {
     std::fs::create_dir_all(link.source.parent().unwrap()).unwrap();
     std::fs::write(&link.source, "an older command").unwrap();
     assert!(!is_installed(&link).unwrap());
-    link_without_privileges(&link).unwrap();
+    // The privileged script, run here as the user on a temp folder.
+    assert!(Command::new("/bin/sh").arg("-c").arg(install_script(&link)).status().unwrap().success());
     assert!(is_installed(&link).unwrap());
     assert_eq!(std::fs::read_link(&link.source).unwrap(), link.target);
     std::fs::remove_dir_all(&dir).unwrap();
