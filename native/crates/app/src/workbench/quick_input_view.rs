@@ -791,7 +791,8 @@ impl Workbench {
         let cover = padding_empty.then(|| div().absolute().left_0().right_0().bottom_0().h(px(7.)).bg(self.color("quickInput.background")));
         // .monaco-scrollable-element: 6px on the sides.
         let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover);
-        div().when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
+        // quickInput.css `.quick-input-list`: line-height 22px.
+        div().line_height(px(22.)).when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
     }
 
     /// A `.quick-input-list-entry`.

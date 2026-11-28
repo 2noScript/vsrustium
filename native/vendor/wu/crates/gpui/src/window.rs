@@ -2551,6 +2551,12 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns the shadows in the most recently rendered frame's scene.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_shadows(&self) -> Vec<crate::Shadow> {
+        self.rendered_frame.scene.shadows.clone()
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
@@ -4291,20 +4297,31 @@ impl Window {
     /// z-index. Inset shadows are skipped; paint those with [`Self::paint_inset_shadows`]
     /// after the element's background so they layer on top of the fill.
     ///
+    /// The shadows are clipped out of the element's rounded rect. Over an `opaque_background` that clip is 1px smaller,
+    /// as Blink's BoxPainterBase::PaintNormalBoxShadow insets it, so the shadow also lies under the background's edge.
+    ///
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn paint_drop_shadows(
         &mut self,
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         shadows: &[BoxShadow],
+        opaque_background: bool,
     ) {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity_for_bounds(&bounds);
-        let element_bounds = self.cover_bounds(bounds);
-        let element_corner_radii = corner_radii.scale(scale_factor);
+        let clip_inset = if opaque_background { px(1.) } else { Pixels::ZERO };
+        let element_bounds = self.cover_bounds(bounds.dilate(-clip_inset));
+        let element_corner_radii = Corners {
+            top_left: (corner_radii.top_left - clip_inset).max(Pixels::ZERO),
+            top_right: (corner_radii.top_right - clip_inset).max(Pixels::ZERO),
+            bottom_right: (corner_radii.bottom_right - clip_inset).max(Pixels::ZERO),
+            bottom_left: (corner_radii.bottom_left - clip_inset).max(Pixels::ZERO),
+        }
+        .scale(scale_factor);
         for shadow in shadows {
             if shadow.inset {
                 continue;
@@ -7649,6 +7666,24 @@ mod tests {
             test_window.frame_wake_count() > baseline || callback_ran.get(),
             "a frame request with pending next-frame callbacks must either run them or re-arm the frame source"
         );
+    }
+
+    #[gpui::test]
+    fn a_drop_shadow_clips_1px_inside_an_opaque_background(cx: &mut TestAppContext) {
+        struct Boxes;
+        impl Render for Boxes {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let shadow = || vec![crate::BoxShadow { color: hsla(0., 0., 0., 0.5), offset: point(px(0.), px(2.)), blur_radius: px(4.), spread_radius: px(0.), inset: false }];
+                div()
+                    .child(div().absolute().left(px(10.)).top(px(10.)).size(px(40.)).rounded(px(8.)).bg(hsla(0., 0., 0.2, 1.)).shadow(shadow()))
+                    .child(div().absolute().left(px(60.)).top(px(10.)).size(px(40.)).rounded(px(8.)).bg(hsla(0., 0., 0.2, 0.5)).shadow(shadow()))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Boxes);
+        let (shadows, scale) = cx.update(|window, _| (window.painted_shadows(), window.scale_factor()));
+        let clip = |shadow: &crate::Shadow| (shadow.element_bounds.origin.x / scale, shadow.element_bounds.size.width / scale, shadow.element_corner_radii.top_left / scale);
+        assert_eq!(clip(&shadows[0]), (ScaledPixels(11.), ScaledPixels(38.), ScaledPixels(7.)));
+        assert_eq!(clip(&shadows[1]), (ScaledPixels(60.), ScaledPixels(40.), ScaledPixels(8.)));
     }
 
     #[gpui::test]

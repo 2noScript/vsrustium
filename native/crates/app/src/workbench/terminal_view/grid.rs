@@ -265,7 +265,7 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
     let overlay = sticky_scroll_bounds(bounds, instance, sticky, metrics, look.scrollbar_width);
     if let Some(shadow) = sticky_look.shadow {
         let shadow = BoxShadow { color: Hsla::from(shadow), offset: point(px(0.), px(3.)), blur_radius: px(2.), spread_radius: px(-2.), inset: false };
-        window.paint_drop_shadows(overlay, Corners::default(), &[shadow]);
+        window.paint_drop_shadows(overlay, Corners::default(), &[shadow], false);
     }
     let background = sticky_look.hover.unwrap_or(sticky_look.background);
     window.paint_quad(fill(overlay, background));

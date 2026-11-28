@@ -473,40 +473,30 @@ impl Workbench {
         column
     }
 
-    /// `.workbench-hover-pointer:after`: a 6px square turned 45 degrees, centered on the hover's edge, showing the
-    /// hover's background and its two outer borders.
+    /// `.workbench-hover-pointer:after`: a 6px square turned 45 degrees, centered on the hover's edge, in the solid
+    /// hover background (it sits outside `.monaco-hover`, which frosted glass makes transparent) with its two outer borders.
     pub(super) fn hover_pointer(&self, side: HoverPosition, origin: Point<f32>, size: Size<f32>, offset: f32) -> impl IntoElement {
-        let half = POINTER_SIZE * std::f32::consts::SQRT_2;
-        let (center, outward) = match side {
-            HoverPosition::Right => (point(origin.x, origin.y + offset), point(-1f32, 0.)),
-            HoverPosition::Left => (point(origin.x + size.width, origin.y + offset), point(1., 0.)),
-            HoverPosition::Below => (point(origin.x + offset, origin.y), point(0., -1.)),
-            HoverPosition::Above => (point(origin.x + offset, origin.y + size.height), point(0., 1.)),
-        };
-        let along = point(outward.y.abs(), outward.x.abs());
-        let at = move |a: f32, o: f32| point(px(center.x + along.x * a + outward.x * o), px(center.y + along.y * a + outward.y * o));
-        let mut background = self.color("editorHoverWidget.background");
-        if !self.theme.kind.is_high_contrast() {
-            background.a *= self.frosted_glass_opacity();
-        }
+        let (square, arms) = pointer_shape(side, origin, size, offset);
+        let background = self.color("editorHoverWidget.background");
         let border = self.color("editorHoverWidget.border");
         canvas(
             |_, _, _| (),
             move |_, _, window, _| {
-                // Covers the hover's border between the caret's arms, which the square hides in the reference.
+                let to_pixels = |p: Point<f32>| point(px(p.x), px(p.y));
                 let mut fill = PathBuilder::fill();
-                fill.move_to(at(-half, 1.));
-                fill.line_to(at(0., half));
-                fill.line_to(at(half, 1.));
+                fill.move_to(to_pixels(square[0]));
+                for corner in &square[1..] {
+                    fill.line_to(to_pixels(*corner));
+                }
                 fill.close();
                 if let Ok(path) = fill.build() {
                     window.paint_path(path, background);
                 }
-                let mut arms = PathBuilder::stroke(px(1.));
-                arms.move_to(at(-half + 0.5, 0.5));
-                arms.line_to(at(0., half - 0.2));
-                arms.line_to(at(half - 0.5, 0.5));
-                if let Ok(path) = arms.build() {
+                let mut stroke = PathBuilder::stroke(px(1.));
+                stroke.move_to(to_pixels(arms[0]));
+                stroke.line_to(to_pixels(arms[1]));
+                stroke.line_to(to_pixels(arms[2]));
+                if let Ok(path) = stroke.build() {
                     window.paint_path(path, border);
                 }
             },
@@ -514,6 +504,24 @@ impl Workbench {
         .absolute()
         .inset_0()
     }
+}
+
+/// The pointer's square, centered on the hover's outer edge, and the centerline of its two outer 1px borders: they run
+/// half a pixel inside the square's outward sides, from its side corners to its tip.
+fn pointer_shape(side: HoverPosition, origin: Point<f32>, size: Size<f32>, offset: f32) -> ([Point<f32>; 4], [Point<f32>; 3]) {
+    let half = POINTER_SIZE * std::f32::consts::SQRT_2;
+    let (center, outward) = match side {
+        HoverPosition::Right => (point(origin.x, origin.y + offset), point(-1f32, 0.)),
+        HoverPosition::Left => (point(origin.x + size.width, origin.y + offset), point(1., 0.)),
+        HoverPosition::Below => (point(origin.x + offset, origin.y), point(0., -1.)),
+        HoverPosition::Above => (point(origin.x + offset, origin.y + size.height), point(0., 1.)),
+    };
+    let along = point(outward.y.abs(), outward.x.abs());
+    let at = |a: f32, o: f32| point(center.x + along.x * a + outward.x * o, center.y + along.y * a + outward.y * o);
+    let inset = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let square = [at(-half, 0.), at(0., half), at(half, 0.), at(0., -half)];
+    let arms = [at(-half + inset, -inset), at(0., half - 2. * inset), at(half - inset, -inset)];
+    (square, arms)
 }
 
 impl Hovers {

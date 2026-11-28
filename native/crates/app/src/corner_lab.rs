@@ -102,10 +102,12 @@ fn color(value: &Value) -> gpui::Rgba {
     rgba(u32::from_str_radix(&hex, 16).unwrap())
 }
 
-// `input r4 b1 focus`: the inner corner's last pixels by 4. `backdrop blur`: Skia blurs a downscaled backdrop (1 to 2
-// levels inside) and clips it on the corner arc differently from AnalyticRRect (up to 9 there).
+// `input r4 b1 focus`: the inner corner's last pixels by 4. `backdrop blur`: Skia clips the blurred backdrop on the
+// corner arc differently from AnalyticRRect (up to 9 there); inside the corners by 1 (Skia keeps each downscale level
+// in 8 bits).
 const MAX_DIFFERENCE: u8 = 4;
 const MAX_BACKDROP_DIFFERENCE: u8 = 9;
+const MAX_BACKDROP_INSIDE_DIFFERENCE: u8 = 1;
 
 #[test]
 fn rounded_quads_match_chromium() {
@@ -126,17 +128,25 @@ fn rounded_quads_match_chromium() {
     let mut failed = false;
     for (index, case) in cases.iter().enumerate() {
         let (x0, y0) = ((index % COLUMNS) * cell, (index / COLUMNS) * cell);
-        let (mut differing, mut max) = (0, 0);
+        // The box's 32px square less its 8px corners, in device pixels.
+        let inside = (INSET as usize + 8) * SCALE..(INSET as usize + 24) * SCALE;
+        let (mut differing, mut max, mut max_inside) = (0, 0, 0);
         for y in y0..y0 + cell {
             for x in x0..x0 + cell {
                 let (a, b) = (chromium.get_pixel(x as u32, y as u32), port.get_pixel(x as u32, y as u32));
                 let difference = (0..3).map(|channel| a[channel].abs_diff(b[channel])).max().unwrap();
                 differing += usize::from(difference > 0);
                 max = max.max(difference);
+                if inside.contains(&(x - x0)) && inside.contains(&(y - y0)) {
+                    max_inside = max_inside.max(difference);
+                }
             }
         }
-        failed |= max > if case.get("backdrop").is_some() { MAX_BACKDROP_DIFFERENCE } else { MAX_DIFFERENCE };
-        report += &format!("{:<28} AE {differing:>4} max {max:>3}\n", case["name"].as_str().unwrap());
+        failed |= match case.get("backdrop") {
+            Some(_) => max > MAX_BACKDROP_DIFFERENCE || max_inside > MAX_BACKDROP_INSIDE_DIFFERENCE,
+            None => max > MAX_DIFFERENCE,
+        };
+        report += &format!("{:<28} AE {differing:>4} max {max:>3} inside {max_inside:>3}\n", case["name"].as_str().unwrap());
     }
     println!("{report}");
     assert!(!failed, "GPUI's rounded quads differ from Chromium's:\n{report}");

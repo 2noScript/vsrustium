@@ -142,3 +142,15 @@ fn a_press_on_the_empty_title_bar_moves_the_window(cx: &mut TestAppContext) {
     let width = workbench.update_in(cx, |_, window, _| f32::from(window.viewport_size().width));
     cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: point(px(width - 150.), px(15.)), modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
 }
+
+#[gpui::test]
+fn the_command_center_label_is_a_22px_line(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join("code-gpui-title-bar-line/User"), None)));
+    let (_workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.run_until_parked();
+    let label = cx.debug_bounds("command-center-label").expect("the command center's label");
+    assert_eq!(label.size.height, px(22.));
+}

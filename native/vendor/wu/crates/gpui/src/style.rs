@@ -708,9 +708,10 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
-
         let background_color = self.background.as_ref().and_then(Fill::color);
+        let opaque_background = background_color.is_some_and(|color| color.tag == BackgroundTag::Solid && color.solid.a >= 1.);
+        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow, opaque_background);
+
         if background_color.is_some_and(|color| !color.is_transparent()) {
             let mut border_color = match background_color {
                 Some(color) => match color.tag {
