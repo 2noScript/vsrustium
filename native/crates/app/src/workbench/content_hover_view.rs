@@ -57,8 +57,8 @@ impl Workbench {
         }
         let view_line = editor.position_view_line(Position::new(anchor.line, anchor.start), false);
         let segment = editor.segment(view_line);
-        let primary_left = editor.segment_visible_column(segment, anchor.start) * char_width;
-        let secondary_left = editor.segment_visible_column(segment, secondary.max(segment.start)) * char_width;
+        let primary_left = editor.segment_pixel_left(segment, anchor.start, char_width);
+        let secondary_left = editor.segment_pixel_left(segment, secondary.max(segment.start), char_width);
         // The measuring canvas fills the padding box: add the 1px border on each side.
         let measured = self.content_hover.widget_bounds.get().map(|bounds| Size { width: bounds.size.width + 2., height: bounds.size.height + 2. });
         let mut size = measured.unwrap_or(Size { width: 0., height: 0. });

@@ -314,6 +314,13 @@ fn editor(text: &str, column: usize) -> EditorGroup {
     group
 }
 
+/// viewLine.ts: "main" after "function " (column 9) at a 7.224px space width anchors at round(65.016) = 65.
+#[test]
+fn a_widget_anchor_sits_on_the_rounded_pixel_offset() {
+    let mut group = editor("function main()", 80);
+    let editor = group.active_mut().unwrap();
+    assert_eq!(editor.segment_pixel_left(editor.segment(0), 9, 7.224), 65.);
+}
 #[test]
 fn view_lines_map_wrapped_and_folded_lines() {
     let mut group = editor("aaaa bbbb cccc\nx\n  yyy zzzz", 6);

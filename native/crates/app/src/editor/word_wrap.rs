@@ -431,6 +431,12 @@ impl OpenEditor {
         segment.indent as f32 + layout.x(column) - layout.x(segment.start)
     }
 
+    /// viewLine.ts `_readPixelOffset`: a content widget's anchor sits at `Math.round(spaceWidth * visible column)`.
+    /// shortcut: rounds non-ASCII lines too, where viewLine.ts reads the fractional DOM offset; upgrade when a widget on one is off.
+    pub fn segment_pixel_left(&self, segment: Segment, column: usize, char_width: f32) -> f32 {
+        (self.segment_visible_column(segment, column) * char_width).round()
+    }
+
     /// The column at x `visible` of view line `view_line`, kept inside it, and whether it is the view line's end
     /// before a wrap point.
     pub fn segment_column(&self, view_line: usize, visible: f32) -> (Position, bool) {
