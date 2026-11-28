@@ -417,6 +417,8 @@ pub struct Workbench {
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
     pub editor_focus: FocusHandle,
+    /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
+    editor_tab_focus: FocusHandle,
     /// bannerController.ts: the banner element is focusable (`tabIndex = 0`) inside the editor's DOM node.
     unicode_banner_focus: FocusHandle,
     status_bar_focus: FocusHandle,
@@ -761,6 +763,7 @@ impl Workbench {
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
             editor_focus: cx.focus_handle(),
+            editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),
             status_bar_focus: cx.focus_handle(),
@@ -1436,7 +1439,7 @@ impl Workbench {
             .child(self.action_bar(
                 "activity",
                 true,
-                action_bar::TabOrder { previous: Vec::new(), next: vec!["global-activity"] },
+                action_bar::TabOrder { previous: vec![update_title_bar::TOOLBAR], next: vec!["global-activity"] },
                 div()
                     .flex()
                     .flex_col()
