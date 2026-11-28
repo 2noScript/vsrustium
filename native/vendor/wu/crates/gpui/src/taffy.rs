@@ -377,6 +377,13 @@ impl TaffyLayoutEngine {
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
     }
+
+    /// How far right of its snapped `layout_bounds` the node's unsnapped origin lies, in px.
+    pub fn subpixel_x(&mut self, id: LayoutId, scale_factor: f32) -> Pixels {
+        self.layout_bounds(id, scale_factor);
+        let origin = self.absolute_outer_origins[&id].x;
+        Pixels((origin - round_half_up(origin)) / scale_factor)
+    }
 }
 
 /// A unique identifier for a layout node, generated when requesting a layout from Taffy
