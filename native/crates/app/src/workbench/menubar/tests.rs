@@ -200,6 +200,9 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
         expected.push(format!("{title}:"));
         reference_lines(&reference["menus"][title]["items"], 1, &registered, &mut expected);
     }
+    // Show Release Notes needs product.json `releaseNotesUrl`, which the reference has not.
+    let release_notes = port.iter().position(|line| line == "  Show Release Notes [update.showCurrentReleaseNotes]").expect("in the Help menu");
+    port.remove(release_notes);
     assert_eq!(port.join("\n"), expected.join("\n"));
     let labels = |id: &str| reference["keybindings"][id].as_str().map(str::to_string);
     for (id, chords) in &menubar.keybindings {

@@ -51,7 +51,7 @@ pub struct ContextMenu {
     /// The root menu and its open submenus; keys go to the last.
     pub(super) levels: Vec<MenuLevel>,
     /// Each command's keybinding label, looked up when the menu showed.
-    keybindings: HashMap<String, String>,
+    pub(super) keybindings: HashMap<String, String>,
     /// The pending submenu show or hide.
     submenu_timer: Option<Task<()>>,
     /// `keyboard-navigation`: the last input was a key, so the focused item shows its selection border.
@@ -81,23 +81,29 @@ impl Workbench {
     }
 
     pub(super) fn show_context_menu_actions(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_aligned(actions, context, anchor, args, LayoutAnchorPosition::Before, window, cx);
+        self.show_context_menu_aligned(actions, &HashMap::new(), context, anchor, args, LayoutAnchorPosition::Before, window, cx);
+    }
+
+    /// `keybinding_commands` maps an item's command to the command whose keybinding it shows, as compositeBar.ts's
+    /// pin toggles carry their view container's id.
+    pub(super) fn show_context_menu_with_keybindings(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_aligned(actions, keybinding_commands, context, anchor, Vec::new(), LayoutAnchorPosition::Before, window, cx);
     }
 
     /// A toolbar's dropdown with `AnchorAlignment.RIGHT`: the menu's right edge at the button's.
     pub(super) fn show_dropdown_menu_actions(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_aligned(actions, context, anchor, args, LayoutAnchorPosition::After, window, cx);
+        self.show_context_menu_aligned(actions, &HashMap::new(), context, anchor, args, LayoutAnchorPosition::After, window, cx);
     }
 
     /// `horizontal` is contextview.ts's horizontal anchor position: `Before` aligns the menu's left edge with the
     /// anchor's (`AnchorAlignment.LEFT`), `After` its right edge.
-    #[allow(clippy::too_many_arguments, reason = "the menu, its context and anchor, and the alignment")]
-    fn show_context_menu_aligned(&mut self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, horizontal: LayoutAnchorPosition, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments, reason = "the menu, its keybindings, context and anchor, and the alignment")]
+    fn show_context_menu_aligned(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, horizontal: LayoutAnchorPosition, window: &mut Window, cx: &mut Context<Self>) {
         if actions.is_empty() {
             return;
         }
         let mut keybindings = HashMap::new();
-        self.collect_menu_keybindings(&actions, context, &mut keybindings);
+        self.collect_menu_keybindings(&actions, keybinding_commands, context, &mut keybindings);
         let width = menu_width(&actions, &keybindings, window);
         let viewport = window.viewport_size();
         let origin = layout2d(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, Size { width, height: menu_height(&actions) }, anchor_rect(anchor), LayoutAnchorPosition::Before, horizontal);
@@ -152,17 +158,18 @@ impl Workbench {
         }
     }
 
-    fn collect_menu_keybindings(&self, actions: &[MenuAction], context: &HashMap<String, Value>, keybindings: &mut HashMap<String, String>) {
+    fn collect_menu_keybindings(&self, actions: &[MenuAction], keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, keybindings: &mut HashMap<String, String>) {
         for action in actions {
             match action {
                 MenuAction::Command { id, alt, .. } => {
                     for id in std::iter::once(id).chain(alt.as_ref().map(|(id, _)| id)) {
-                        if let Some(item) = self.keybindings.resolver.lookup_primary_keybinding(id, context) {
+                        let command = keybinding_commands.get(id).unwrap_or(id);
+                        if let Some(item) = self.keybindings.resolver.lookup_primary_keybinding(command, context) {
                             keybindings.insert(id.clone(), keybindings::label(&item.keybinding));
                         }
                     }
                 }
-                MenuAction::Submenu { actions, .. } => self.collect_menu_keybindings(actions, context, keybindings),
+                MenuAction::Submenu { actions, .. } => self.collect_menu_keybindings(actions, keybinding_commands, context, keybindings),
                 MenuAction::Separator => {}
             }
         }

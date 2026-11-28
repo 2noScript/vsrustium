@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use storage::profiles::{Options, Profile};
 
 use super::Workbench;
-use super::icon_select_box::{IconSelectBox, IconTarget};
+use super::icon_select_box::IconTarget;
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::keybindings_editor_view::ModalHeader;
 use crate::commands::Outcome;
@@ -42,9 +42,6 @@ pub struct ProfilesEditor {
     pub name_focus: Option<FocusHandle>,
     pub focus: Option<FocusHandle>,
     expanded: HashSet<&'static str>,
-    pub icon_picker: Option<IconSelectBox>,
-    pub icon_search_focus: Option<FocusHandle>,
-    pub icon_grid_focus: Option<FocusHandle>,
     /// The Icon row's icon, the picker's anchor.
     icon_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
 }
@@ -122,7 +119,7 @@ impl Workbench {
         let editor = &mut self.user_data_profiles.editor;
         editor.open = false;
         editor.new_profile = None;
-        editor.icon_picker = None;
+        self.icon_select.picker = None;
         cx.notify();
     }
 
@@ -132,7 +129,7 @@ impl Workbench {
         let icon = self.new_profile_default_icon(copy_from.as_deref(), template.as_ref());
         let copy = copy_flags(copy_from.as_deref(), template.as_ref());
         let editor = &mut self.user_data_profiles.editor;
-        editor.icon_picker = None;
+        self.icon_select.picker = None;
         editor.new_profile = Some(NewProfile { copy_from, template, error: None, default_name: name.clone(), icon: icon.clone(), default_icon: icon, preview: None, use_default: BTreeSet::new(), copy });
         editor.selected = None;
         editor.name = InputBox::new(name);
@@ -172,7 +169,7 @@ impl Workbench {
         let editor = &mut self.user_data_profiles.editor;
         editor.selected = Some(profile.id.clone());
         editor.new_profile = None;
-        editor.icon_picker = None;
+        self.icon_select.picker = None;
         editor.name = InputBox::new(profile.name.clone());
         editor.name_view.reset();
         cx.notify();
@@ -280,7 +277,7 @@ impl Workbench {
     fn finish_new_profile(&mut self, profile: &Profile, cx: &mut Context<Self>) {
         let editor = &mut self.user_data_profiles.editor;
         editor.new_profile = None;
-        editor.icon_picker = None;
+        self.icon_select.picker = None;
         editor.selected = Some(profile.id.clone());
         editor.name = InputBox::new(profile.name.clone());
         editor.name_view.reset();
@@ -296,7 +293,7 @@ impl Workbench {
         }
         let editor = &mut self.user_data_profiles.editor;
         editor.new_profile = None;
-        editor.icon_picker = None;
+        self.icon_select.picker = None;
         editor.selected = self.user_data_profiles.state.as_ref().map(|state| state.current.id.clone());
         cx.notify();
     }
@@ -332,6 +329,7 @@ impl Workbench {
                 return cx.notify();
             }
             IconTarget::Profile(id) => id,
+            IconTarget::Terminal(_) => unreachable!("select_icon sets a terminal's icon"),
         };
         let Some(state) = self.user_data_profiles.state.as_mut() else { return };
         let update = storage::profiles::UpdateOptions { icon: Some(Some(icon.to_owned())), ..Default::default() };

@@ -70,7 +70,7 @@ impl Workbench {
         self.flush_quick_input_events(window, cx);
         let fetch = cx.background_executor().spawn(async move {
             let options = QueryOptions { text: "category:\"language packs\"".into(), page_size: Some(20), page_number: 1, sort_by: None, sort_order: None, include_pre_release: false };
-            Gallery::open_vsx(crate::VERSION).query(&options)
+            Gallery::open_vsx(&crate::VERSION).query(&options)
         });
         cx.spawn_in(window, async move |workbench, cx| {
             let available = fetch.await.map(|(found, _)| available_languages(&found)).unwrap_or_default();

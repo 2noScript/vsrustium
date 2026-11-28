@@ -51,6 +51,18 @@ fn installs_a_vsix_into_the_profile() {
 }
 
 #[test]
+fn keeps_double_spaces_in_manifest_strings() {
+    let fixture = Fixture::new("spaces");
+    let manifest = json!({ "name": "sample", "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" }, "description": "a  b" }).to_string();
+    let vsix = fixture.root.join("spaces.vsix");
+    std::fs::write(&vsix, write_stored(&[("extension/package.json", manifest.as_bytes())])).unwrap();
+    let installed = fixture.extensions.install_vsix(&vsix).unwrap();
+    let written = std::fs::read_to_string(installed.location.join("package.json")).unwrap();
+    assert!(written.starts_with("{\n\t\""));
+    assert_eq!(serde_json::from_str::<Value>(&written).unwrap()["description"], json!("a  b"));
+}
+
+#[test]
 fn refuses_an_incompatible_engine() {
     let fixture = Fixture::new("engine");
     let Err(error) = fixture.extensions.install_vsix(&fixture.vsix("1.0.0", "^1.200.0")) else { panic!("installed") };

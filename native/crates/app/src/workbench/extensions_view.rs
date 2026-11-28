@@ -707,7 +707,7 @@ impl Workbench {
         let options = QueryOptions { text: text.trim().chars().take(350).collect(), page_size: Some(PAGE_SIZE), page_number: page, sort_by, sort_order: None, include_pre_release: true };
         let pane_query = pane.query.clone();
         let fetch = cx.background_executor().spawn(async move {
-            let gallery = Gallery::open_vsx(crate::VERSION);
+            let gallery = Gallery::open_vsx(&crate::VERSION);
             if !ids.is_empty() {
                 let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release: true }).collect();
                 return gallery.get_extensions(&infos, false).map(|found| {
@@ -811,7 +811,7 @@ impl Workbench {
         let pane_query = pane.query.clone();
         let fetch = cx.background_executor().spawn(async move {
             let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release: false }).collect();
-            let found = Gallery::open_vsx(crate::VERSION).get_extensions(&infos, true)?;
+            let found = Gallery::open_vsx(&crate::VERSION).get_extensions(&infos, true)?;
             // The view lists them in the recommendations' order.
             Ok::<_, anyhow::Error>(ids.iter().filter_map(|id| found.iter().find(|extension| extension.id.eq_ignore_ascii_case(id)).cloned()).collect::<Vec<_>>())
         });
@@ -981,7 +981,7 @@ impl Workbench {
         if infos.is_empty() {
             return Task::ready(());
         }
-        let fetch = cx.background_executor().spawn(async move { Gallery::open_vsx(crate::VERSION).get_extensions(&infos, true) });
+        let fetch = cx.background_executor().spawn(async move { Gallery::open_vsx(&crate::VERSION).get_extensions(&infos, true) });
         cx.spawn(async move |workbench, cx| {
             let found = match fetch.await {
                 Ok(found) => found,

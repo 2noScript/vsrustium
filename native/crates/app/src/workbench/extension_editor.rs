@@ -66,7 +66,7 @@ impl Workbench {
     pub(super) fn open_gallery_extension_editor(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let fetch = cx.background_executor().spawn(async move {
             let info = exthost::gallery::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
-            Gallery::open_vsx(crate::VERSION).get_extensions(&[info], false)
+            Gallery::open_vsx(&crate::VERSION).get_extensions(&[info], false)
         });
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(found) = fetch.await else { return };
@@ -116,7 +116,7 @@ impl Workbench {
                 return Ok(text);
             }
             let gallery_extension = gallery.ok_or(())?;
-            let gallery = Gallery::open_vsx(crate::VERSION);
+            let gallery = Gallery::open_vsx(&crate::VERSION);
             let text = if name == "readme" { gallery.get_readme(&gallery_extension) } else { gallery.get_changelog(&gallery_extension) };
             text.map_err(|_| ())
         });

@@ -14,6 +14,8 @@ use crate::editor::{OpenEditor, Scroll, Viewport};
 const FRAME: Duration = Duration::from_millis(8);
 
 pub(super) struct SmoothScrolling {
+    /// The scrolled code editor: an unfocused one (a wheel over another cell, a group without the focus) included.
+    group: u32,
     model_id: u32,
     animation: SmoothScroll,
     /// The position the last frame set; another one means a scroll set at once took over.
@@ -53,7 +55,7 @@ impl Workbench {
                 let Ok(true) = workbench.update(cx, |workbench, cx| workbench.smooth_scroll_frame(cx)) else { break };
             }
         });
-        self.smooth_scrolling = Some(SmoothScrolling { model_id, animation, applied: current, _frames: frames });
+        self.smooth_scrolling = Some(SmoothScrolling { group: self.editors.id, model_id, animation, applied: current, _frames: frames });
         false
     }
 
@@ -66,6 +68,15 @@ impl Workbench {
 
     /// Moves the editor to the animation's position now; false once it is done or another scroll took over.
     fn smooth_scroll_frame(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(&SmoothScrolling { group, model_id, .. }) = self.smooth_scrolling.as_ref() else { return false };
+        if !self.editors.group_ids_mru().contains(&group) {
+            self.smooth_scrolling = None;
+            return false;
+        }
+        self.with_group(group, |workbench| workbench.with_code_editor(model_id, |workbench| workbench.smooth_scroll_step(cx)))
+    }
+
+    fn smooth_scroll_step(&mut self, cx: &mut Context<Self>) -> bool {
         let viewport = self.editors.viewport;
         let Some(running) = &mut self.smooth_scrolling else { return false };
         let Some(editor) = self.editors.active_mut().filter(|editor| editor.model_id == running.model_id && editor.scroll == running.applied) else {

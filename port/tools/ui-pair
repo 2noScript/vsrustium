@@ -28,7 +28,7 @@ type Step = { window?: string; frame?: number[]; shotMain?: boolean; click?: num
 // Index = virtual key code (HIToolbox Events.h, kVK_ANSI_*); '' where the code is no character key.
 const usKeyCodes = ['a', 's', 'd', 'f', 'h', 'g', 'z', 'x', 'c', 'v', '', 'b', 'q', 'w', 'e', 'r', 'y', 't', '1', '2', '3', '4', '6', '5', '=', '9', '7', '-', '8', '0', ']', 'o', 'u', '[', 'i', 'p', '\n', 'l', 'j', "'", 'k', ';', '\\', ',', '/', 'n', 'm', '.', '\t', ' ', '`'];
 // cua-driver's key names (kVK_Return, kVK_Escape, ...).
-const namedKeyCodes: Record<string, number> = { return: 36, tab: 48, space: 49, backspace: 51, escape: 53, f10: 109, left: 123, right: 124, down: 125, up: 126 };
+const namedKeyCodes: Record<string, number> = { return: 36, tab: 48, space: 49, backspace: 51, escape: 53, f5: 96, f9: 101, f10: 109, left: 123, right: 124, down: 125, up: 126 };
 const modifierFlags: Record<string, number> = { shift: 0x20000, ctrl: 0x40000, option: 0x80000, alt: 0x80000, cmd: 0x100000 };
 const shiftedKeys: Record<string, string> = { '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0', '_': '-', '+': '=', '{': '[', '}': ']', '|': '\\', ':': ';', '"': "'", '<': ',', '>': '.', '?': '/', '~': '`' };
 const coreGraphics = dlopen('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics', {
@@ -130,8 +130,8 @@ function portUserDataDir() {
 	mkdirSync(join(userData, 'User'), { recursive: true });
 	// Trust is off in referenceUserData; SETTINGS turns it on for both. cua-driver reads the accessibility tree, which
 	// the port takes for a screen reader as the reference does, so both run with accessibility support off. Reduced
-	// motion as in referenceUserData.
-	writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false, 'workbench.startupEditor': 'none', 'editor.accessibilitySupport': 'off', 'workbench.reduceMotion': 'on', ...settings }));
+	// motion and the solid cursor as in referenceUserData.
+	writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false, 'workbench.startupEditor': 'none', 'editor.accessibilitySupport': 'off', 'workbench.reduceMotion': 'on', 'editor.cursorBlinking': 'solid', ...settings }));
 	copyUserTasks(userData);
 	return userData;
 }

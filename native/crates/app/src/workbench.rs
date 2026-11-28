@@ -6,12 +6,14 @@ pub mod accessibility;
 pub mod accessible_view;
 pub mod new_file;
 mod actions;
+mod activity_bar_menu;
 mod breakpoint_widget;
 mod bulk_text_edits;
 mod configuration;
 mod configuration_migration;
 mod content_hover;
 mod content_hover_view;
+mod code_editors;
 mod editor_groups;
 pub(crate) mod auxiliary_windows;
 mod history_actions;
@@ -76,6 +78,7 @@ pub(crate) mod host;
 mod power;
 mod relauncher;
 mod update;
+mod update_title_bar;
 pub(crate) mod customize_layout;
 mod quick_pick_pin;
 pub(crate) mod perf_view;
@@ -239,6 +242,7 @@ mod webview_views;
 mod media_preview;
 mod editor_insets;
 mod image_carousel;
+mod release_notes;
 pub(crate) mod webview_panels;
 mod custom_documents;
 mod url_actions;
@@ -321,6 +325,7 @@ pub struct Workbench {
     relauncher: relauncher::Relauncher,
     /// The update service's last state (update.ts `UpdateContribution.state`).
     update_state: crate::update::State,
+    update_title_bar: update_title_bar::UpdateTitleBar,
     user_activity: user_activity::UserActivity,
     welcome: welcome_page::WelcomePage,
     playground: walkthrough_part::Playground,
@@ -336,6 +341,8 @@ pub struct Workbench {
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
     minimap: minimap_view::Minimap,
+    code_editors: code_editors::CodeEditors,
+    cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
     unicode_highlight: unicode_highlight::UnicodeHighlight,
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
     auto_save: auto_save::AutoSave,
@@ -347,8 +354,6 @@ pub struct Workbench {
     text_area_left: Rc<Cell<f32>>,
     /// The diff editor's width as last laid out, for the inline breakpoint.
     diff_part_width: Rc<Cell<f32>>,
-    /// The window x of the diff editor's original pane, where its presses count columns from.
-    diff_original_left: Rc<Cell<f32>>,
     /// The text area's window bounds at paint, where content widgets that may overflow it lay out.
     text_area_bounds: Rc<Cell<gpui::Bounds<f32>>>,
     editor_message: editor_message::EditorMessages,
@@ -465,6 +470,7 @@ pub struct Workbench {
     /// StorageScope.WORKSPACE of the opened folder, shared with the extension host's MainThreadStorage.
     workspace_storage: Arc<Mutex<Storage>>,
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
+    icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
@@ -653,6 +659,7 @@ impl Workbench {
             metered: Default::default(),
             relauncher: Default::default(),
             update_state: crate::update::State::Uninitialized,
+            update_title_bar: Default::default(),
             user_activity: Default::default(),
             welcome: Default::default(),
             playground: Default::default(),
@@ -666,6 +673,8 @@ impl Workbench {
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
             minimap: Default::default(),
+            code_editors: Default::default(),
+            cursor_blink: Default::default(),
             unicode_highlight: Default::default(),
             unusual_line_terminators: Default::default(),
             auto_save: Default::default(),
@@ -674,7 +683,6 @@ impl Workbench {
             fold_mouse_down: None,
             text_area_left: Rc::default(),
             diff_part_width: Rc::default(),
-            diff_original_left: Rc::default(),
             text_area_bounds: Rc::default(),
             editor_message: Default::default(),
             inspect_tokens: Default::default(),
@@ -767,6 +775,7 @@ impl Workbench {
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
             user_data_profiles: Default::default(),
+            icon_select: Default::default(),
             part_grid: part_grid::PartGrid::default(),
             zen_mode: Default::default(),
             activities: Default::default(),
@@ -825,6 +834,7 @@ impl Workbench {
         workbench.register_large_file_commands();
         workbench.register_media_preview_commands();
         workbench.register_image_carousel_commands();
+        workbench.register_release_notes_commands();
         workbench.register_inspect_tokens_commands();
         workbench.register_word_wrap_commands();
         workbench.register_editor_commands();
@@ -832,6 +842,7 @@ impl Workbench {
         workbench.register_sticky_scroll_commands();
         workbench.register_context_commands();
         workbench.register_run_commands();
+        workbench.register_activity_bar_context_menu_commands();
         workbench.register_quick_input_commands();
         workbench.register_quick_access_commands();
         workbench.register_theme_commands();
@@ -960,6 +971,7 @@ impl Workbench {
             workbench.store_explorer_view_state();
             workbench.store_editor_view_states();
             workbench.save_editor_part_state();
+            workbench.persist_terminal_state();
             workbench.store_editor_resolver_cache();
             async {}
         })
@@ -971,6 +983,7 @@ impl Workbench {
         })
         .detach();
         workbench.customize_theme();
+        workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
     }
 
@@ -1148,7 +1161,7 @@ impl Workbench {
             .hover(|center| center.bg(self.color("commandCenter.activeBackground")).border_color(self.color("commandCenter.activeBorder")).text_color(self.color("commandCenter.activeForeground")))
             .text_size(px(12.))
             // windowTitle.ts `getCommandCenterLabel`: the workspace name after the title decorations.
-            .child(self.title_decorated(self.workspace().map_or("Search".into(), Workspace::label)))
+            .child(div().debug_selector(|| "command-center-label".into()).child(self.title_decorated(self.workspace().map_or("Search".into(), Workspace::label))))
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
             // A Cmd+click belongs to the title's menu, which upstream takes in the capture phase.
@@ -1196,7 +1209,8 @@ impl Workbench {
             true => (6.5 - lift, 24.),
             false => (6.5 - lift + 0.5, 22.),
         };
-        let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().opacity(opacity).child(title);
+        // titlebarpart.css `.mac .titlebar-container`: line-height 22px.
+        let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title);
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
         let layout_actions = [
             ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
@@ -1213,6 +1227,7 @@ impl Workbench {
             .gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!auxiliary, |right| right.children(self.notifications_title_bar_item(foreground, cx)))
+            .when(!compact, |right| right.children(self.update_title_bar_entry(!auxiliary, cx)))
             // titlebarPart.ts: a compact editor window shows `MenuId.CompactWindowEditorTitle` (a diff's Previous and
             // Next Change).
             .when(compact, |right| right.children(self.diff_title_actions(cx).into_iter().filter(|(order, _)| *order < 12.).map(|(_, action)| action)))
@@ -1296,7 +1311,8 @@ impl Workbench {
         let left = self.arrangement().side_bar == layout::Position::Left;
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
         let inactive = self.color("activityBar.inactiveForeground");
-        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command));
+        let unpinned = self.unpinned_containers();
+        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command));
         let items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let icon = if active { self.active_view_icon(icon) } else { self.icon(icon, 36., 24., inactive) };
@@ -1348,6 +1364,7 @@ impl Workbench {
             )
             // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
             .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .cursor_pointer()
@@ -1365,7 +1382,7 @@ impl Workbench {
 
     /// The Testing container shows once a controller registers (testing.contribution.ts `TestingContextKeys.providerCount`).
     fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        if self.testing.controllers.is_empty() {
+        if self.testing.controllers.is_empty() || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
@@ -1721,10 +1738,11 @@ impl Workbench {
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let problems = self.problems_status_item(foreground, cx);
+        let restricted_mode = self.restricted_mode_status_item(foreground, cx);
+        let left_bell = self.notifications_status_item(true, foreground, cx);
+        let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY);
+        let problems = self.problems_status_item(problems_first, foreground, cx);
         let height = self.status_bar_height();
-        // floatingPanels.css: the edge labels' padding is 6px, 4px in compact density, around the 16px icon.
-        let edge_item = if self.compact_density() { 24. } else { 28. };
         div()
             .relative()
             .h(px(height))
@@ -1744,7 +1762,7 @@ impl Workbench {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(div().h(px(height - 4.)).flex().child(self.icon("remote", edge_item, 16., foreground).h_full().cursor_pointer().child(self.hover_target("status.host", HoverContent::Text("Open a Remote Window".into()), HoverOptions::status_bar()))).children(self.restricted_mode_status_item(foreground, cx)).children(self.notifications_status_item(true, foreground, cx)).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).child(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message()).children(self.window_progress_entry(cx.background_executor().now()).map(|entry| self.extension_status_item(&entry, foreground, cx))).children(self.terminal_recording_status_entry().map(|entry| self.extension_status_item(&entry, foreground, cx))))
+            .child(div().h(px(height - 4.)).flex().children(restricted_mode).children(left_bell).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).child(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message()).children(self.window_progress_entry(cx.background_executor().now()).map(|entry| self.extension_status_item(&entry, foreground, cx))).children(self.terminal_recording_status_entry().map(|entry| self.extension_status_item(&entry, foreground, cx))))
             .child(div().h(px(height - 4.)).flex().child(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx)).child(self.editor_status_items(foreground, window, cx)).child(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx)).children(self.notifications_status_item(false, foreground, cx)))
     }
 

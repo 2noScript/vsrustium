@@ -161,6 +161,12 @@ impl Workbench {
         }
     }
 
+    /// `AUX_WINDOW_GROUP`: a new editor window with one empty group, the active one.
+    pub(super) fn open_empty_editor_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.leave_panel_group();
+        self.transfer_to_new_window(Transfer::Nothing, new_window_bounds(window.bounds(), None), cx);
+    }
+
     pub(super) fn is_compact_part(&self, part: u32) -> bool {
         self.auxiliary_windows.windows.iter().any(|window| window.part == part && window.compact.is_some())
     }

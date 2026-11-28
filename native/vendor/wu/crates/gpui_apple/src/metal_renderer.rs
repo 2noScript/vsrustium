@@ -151,6 +151,7 @@ pub struct MetalRenderer {
     path_sprites_pipeline_state: metal::RenderPipelineState,
     shadows_pipeline_state: metal::RenderPipelineState,
     backdrop_blur_pipeline_state: metal::RenderPipelineState,
+    backdrop_downscale_pipeline_state: metal::RenderPipelineState,
     backdrop_textures: Vec<BackdropTextures>,
     backdrop_kernels: Vec<(f32, *mut objc::runtime::Object)>,
     blur_free_frames: u32,
@@ -186,6 +187,78 @@ impl BackdropTextures {
     fn bytes(&self) -> u64 {
         self.scratch.width() * self.scratch.height() * 8
     }
+}
+
+/// Skia blurs with a sigma of at most 4 (SkImageFilterTypes.cpp `FilterResult::Builder::blur`). A larger blur halves
+/// the backdrop `levels` times about its center, rounds the last level out to whole pixels, blurs that and scales back
+/// up bilinearly.
+struct Downscale {
+    levels: usize,
+    /// Per level and axis: the (scale, offset, lowest texel, highest texel) mapping its texel centers onto the level above.
+    steps: [[f32; 4]; 2 * MAX_DOWNSCALE_LEVELS],
+    /// The crop in the pixels the blur reads: the drawable's at level 0, else the smallest level's.
+    image: [i64; 4],
+    /// Drawable pixels per pixel of the blurred image.
+    scale: [f32; 2],
+    sigma: f32,
+}
+
+const MAX_SKIA_SIGMA: f32 = 4.0;
+const MAX_DOWNSCALE_LEVELS: usize = 5;
+
+impl Downscale {
+    fn new(sigma: f32, region: [i64; 4]) -> Self {
+        let levels = downscale_levels(MAX_SKIA_SIGMA / sigma).min(MAX_DOWNSCALE_LEVELS);
+        let mut downscale = Downscale {
+            levels,
+            steps: [[0.0; 4]; 2 * MAX_DOWNSCALE_LEVELS],
+            image: region,
+            scale: [1.0, 1.0],
+            sigma,
+        };
+        if levels == 0 {
+            return downscale;
+        }
+        for axis in 0..2 {
+            let (low, high) = (region[axis] as f32, region[axis + 2] as f32);
+            let (mut left, mut right) = (low, high);
+            let (mut texel_left, mut clamp) = (0.0, [low, high - 1.0]);
+            for level in 1..=levels {
+                // `scale_about_center` leaves every level after the first centered on 0.
+                let center = (left + right) / 2.0;
+                let (mut next_left, mut next_right) = ((left - center) * 0.5, (right - center) * 0.5);
+                if level == levels {
+                    (next_left, next_right) = (next_left.floor(), next_right.ceil());
+                }
+                let scale = (right - left) / (next_right - next_left);
+                let next_texel_left = next_left.floor();
+                let offset = (next_texel_left - next_left) * scale + left - texel_left - 0.5;
+                downscale.steps[(level - 1) * 2 + axis] = [scale, offset, clamp[0], clamp[1]];
+                (left, right, texel_left) = (next_left, next_right, next_texel_left);
+                clamp = [0.0, next_right.ceil() - next_texel_left - 1.0];
+            }
+            downscale.image[axis] = 0;
+            downscale.image[axis + 2] = (right - left) as i64;
+            downscale.scale[axis] = (high - low) / (right - left);
+        }
+        downscale.sigma = (sigma / downscale.scale[0]).min(MAX_SKIA_SIGMA);
+        downscale
+    }
+}
+
+/// SkImageFilterTypes.cpp `downscale_step_count`: halvings until the scale is reached, the last one dropped when it
+/// would barely scale.
+fn downscale_levels(scale: f32) -> usize {
+    if scale >= 1.0 {
+        return 0;
+    }
+    let mut steps = (1.0 / scale).ceil().log2().ceil() as i32;
+    let final_step_scale = scale * (1 << (steps - 1)) as f32;
+    let limit = if steps == 1 { 1.0 - 1e-3 } else { 0.9 };
+    if final_step_scale >= limit {
+        steps -= 1;
+    }
+    steps as usize
 }
 
 impl Drop for MetalRenderer {
@@ -337,12 +410,20 @@ impl MetalRenderer {
             "shadow_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
-        let backdrop_blur_pipeline_state = build_pipeline_state_no_blend(
+        let backdrop_blur_pipeline_state = build_pipeline_state(
             &device,
             &library,
             "backdrop_blur",
             "backdrop_blur_vertex",
             "backdrop_blur_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        );
+        let backdrop_downscale_pipeline_state = build_pipeline_state_no_blend(
+            &device,
+            &library,
+            "backdrop_downscale",
+            "backdrop_downscale_vertex",
+            "backdrop_downscale_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
         let quads_pipeline_state = build_pipeline_state(
@@ -403,6 +484,7 @@ impl MetalRenderer {
             path_sprites_pipeline_state,
             shadows_pipeline_state,
             backdrop_blur_pipeline_state,
+            backdrop_downscale_pipeline_state,
             backdrop_textures: Vec::new(),
             backdrop_kernels: Vec::new(),
             blur_free_frames: 0,
@@ -972,57 +1054,55 @@ impl MetalRenderer {
         if texture.framebuffer_only() {
             return command_encoder;
         }
-        let sigma = blur.blur_radius.0.max(1.0);
-        // The gaussian reaches about 3 sigma, so only that padded region needs a snapshot.
-        let padding = (sigma * 3.0).ceil() + 2.0;
-        let visible = blur.bounds.intersect(&blur.content_mask.bounds);
         let drawable_width = texture.width() as i64;
         let drawable_height = texture.height() as i64;
-        let left = ((visible.origin.x.0 - padding).floor() as i64).max(0);
-        let top = ((visible.origin.y.0 - padding).floor() as i64).max(0);
-        let right = ((visible.origin.x.0 + visible.size.width.0 + padding).ceil() as i64)
-            .min(drawable_width);
-        let bottom = ((visible.origin.y.0 + visible.size.height.0 + padding).ceil() as i64)
-            .min(drawable_height);
+        let region = [
+            (blur.bounds.origin.x.0.round() as i64).max(0),
+            (blur.bounds.origin.y.0.round() as i64).max(0),
+            ((blur.bounds.origin.x.0 + blur.bounds.size.width.0).round() as i64).min(drawable_width),
+            ((blur.bounds.origin.y.0 + blur.bounds.size.height.0).round() as i64).min(drawable_height),
+        ];
+        let [left, top, right, bottom] = region;
         if right <= left || bottom <= top {
             return command_encoder;
         }
-        let Some(kernel) = self.ensure_gaussian_kernel(sigma) else {
+        let downscale = Downscale::new(blur.blur_radius.0.max(1.0), region);
+        // The gaussian reaches about 3 sigma: the scratch holds the image and that much mirrored around it.
+        let padding = (downscale.sigma * 3.0).ceil() as i64 + 2;
+        let Some(kernel) = self.ensure_gaussian_kernel(downscale.sigma) else {
             return command_encoder;
         };
 
         command_encoder.end_encoding();
         let (scratch, blurred) = self.ensure_backdrop_scratch(
-            (right - left) as u64,
-            (bottom - top) as u64,
+            (downscale.image[2] - downscale.image[0] + 2 * padding) as u64,
+            (downscale.image[3] - downscale.image[1] + 2 * padding) as u64,
             drawable_width as u64,
             drawable_height as u64,
             texture.pixel_format(),
         );
-        // Copy a full scratch-sized window so the clamped blur edges never sample stale texels.
-        let copy_x = left.min(drawable_width - scratch.width() as i64).max(0) as u64;
-        let copy_y = top.min(drawable_height - scratch.height() as i64).max(0) as u64;
-        let blit = command_buffer.new_blit_command_encoder();
-        blit.copy_from_texture(
-            texture,
-            0,
-            0,
-            metal::MTLOrigin {
-                x: copy_x,
-                y: copy_y,
-                z: 0,
-            },
-            metal::MTLSize {
-                width: scratch.width(),
-                height: scratch.height(),
-                depth: 1,
-            },
+        // The whole scratch is written, so the blur never samples stale texels.
+        let image = downscale.image.map(|value| value as i32);
+        let origin = [image[0] - padding as i32, image[1] - padding as i32];
+        let levels = downscale.levels as i32;
+        let mirror = new_command_encoder_for_texture(
+            command_buffer,
             &scratch,
-            0,
-            0,
-            metal::MTLOrigin { x: 0, y: 0, z: 0 },
+            size(DevicePixels(scratch.width() as i32), DevicePixels(scratch.height() as i32)),
+            None,
         );
-        blit.end_encoding();
+        mirror.set_render_pipeline_state(&self.backdrop_downscale_pipeline_state);
+        mirror.set_fragment_bytes(0, mem::size_of_val(&image) as u64, image.as_ptr() as *const _);
+        mirror.set_fragment_bytes(1, mem::size_of_val(&origin) as u64, origin.as_ptr() as *const _);
+        mirror.set_fragment_bytes(2, mem::size_of_val(&levels) as u64, &levels as *const i32 as *const _);
+        mirror.set_fragment_bytes(
+            3,
+            mem::size_of_val(&downscale.steps) as u64,
+            downscale.steps.as_ptr() as *const _,
+        );
+        mirror.set_fragment_texture(0, Some(texture));
+        mirror.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 3);
+        mirror.end_encoding();
         unsafe {
             let _: () = msg_send![
                 kernel,
@@ -1034,11 +1114,12 @@ impl MetalRenderer {
 
         let command_encoder =
             new_command_encoder_for_texture(command_buffer, texture, viewport_size, None);
+        // The blurred image's pixels are `downscale.scale` drawable pixels each, its image pixels start at the crop.
         let source_rect = [
-            copy_x as f32,
-            copy_y as f32,
-            scratch.width() as f32,
-            scratch.height() as f32,
+            left as f32 - padding as f32 * downscale.scale[0],
+            top as f32 - padding as f32 * downscale.scale[1],
+            blurred.width() as f32 * downscale.scale[0],
+            blurred.height() as f32 * downscale.scale[1],
         ];
         command_encoder.set_render_pipeline_state(&self.backdrop_blur_pipeline_state);
         command_encoder.set_vertex_buffer(
@@ -1086,17 +1167,9 @@ impl MetalRenderer {
         drawable_height: u64,
         format: MTLPixelFormat,
     ) -> (metal::Texture, metal::Texture) {
-        let width = (needed_width.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM)
-            * BACKDROP_TEXTURE_SIZE_QUANTUM)
-            .min(drawable_width);
-        let height = (needed_height.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM)
-            * BACKDROP_TEXTURE_SIZE_QUANTUM)
-            .min(drawable_height);
-        self.backdrop_textures.retain(|textures| {
-            textures.scratch.width() <= drawable_width
-                && textures.scratch.height() <= drawable_height
-                && textures.scratch.pixel_format() == format
-        });
+        let width = needed_width.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM) * BACKDROP_TEXTURE_SIZE_QUANTUM;
+        let height = needed_height.div_ceil(BACKDROP_TEXTURE_SIZE_QUANTUM) * BACKDROP_TEXTURE_SIZE_QUANTUM;
+        self.backdrop_textures.retain(|textures| textures.scratch.pixel_format() == format);
         let cached = self
             .backdrop_textures
             .iter()
@@ -1128,7 +1201,7 @@ impl MetalRenderer {
             descriptor.set_pixel_format(format);
             descriptor.set_width(width);
             descriptor.set_height(height);
-            descriptor.set_usage(metal::MTLTextureUsage::ShaderRead);
+            descriptor.set_usage(metal::MTLTextureUsage::ShaderRead | metal::MTLTextureUsage::RenderTarget);
             descriptor.set_storage_mode(metal::MTLStorageMode::Private);
             let scratch = self.device.new_texture(&descriptor);
             descriptor.set_usage(
@@ -2252,6 +2325,7 @@ mod backdrop_blur_tests {
             bounds: blur_bounds,
             content_mask: ContentMask { bounds: viewport() },
             corner_radii: Corners::default(),
+            tint: transparent_black(),
         });
         scene.pop_layer();
     }
@@ -2516,7 +2590,8 @@ mod backdrop_blur_tests {
         push_blur(&mut scene, bounds(0., 160., 160., 160.), 20.);
         let actual = render(&mut scene);
 
-        let diff = max_abs_diff(&expected, &actual, (0..152, 168..312));
+        // The crop mirrors at its top and bottom edges, which bends the ramp there; the window edge is the left one.
+        let diff = max_abs_diff(&expected, &actual, (0..152, 200..280));
         assert!(
             diff <= 3,
             "vignette or shift at window edge: max diff {diff}"
@@ -2539,7 +2614,8 @@ mod backdrop_blur_tests {
         let actual = render(&mut scene);
 
         let first_diff = max_abs_diff(&expected, &actual, (48..152, 48..132));
-        let second_diff = max_abs_diff(&expected, &actual, (308..552, 208..392));
+        // 40px in from the crop's mirrored left and right edges, where the ramp bends.
+        let second_diff = max_abs_diff(&expected, &actual, (340..520, 208..392));
         assert!(
             first_diff <= 3 && second_diff <= 3,
             "blur regions shifted: {first_diff} / {second_diff}"
@@ -2603,6 +2679,92 @@ mod backdrop_blur_tests {
             assert!(renderer.backdrop_textures.is_empty());
             assert!(renderer.backdrop_kernels.is_empty());
         });
+    }
+
+    // Chromium blurs a backdrop with SkTileMode::kMirror on the element's bounds: a dark box next to it does not bleed in.
+    #[test]
+    fn a_backdrop_blur_does_not_take_in_content_outside_its_bounds() {
+        if metal::Device::system_default().is_none() {
+            return;
+        }
+        let mut scene = Scene::default();
+        push_quad(&mut scene, bounds(0., 0., 200., VIEW_HEIGHT as f32), 0.);
+        push_quad(&mut scene, bounds(200., 0., 440., VIEW_HEIGHT as f32), 1.);
+        push_blur(&mut scene, bounds(200., 200., 100., 100.), 12.);
+        let image = render(&mut scene);
+        assert_eq!(image.get_pixel(202, 250)[0], 255);
+    }
+
+    // CSS Backgrounds 3, box-shadow: an outer shadow is clipped outside the border box, so a translucent element shows
+    // what is under it, not its own shadow.
+    #[test]
+    fn a_drop_shadow_does_not_paint_under_its_element() {
+        if metal::Device::system_default().is_none() {
+            return;
+        }
+        let mut scene = Scene::default();
+        push_quad(&mut scene, viewport(), 1.);
+        let element = bounds(200., 200., 100., 100.);
+        let radius = ScaledPixels(16.);
+        scene.insert_primitive(Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(6.),
+            bounds: element,
+            corner_radii: Corners::all(radius),
+            content_mask: ContentMask { bounds: viewport() },
+            color: Hsla { h: 0., s: 0., l: 0., a: 1. },
+            element_bounds: element,
+            element_corner_radii: Corners::all(radius),
+            inset: 0,
+            pad: 0,
+        });
+        let image = render(&mut scene);
+        assert_eq!(image.get_pixel(250, 250)[0], 255, "inside the element");
+        assert_eq!(image.get_pixel(210, 210)[0], 255, "inside the rounded corner");
+        assert!(image.get_pixel(198, 250)[0] < 200, "the shadow outside the edge");
+    }
+
+    #[test]
+    fn a_blur_above_sigma_4_runs_on_a_backdrop_halved_until_it_is_at_most_4() {
+        let frosted = Downscale::new(24.0, [100, 50, 302, 150]);
+        assert_eq!(frosted.levels, 3);
+        // 202 / 8 about the center is -12.625..12.625, rounded out to 26 pixels; 100 / 8 to 14.
+        assert_eq!(frosted.image, [0, 0, 26, 14]);
+        assert_eq!(frosted.scale, [202.0 / 26.0, 100.0 / 14.0]);
+        assert_eq!(frosted.sigma, 24.0 * 26.0 / 202.0);
+        // -50.5..50.5 starts the first level mid-pixel: its texel 0 centers on the crop's left edge, between 99 and 100.
+        assert_eq!(frosted.steps[0], [2.0, 98.5, 100.0, 301.0]);
+        assert_eq!(frosted.steps[2], [2.0, -1.5, 0.0, 101.0]);
+        assert_eq!(Downscale::new(4.0, [0, 0, 10, 10]).levels, 0);
+        assert_eq!(downscale_levels(4.0 / 8.4), 1, "a last halving that barely scales is dropped");
+    }
+
+    #[test]
+    fn a_drop_shadow_keeps_its_full_strength_on_a_partly_covered_edge_pixel() {
+        if metal::Device::system_default().is_none() {
+            return;
+        }
+        let shadow_at = |pixel_x: u32, element_bounds| {
+            let mut scene = Scene::default();
+            push_quad(&mut scene, viewport(), 1.);
+            scene.insert_primitive(Shadow {
+                order: 0,
+                blur_radius: ScaledPixels(6.),
+                bounds: bounds(200.5, 200., 100., 100.),
+                corner_radii: Corners::all(ScaledPixels(0.)),
+                content_mask: ContentMask { bounds: viewport() },
+                color: Hsla { h: 0., s: 0., l: 0., a: 1. },
+                element_bounds,
+                element_corner_radii: Corners::all(ScaledPixels(0.)),
+                inset: 0,
+                pad: 0,
+            });
+            render(&mut scene).get_pixel(pixel_x, 250)[0]
+        };
+        let unclipped = shadow_at(200, bounds(0., 0., 0., 0.));
+        assert!(unclipped < 200, "the shadow darkens the edge pixel");
+        assert_eq!(shadow_at(200, bounds(200.5, 200., 100., 100.)), unclipped, "half covered");
+        assert_eq!(shadow_at(201, bounds(200.5, 200., 100., 100.)), 255, "fully covered");
     }
 
     #[test]

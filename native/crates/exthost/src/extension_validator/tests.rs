@@ -294,12 +294,15 @@ fn checks_browser_only_extensions() {
 }
 
 #[test]
-fn accepts_a_pre_release_product_version() {
+fn insider_engines_follow_the_version_not_the_quality() {
+    // As extensionValidator.ts: `-insider` is no NOT_BEFORE date, so only the version numbers decide, on either quality.
     let manifest = |engine: &str| serde_json::json!({ "name": "test", "publisher": "test", "version": "0.0.0", "engines": { "vscode": engine }, "main": "something" });
-    for engine in ["^1.149.0", "^1.147.0", ">=1.149.0", "1.x.x"] {
-        assert!(is_valid_extension_version("1.149.0-pre.1", PRODUCT_DATE, &manifest(engine), false).is_ok(), "{engine}");
+    for engine in ["^1.149.0-insider", "^1.149.0", "^1.101.0-insider", ">=1.149.0", "1.x.x"] {
+        assert!(is_valid_extension_version("1.149.0-insider", PRODUCT_DATE, &manifest(engine), false).is_ok(), "{engine}");
     }
-    assert!(is_valid_extension_version("1.149.0-pre.1", PRODUCT_DATE, &manifest("^1.150.0"), false).is_err());
+    assert!(is_valid_extension_version("1.149.0-insider", PRODUCT_DATE, &manifest("^1.150.0-insider"), false).is_err());
+    assert!(is_valid_extension_version("1.148.0", PRODUCT_DATE, &manifest("^1.149.0-insider"), false).is_err());
+    assert!(is_valid_extension_version("1.149.0", PRODUCT_DATE, &manifest("^1.149.0-insider"), false).is_ok());
 }
 
 #[test]

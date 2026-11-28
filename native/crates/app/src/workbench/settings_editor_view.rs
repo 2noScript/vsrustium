@@ -971,7 +971,8 @@ impl Workbench {
             .bg(self.color("input.background"))
             .border_1()
             .border_color(border)
-            .child(div().flex_1().h(px(20.)).pl(px(6.)).mr(px(160.)).flex().text_size(px(14.)).child(self.input_text(
+            // suggestEnabledInput.ts `getSuggestEnabledInputOptions`: fontSize 13.
+            .child(div().flex_1().h(px(20.)).pl(px(6.)).mr(px(160.)).flex().text_size(px(13.)).child(self.input_text(
                 InputId::SettingsSearch,
                 InputLook { password: false, placeholder: Some(SEARCH_BOX_LABEL.into()), focused },
                 cx,

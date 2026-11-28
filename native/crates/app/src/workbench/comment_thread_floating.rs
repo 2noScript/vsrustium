@@ -579,12 +579,12 @@ impl Workbench {
         self.setting("comments.thread.experimental.style").as_str() == Some("floating")
     }
 
-    /// `_render` and the pending `_show` placements of the floating widgets of the active editor, side by side of a
-    /// diff's original side, and of a multi diff editor's file sides.
+    /// `_render` and the pending `_show` placements of the floating widgets of the active editor, of a diff's side
+    /// without the focus, and of a multi diff editor's file sides.
     pub(super) fn lay_out_floating_comment_widgets(&mut self, window: &Window) {
         let active = self.editors.active().map(|active| FloatingHost::of(active, self.editors.viewport));
-        let original = self.diff_original_floating_host(window);
-        for host in [active, original].into_iter().flatten() {
+        let unfocused = self.diff_unfocused_floating_host();
+        for host in [active, unfocused].into_iter().flatten() {
             self.lay_out_floating_widgets_in(&host, window);
         }
         self.lay_out_multi_diff_floating_widgets(window);
@@ -762,8 +762,8 @@ impl Workbench {
         if let Some(active) = self.editors.active().filter(|active| active.model_id == model_id) {
             return Some(FloatingHost::of(active, self.editors.viewport));
         }
-        if let Some(original) = self.diff_original_floating_host(window).filter(|host| host.model_id == model_id) {
-            return Some(original);
+        if let Some(unfocused) = self.diff_unfocused_floating_host().filter(|host| host.model_id == model_id) {
+            return Some(unfocused);
         }
         self.multi_diff_floating_hosts(window).into_iter().map(|side| side.host).find(|host| host.model_id == model_id)
     }

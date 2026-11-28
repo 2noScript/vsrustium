@@ -49,11 +49,23 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
 
 - Done: the focus pointer for the diff editor's original side (`DiffInput.original_focused`, `EditorGroup::focus_diff_side`,
   `active_diff_modified_mut`); the pane stays hand drawn, with plain selection and cursor (port/notes.md, Diff editor).
-- Open: the drawing seam above. The render chain below `editor_group_body` is `&self` (`notebook_editor_body`,
-  `cell_editor`, `snippet_editor`, `multi_diff_list`), so drawing an unfocused instance through `text_area` needs either
-  those functions on `&mut self` (clone the cell and file data they borrow) or the instance's viewport and bounds
-  readable through a `Cell` while it draws. Multi diff files also need their own `OpenEditor`s per side, attached as
-  `EditorGroup::attach_side_editors` does for a diff, before typing can reach them.
+- Done: the drawing seam, workbench/code_editors.rs. Simpler than the design above: no `focused_code_editors` map
+  (the existing pointers stay: `stacked_editors`, `original_focused`) and no `Cell` viewport. The focused code editor
+  owns the group's viewport, text area cells and minimap info; the others park theirs by (group, model id).
+  `editor_group_body` draws, before the tab body, the unfocused ones its body asked for last frame
+  (`code_editor_area`), each through `text_area` inside `with_code_editor` (`EditorGroup::drawn`: `active()` answers
+  with it); layout and wheel go through the same swap. Notebook cells and playground snippets draw this way (their
+  press still goes through the cell's or snippet's cover, which focuses it first). Each text area's element id carries
+  its model id: two text areas sharing one id shared one hover state and redrew forever.
+- Done: a notebook cell's editor takes a wheel it can scroll before the list (`cell_editor_wheel`, capture phase: GPUI
+  bubbles in reverse paint order, so the list layer painted after the cells would run first in either phase).
+- Done: the focused code editor's cursor blinks (`editor_view/cursor_blink.rs`).
+- Done: the diff original pane side by side draws through `code_editor_area`: the original editor takes its side's
+  alignment zones and unchanged region placeholders (`place_original_zones`), its removed line decorations
+  (`diff_side_of`), and its scroll is synced with the modified one each frame (`sync_diff_scroll`: the side that moved
+  since the last sync wins). Comment thread zone widgets draw in an unfocused editor too. Inline the original stays the
+  line number strip.
+- Open: multi diff files as `OpenEditor`s per side.
 
 ## Gaps kept named
 

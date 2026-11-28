@@ -1,17 +1,19 @@
 #!/usr/bin/env bun
 // End-to-end check of the in-app updater (port/notes.md "Update feed") on the Studio, after a release build and
-// port/tools/build-exthost. Packages N (1.147.0), N+1 (1.148.0), a pre-release P (1.149.0-pre.1) and a foreign-signed
+// port/tools/build-exthost. Packages N (1.147.0), N+1 (1.148.0), a pre-release P (1.149.0-insider) and a foreign-signed
 // N+1 with package-app, serves them with port/tools/update-feed laid out like GitHub releases, and runs N from a
 // folder of its own:
 //   latest: N checks, downloads N+1, Restart to Update relaunches N+1 from the same path and arguments, settings
-//     kept, then the release notes prompt.
+//     kept, then the release notes editor with the release's body.
+//   metered: N on a metered connection skips its automatic check until the connection is not metered, then the title
+//     bar's Update entry restarts to N+1.
 //   pre-release: N on the pre-release channel gets P and installs it on Quit; P switched to latest stays (no downgrade).
 //   failures: wrong sha256, ad-hoc signed, foreign-signed, a download cut midway, then a swap that fails after the
 //     installed app moved aside (the staged bundle made immutable): N is put back and relaunched.
-//   read-only: N on a mounted disk image: Check for Updates shows Squirrel's read-only message.
+//   read-only: N on a mounted disk image: Check for Updates shows Squirrel's read-only message in the title bar tooltip.
 //   port/tools/studio 'IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY="Apple Development: ..." ONLY=package port/tools/update-check'
 //   then the GUI part in a lane: port/tools/studio --lane 'SCRATCH=/tmp/update-check SKIP_PACKAGE=1 IDENTITY="Developer ID Application: ..." FOREIGN_IDENTITY=- timeout 600 port/tools/update-check'
-//   env ONLY="latest pre-release failures read-only" picks scenarios; SKIP_PACKAGE=1 reuses the packages of the last run
+//   env ONLY="latest metered pre-release failures read-only" picks scenarios; SKIP_PACKAGE=1 reuses the packages of the last run
 //   (packaging takes about 10 minutes before the GUI lock; the GUI part about 6, every wait ends within 90 s, a download with its verification 150 s).
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -39,7 +41,7 @@ if (process.env.SKIP_PACKAGE !== '1') {
 	rmSync(scratch, { recursive: true, force: true });
 	await pack('N', { VERSION: '1.147.0', IDENTITY: identity });
 	await pack('N1', { VERSION: '1.148.0', IDENTITY: identity });
-	await pack('P', { VERSION: '1.149.0-pre.1', IDENTITY: identity, PRERELEASE: '1' });
+	await pack('P', { VERSION: '1.149.0', IDENTITY: identity, PRERELEASE: '1' });
 	await pack('foreign', { VERSION: '1.148.0', IDENTITY: foreignIdentity, TAG: 'foreign' });
 	// N+1 re-signed ad hoc, as an unsigned build would be.
 	cpSync(join(packages, 'N1/VSRustium.app'), join(packages, 'adhoc/VSRustium.app'), { recursive: true, verbatimSymlinks: true });
@@ -47,7 +49,7 @@ if (process.env.SKIP_PACKAGE !== '1') {
 	await Bun.$`ditto -c -k --keepParent ${join(packages, 'adhoc/VSRustium.app')} ${join(packages, 'adhoc/VSRustium-darwin-arm64.zip')}`;
 }
 rmSync(feed, { recursive: true, force: true });
-for (const [name, tag] of [['N1', 'v1.148.0'], ['P', 'v1.149.0-pre.1'], ['foreign', 'foreign'], ['adhoc', 'adhoc']]) {
+for (const [name, tag] of [['N1', 'v1.148.0'], ['P', 'v1.149.0-insider'], ['foreign', 'foreign'], ['adhoc', 'adhoc']]) {
 	mkdirSync(join(feed, 'download', tag), { recursive: true });
 	cpSync(join(packages, name, 'VSRustium-darwin-arm64.zip'), join(feed, 'download', tag, 'VSRustium-darwin-arm64.zip'));
 }
@@ -60,7 +62,7 @@ await takeGuiLock();
 // The helper's log outlives runs and names the same paths each run: start it empty.
 rmSync(join(shipit, 'ShipIt_stderr.log'), { force: true });
 try {
-	for (const [name, scenario] of [['latest', latest], ['pre-release', preRelease], ['failures', failureCases], ['read-only', readOnly]] as const) {
+	for (const [name, scenario] of [['latest', latest], ['metered', metered], ['pre-release', preRelease], ['failures', failureCases], ['read-only', readOnly]] as const) {
 		if (only && !only.includes(name)) {
 			continue;
 		}
@@ -77,6 +79,9 @@ process.exit(failures.length ? 1 : 0);
 
 async function latest() {
 	serveFeeds(n1, n1);
+	// The GitHub API's release, at the path release_notes.rs asks for under product.json's releaseNotesUrl.
+	mkdirSync(join(feed, 'notes/tags'), { recursive: true });
+	writeFileSync(join(feed, 'notes/tags/v1.148.0'), JSON.stringify({ name: 'v1.148.0', body: 'Notes of the update-check release.' }));
 	const run = install('latest', { 'update.mode': 'default', 'editor.fontSize': 17 });
 	const first = launch(run);
 	// The download, sha256, extraction and codesign --verify --deep of an 800 MB bundle: up to 2 minutes on a busy host.
@@ -96,14 +101,34 @@ async function latest() {
 	const pid = Number((await Bun.$`pgrep -f ${`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`}`.text()).trim().split('\n')[0]);
 	current = { pid, log: join(shipit, 'ShipIt_stderr.log') };
 	await windowOf(pid);
-	// The toast hides 10 s after it shows (PURGE_TIMEOUT), before the checks above end: read the notification center.
-	await palette(pid, 'Show Notifications');
-	let prompted = false;
-	for (const start = Date.now(); !prompted && Date.now() - start < 20_000; await Bun.sleep(1000)) {
-		prompted = (await windowTree(pid)).includes('Welcome to VSRustium v1.148.0! Would you like to read the Release Notes?');
+	check('latest: the release notes fetched', await waitUntil(() => count(join(scratch, 'feed.log'), 'GET /notes/tags/v1.148.0') > 0, 30_000));
+	let shown = false;
+	for (const start = Date.now(); !shown && Date.now() - start < 20_000; await Bun.sleep(1000)) {
+		shown = (await windowTree(pid)).includes('Release Notes: 1.148.0');
 	}
-	check('latest: release notes prompt after the update', prompted);
+	check('latest: the release notes editor after the update', shown);
 	await screenshot(pid, 'latest-after');
+	await Bun.$`pkill -f ${run.data}`.nothrow().quiet();
+}
+
+async function metered() {
+	serveFeeds(n1, n1);
+	const settings = { 'update.mode': 'default', 'network.meteredConnection': 'on' };
+	const run = install('metered', settings);
+	const child = launch(run);
+	check('metered: the automatic check is skipped', await waitFor(run.log, 'skipping automatic check because connection is metered', 60_000));
+	await Bun.sleep(5000);
+	check('metered: nothing checked', count(run.log, 'update#setState checking for updates') === 0);
+	writeFileSync(join(run.data, 'User/settings.json'), JSON.stringify({ 'workbench.startupEditor': 'none', ...settings, 'network.meteredConnection': 'off' }));
+	check('metered: not metered resumes the check and download', await waitFor(run.log, 'update#setState ready', 150_000));
+	await windowOf(child.pid);
+	const entry = await buttonOf(child.pid, 'Update');
+	check('title bar: the Update entry shows', entry !== undefined);
+	await screenshot(child.pid, 'title-bar-ready');
+	await cua('click', { pid: child.pid, window_id: entry!.window_id, element_token: entry!.token });
+	check('title bar: the entry restarts to update', await waitFor(join(shipit, 'ShipIt_stderr.log'), `installed ${shipit}/update/extracted/VSRustium.app at ${run.app}`, 60_000));
+	check('title bar: N+1 installed', await waitUntil(() => version(run.app) === '1.148.0', 10_000), version(run.app));
+	await Bun.sleep(2000);
 	await Bun.$`pkill -f ${run.data}`.nothrow().quiet();
 }
 
@@ -118,7 +143,8 @@ async function preRelease() {
 	check('pre-release: from the pre-release feed', readFileSync(join(scratch, 'feed.log'), 'utf8').includes('GET /download/pre-release/darwin-arm64-prerelease.json'));
 	await quit(child.pid);
 	check('pre-release: N quit', await waitUntil(() => child.exitCode !== null || child.signalCode !== null, 30_000));
-	check('pre-release: P installed on quit', await waitUntil(() => version(run.app) === '1.149.0-pre.1', 60_000), version(run.app));
+	check('pre-release: P installed on quit', await waitUntil(() => version(run.app) === '1.149.0-insider', 60_000), version(run.app));
+	check('pre-release: P is an Insiders build', JSON.parse(readFileSync(join(run.app, 'Contents/Resources/app/product.json'), 'utf8')).quality === 'insider');
 	check('pre-release: no relaunch on quit', (await processesOf(run.data)).length === 0);
 	// P switched to latest, where N+1 (1.148.0, built later) is the newest stable: no downgrade.
 	serveFeeds(n1, p);
@@ -130,6 +156,32 @@ async function preRelease() {
 	const text = readFileSync(log, 'utf8');
 	check('latest after pre-release: no downgrade', text.includes('update#setState idle') && !text.includes('update#setState downloading'), text.split('\n').filter(line => line.includes('[update]')).join(' / '));
 	second.kill('SIGKILL');
+	// P as VS Code Insiders, with port/fixtures/extensions/insider-tests. First without tests: it installs the pre-release
+	// of rust-analyzer from the gallery and the publisher trust dialog gets its answer here, as extension tests refuse it.
+	const tests = join(process.cwd(), 'port/fixtures/extensions/insider-tests');
+	const insiderArgs = [join(run.app, 'Contents/MacOS/vsrustium'), '--user-data-dir', join(run.root, 'insider-data'), '--skip-welcome', `--extensionDevelopmentPath=${tests}`];
+	const done = join(run.root, 'insider-gallery-done');
+	const galleryLog = join(run.root, 'insider-gallery.log');
+	const gallery = Bun.spawn(insiderArgs, { env: { ...process.env, INSIDER_GALLERY_DONE: done }, stdout: Bun.file(galleryLog), stderr: Bun.file(galleryLog) });
+	let trust: Awaited<ReturnType<typeof buttonOf>>;
+	for (const start = Date.now(); !trust && Date.now() - start < 60_000; await Bun.sleep(1000)) {
+		trust = await buttonOf(gallery.pid, 'Trust Publisher & Install');
+	}
+	check('insider: a gallery install asks to trust the publisher', trust !== undefined, existsSync(done) ? readFileSync(done, 'utf8') : readFileSync(galleryLog, 'utf8').slice(-1500));
+	await screenshot(gallery.pid, 'insider-trust-publisher');
+	await cua('click', { pid: gallery.pid, window_id: trust!.window_id, element_token: trust!.token });
+	check('insider: the pre-release of rust-analyzer installed', await waitUntil(() => existsSync(done), 120_000) && readFileSync(done, 'utf8') === 'installed', existsSync(done) ? readFileSync(done, 'utf8') : 'no answer');
+	gallery.kill('SIGKILL');
+	await gallery.exited;
+	// Then the tests, with an Open VSX VSIX whose engines.vscode is an `-insider` range.
+	const vsix = join(run.root, 'ms-vscode.hexeditor-1.11.1.vsix');
+	await Bun.write(vsix, await fetch('https://open-vsx.org/api/ms-vscode/hexeditor/1.11.1/file/ms-vscode.hexeditor-1.11.1.vsix'));
+	const insider = Bun.spawnSync([...insiderArgs, `--extensionTestsPath=${tests}/tests`], { timeout: 180_000, env: { ...process.env, INSIDER_VSIX: vsix } });
+	const results = insider.stdout.toString() + insider.stderr.toString();
+	for (const line of results.split('\n').filter(line => /^(ok|FAILED) /.test(line))) {
+		check(`insider: ${line.replace(/^(ok|FAILED) /, '')}`, line.startsWith('ok '), line);
+	}
+	check('insider: tests ran', insider.exitCode === 0 && results.includes('ok the host sees'), results.slice(-2000));
 }
 
 async function failureCases() {
@@ -184,7 +236,8 @@ async function readOnly() {
 		check('read-only: refused', await waitFor(run.log, 'Cannot update while running on a read-only volume', 30_000));
 		await Bun.sleep(1000);
 		const tree = await windowTree(child.pid);
-		check('read-only: message shown', tree.includes('Cannot update while running on a read-only volume.') && tree.includes('This might mean the application was put on quarantine by macOS.'));
+		// The title bar tooltip shows the error as updateTooltip.ts does, without updateUtils.ts preprocessError.
+		check('read-only: message shown', tree.includes('Cannot update while running on a read-only volume.') && tree.includes('Squirrel/Squirrel.Mac/issues/182'));
 		await screenshot(child.pid, 'read-only');
 		child.kill('SIGKILL');
 		await Bun.sleep(1000);
@@ -341,6 +394,16 @@ async function screenshot(pid: number, name: string) {
 		mkdirSync('port/results/raw', { recursive: true });
 		Bun.spawnSync(['screencapture', '-o', '-x', '-l', String(windows[0].window_id), `port/results/raw/update-${name}.png`]);
 	}
+}
+
+// The AX button of a label in the main window, as the element token of a fresh read.
+async function buttonOf(pid: number, label: string) {
+	const { window_id } = await windowOf(pid);
+	await cua('get_window_state', { pid, window_id, max_image_dimension: 1 });
+	await Bun.sleep(500);
+	const state = await cua('get_window_state', { pid, window_id, max_image_dimension: 1 });
+	const row = (state.tree_markdown as string).match(new RegExp(`\\[(\\d+)\\] AXButton "${label}"`))?.[1];
+	return row ? { window_id, token: `${state.snapshot_id}:${row}` } : undefined;
 }
 
 // Every window's accessibility tree; the first read wakes AccessKit, so read twice.

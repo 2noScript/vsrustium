@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClickEvent, DispatchPhase, Context, Div, FocusHandle, FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, Stateful, StyledText, Subscription, Task, Window, canvas, div, fill, list, point, prelude::*, px, rgba,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, Stateful, StyledText, Subscription, Task, Window, canvas, div, list, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
@@ -196,7 +196,7 @@ impl Workbench {
         self.quick_inputs.closing = Some((closing, close));
         self.quick_inputs.input.reset();
         let previous = self.quick_inputs.previous_focus.take();
-        if restore_focus && self.quick_inputs.focus.is_focused(window) {
+        if restore_focus && self.quick_inputs.focus.contains_focused(window, cx) {
             match previous {
                 Some(previous) => {
                     if previous == self.editor_focus {
@@ -279,6 +279,7 @@ impl Workbench {
         let kind = match input.kind {
             Kind::QuickPick => "quickPick",
             Kind::InputBox => "inputBox",
+            Kind::Widget => "quickWidget",
         };
         context.insert("quickInputType".into(), kind.into());
         context.insert("cursorAtEndOfQuickInputBox".into(), input.input_box.caret_at_end().into());
@@ -394,11 +395,13 @@ impl Workbench {
             .when(input.description.as_ref().is_some_and(|description| !description.is_empty()), |widget| {
                 widget.child(div().mx(px(11.)).my(px(6.)).mr(px(6.)).child(input.description.clone().unwrap_or_default()))
             })
-            .child(self.quick_input_header(&input, interactive, window, cx))
-            .children(input.message().map(|message| self.quick_input_message(&input, message)))
-            // quickInput.ts `QuickPick.update`: no progress bar with a hidden input and no description.
-            .when(input.kind != Kind::QuickPick || !input.hide_input || input.description.as_ref().is_some_and(|description| !description.is_empty()), |widget| widget.child(self.quick_input_progress(&input)))
-            .when(input.kind == Kind::QuickPick, |widget| widget.child(self.quick_input_list(&input, interactive, window, cx)));
+            .when(input.kind != Kind::Widget, |widget| widget.child(self.quick_input_header(&input, interactive, window, cx)))
+            .when(input.kind != Kind::Widget, |widget| widget.children(input.message().map(|message| self.quick_input_message(&input, message))))
+            // quickInput.ts `QuickPick.update`: no progress bar with a hidden input and no description; `QuickWidget.update` has none.
+            .when(input.kind == Kind::InputBox || input.kind == Kind::QuickPick && (!input.hide_input || input.description.as_ref().is_some_and(|description| !description.is_empty())), |widget| widget.child(self.quick_input_progress(&input)))
+            .when(input.kind == Kind::QuickPick, |widget| widget.child(self.quick_input_list(&input, interactive, window, cx)))
+            // The quick widget's element takes the focus from the widget's own handle, so focus inside it keeps it shown.
+            .when(input.kind == Kind::Widget, |widget| widget.track_focus(&self.quick_inputs.focus).children(self.icon_picker_quick_widget(width, window, cx)));
         // quickInput.css: the open and close animations are `.modern-ui.monaco-enable-motion` ones.
         if frosted || self.is_motion_reduced() {
             return interactive.then(|| widget.into_any_element());
@@ -423,8 +426,7 @@ impl Workbench {
             move |bounds, _, window, _| {
                 // Inside the 1px border, so the corners follow the padding box.
                 let radii = gpui::Corners::all(px(radius - 1.));
-                window.paint_backdrop_blur(bounds, radii, px(12.));
-                window.paint_quad(fill(bounds, color).corner_radii(radii));
+                window.paint_backdrop_blur(bounds, radii, px(12.), color);
             },
         )
         .absolute()
@@ -789,7 +791,8 @@ impl Workbench {
         let cover = padding_empty.then(|| div().absolute().left_0().right_0().bottom_0().h(px(7.)).bg(self.color("quickInput.background")));
         // .monaco-scrollable-element: 6px on the sides.
         let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover);
-        div().when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
+        // quickInput.css `.quick-input-list`: line-height 22px.
+        div().line_height(px(22.)).when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
     }
 
     /// A `.quick-input-list-entry`.
@@ -808,6 +811,8 @@ impl Workbench {
         // listWidget.ts: a focused row's `.codicon` takes quickInputList.focusIconForeground; unset by default, so it inherits the row color.
         let icon_color = if focused { self.theme.color("quickInputList.focusIconForeground").or(foreground) } else { None }.unwrap_or(self.foreground_or("icon.foreground"));
         let highlight = self.color(if focused { "quickInputList.focusHighlightForeground" } else { "list.highlightForeground" });
+        // terminalIcon.ts `createColorStyleElement`: the color class wins over the focused row's color (`!important`).
+        let label_icon_color = row.item.icon_color.as_deref().and_then(|key| self.theme.color(key)).unwrap_or(icon_color);
         let label_box = div()
             .flex_1()
             .min_w_0()
@@ -839,7 +844,7 @@ impl Workbench {
                         Some(icon.mr(px(6.)))
                     }))
                     // A long description is cut, not the name (monaco-icon-label-container's overflow).
-                    .child(div().debug_selector(|| "quick-input-label".into()).flex_none().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).child(self.highlighted_label(&row.item.label, &row.label_highlights, highlight, 16., icon_color)))
+                    .child(div().debug_selector(|| "quick-input-label".into()).flex_none().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).child(self.highlighted_label(&row.item.label, &row.label_highlights, highlight, 16., label_icon_color)))
                     .children(row.item.description.as_ref().filter(|description| !description.is_empty()).map(|description| {
                         // monaco-icon-label: .label-description at 0.9em, 0.7 opacity, 0.5em of its own 11.7px after the name.
                         super::icon_label::label_description().debug_selector(|| "quick-input-description".into()).min_w_0().overflow_hidden().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
@@ -1133,7 +1138,7 @@ fn reveal_row(list: &ListState, heights: &[f32], position: usize, viewport: f32)
 }
 
 /// quickInputController.ts `updateLayout`: 62% of the window, at most `MAX_WIDTH`.
-fn widget_width(window_width: f32) -> f32 {
+pub(super) fn widget_width(window_width: f32) -> f32 {
     (window_width * 0.62).min(MAX_WIDTH)
 }
 

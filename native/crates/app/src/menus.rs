@@ -105,6 +105,7 @@ pub enum MenuId {
     EditorContent,
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
+    TerminalTabContext,
     CommentThreadTitle,
     CommentThreadActions,
     CommentTitle,
@@ -317,6 +318,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarGoMenu, None, "editor.action.marker.nextInFiles", "Next &&Problem", "6_problem_nav", 1., None, None),
     (MenuId::MenubarGoMenu, None, "editor.action.marker.prevInFiles", "Previous &&Problem", "6_problem_nav", 2., None, None),
     (MenuId::MenubarHelpMenu, None, "workbench.action.showCommands", "Show All Commands", "1_welcome", 2., None, None),
+    // update.contribution.ts `ShowReleaseNotesAction`, registered as product.json has `releaseNotesUrl`.
+    (MenuId::MenubarHelpMenu, None, "update.showCurrentReleaseNotes", "Show &&Release Notes", "1_welcome", 5., None, None),
     // gettingStarted.contribution.ts and processExplorer.contribution.ts
     (MenuId::MenubarHelpMenu, None, "workbench.action.openWalkthrough", "Welcome", "1_welcome", 1., None, None),
     (MenuId::MenubarHelpMenu, None, "welcome.showAllWalkthroughs", "Open Walkthrough...", "1_welcome", 3., None, None),
@@ -339,10 +342,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::GlobalActivity, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
     (MenuId::GlobalActivity, None, "workbench.action.openSnippets", "Snippets", "2_configuration", 5., None, None),
     (MenuId::GlobalActivity, Some(MenuId::ThemesSubMenu), "", "Themes", "2_configuration", 7., None, None),
-    // update.ts `appendUpdateMenuItems`; Download Update (1), Installing Update... and Cancelling Update... are for
-    // states macOS does not reach in the port (crate::update::State).
+    // update.ts `appendUpdateMenuItems`; Installing Update... and Cancelling Update... are for states macOS does not
+    // reach in the port (crate::update::State).
     (MenuId::GlobalActivity, None, "update.check", "Check for Updates...", "7_update", 0., Some("updateState == 'idle'"), None),
     (MenuId::GlobalActivity, None, "update.checking", "Checking for Updates...", "7_update", 0., Some("updateState == 'checking for updates'"), Some("false")),
+    (MenuId::GlobalActivity, None, "update.downloadNow", "Download Update (1)", "7_update", 0., Some("updateState == 'available for download'"), None),
     (MenuId::GlobalActivity, None, "update.downloading", "Downloading Update...", "7_update", 0., Some("updateState == 'downloading'"), Some("false")),
     (MenuId::GlobalActivity, None, "update.install", "Install Update... (1)", "7_update", 0., Some("updateState == 'downloaded'"), None),
     (MenuId::GlobalActivity, None, "update.restart", "Restart to Update (1)", "7_update", 2., Some("updateState == 'ready'"), None),
@@ -404,6 +408,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.selectAll", "Select All", "3_edit", 3., None, None),
+    (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "9_config", 0., None, None),
     // terminalMenus.ts: the TerminalInstanceContext items of the commands the port has, the menu of the panel's terminal.
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.killViewOrEditor", "Kill Terminal", "7_kill", 0., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.copySelection", "Copy", "3_edit", 1., None, None),
@@ -411,6 +416,16 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.selectAll", "Select All", "3_edit", 3., None, None),
+    // terminalMenus.ts: the TerminalTabContext items of the commands the port has; the tab list selects one row, so the
+    // Join (not tabsSingularSelection) and Unsplit items stay out with their commands.
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.splitActiveTab", "Split Terminal", "1_create", 1., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveToEditor", "Move Terminal into Editor Area", "1_create", 2., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.moveIntoNewWindow", "Move Terminal into New Window", "1_create", 2., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.renameActiveTab", "Rename...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeIconActiveTab", "Change Icon...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeColorActiveTab", "Change Color...", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "3_edit", 0., None, None),
+    (MenuId::TerminalTabContext, None, "workbench.action.terminal.killActiveTab", "Kill Terminal", "7_kill", 0., None, None),
     // editor.contribution.ts: the EditorTitleContext items of the commands the port has.
     (MenuId::EditorTitleContext, None, "workbench.action.closeActiveEditor", "Close", "1_close", 10., Some("!activeEditorCannotClose"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.closeOtherEditors", "Close Others", "1_close", 20., None, Some("groupEditorsCount != '1'")),
@@ -439,6 +454,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.createTerminalEditorSameGroup", "New Terminal", "1_zzz_file", 30., Some("terminalProcessSupported"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.terminal.moveToTerminalPanel", "Move Terminal into Panel", "2_files", 0., Some("resourceScheme == 'vscode-terminal' && !layoutMode"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.terminal.rename", "Rename...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.changeColor", "Change Color...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.changeIcon", "Change Icon...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorUp", "Split Up", "2_split", 10., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorDown", "Split Down", "2_split", 20., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorLeft", "Split Left", "2_split", 30., None, None),

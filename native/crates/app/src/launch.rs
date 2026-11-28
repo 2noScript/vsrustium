@@ -18,7 +18,7 @@ pub enum Launch {
 }
 
 pub fn socket_path(user_data: &Path) -> PathBuf {
-    user_data.join(format!("{}-main.sock", crate::VERSION))
+    user_data.join(format!("{}-main.sock", *crate::VERSION))
 }
 
 /// A second instance: true once the running one took the arguments. False when no instance listens (a stale socket is

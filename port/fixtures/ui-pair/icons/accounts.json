@@ -1,6 +1,0 @@
-[
-  {"wait": 15000},
-  {"rightClick": [25, 690]},
-  {"wait": 1500},
-  {"shot": "activity-menu"}
-]

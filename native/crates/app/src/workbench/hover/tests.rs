@@ -5,7 +5,7 @@ use std::time::Duration;
 use exthost::scan::scan_extension;
 use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, point, px, size};
 
-use super::{HoverLayout, HoverOptions, HoverPosition, layout_hover};
+use super::{HoverLayout, HoverOptions, HoverPosition, layout_hover, pointer_shape};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -69,6 +69,18 @@ fn the_pointer_is_centered_on_its_target_for_odd_and_even_widths() {
         let hover = layout((300., 100., 100., 20.), (width, 25.), below);
         assert_eq!(hover.origin.x + hover.pointer.unwrap(), 350.);
     }
+}
+
+/// hover.css `.workbench-hover-pointer.left` (left: -3px) and `:after` (6px border box, rotate(135deg)): the square's
+/// center is on the hover's outer edge, and its borders' centerline runs half a pixel inside its outward sides.
+#[test]
+fn the_pointer_square_is_centered_on_the_edge_with_its_borders_inside() {
+    let (square, arms) = pointer_shape(HoverPosition::Right, point(100., 50.), size(80., 30.), 15.);
+    let half = 3. * std::f32::consts::SQRT_2;
+    assert_eq!(square, [point(100., 65. - half), point(100. - half, 65.), point(100., 65. + half), point(100. + half, 65.)]);
+    let tip = arms[1];
+    assert!((tip.x - (100. - half + std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-4 && tip.y == 65., "{tip:?}");
+    assert!((arms[0].x - 100.354).abs() < 1e-3 && (arms[0].y - (65. - half + 0.354)).abs() < 1e-3, "{:?}", arms[0]);
 }
 
 /// hoverService.test.ts "should re-evaluate the requested side on every layout as the content size changes", with
@@ -194,6 +206,17 @@ fn clicks_cancel_pending_hovers_and_alt_locks_a_shown_one(cx: &mut TestAppContex
     cx.simulate_modifiers_change(Modifiers::none());
     cx.run_until_parked();
     assert_eq!(shown(&workbench, cx), None, "releasing Alt away from the hover hides it");
+}
+
+/// The remote indicator (remoteIndicator.ts, `status.host`) is not in the status bar: workbench/contrib/remote is
+/// removed by decision (port/notes.md). Problems is the first visible item, its label at the 12px inset without margin.
+#[gpui::test]
+fn the_status_bar_has_no_remote_indicator(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-remote", cx);
+    let height = cx.update(|window, _| window.viewport_size().height);
+    cx.simulate_mouse_move(point(px(13.), height - px(11.)), None, Modifiers::none());
+    wait(cx, 1500);
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("No Problems"));
 }
 
 #[gpui::test]

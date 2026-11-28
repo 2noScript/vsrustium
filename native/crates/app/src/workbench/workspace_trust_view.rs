@@ -218,8 +218,8 @@ impl Workbench {
         }
     }
 
-    /// `getRestrictedModeStatusbarEntry`, added at `status.host` with priority Infinity: right after the remote
-    /// indicator.
+    /// `getRestrictedModeStatusbarEntry`, added at `status.host` with priority Infinity: the first left item, as the
+    /// remote indicator is removed.
     pub(super) fn restricted_mode_status_item(&self, foreground: Rgba, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.workspace_trust.is_trusted() {
             return None;

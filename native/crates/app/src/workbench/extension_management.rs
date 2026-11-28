@@ -108,7 +108,7 @@ impl Workbench {
     fn install_with_justification(&mut self, id: String, version: Option<String>, pre_release: bool, justification: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let lookup = {
             let (id, version) = (id.clone(), version.clone());
-            cx.background_executor().spawn(async move { Gallery::open_vsx(crate::VERSION).installable_extension(&id, version.as_deref(), pre_release) })
+            cx.background_executor().spawn(async move { Gallery::open_vsx(&crate::VERSION).installable_extension(&id, version.as_deref(), pre_release) })
         };
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
@@ -156,7 +156,7 @@ impl Workbench {
             if builtin {
                 anyhow::bail!("The extension '{id}' cannot be installed because it was not found.");
             }
-            let gallery = Gallery::open_vsx(crate::VERSION);
+            let gallery = Gallery::open_vsx(&crate::VERSION);
             let extension = gallery.installable_extension(&id, version.as_deref(), pre_release)?;
             let others = super::trusted_publishers::other_untrusted_publishers(&gallery, &extension, &trusted);
             Ok((extension, others))
@@ -166,13 +166,13 @@ impl Workbench {
             // `installFromGallery`: `checkForTrustedPublishers` runs before the download.
             let download = async {
                 let (extension, others) = lookup.await?;
-                let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&extension, others, cx))?;
+                let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&extension, others, cx))??;
                 if let Some(trust) = trust
                     && !trust.await.unwrap_or(false)
                 {
                     anyhow::bail!(super::trusted_publishers::CANCELED);
                 }
-                let gallery = Gallery::open_vsx(crate::VERSION);
+                let gallery = Gallery::open_vsx(&crate::VERSION);
                 cx.background_executor().spawn(async move { gallery.download(&extension, operation, &downloads, verify_signature).map(|vsix| (vsix, extension)) }).await
             };
             let installed = match download.await {

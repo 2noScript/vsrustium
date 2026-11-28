@@ -88,12 +88,16 @@ impl Workbench {
 
     /// `checkForTrustedPublishers` of one extension with its pack and dependencies: `None` when its publisher is
     /// trusted, else the dialog's answer, true once "Trust Publisher & Install" trusted every publisher it names.
-    pub(super) fn check_trusted_publishers(&mut self, extension: &GalleryExtension, others: Vec<Publisher>, cx: &mut Context<Self>) -> Option<oneshot::Receiver<bool>> {
+    /// While extension tests run, DialogService.prompt refuses the dialog and the install fails.
+    pub(super) fn check_trusted_publishers(&mut self, extension: &GalleryExtension, others: Vec<Publisher>, cx: &mut Context<Self>) -> anyhow::Result<Option<oneshot::Receiver<bool>>> {
         if extension.private || self.user_trusted_publishers().contains(&extension.publisher.to_lowercase()) {
-            return None;
+            return Ok(None);
         }
         let mut publishers = vec![Publisher::of(extension)];
         publishers.extend(others.iter().cloned());
+        if self.skip_dialogs {
+            anyhow::bail!("DialogService: refused to show dialog in tests. Contents: {}", title(&publishers));
+        }
         let install = if publishers.len() > 1 { "Trust Publishers & Install" } else { "Trust Publisher & Install" };
         let dialog = CustomDialog {
             icon: "warning",
@@ -117,7 +121,7 @@ impl Workbench {
             let _ = sender.send(trusted);
         })
         .detach();
-        Some(receiver)
+        Ok(Some(receiver))
     }
 }
 
@@ -326,5 +330,22 @@ mod tests {
         assert_eq!(details[1], "$(verified-filled)&nbsp;[Alpha](https://open-vsx.org/namespace/alpha) has verified ownership of [$(link-external) example\\.com](https://example.com).");
         assert_eq!(details[2], "$(unverified)&nbsp;[Beta](https://open-vsx.org/namespace/beta) and [Gamma Inc\\.](https://open-vsx.org/namespace/gamma) are [**not** verified](https://aka.ms/vscode-verify-publisher).");
         assert!(details[3].ends_with("Proceed only if you trust the publishers."));
+    }
+
+    #[gpui::test]
+    fn extension_tests_refuse_the_dialog_and_fail_the_install(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let user = std::env::temp_dir().join(format!("code-gpui-trusted-publishers-{}", std::process::id()));
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.skip_dialogs = true;
+            workbench
+        });
+        let refused = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&extension("ms-vscode", "ms-vscode", None), Vec::new(), cx)).unwrap_err();
+        assert_eq!(refused.to_string(), "DialogService: refused to show dialog in tests. Contents: Do you trust the publisher \"ms-vscode\"?");
+        workbench.read_with(cx, |workbench, _| assert!(workbench.dialogs.is_empty()));
     }
 }

@@ -290,8 +290,10 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let row = cx.debug_bounds("diff-original-line-1").expect("the original pane draws line 2");
-    cx.simulate_click(point(row.right() - px(4.), row.center().y), Modifiers::none());
+    let (original, line_height) = workbench.read_with(cx, |workbench, _| (workbench.editors.active_diff().unwrap().original_editor.as_ref().unwrap().model_id, workbench.editors.viewport.line_height));
+    let area_selector: &'static str = format!("text-area-{original}").leak();
+    let area = cx.debug_bounds(area_selector).expect("the original side draws as a code editor");
+    cx.simulate_click(point(area.right() - px(40.), area.top() + px(line_height * 1.5)), Modifiers::none());
     let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
     run("editor.action.addSelectionToNextFindMatch", cx);
     let (active, selection) = workbench.read_with(cx, |workbench, _| {
@@ -302,6 +304,10 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
     assert_eq!(selection, (crate::editor::Position::new(1, 0), crate::editor::Position::new(1, 3)), "the word at the original cursor is selected there");
     run("actions.find", cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.find.find_input.value.clone()), "two", "find seeds from the original editor's selection, not the modified's TWO");
+    cx.run_until_parked();
+    let area = cx.debug_bounds(area_selector).unwrap();
+    let find = cx.debug_bounds("find-widget").expect("the find widget shows");
+    assert!(find.left() >= area.left() && find.right() <= area.right(), "the find widget {find:?} is over the focused original side {area:?}");
 
     cx.simulate_input("x");
     cx.run_until_parked();
@@ -310,5 +316,44 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
 
     workbench.update(cx, |workbench, _| workbench.editors.focus_diff_side(false));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name()), "b.txt");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// diffEditorEditors.ts and diffEditorViewZones.ts: the original side is a code editor with its own removed line
+/// decorations and alignment zones, and a wheel over it scrolls both sides.
+#[gpui::test]
+fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-original-editor", cx);
+    let lines = |changed: &str| (0..200).map(|line| if line == 1 { changed.to_string() } else { format!("line {line}") }).collect::<Vec<_>>().join("\n");
+    std::fs::write(dir.join("a.txt"), lines("two")).unwrap();
+    std::fs::write(dir.join("b.txt"), format!("inserted\n{}", lines("TWO"))).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (original, decorated, zones) = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap();
+        let original = diff.original_editor.as_ref().unwrap();
+        let decorated = [0, 1].map(|line| workbench.diff_line_decorations(original, line, 7., 0.).len());
+        (original.model_id, decorated, original.view_zones_after_lines().collect::<Vec<_>>())
+    });
+    assert_eq!(decorated[0], 0, "an unchanged line has no decoration");
+    assert!(decorated[1] > 0, "the removed line 2 has its line-delete decoration");
+    assert_eq!(zones.len(), 1, "the fill for the inserted line 1 is a view zone of the original editor: {zones:?}");
+
+    let selector: &'static str = format!("text-area-{original}").leak();
+    let area = cx.debug_bounds(selector).expect("the original side draws as a code editor");
+    cx.simulate_event(ScrollWheelEvent { position: area.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-200.))), ..Default::default() });
+    cx.run_until_parked();
+    let (original_top, modified_top) = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap();
+        (diff.original_editor.as_ref().unwrap().scroll.top, diff.modified_editor.as_ref().unwrap().scroll.top)
+    });
+    assert!(original_top > 0., "the wheel scrolled the original side");
+    assert_eq!(modified_top, original_top, "the modified side follows");
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt", "the wheel leaves the focus"));
     std::fs::remove_dir_all(dir).unwrap();
 }

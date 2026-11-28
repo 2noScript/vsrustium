@@ -117,7 +117,7 @@ impl Workbench {
         }
         let fetch = cx.background_executor().spawn(async move {
             let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release: false }).collect();
-            Gallery::open_vsx(crate::VERSION).get_extensions(&infos, true)
+            Gallery::open_vsx(&crate::VERSION).get_extensions(&infos, true)
         });
         cx.spawn(async move |workbench, cx| {
             let found = match fetch.await {

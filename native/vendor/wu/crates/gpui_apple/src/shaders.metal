@@ -30,6 +30,7 @@ uint conic_segments(float2 radii);
 bool inside_conic_chords(float2 q, float2 radii, uint segments);
 float rounded_corner_coverage(float2 pixel, float2 origin, float2 half_size, float radius);
 float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_radii);
+float rrect_coverage(float2 pixel, Bounds_ScaledPixels bounds, Corners_ScaledPixels corner_radii);
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
                Corners_ScaledPixels corner_radii);
 float quad_sdf_impl(float2 center_to_point, float corner_radius);
@@ -662,6 +663,10 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
                                       shadow.element_corner_radii);
     alpha *= saturate(0.5 - element_distance);
+  } else {
+    // CSS box-shadow is clipped out of the border box. Chromium rasterizes with MSAA, so a pixel on the edge keeps
+    // the shadow in its samples outside the box; only pixels the box fully covers lose it.
+    alpha *= rrect_coverage(input.position.xy, shadow.element_bounds, shadow.element_corner_radii) < 1. ? 1. : 0.;
   }
 
   return input.color * float4(1., 1., 1., alpha);
@@ -1434,6 +1439,78 @@ float4 fill_color(Background background,
   return color;
 }
 
+// A rounded rect's coverage of a pixel, as Graphite's AnalyticRRect draws a fill's edge.
+float rrect_coverage(float2 pixel, Bounds_ScaledPixels bounds, Corners_ScaledPixels corner_radii) {
+  float2 half_size = float2(bounds.size.width, bounds.size.height) / 2.0;
+  float2 origin = float2(bounds.origin.x, bounds.origin.y);
+  float radius = pick_corner_radius(pixel - origin - half_size, corner_radii);
+  return radius > 0.0 ? rounded_corner_coverage(pixel, origin, half_size, radius)
+                      : saturate(0.5 - quad_sdf(pixel, bounds, corner_radii));
+}
+
+// Chromium blurs a backdrop-filter's input cropped to the element's bounds and mirrored past them (SkTileMode::kMirror),
+// so content outside the element never bleeds in. `region` is that crop in the pixels of the image the blur reads (the
+// drawable, or its downscale when `levels` > 0), `origin` the scratch texture's top left in those pixels.
+vertex float4 backdrop_downscale_vertex(uint vertex_id [[vertex_id]]) {
+  float2 corner = float2((vertex_id << 1) & 2, vertex_id & 2);
+  return float4(corner * float2(2., -2.) + float2(-1., 1.), 0., 1.);
+}
+
+int mirror_into(int x, int low, int high) {
+  int period = 2 * (high - low);
+  int t = ((x - low) % period + period) % period;
+  return low + (t < high - low ? t : period - 1 - t);
+}
+
+// One axis of Skia's progressive downscale (SkImageFilterTypes.cpp `FilterResult::rescale`): each level samples the one
+// above it bilinearly, clamped to its pixels. `steps[(level - 1) * 2 + axis]` maps a level's texel centers onto the
+// level above as (scale, offset, lowest texel, highest texel). Returns the drawable texels behind `texel` and weights.
+int downscale_taps(int texel, int levels, constant float4 *steps, int axis, thread int *index, thread float *weight) {
+  index[0] = texel;
+  weight[0] = 1.;
+  int count = 1;
+  for (int level = levels; level > 0; level--) {
+    float4 step = steps[(level - 1) * 2 + axis];
+    for (int tap = count - 1; tap >= 0; tap--) {
+      float u = clamp((float(index[tap]) + 0.5) * step.x + step.y, step.z, step.w);
+      float base = floor(u);
+      float w = weight[tap];
+      index[2 * tap] = int(base);
+      index[2 * tap + 1] = int(min(base + 1., step.w));
+      weight[2 * tap] = w * (1. - (u - base));
+      weight[2 * tap + 1] = w * (u - base);
+    }
+    count *= 2;
+  }
+  return count;
+}
+
+fragment float4 backdrop_downscale_fragment(float4 position [[position]],
+                                            constant int4 &region [[buffer(0)]],
+                                            constant int2 &origin [[buffer(1)]],
+                                            constant int &levels [[buffer(2)]],
+                                            constant float4 *steps [[buffer(3)]],
+                                            texture2d<float> source [[texture(0)]]) {
+  int2 pixel = int2(floor(position.xy)) + origin;
+  int2 texel = int2(mirror_into(pixel.x, region.x, region.z), mirror_into(pixel.y, region.y, region.w));
+  if (levels == 0) {
+    return source.read(uint2(texel));
+  }
+  int x_index[32];
+  float x_weight[32];
+  int y_index[32];
+  float y_weight[32];
+  int x_count = downscale_taps(texel.x, levels, steps, 0, x_index, x_weight);
+  int y_count = downscale_taps(texel.y, levels, steps, 1, y_index, y_weight);
+  float4 sum = float4(0.);
+  for (int y = 0; y < y_count; y++) {
+    for (int x = 0; x < x_count; x++) {
+      sum += source.read(uint2(x_index[x], y_index[y])) * (x_weight[x] * y_weight[y]);
+    }
+  }
+  return sum;
+}
+
 struct BackdropBlurVertexOutput {
   float4 position [[position]];
   uint blur_id [[flat]];
@@ -1473,13 +1550,19 @@ fragment float4 backdrop_blur_fragment(
                                    filter::linear);
   BackdropBlur blur = blurs[input.blur_id];
 
-  // Blending is disabled on this pipeline, so outside fragments must discard.
-  float distance = quad_sdf(input.position.xy, blur.bounds, blur.corner_radii);
-  if (distance > 0.) {
+  // Chromium clips the blurred backdrop to the element's rounded rect with antialiasing, as it covers a fill.
+  float coverage = rrect_coverage(input.position.xy, blur.bounds, blur.corner_radii);
+  if (coverage <= 0.) {
     discard_fragment();
   }
 
   // The snapshot covers only source_rect of the drawable, not the viewport.
   float2 uv = (input.position.xy - source_rect.xy) / source_rect.zw;
-  return source_texture.sample(source_sampler, uv);
+  float4 color = float4(source_texture.sample(source_sampler, uv).rgb, 1.0);
+  float4 tint = hsla_to_rgba(blur.tint);
+  if (tint.a > 0.0) {
+    // The fill is rasterized into the element's 8-bit premultiplied layer first.
+    color = over(color, tint.a < 1.0 ? premultiplied_8bit(tint) : tint);
+  }
+  return float4(color.rgb, coverage);
 }
