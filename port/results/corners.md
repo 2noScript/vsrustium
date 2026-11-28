@@ -8,11 +8,11 @@ states differ between runs).
 
 Before: the binary before these fixes (runs b1, b2; sliders run b3). After: `port-corners` with the workbench fixes
 (run a2, gui-vm1). Vendored GPUI: `port-corners` at c06e08aa0c0, GPUI from `native/vendor/wu` (run a14). Now:
-`port-corners` with `port-integrate` merged (run a38): Skia Graphite corner coverage, theme alpha as the workbench writes
+`port-corners` with `port-integrate` merged (run a39): Skia Graphite corner coverage, theme alpha as the workbench writes
 it, frosted glass at 80% as a mirrored backdrop blur halved as Skia does above sigma 4 with its fill in one clip, outer
 shadows cut out of their element only where it covers the pixel fully, panel titles on the card's 8px radius, the title
 bar and quick input list on their 22px lines, settings rows on Chromium's heights, measured text ceiled to a
-LayoutUnit. The merge moved the scm button: its crops follow the port's box. Sum over all 72 corners: AE 9088 after, 8923 vendored, 5296 now; max
+LayoutUnit. The merge moved the scm button: its crops follow the port's box. Sum over all 72 corners: AE 9088 after, 8923 vendored, 5212 now; max
 1839, 1872 and 1608.
 
 Causes:
@@ -55,10 +55,10 @@ Causes:
 | aux-tr | 57 / 19 | 57 / 19 | 57 / 19 | 8 / 1 | 0 / 0 | fixed: the title takes the card's 8px top radius; rest G |
 | aux-bl | 39 / 4 | 39 / 4 | 39 / 4 | 39 / 4 | 2 / 1 | G |
 | aux-br | 39 / 4 | 39 / 4 | 39 / 4 | 39 / 4 | 2 / 1 | G |
-| hover-tl | 481 / 10 | 481 / 10 | 479 / 13 | 454 / 16 | 115 / 35 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; rest G: lab `backdrop blur` max 9 on the arc, 1 inside |
-| hover-bl | 349 / 16 | 376 / 15 | 461 / 17 | 440 / 17 | 145 / 33 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; rest G: lab `backdrop blur` max 9 on the arc, 1 inside |
-| hover-tr | 481 / 9 | 481 / 9 | 480 / 13 | 454 / 16 | 160 / 38 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; the contents take their rounded width + 2 (contentHoverWidget.ts `handleContentsChanged`); rest G: lab `backdrop blur` max 9 on the arc, 1 inside; the hover sits 1 device px left |
-| hover-br | 439 / 10 | 437 / 10 | 439 / 14 | 417 / 17 | 183 / 33 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; the contents take their rounded width + 2 (contentHoverWidget.ts `handleContentsChanged`); rest G: lab `backdrop blur` max 9 on the arc, 1 inside; the hover sits 1 device px left |
+| hover-tl | 481 / 10 | 481 / 10 | 479 / 13 | 454 / 16 | 115 / 35 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; the contents take their rounded width + 2 (contentHoverWidget.ts `handleContentsChanged`), anchored on the rounded pixel offset (viewLine.ts `_readPixelOffset`); rest G: lab `backdrop blur` max 9 on the arc, 1 inside |
+| hover-bl | 349 / 16 | 376 / 15 | 461 / 17 | 441 / 21 | 145 / 33 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; the contents take their rounded width + 2 (contentHoverWidget.ts `handleContentsChanged`), anchored on the rounded pixel offset (viewLine.ts `_readPixelOffset`); rest G: lab `backdrop blur` max 9 on the arc, 1 inside |
+| hover-tr | 481 / 9 | 481 / 9 | 480 / 13 | 454 / 16 | 160 / 38 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; the contents take their rounded width + 2 (contentHoverWidget.ts `handleContentsChanged`), anchored on the rounded pixel offset (viewLine.ts `_readPixelOffset`); rest G: lab `backdrop blur` max 9 on the arc, 1 inside |
+| hover-br | 439 / 10 | 437 / 10 | 439 / 14 | 417 / 17 | 183 / 33 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; the contents take their rounded width + 2 (contentHoverWidget.ts `handleContentsChanged`), anchored on the rounded pixel offset (viewLine.ts `_readPixelOffset`); rest G: lab `backdrop blur` max 9 on the arc, 1 inside |
 | tooltip-tl | 489 / 38 | 489 / 38 | 487 / 38 | 262 / 23 | 0 / 0 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; rest G: lab `backdrop blur` max 9 on the arc, 1 inside; the pointer is a solid square in the hover background |
 | tooltip-bl | 500 / 38 | 500 / 38 | 496 / 38 | 178 / 16 | 0 / 0 | fixed: frosted glass at 80% (was 92%), backdrop blurred as Skia does (mirror mode, halved until sigma is at most 4) with the fill in its clip; rest G: lab `backdrop blur` max 9 on the arc, 1 inside; the pointer is a solid square in the hover background |
 | find-br | 23 / 10 | 23 / 10 | 16 / 10 | 16 / 10 | 0 / 0 | G |
@@ -95,7 +95,7 @@ Causes:
 | settingsinput-tl | 70 / 155 | 44 / 155 | 70 / 155 | 35 / 26 | 107 / 181 | fixed: search text 13px (suggestEnabledInput), the caret solid as `editor.cursorBlinking: solid` and one editor line tall; rest C: the text |
 | settingsinput-br | 44 / 155 | 44 / 155 | 44 / 155 | 42 / 155 | 89 / 181 | C: text, caret or half-point layout offset inside the crop |
 | numberinput-tl | 95 / 155 | 95 / 155 | 95 / 155 | 49 / 46 | 164 / 173 | fixed: text 6px in (inputBox.css `padding: 4px 6px`); rest C: the text 1 device px apart |
-| checkbox-tl | 150 / 29 | 150 / 29 | 152 / 29 | 189 / 29 | 479 / 26 | C: the checkbox sits 2 device px lower than the reference, the description text does not |
+| checkbox-tl | 150 / 29 | 150 / 29 | 152 / 29 | 104 / 5 | 479 / 26 | fixed: the checkbox sits in `.setting-item-description` with its margin-top -1px; rest C: the check glyph |
 | dropdown-tl | 61 / 53 | 61 / 53 | 61 / 53 | 4 / 27 | 442 / 71 | fixed: settings rows advance by their rounded heights (listView.ts `offsetHeight`); rest C: the text |
 | editor-slider-bl | 33 / 69 | 22 / 69 | 19 / 69 | 13 / 69 | 11 / 1 | fixed: sliders 4px (were square); rest is minimap content |
 | editor-slider-br | 20 / 36 | 7 / 1 | 6 / 1 | 0 / 0 | 0 / 0 | fixed: sliders 4px (were square); rest is minimap content |
