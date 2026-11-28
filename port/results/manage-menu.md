@@ -19,7 +19,11 @@ Not in the pair: the update items (`7_update`) and the Manage badge show only wi
 
 - Run Task picker: "hello from the profile" with the User description under "configured" with its pin and gear buttons, then the contributed types. The same as the reference (the pin button was missing before quickPickPin.ts was ported).
 - The task runs in a task terminal named "hello from the profile - Task" and prints `user task in workspace` (`${workspaceFolderBasename}` of the first folder), as the reference.
-- Differences left (`workbench/contrib/tasks` row, `ported`): the terminal tab has no `tools` icon and success check, the blank line comes after the output instead of after "Executing task", no command decoration, a cursor after the task ends.
+- The terminal tab has the `tools` icon and the success check, the command decoration and the blank line after "Executing task", and no cursor after the task ends. The same as the reference.
+
+`USER_TASKS=port/fixtures/user-tasks/tasks.json FILE=notes.txt port/tools/ui-pair … port/fixtures/ui-pair/m11/user-tasks-rerun.json dark`: the same run, then "Tasks: Rerun Last Task". The task runs again in the same terminal, below the first run, with "Terminal will be reused by tasks, press any key to close it." after each. The same as the reference.
+
+Differences left, in the `workbench/contrib/terminal` row: the terminal grid sits 4pt higher (the port bottom-aligns it in grid.rs `grid_origin`), and the panel toolbar sits about 22pt to the right with the `+` dropdown caret raised.
 
 After picking Center, the Customize Layout list now scrolls as the reference (row revealed above the list's 7px bottom padding, measured with `port/tools/ref-dom`: scrollTop 16 for the thirteenth row).
 
