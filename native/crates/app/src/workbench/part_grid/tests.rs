@@ -357,6 +357,22 @@ fn progress_at_a_view_container_badges_its_activity_bar_item(cx: &mut TestAppCon
     assert!(!badges(window_cx).contains(&Badge::Progress));
 }
 
+/// compositeBarActions.ts `CompositeBarActionViewItem` click: Source Control, Run and Debug and Extensions open their views.
+#[gpui::test]
+fn the_source_control_run_and_debug_and_extensions_items_open_their_views(cx: &mut TestAppContext) {
+    use crate::workbench::search_view::SideBarView;
+    let dir = std::env::temp_dir().join(format!("code-gpui-activity-clicks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, window_cx) = open(Some(dir.clone()), &stores(), cx);
+    for (container, view) in [("workbench.view.scm", SideBarView::Scm), ("workbench.view.debug", SideBarView::Debug), ("workbench.view.extensions", SideBarView::Extensions)] {
+        window_cx.run_until_parked();
+        let center = window_cx.debug_bounds(container).unwrap_or_else(|| panic!("the {container} item")).center();
+        window_cx.simulate_click(center, Modifiers::none());
+        assert!(workbench.read_with(window_cx, |workbench, _| workbench.side_bar_view == view), "{container} opens its view");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// progressService.ts `withCompositeProgress`: the Explorer's progress bar along its title's bottom after
 /// `options.delay`, infinite until an increment makes it worked of 100, gone at the end; a view location's progress
 /// is the view's own bar.
