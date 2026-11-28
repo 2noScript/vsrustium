@@ -117,13 +117,15 @@ fn the_title_more_menu_and_the_empty_group_menu_show_their_items(cx: &mut TestAp
     let anchor = gpui::Bounds::new(point(px(900.), px(40.)), gpui::size(px(22.), px(22.)));
     workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(anchor, window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["Show Opened Editors", "---", "Close All", "Close Saved", "---", "Enable Preview Editors", "---", "Lock Group", "---", "Configure Editors"]);
+    let group = workbench.read_with(cx, |workbench, _| workbench.editor_group_id());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editor_groups.title_menu_group), Some(group));
     cx.simulate_keystrokes("escape");
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeEditorsInGroup", vec![], window, cx)));
     cx.run_until_parked();
-    let group = workbench.read_with(cx, |workbench, _| workbench.editor_group_id());
     workbench.update_in(cx, |workbench, window, cx| workbench.show_empty_group_context_menu(group, point(px(400.), px(300.)), window, cx));
-    assert_eq!(menu_titles(&workbench, cx), ["Split Up", "Split Down", "Split Left", "Split Right", "---", "New Window", "---", "Lock Group"]);
+    assert_eq!(menu_titles(&workbench, cx), ["New Text File", "Open File...", "---", "Split Up", "Split Down", "Split Left", "Split Right", "---", "New Window", "---", "Lock Group"]);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editor_groups.title_menu_group), None);
 }
 
 /// editorCommands.ts: Pin Editor sticks the editor (Cmd+K Shift+Enter toggles it), the group's mass closes leave it,

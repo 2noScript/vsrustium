@@ -80,14 +80,19 @@ impl EditorTypes {
 }
 
 impl Workbench {
-    /// `getAvailableEditorTypes` of the active editor, with `breadcrumbs.showEditorType` and
-    /// `workbench.editor.hiddenEditorTypes`; a side by side settings editor is the split settings editor.
-    pub(super) fn available_editor_types(&self) -> Option<EditorTypes> {
+    /// breadcrumbsControl.ts `_getAvailableEditorTypes`: none with `breadcrumbs.showEditorType` off, without the
+    /// `workbench.editor.hiddenEditorTypes`.
+    fn breadcrumbs_editor_types(&self) -> Option<EditorTypes> {
         if self.setting("breadcrumbs.showEditorType") == false {
             return None;
         }
         let hidden = self.setting("workbench.editor.hiddenEditorTypes");
         let hidden: Vec<&str> = hidden.as_array().into_iter().flatten().filter_map(|id| id.as_str()).collect();
+        self.available_editor_types(&hidden)
+    }
+
+    /// `getAvailableEditorTypes` of the active editor; a side by side settings editor is the split settings editor.
+    pub(super) fn available_editor_types(&self, hidden: &[&str]) -> Option<EditorTypes> {
         let (resource, diff, mut current) = match self.editors.active_diff() {
             Some(diff) => {
                 let modified = crate::editor::uri_value(&diff.modified.scheme, &diff.modified.path);
@@ -113,7 +118,7 @@ impl Workbench {
             }
             editors.insert(0, (SPLIT_SETTINGS_EDITOR_ID.to_owned(), "Split Settings Editor".to_owned(), "Built-in".to_owned(), 0, false));
         }
-        let editors = available_editors(editors, &current, &hidden)?;
+        let editors = available_editors(editors, &current, hidden)?;
         Some(EditorTypes { resource, diff, current, editors, default_id, pattern })
     }
 
@@ -178,7 +183,7 @@ impl Workbench {
         {
             return types.clone();
         }
-        let types = self.available_editor_types();
+        let types = self.breadcrumbs_editor_types();
         controls.insert(self.editors.id, (key, types.clone()));
         types
     }
@@ -212,7 +217,15 @@ impl Workbench {
     /// `createEditorTypeActions`: one action per editor (the current one checked) that reopens with it, with Alt opens
     /// it to the side, then the "Set Default" submenu (the effective default checked).
     fn show_editor_type_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(types) = self.available_editor_types() else { return };
+        let Some(types) = self.breadcrumbs_editor_types() else { return };
+        let actions = self.editor_type_actions(types);
+        let anchor = self.editor_type_picker.bounds.borrow().get(&self.editors.id).copied().unwrap_or_default();
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+    }
+
+    /// `createEditorTypeActions`, registering the commands its actions run.
+    pub(super) fn editor_type_actions(&mut self, types: EditorTypes) -> Vec<MenuAction> {
         let diff = types.diff.is_some();
         let mut reopen = Vec::new();
         let mut set_default = Vec::new();
@@ -220,7 +233,7 @@ impl Workbench {
             let title = label_with_source(&types.label(id, label), provider);
             let reopen_id = format!("{REOPEN_PREFIX}{id}");
             let editor_id = id.clone();
-            self.commands.register(&reopen_id, move |workbench, _, window, cx| match workbench.available_editor_types() {
+            self.commands.register(&reopen_id, move |workbench, _, window, cx| match workbench.available_editor_types(&[]) {
                 Some(types) => workbench.reopen_editor_type(&types, &editor_id, window, cx),
                 None => Outcome::done(),
             });
@@ -238,7 +251,7 @@ impl Workbench {
             let default_resource = types.resource.clone();
             self.commands.register(&default_command, move |workbench, _, window, cx| {
                 workbench.set_default_editor(&default_resource, &editor_id, diff);
-                match workbench.available_editor_types() {
+                match workbench.available_editor_types(&[]) {
                     Some(types) => workbench.reopen_editor_type(&types, &editor_id, window, cx),
                     None => Outcome::done(),
                 }
@@ -259,9 +272,7 @@ impl Workbench {
                 actions.push(MenuAction::Command { id: command.to_owned(), title: title.to_owned(), enabled: true, checked: false, alt: None });
             }
         }
-        let anchor = self.editor_type_picker.bounds.borrow().get(&self.editors.id).copied().unwrap_or_default();
-        let context = self.key_context(window);
-        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+        actions
     }
 
     /// editorCommands.ts `reopenActiveEditorWith`: the split settings editor turns into its settings file's text

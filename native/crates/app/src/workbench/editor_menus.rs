@@ -33,9 +33,11 @@ impl Workbench {
     pub(super) fn editor_title_more_button(&self, color: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
+        let open = self.context_menu.is_some() && self.editor_groups.title_menu_group == Some(self.editors.id);
         self.icon("ellipsis", 22., 16., color)
             .id("editor-title-more")
             .rounded(px(5.))
+            .when(open, |icon| icon.bg(self.color("toolbar.activeBackground")))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
@@ -46,7 +48,7 @@ impl Workbench {
             .child(self.hover_target("editor-title-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::mouse()))
     }
 
-    fn show_editor_title_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_editor_title_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut context = self.key_context(window);
         context.insert("isSessionsWindow".into(), json!(false));
         let mut actions = match self.editors.active_merge() {
@@ -58,8 +60,18 @@ impl Workbench {
             actions.push(MenuAction::Separator);
         }
         actions.extend(generic);
+        // editorGroupView.ts `createEditorActions`: "Reopen Editor With" ends the menu while another editor type can
+        // open the active editor's resource.
+        if let Some(types) = self.available_editor_types(&[]) {
+            if !actions.is_empty() {
+                actions.push(MenuAction::Separator);
+            }
+            let reopen_with = self.editor_type_actions(types);
+            actions.push(MenuAction::Submenu { title: "Reopen Editor With".into(), actions: reopen_with, checked: false });
+        }
         let args = self.editors.active().map(document_uri).into_iter().collect();
         self.show_dropdown_menu_actions(actions, &context, anchor, args, window, cx);
+        self.editor_groups.title_menu_group = Some(self.editors.id);
     }
 
     /// editorGroupView.ts `onShowContainerContextMenu`: `MenuId.EmptyEditorGroupContext` of an empty group, which
