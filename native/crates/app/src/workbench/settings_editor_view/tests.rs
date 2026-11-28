@@ -49,6 +49,16 @@ fn rows_advance_by_their_rounded_heights(cx: &mut TestAppContext) {
     assert_eq!(second.origin.y - first.origin.y, first.size.height.round());
 }
 
+/// settingsEditor2.css: the checkbox sits in `.setting-item-description` (margin-top -1px), at the description's top,
+/// 23.41px below the title's in Chromium.
+#[gpui::test]
+fn the_checkbox_starts_with_its_description(cx: &mut TestAppContext) {
+    let (_workbench, cx) = settings_editor_window(cx);
+    let [title, checkbox, description] = ["setting-title-editor.formatOnSave", "setting-checkbox-editor.formatOnSave", "setting-description-editor.formatOnSave"]
+        .map(|name| cx.debug_bounds(name).unwrap().origin.y);
+    assert_eq!((checkbox - title, description - title), (gpui::px(23.5), gpui::px(23.5)));
+}
+
 /// inputBox.css: Editor: Font Size's input is 25px tall, its text 7px in (a 1px border, 6px of padding).
 #[gpui::test]
 fn the_number_input_takes_input_box_css(cx: &mut TestAppContext) {

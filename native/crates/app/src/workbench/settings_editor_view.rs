@@ -1278,6 +1278,7 @@ impl Workbench {
         let header = self.color("settings.headerForeground");
         let indicators = self.setting_indicators(setting, inspection);
         let title = div()
+            .debug_selector(|| format!("setting-title-{}", setting.key))
             .flex()
             .flex_wrap()
             .pb(px(2.))
@@ -1344,7 +1345,7 @@ impl Workbench {
             let control = self.setting_control(index, kind, window, cx);
             // shortcut: a disabled select or input box takes Chromium's disabled look; the port only blocks the mouse.
             let control = if read_only { div().occlude().child(control).into_any_element() } else { control };
-            contents.child(description).child(div().mt(px(9.)).flex().when(is_list, |control_box| control_box.w_full()).child(control))
+            contents.child(div().mt(px(-1.)).child(description)).child(div().mt(px(9.)).flex().when(is_list, |control_box| control_box.w_full()).child(control))
         };
         contents = contents.when_some(deprecation, |contents, message| {
             contents.child(div().mt(px(deprecation_top)).flex().gap(px(4.)).text_color(deprecation_color).child(self.icon(deprecation_icon, 16., 14., deprecation_icon_color)).child(message))
@@ -1449,7 +1450,7 @@ impl Workbench {
         });
         // `.monaco-list-row` line-height 1.4em. shortcut: GPUI text runs carry no font size, so code spans keep 13px
         // where settingsEditor2.css sets 11px.
-        div().mt(px(-1.)).line_height(gpui::relative(1.4)).opacity(0.9).child(text).into_any_element()
+        div().line_height(gpui::relative(1.4)).opacity(0.9).child(text).into_any_element()
     }
 
     /// `onDidClickSettingLink` for `#key` links, the opener service otherwise.
@@ -1463,7 +1464,9 @@ impl Workbench {
     /// `SettingBoolRenderer`: the 18px checkbox before the description; a press on either toggles it.
     fn bool_control(&self, index: usize, checked: bool, description: AnyElement, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let border = self.theme.color("settings.checkboxBorder").unwrap_or(transparent());
+        let key = &self.settings_editor.model.settings[index].key;
         let checkbox = div()
+            .debug_selector(|| format!("setting-checkbox-{key}"))
             .size(px(18.))
             .flex_none()
             .mr(px(9.))
@@ -1472,14 +1475,15 @@ impl Workbench {
             .border_color(border)
             .bg(self.color("settings.checkboxBackground"))
             .when(checked, |checkbox| checkbox.child(self.icon("check", 16., 16., self.color("settings.checkboxForeground"))));
-        let row = div().id(("setting-bool", index)).flex();
+        // settingsEditor2.css: `.setting-item-description` (margin-top -1px) holds the checkbox and the description.
+        let row = div().id(("setting-bool", index)).mt(px(-1.)).flex();
         // `.monaco-custom-toggle.disabled` under a policy: dimmed, the row does not toggle it.
         let row = match self.settings_editor.inspections[index].has_policy_value {
             true => row.child(checkbox.opacity(0.4)),
             false => row.cursor_pointer().on_click(cx.listener(move |workbench, _, _, cx| workbench.write_setting(index, Some(json!(!checked)), false, cx))).child(checkbox),
         };
         row
-            .child(div().flex_1().min_w_0().child(description))
+            .child(div().debug_selector(|| format!("setting-description-{key}")).flex_1().min_w_0().child(description))
     }
 
     /// The control of a non-boolean setting: a select, a text input, a list of values, or Edit in settings.json.
