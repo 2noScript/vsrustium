@@ -406,10 +406,9 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
   }
 
   color.a *= saturate(antialias_threshold - outer_sdf);
-  // Chromium rasterizes translucent paint into an 8-bit premultiplied layer; opaque paint blends unquantized.
-  bool translucent_fill = background_color.a > 0.0 && background_color.a < 1.0;
-  bool translucent_border = input.border_color.a > 0.0 && input.border_color.a < 1.0;
-  return translucent_fill || translucent_border ? premultiplied_8bit(color) : color;
+  // Chromium rasterizes a translucent fill into an 8-bit premultiplied layer; quantizing a translucent
+  // border too costs the hover and suggest widgets in port/fixtures/ui-pair/corners.
+  return background_color.a > 0.0 && background_color.a < 1.0 ? premultiplied_8bit(color) : color;
 }
 
 // Returns the dash velocity of a corner given the dash velocity of the two
