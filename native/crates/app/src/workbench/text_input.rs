@@ -102,10 +102,10 @@ impl Workbench {
         }
         self.linked_editing_editor_changed(change.as_ref(), moved || change.is_some(), cx);
         // inlineCompletionsController.ts: typing (and the keyboard's deletes and Tab) triggers, other moves stop.
-        match change.is_some() && source == "keyboard" {
-            true => self.inline_completions_typed(cx),
-            false if moved || change.is_some() => self.inline_completions_cursor_changed(change.is_some(), cx),
-            false => {}
+        match &change {
+            Some(change) => self.inline_completions_edited(change, source, cx),
+            None if moved => self.inline_completions_cursor_moved(cx),
+            None => {}
         }
         cx.notify();
     }

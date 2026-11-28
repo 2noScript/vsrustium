@@ -13,7 +13,7 @@ use super::Workbench;
 use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner};
-use crate::editor::{EditReason, OpenEditor, Position, char_column, utf16_column};
+use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, char_column, utf16_column};
 use crate::ghost_text::{GhostText, GhostTextMode, Replacement, compute_ghost_text, inline_completion_is_visible};
 use crate::language_features::Candidate;
 
@@ -33,8 +33,10 @@ pub(super) struct InlineCompletions {
     items: Vec<Item>,
     /// The (handle, pid) of the lists the items came from, freed when replaced (`$freeInlineCompletionsList`).
     lists: Vec<(u64, u64)>,
-    /// `_selectedInlineCompletionId`: Alt+] and Alt+[ move it.
-    selected: usize,
+    /// `_selectedInlineCompletionId`: the edit Alt+] and Alt+[ moved to; the first visible item otherwise.
+    selected: Option<Replacement>,
+    /// The model version the items' edits are in; `createStateWithAppliedEdit` moves them through each edit since.
+    version: u32,
     /// The item whose show the provider heard (`handleItemDidShow`).
     shown: Option<(u64, u64, u64)>,
     request: Option<Task<()>>,
@@ -50,6 +52,10 @@ struct Item {
     pid: u64,
     idx: u64,
     edit: Replacement,
+    /// `_originalRange`: the range the provider gave, before the edits since moved it.
+    original: (Position, Position),
+    /// `forwardStable`: the list's `enableForwardStability`; its shown item stays first when it is asked again.
+    forward_stable: bool,
     command: Value,
     /// `insertText.snippet`: the template the snippet controller inserts; `edit.text` is its plain text.
     snippet: Option<String>,
@@ -78,7 +84,7 @@ impl Workbench {
 
     pub(super) fn register_inline_completions(&mut self) {
         self.commands.register("editor.action.inlineSuggest.trigger", |workbench, _, _, cx| {
-            workbench.trigger_inline_completions(true, None, cx);
+            workbench.trigger_inline_completions(true, false, None, cx);
             Outcome::done()
         });
         self.commands.register("editor.action.inlineSuggest.commit", |workbench, _, window, cx| {
@@ -139,13 +145,41 @@ impl Workbench {
         self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| (registration.handle, registration.args.clone())).collect()
     }
 
-    /// `onDidType` and the commands that do not type (Tab, Delete Left/Right, accept): a session starts or asks again.
-    pub(super) fn inline_completions_typed(&mut self, cx: &mut Context<Self>) {
+    /// `createStateWithAppliedEdit`, then the refetch of a text change: typing (and the keyboard's deletes and Tab,
+    /// `onDidType`) starts a session or asks again, any other edit asks again while a session runs.
+    pub(super) fn inline_completions_edited(&mut self, change: &ContentChanged, source: &str, cx: &mut Context<Self>) {
+        self.rebase_inline_completions();
+        self.update_ghost_text(cx);
         let Some(editor) = self.editors.active() else { return };
-        if self.suggest_setting(editor, "editor.inlineSuggest.enabled") == json!(false) {
+        let starts = match source == "keyboard" {
+            true => self.suggest_setting(editor, "editor.inlineSuggest.enabled") != json!(false),
+            false => self.inline_completions.active,
+        };
+        if !starts {
             return;
         }
-        self.trigger_inline_completions(false, None, cx);
+        // `_preserveCurrentCompletionReasons`: undo, redo and a partial accept keep the shown item first.
+        let preserve_current = change.is_undoing || change.is_redoing || source == "inlineSuggestion.accept";
+        self.trigger_inline_completions(false, preserve_current, None, cx);
+    }
+
+    /// Moves the items' edits through the model's edits since `version`; without the log of them the items go.
+    fn rebase_inline_completions(&mut self) {
+        let Some(editor) = self.editors.active() else { return };
+        let model = editor.text_model();
+        let seen = self.inline_completions.version;
+        if model.version_id == seen {
+            return;
+        }
+        if !model.edits.first().is_some_and(|(version, ..)| *version <= seen) {
+            self.inline_completions.items.clear();
+        }
+        for &(_, start, end, new_end) in model.edits.iter().filter(|(version, ..)| *version >= seen) {
+            for item in &mut self.inline_completions.items {
+                item.edit = rebased(&item.edit, start, end, new_end);
+            }
+        }
+        self.inline_completions.version = model.version_id;
     }
 
     /// `onDidChangeInlineCompletions` of a provider (`$emitInlineCompletionsChange`): it alone is asked again with its
@@ -158,17 +192,12 @@ impl Workbench {
         if self.inline_completions.ghost.is_some() && self.selected_item().is_some_and(|item| item.handle != handle) {
             return;
         }
-        self.trigger_inline_completions(false, Some((handle, change_hint)), cx);
+        self.trigger_inline_completions(false, false, Some((handle, change_hint)), cx);
     }
 
-    /// `onDidChangeCursorPosition` by the user or the API: a shown ghost text stops; any edit asks again while
-    /// a session runs.
-    pub(super) fn inline_completions_cursor_changed(&mut self, edited: bool, cx: &mut Context<Self>) {
+    /// `onDidChangeCursorPosition` by the user or the API without an edit: a shown ghost text stops.
+    pub(super) fn inline_completions_cursor_moved(&mut self, cx: &mut Context<Self>) {
         if !self.inline_completions.active {
-            return;
-        }
-        if edited {
-            self.trigger_inline_completions(false, None, cx);
             return;
         }
         if self.inline_completions.ghost.is_some() {
@@ -188,8 +217,10 @@ impl Workbench {
     }
 
     /// `trigger` and `_fetchInlineCompletionsPromise`: after the debounce (none for an explicit request) every
-    /// provider is asked at the cursor, or only the `provider` that changed, with its change hint.
-    fn trigger_inline_completions(&mut self, explicit: bool, provider: Option<(u64, Value)>, cx: &mut Context<Self>) {
+    /// provider is asked at the cursor, or only the `provider` that changed, with its change hint. The selected item
+    /// is preserved for the answer when `preserve_current`, explicit or forward stable (`itemToPreserve`).
+    fn trigger_inline_completions(&mut self, explicit: bool, preserve_current: bool, provider: Option<(u64, Value)>, cx: &mut Context<Self>) {
+        let preserve = self.selected_item().filter(|item| explicit || preserve_current || item.forward_stable).map(|item| (item.handle, item.pid, item.idx));
         let Some(editor) = self.editors.active() else { return };
         let mut providers = self.inline_completion_handles(editor);
         let mut change_hint = Value::Null;
@@ -229,7 +260,7 @@ impl Workbench {
                     }
                     return;
                 }
-                workbench.set_inline_completion_lists(lists, cx);
+                workbench.set_inline_completion_lists(lists, preserve, cx);
             });
         }));
     }
@@ -255,8 +286,9 @@ impl Workbench {
         providers.iter().map(|(handle, _)| (*handle, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideInlineCompletions", vec![json!(handle), uri.clone(), position.clone(), context.clone()]))).collect()
     }
 
-    /// `InlineCompletionsSource` keeps the items of the new lists; the old lists are freed.
-    fn set_inline_completion_lists(&mut self, lists: Vec<(u64, Value)>, cx: &mut Context<Self>) {
+    /// `createStateWithAppliedResults`: the items of the new lists, the item to preserve first while it can be reused
+    /// at the cursor; the old lists are freed, but the preserved item's.
+    fn set_inline_completion_lists(&mut self, lists: Vec<(u64, Value)>, preserve: Option<(u64, u64, u64)>, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let lines = editor.document().lines.clone();
         let head = editor.selection().head;
@@ -264,23 +296,35 @@ impl Workbench {
         let mut list_ids = Vec::new();
         for (handle, list) in &lists {
             let pid = list["pid"].as_u64().unwrap_or_default();
+            let forward_stable = list["enableForwardStability"] == json!(true);
             list_ids.push((*handle, pid));
             for completion in list["items"].as_array().into_iter().flatten() {
                 if completion["isInlineEdit"] == json!(true) {
                     continue;
                 }
                 if let Some(item) = completion_item(&lines, head, editor.document().indentation, *handle, pid, completion) {
-                    items.push(item);
+                    items.push(Item { forward_stable, ..item });
                 }
             }
         }
-        let previous = self.selected_item().map(|item| (item.handle, item.edit.text.clone()));
+        let version = editor.text_model().version_id;
+        let preserved = preserve.and_then(|id| self.inline_completions.items.iter().find(|item| (item.handle, item.pid, item.idx) == id)).filter(|item| can_be_reused(item, &lines, head)).cloned();
+        if let Some(preserved) = preserved {
+            match items.iter().position(|item| item.edit == preserved.edit) {
+                Some(index) => items[..=index].rotate_right(1),
+                None => {
+                    list_ids.push((preserved.handle, preserved.pid));
+                    items.insert(0, preserved);
+                }
+            }
+        }
         let old = std::mem::replace(&mut self.inline_completions.lists, list_ids);
         self.inline_completions.items = items;
-        // `itemToPreserve`: the selected completion stays selected while the new lists still hold it.
-        self.inline_completions.selected = previous.and_then(|(handle, text)| self.visible_items().iter().position(|item| item.handle == handle && item.edit.text == text)).unwrap_or(0);
+        self.inline_completions.version = version;
         for (handle, pid) in old {
-            self.free_inline_completion_list(handle, pid, "tokenCancellation");
+            if !self.inline_completions.lists.contains(&(handle, pid)) {
+                self.free_inline_completion_list(handle, pid, "tokenCancellation");
+            }
         }
         self.update_ghost_text(cx);
     }
@@ -296,7 +340,9 @@ impl Workbench {
         let head = editor.selection().head;
         let mut visible: Vec<&Item> = Vec::new();
         for item in &self.inline_completions.items {
-            if inline_completion_is_visible(&item.edit, None, lines, head) && !visible.iter().any(|other| other.edit == item.edit) {
+            // shortcut: the edit stands for `semanticId`, the edit without the common prefix and suffix; trim it when two
+            // ranges around the same change must count as one item.
+            if inline_completion_is_visible(&item.edit, Some(item.original.0), lines, head) && !visible.iter().any(|other| other.edit == item.edit) {
                 visible.push(item);
             }
         }
@@ -305,12 +351,19 @@ impl Workbench {
 
     fn selected_item(&self) -> Option<Item> {
         let visible = self.visible_items();
-        visible.get(self.inline_completions.selected.min(visible.len().saturating_sub(1))).map(|item| (*item).clone())
+        let selected = visible.iter().find(|item| Some(&item.edit) == self.inline_completions.selected.as_ref());
+        selected.or(visible.first()).map(|item| (*item).clone())
     }
 
     /// `state`: the selected item's ghost text in `editor.inlineSuggest` mode (`subwordSmart`), drawn as injected
     /// text on its line and a view zone for its other lines.
     fn update_ghost_text(&mut self, cx: &mut Context<Self>) {
+        // `selectedInlineCompletionIndex`: a selection no visible item has resets, so it does not jump back later.
+        if let Some(selected) = &self.inline_completions.selected
+            && !self.visible_items().iter().any(|item| &item.edit == selected)
+        {
+            self.inline_completions.selected = None;
+        }
         let ghost = self.current_ghost_text();
         if ghost == self.inline_completions.ghost {
             return;
@@ -390,11 +443,13 @@ impl Workbench {
     /// `next`/`previous`: the selection wraps around the visible items; an explicit request asks first when the
     /// session has only the automatic ones.
     fn cycle_inline_completions(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let count = self.visible_items().len();
-        if count == 0 {
+        let visible = self.visible_items();
+        if visible.is_empty() {
             return;
         }
-        self.inline_completions.selected = (self.inline_completions.selected as isize + delta).rem_euclid(count as isize) as usize;
+        let index = visible.iter().position(|item| Some(&item.edit) == self.inline_completions.selected.as_ref()).unwrap_or(0);
+        let next = (index as isize + delta).rem_euclid(visible.len() as isize) as usize;
+        self.inline_completions.selected = Some(visible[next].edit.clone());
         self.update_ghost_text(cx);
     }
 
@@ -433,7 +488,7 @@ impl Workbench {
             let args = item.command["arguments"].as_array().cloned().unwrap_or_default();
             self.execute_command(id, args, window, cx);
         }
-        self.trigger_inline_completions(false, None, cx);
+        self.trigger_inline_completions(false, false, None, cx);
     }
 
     /// `acceptNextWord`/`acceptNextLine`: the ghost text's first word (or line) is inserted and the session goes on.
@@ -447,6 +502,7 @@ impl Workbench {
         let text = if text.is_empty() { part.text.chars().take(1).collect() } else { text };
         let position = Position::new(ghost.line, part.column);
         let Some(editor) = self.editors.active_mut() else { return };
+        editor.push_undo_stop();
         let end = crate::editor::end_of(position, &text);
         let change = editor.execute_edits(vec![(position, position, text.clone(), false)], Some(vec![crate::editor::Selection::caret(end)]), EditReason::Unknown("inlineSuggestion.accept"));
         self.host.send("ExtHostLanguageFeatures", "$handleInlineCompletionPartialAccept", vec![json!(item.handle), json!(item.pid), json!(item.idx), json!(text.encode_utf16().count()), json!({ "kind": if kind == PartialKind::Word { 0 } else { 1 }, "acceptedLength": text.encode_utf16().count() })]);
@@ -491,6 +547,29 @@ enum PartialKind {
     Line,
 }
 
+/// stringEdit.ts `applyEditsToRanges` for one range and one edit (`start..end` now ending at `new_end`): a range the
+/// edit touches grows over its new text.
+fn rebased(edit: &Replacement, start: Position, end: Position, new_end: Position) -> Replacement {
+    let moved = |position: Position| match position.line == end.line {
+        true => Position::new(new_end.line, new_end.column + position.column - end.column),
+        false => Position::new(position.line + new_end.line - end.line, position.column),
+    };
+    let range = if edit.end < start {
+        (edit.start, edit.end)
+    } else if edit.start > end {
+        (moved(edit.start), moved(edit.end))
+    } else {
+        (edit.start.min(start), if edit.end <= end { new_end } else { moved(edit.end) })
+    };
+    Replacement { start: range.0, end: range.1, text: edit.text.clone() }
+}
+
+/// `canBeReused`: the item's edit holds the cursor, shows, and is not shorter than the provider's range.
+fn can_be_reused(item: &Item, lines: &[String], head: Position) -> bool {
+    let length = |start: Position, end: Position| (end.line - start.line, if end.line == start.line { end.column - start.column } else { end.column });
+    item.edit.start <= head && head <= item.edit.end && inline_completion_is_visible(&item.edit, Some(item.original.0), lines, head) && length(item.edit.start, item.edit.end) >= length(item.original.0, item.original.1)
+}
+
 /// `acceptNextWord`'s word: leading whitespace, then a word or one other char.
 fn next_word(text: &str) -> String {
     let whitespace = text.len() - text.trim_start_matches([' ', '\t']).len();
@@ -515,7 +594,11 @@ fn completion_item(lines: &[String], head: Position, indentation: crate::editor:
         let line = (line.as_u64().unwrap_or(1).max(1) as usize - 1).min(lines.len() - 1);
         Position::new(line, char_column(&lines[line], column.as_u64().unwrap_or(1).max(1) as usize - 1))
     };
-    let positions = |range: &Value| (position(&range["startLineNumber"], &range["startColumn"]), position(&range["endLineNumber"], &range["endColumn"]));
+    // `Range` orders its ends, so a provider's reversed range is the same range.
+    let positions = |range: &Value| {
+        let (start, end) = (position(&range["startLineNumber"], &range["startColumn"]), position(&range["endLineNumber"], &range["endColumn"]));
+        (start.min(end), start.max(end))
+    };
     let range = &completion["range"];
     let (start, end) = match range.is_object() {
         true => positions(range),
@@ -530,7 +613,7 @@ fn completion_item(lines: &[String], head: Position, indentation: crate::editor:
         let (start, end) = positions(&edit["range"]);
         additional_edits.push((start, end, edit["text"].as_str().unwrap_or_default().to_owned()));
     }
-    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, command: completion["command"].clone(), snippet, additional_edits })
+    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, original: (start, end), forward_stable: false, command: completion["command"].clone(), snippet, additional_edits })
 }
 
 #[cfg(test)]
