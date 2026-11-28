@@ -2,8 +2,7 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
     util::{
-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
-        round_to_device_pixel,
+        round_half_toward_zero, round_stroke_to_device_pixel, round_to_device_pixel,
     },
 };
 use collections::{FxHashMap, FxHashSet};
@@ -261,7 +260,7 @@ impl TaffyLayoutEngine {
 
                     let measured_size: Size<Pixels> =
                         (node_context.measure)(known_dimensions, available_space, window, cx);
-                    snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
+                    ceil_measured_size_to_layout_units(measured_size, scale_factor).into()
                 },
             )
             .expect(EXPECT_MESSAGE);
@@ -409,8 +408,10 @@ impl From<LayoutId> for NodeId {
     }
 }
 
-fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+// Chromium ceils a measured text run to a LayoutUnit (1/64 px), not to a device pixel:
+// a 12.54px count badge label stays 12.55px wide, where a device-pixel ceil made the badge 1 device px wider.
+fn ceil_measured_size_to_layout_units(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
+    size.map(|d| (d.0.max(0.0) * 64.0).ceil() / 64.0 * scale_factor)
 }
 
 fn border_widths_to_taffy(
@@ -745,6 +746,12 @@ impl From<Size<Pixels>> for Size<AvailableSpace> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_sizes_ceil_to_chromiums_layout_unit() {
+        let measured = ceil_measured_size_to_layout_units(size(Pixels(12.539), Pixels(13.0)), 2.0);
+        assert_eq!((measured.width, measured.height), (25.09375, 26.0));
+    }
 
     #[test]
     fn border_widths_to_taffy_use_stroke_snapping() {
