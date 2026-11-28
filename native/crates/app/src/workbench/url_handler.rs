@@ -121,7 +121,7 @@ async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_wi
     if ask {
         let message = format!("An external application wants to open '{label}' in {}. Do you want to open {what}?", crate::product::name_long());
         let detail = "If you did not initiate this request, it may represent an attempted attack on your system. Unless you took an explicit action to initiate this request, you should press 'No'";
-        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, PromptLevel::Warning, &message, Some(detail), &["Yes", "No"], Some("Allow opening local paths without asking"), cx)) else {
+        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(detail), &["Yes", "No"], Some("Allow opening local paths without asking"), cx)) else {
             return true;
         };
         let Ok((0, checked)) = answer.await else { return true };
@@ -194,7 +194,7 @@ async fn handle_extension_url(workbench: &WeakEntity<Workbench>, uri: Uri, trust
             false => text,
         };
         let message = format!("Allow '{display_name}' extension to open this URI?");
-        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, PromptLevel::Info, &message, Some(&label), &["Open", "Cancel"], Some("Do not ask me again for this extension"), cx)) else {
+        let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&label), &["Open", "Cancel"], Some("Do not ask me again for this extension"), cx)) else {
             return true;
         };
         let Ok((0, checked)) = answer.await else { return true };

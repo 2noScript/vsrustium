@@ -164,7 +164,7 @@ impl Workbench {
         }
         let (message, detail) = save_confirm_text(names);
         let save = if names.len() > 1 { "Save All" } else { "Save" };
-        let answer = dialog::show_message_box(window, PromptLevel::Warning, &message, Some(&detail), &[save, "Don't Save", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[save, "Don't Save", "Cancel"], None, cx);
         cx.background_executor()
             .spawn(async move {
                 let result = match answer.await {
@@ -247,7 +247,7 @@ async fn confirm_before_close(workbench: &WeakEntity<Workbench>, keyboard: bool,
         if !asks_before_close(&workbench.setting("window.confirmBeforeClose"), keyboard) {
             return None;
         }
-        Some(dialog::show_message_box(window, PromptLevel::Info, "Are you sure you want to close the window?", None, &["Close Window", "Cancel"], Some("Do not ask me again"), cx))
+        Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, "Are you sure you want to close the window?", None, &["Close Window", "Cancel"], Some("Do not ask me again"), cx))
     });
     let Ok(Some(answer)) = asked else { return true };
     let Ok((button, checked)) = answer.await else { return false };
@@ -263,7 +263,7 @@ async fn confirm_before_quit(workbench: &WeakEntity<Workbench>, keyboard: bool, 
         if !asks_before_close(&workbench.setting("window.confirmBeforeClose"), keyboard) {
             return None;
         }
-        Some(dialog::show_message_box(window, PromptLevel::Info, "Are you sure you want to quit?", None, &["Quit", "Cancel"], None, cx))
+        Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, "Are you sure you want to quit?", None, &["Quit", "Cancel"], None, cx))
     });
     let Ok(Some(answer)) = asked else { return true };
     matches!(answer.await, Ok((0, _)))
@@ -321,7 +321,7 @@ async fn backup_failed(workbench: &WeakEntity<Workbench>, reason: ShutdownReason
         let names = workbench.modified_working_copy_names();
         let advice = "Try saving or reverting the editors with unsaved changes first and then try again.";
         let detail = format!("{}\n{advice}", file_names_message(&names));
-        Some(dialog::show_message_box(window, PromptLevel::Critical, "The following editors with unsaved changes could not be saved to the backup location.", Some(&detail), &["OK", force], None, cx))
+        Some(dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "The following editors with unsaved changes could not be saved to the backup location.", Some(&detail), &["OK", force], None, cx))
     });
     let Ok(Some(answer)) = answer else { return false };
     !matches!(answer.await, Ok((1, _)))

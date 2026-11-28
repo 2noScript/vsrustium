@@ -121,7 +121,7 @@ impl Workbench {
                 }
             };
             let (message, detail, install_label) = install_prompt(&extension.display_name, &extension.publisher_display_name, &justification);
-            let Ok(answer) = cx.update(|window, cx| crate::dialog::show_message_box(window, PromptLevel::Info, &message, Some(&detail), &[&install_label, "Cancel"], None, cx)) else {
+            let Ok(answer) = cx.update(|window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &message, Some(&detail), &[&install_label, "Cancel"], None, cx)) else {
                 return;
             };
             if !matches!(answer.await, Ok((0, _))) {

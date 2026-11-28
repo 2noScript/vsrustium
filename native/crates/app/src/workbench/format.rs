@@ -294,7 +294,7 @@ impl Workbench {
         }
         let language = editor.document().language_id.clone();
         let message = format!("There is no formatter for '{language}' files installed.");
-        let answer = dialog::show_message_box(window, PromptLevel::Info, &message, None, &["Install Formatter...", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, None, &["Install Formatter...", "Cancel"], None, cx);
         let workbench = cx.entity().downgrade();
         let task = window.spawn(cx, async move |cx| {
             if answer.await.is_ok_and(|(button, _)| button == 0) {
@@ -341,7 +341,7 @@ impl Workbench {
         let key = key.clone();
         if mode == Mode::Explicit {
             return cx.spawn(async move |workbench, cx| {
-                let answer = window.update(cx, |_, window, cx| dialog::show_message_box(window, PromptLevel::Info, "Configure Default Formatter", Some(&message), &["Configure...", "Cancel"], None, cx)).ok()?;
+                let answer = window.update(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, "Configure Default Formatter", Some(&message), &["Configure...", "Cancel"], None, cx)).ok()?;
                 if !answer.await.is_ok_and(|(button, _)| button == 0) {
                     return None;
                 }

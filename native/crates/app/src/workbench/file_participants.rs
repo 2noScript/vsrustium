@@ -34,7 +34,7 @@ impl Workbench {
         let (sender, receiver) = oneshot::channel();
         // An edit that needs confirmation always asks, with no checkbox, and always previews.
         if needs_confirmation {
-            let answer = dialog::show_message_box(window, PromptLevel::Info, &message, None, &["Show Preview", "Skip Changes"], None, cx);
+            let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, None, &["Show Preview", "Skip Changes"], None, cx);
             cx.background_executor()
                 .spawn(async move {
                     let show_preview = matches!(answer.await, Ok((0, _))).then_some(true);
@@ -43,7 +43,7 @@ impl Workbench {
                 .detach();
             return Outcome::Pending(receiver);
         }
-        let answer = dialog::show_message_box(window, PromptLevel::Info, &message, None, &["OK", "Show Preview", "Skip Changes"], Some("Do not ask me again"), cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, None, &["OK", "Show Preview", "Skip Changes"], Some("Do not ask me again"), cx);
         let storage = self.profile_storage.clone();
         cx.background_executor()
             .spawn(async move {

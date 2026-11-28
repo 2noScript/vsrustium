@@ -98,6 +98,7 @@ impl Workbench {
         // `_previewEdit`: another preview asks before it replaces this one.
         let answer = crate::dialog::show_message_box(
             window,
+            crate::dialog::InTests::Confirm,
             PromptLevel::Info,
             "Another refactoring is being previewed.",
             Some("Press 'Continue' to discard the previous refactoring and continue with the current refactoring."),

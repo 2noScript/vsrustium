@@ -405,7 +405,7 @@ impl Workbench {
     /// `handleSettingOption`: confirm, turn the detection on, and pick again among that type's tasks.
     fn enable_task_detection(&mut self, task_type: String, window: &mut Window, cx: &mut Context<Self>) {
         let message = format!("Task detection for {task_type} tasks causes files in any workspace you open to be run as code. Enabling {task_type} task detection is a user setting and will apply to any workspace you open. \n\n Do you want to enable {task_type} task detection for all workspaces?");
-        let answer = dialog::show_message_box(window, PromptLevel::Warning, &message, None, &["Yes", "No"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, None, &["Yes", "No"], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if !matches!(answer.await, Ok((0, _))) {
                 return;

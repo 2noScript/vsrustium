@@ -56,7 +56,7 @@ impl Workbench {
         if let State::Idle { error: None, not_available: true } = state
             && window.is_window_active()
         {
-            let _ = window.prompt(PromptLevel::Info, "There are currently no updates available.", None, &["OK"], cx);
+            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, "There are currently no updates available.", None, &["OK"], None, cx));
         }
         self.update_title_bar_state_changed(window, cx);
         cx.notify();

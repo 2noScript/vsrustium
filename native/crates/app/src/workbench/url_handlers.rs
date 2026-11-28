@@ -70,7 +70,7 @@ impl Workbench {
             link.to_owned()
         };
         let message = format!("Allow '{display_name}' extension to open this URI?");
-        let answer = dialog::show_message_box(window, PromptLevel::Info, &message, Some(&label), &["Open", "Cancel"], Some("Do not ask me again for this extension"), cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&label), &["Open", "Cancel"], Some("Do not ask me again for this extension"), cx);
         cx.spawn(async move |workbench, cx| {
             let Ok((0, remember)) = answer.await else { return };
             workbench

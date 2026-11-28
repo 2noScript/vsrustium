@@ -221,13 +221,13 @@ impl Workbench {
         let Some((file, entry, _)) = self.find_local_history_entry(item) else { return };
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let message = format!("Do you want to restore the contents of '{name}'?");
-        let answer = dialog::show_message_box(window, PromptLevel::Warning, &message, Some("Restoring will discard any unsaved changes."), &["Restore", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some("Restoring will discard any unsaved changes."), &["Restore", "Cancel"], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let location = local_history::entries_folder(&workbench.history_home(), &uri_string("file", &file)).join(&entry.id);
                 if let Err(error) = std::fs::copy(&location, &file) {
-                    drop(dialog::show_message_box(window, PromptLevel::Critical, &format!("Unable to restore '{name}'."), Some(&error.to_string()), &["OK"], None, cx));
+                    drop(dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &format!("Unable to restore '{name}'."), Some(&error.to_string()), &["OK"], None, cx));
                     return;
                 }
                 if let Ok(bytes) = std::fs::read(&file) {
@@ -304,7 +304,7 @@ impl Workbench {
             1 => format!("Do you want to delete the local history entry of '{}' from {}?", first_file.file_name().unwrap_or_default().to_string_lossy(), local_history::date_label(first_entry.timestamp)),
             count => format!("Do you want to delete {count} local history entries?"),
         };
-        let answer = dialog::show_message_box(window, PromptLevel::Warning, &message, Some("This action is irreversible!"), &["Delete", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some("This action is irreversible!"), &["Delete", "Cancel"], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
@@ -447,7 +447,7 @@ impl Workbench {
     /// `Delete All`: after the confirmation, every entry of every file.
     fn delete_all_local_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = "Do you want to delete all entries of all files in local history?";
-        let answer = dialog::show_message_box(window, PromptLevel::Warning, message, Some("This action is irreversible!"), &["Delete All", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, message, Some("This action is irreversible!"), &["Delete All", "Cancel"], None, cx);
         let history_home = self.history_home();
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };

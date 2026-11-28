@@ -289,7 +289,7 @@ impl Workbench {
             false => (format!("Removing a disabled {} will lose its condition. Consider enabling the {} instead.", kind.to_lowercase(), kind.to_lowercase()), format!("Enable {kind}")),
         };
         let remove = format!("Remove {kind}");
-        let answer = crate::dialog::show_message_box(window, gpui::PromptLevel::Warning, &message, None, &[&remove, &toggle, "Cancel"], None, cx);
+        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, gpui::PromptLevel::Warning, &message, None, &[&remove, &toggle, "Cancel"], None, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok((choice, _)) = answer.await else { return };
             let _ = this.update(cx, |workbench, cx| {

@@ -110,9 +110,9 @@ impl Workbench {
         let message = format!("Would you like to undo '{}' across all files?", element.label);
         let buttons = [format!("Undo in {} Files", element.models.len()), "Undo this File".to_owned(), "Cancel".to_owned()];
         let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
-        let answer = window.prompt(PromptLevel::Info, &message, None, &buttons, cx);
+        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, &message, None, &buttons, None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            let Ok(button) = answer.await else { return };
+            let Ok((button, _)) = answer.await else { return };
             let _ = workbench.update(cx, |workbench, cx| match button {
                 0 => workbench.run_workspace_text_edit(index, Direction::Undo, cx),
                 1 => {
