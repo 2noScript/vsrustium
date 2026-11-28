@@ -324,8 +324,7 @@ impl Workbench {
         let label = symbol.name.replace('\n', "⏎");
         // GPUI rounds a text box up to whole px, Chromium places the detail after the name's exact width.
         let name = div().flex_none().w(px(super::editor_view::label_width(&label, window))).when_some(label_color, |name, color| name.text_color(color)).when(deprecated, |name| name.line_through().opacity(0.66)).child(self.find_highlighted_text(label, highlights));
-        // iconlabel.css: `margin-left: 0.5em` of the detail's 0.9em, 5.85px.
-        let detail = (!symbol.detail.is_empty()).then(|| div().debug_selector(|| "outline-detail".into()).ml(px(5.85)).text_size(px(11.7)).opacity(if focused_or_selected { 1. } else { 0.7 }).min_w_0().overflow_hidden().text_ellipsis().child(symbol.detail.clone()));
+        let detail = (!symbol.detail.is_empty()).then(|| super::icon_label::label_description().debug_selector(|| "outline-detail".into()).opacity(if focused_or_selected { 1. } else { 0.7 }).min_w_0().overflow_hidden().text_ellipsis().child(symbol.detail.clone()));
         // iconLabel.ts `setupHover` on `.monaco-icon-label`, the name and detail without the symbol icon.
         let hover = self.hover_target(gpui::SharedString::from(format!("outline-hover-{}", element.id)), HoverContent::Text(outline_element_title(element)), HoverOptions::mouse());
         let icon_label = div().relative().flex().items_center().min_w_0().overflow_hidden().child(name).children(detail).child(hover);

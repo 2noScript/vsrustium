@@ -1653,7 +1653,7 @@ impl Workbench {
                     .child(
                         // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
                         div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(instance.title())).when(!description.is_empty(), |label| {
-                            label.child(div().flex_none().ml(px(6.5)).opacity(0.7).text_size(px(11.7)).child(description))
+                            label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
                         }),
                     )
                     // terminalTabsList.ts `getDecoration`: the primary status's icon at the row's end, in its severity's color.
