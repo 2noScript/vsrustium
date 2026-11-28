@@ -169,6 +169,7 @@ impl Workbench {
         let command = command.to_owned();
         let background = self.color("button.background");
         let hover = self.color("button.hoverBackground");
+        let foreground = self.color("button.foreground");
         div().child(
             div()
                 .id(gpui::SharedString::from(format!("welcome-{command}")))
@@ -179,10 +180,10 @@ impl Workbench {
                 .justify_center()
                 .rounded(px(4.))
                 .bg(background)
-                .text_color(self.color("button.foreground"))
+                .text_color(foreground)
                 .cursor_pointer()
                 .hover(move |button| button.bg(hover))
-                .child(label.to_owned())
+                .child(self.highlighted_label(label, &[], foreground, 16., foreground))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     let (id, args) = command_link(&command);
                     workbench.execute_command(&id, args, window, cx);

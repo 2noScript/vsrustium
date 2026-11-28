@@ -1764,6 +1764,7 @@ impl Workbench {
             }
         };
         div()
+            .debug_selector(|| format!("codicon-{}", ids[0]))
             .relative()
             .size(px(box_size))
             .flex_none()
