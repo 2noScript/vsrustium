@@ -246,15 +246,26 @@ fn the_cell_and_text_edits_of_a_workspace_edit_undo_together(cx: &mut TestAppCon
     assert_eq!((sources(&workbench, cx), language(cx)), (vec!["1x".to_owned()], "rust".to_owned()));
 }
 
-#[test]
-fn a_cell_edit_is_labeled_by_its_one_operation() {
-    let label = |edits: serde_json::Value| super::cells_undo_label(edits.as_array().unwrap());
-    let cell = json!({ "cellKind": 2, "language": "python", "source": "", "outputs": [], "metadata": {} });
-    assert_eq!(label(json!([{ "editType": 1, "index": 0, "count": 0, "cells": [cell] }])), "Insert Cell");
-    assert_eq!(label(json!([{ "editType": 1, "index": 0, "count": 2, "cells": [] }])), "Delete Cells");
-    assert_eq!(label(json!([{ "editType": 6, "index": 0, "length": 1, "newIdx": 1 }])), "Move Cell");
-    assert_eq!(label(json!([{ "editType": 4, "index": 0, "language": "rust" }, { "editType": 2, "index": 0, "outputs": [] }])), "Update Cell Language");
-    assert_eq!(label(json!([{ "editType": 4, "index": 0, "language": "rust" }, { "editType": 3, "index": 0, "metadata": {} }])), "edit");
+/// `StackOperation.label` of the edits a workspace edit applied: `SpliceCellsEdit` names the cells actually removed
+/// (a count past the end is clipped), and an edit that changes nothing pushes no operation.
+#[gpui::test]
+fn a_cell_edit_is_labeled_by_the_operations_it_pushed(cx: &mut TestAppContext) {
+    let (workbench, cx) = markup_workbench(cx);
+    let label = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let key = workbench.host.notebooks.models[0].uri_string();
+            workbench.editors.undo_redo.borrow().last_label(&key).unwrap().to_owned()
+        })
+    };
+    let cell = json!({ "cellKind": 1, "language": "markdown", "source": "", "outputs": [], "metadata": {} });
+    apply_cell_edits(&workbench, json!([{ "editType": 4, "index": 0, "language": "markdown" }, { "editType": 6, "index": 0, "length": 1, "newIdx": 1 }]), cx);
+    assert_eq!(label(cx), "Move Cell");
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 0, "count": 0, "cells": [cell.clone(), cell] }]), cx);
+    assert_eq!(label(cx), "Insert Cells");
+    apply_cell_edits(&workbench, json!([{ "editType": 1, "index": 3, "count": 5, "cells": [] }]), cx);
+    assert_eq!(label(cx), "Delete Cell");
+    apply_cell_edits(&workbench, json!([{ "editType": 4, "index": 0, "language": "python" }, { "editType": 4, "index": 1, "language": "python" }]), cx);
+    assert_eq!(label(cx), "edit");
 }
 
 #[gpui::test]

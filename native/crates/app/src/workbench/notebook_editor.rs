@@ -1505,7 +1505,7 @@ impl Workbench {
     /// (0: none).
     pub(super) fn push_cells_undo(&mut self, key: &str, undo: Vec<Value>, redo: Vec<Value>, group: u64) {
         let Some(model) = self.host.notebooks.model(key) else { return };
-        let label = cells_undo_label(&redo).to_owned();
+        let label = cells_undo_label(&undo).to_owned();
         let element = UndoElement::Cells { notebook: model.uri.clone(), undo, redo };
         self.editors.undo_redo.borrow_mut().push(label, element.resources(), group, 0, false, element);
     }
@@ -1593,20 +1593,20 @@ fn cell_undo_redo_comparison_key(path: &std::path::Path) -> String {
     }
 }
 
-/// `StackOperation.label`: its one operation's label (cellEdit.ts, notebookTextModel.ts), "edit" for more. Output
-/// edits push no operation.
-fn cells_undo_label(redo: &[Value]) -> &'static str {
-    let operations: Vec<&Value> = redo.iter().filter(|edit| ![2, 7, 9].contains(&edit["editType"].as_u64().unwrap_or(0))).collect();
-    let [edit] = operations[..] else { return "edit" };
-    let inserted = edit["cells"].as_array().map_or(0, Vec::len);
-    match edit["editType"].as_u64() {
-        Some(1) if edit["count"] == 0 && inserted > 1 => "Insert Cells",
-        Some(1) if edit["count"] == 0 => "Insert Cell",
-        Some(1) if inserted == 0 && edit["count"].as_u64() > Some(1) => "Delete Cells",
+/// `StackOperation.label`: its one operation's label (cellEdit.ts, notebookTextModel.ts), "edit" for more. `undo`
+/// holds one inverse per pushed operation, so no-op and output edits count for none, as upstream.
+fn cells_undo_label(undo: &[Value]) -> &'static str {
+    let [inverse] = undo else { return "edit" };
+    let inserted = inverse["count"].as_u64().unwrap_or_default();
+    let deleted = inverse["cells"].as_array().map_or(0, Vec::len);
+    match inverse["editType"].as_u64() {
+        Some(1) if deleted == 0 && inserted > 1 => "Insert Cells",
+        Some(1) if deleted == 0 => "Insert Cell",
+        Some(1) if inserted == 0 && deleted > 1 => "Delete Cells",
         Some(1) if inserted == 0 => "Delete Cell",
         Some(1) => "Insert Cell",
         Some(4) => "Update Cell Language",
-        Some(6) if edit["length"] == 1 => "Move Cell",
+        Some(6) if inverse["length"] == 1 => "Move Cell",
         Some(6) => "Move Cells",
         _ => "Update Cell Metadata",
     }

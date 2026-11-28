@@ -49,6 +49,8 @@ pub struct StackElement<E> {
     kind: Kind,
     /// `None` while the element runs.
     actual: Option<E>,
+    /// `actual.split()` taken when it started running: upstream splits a running element too.
+    running_parts: Vec<((String, String), E)>,
 }
 
 /// `ResourceEditStack`: `past` and `future` hold element ids, the closest last.
@@ -162,7 +164,7 @@ impl<E: Split> UndoRedoService<E> {
         };
         let order = self.next_order;
         self.next_order += 1;
-        let id = self.insert(StackElement { id: 0, label, confirm_before_undo, group, source, order, resources, kind, actual: Some(actual) });
+        let id = self.insert(StackElement { id: 0, label, confirm_before_undo, group, source, order, resources, kind, actual: Some(actual), running_parts: Vec::new() });
         let resources = self.elements[&id].resources.clone();
         for (key, label) in resources {
             let stack = self.stacks.entry(key.clone()).or_insert_with(|| ResourceEditStack { label, past: Vec::new(), future: Vec::new(), locked: false, version: 1 });
@@ -187,6 +189,11 @@ impl<E: Split> UndoRedoService<E> {
         self.elements[stack.past.last()?].actual.as_ref()
     }
 
+    /// `getLastElement(resource).label`.
+    #[cfg(test)]
+    pub fn last_label(&self, key: &str) -> Option<&str> {
+        Some(&self.elements[self.stacks.get(key)?.past.last()?].label)
+    }
     /// `getLastElement` to append to (`EditStack._getOrCreateEditStackElement`).
     pub fn last_element_mut(&mut self, key: &str) -> Option<&mut E> {
         let stack = self.stacks.get(key)?;
@@ -401,6 +408,7 @@ impl<E: Split> UndoRedoService<E> {
         self.release(&running.locked);
         if let Some(element) = self.elements.get_mut(&running.id) {
             element.actual = Some(running.work);
+            element.running_parts.clear();
         }
         self.collect_garbage();
         let Some((key, _)) = self.closest_in_group(running.group, running.direction) else { return Next::Done };
@@ -519,6 +527,9 @@ impl<E: Split> UndoRedoService<E> {
         self.lock(&keys);
         let element = self.elements.get_mut(&id).expect("checked by the caller");
         let work = element.actual.take().expect("an element on a stack top is not running");
+        if matches!(element.kind, Kind::Workspace { .. }) {
+            element.running_parts = work.split();
+        }
         Next::Run(Running { id, direction, work, group: element.group, undo_confirmed, locked: keys })
     }
 
@@ -607,22 +618,27 @@ impl<E: Split> UndoRedoService<E> {
         Next::Done
     }
 
-    // shortcut: a running element (its work taken) does not split and flushes instead, upstream splits it; only a
-    // redo started while the same element's undo still runs differs.
     fn can_split(&self, id: u64) -> bool {
-        self.elements[&id].actual.as_ref().is_some_and(|actual| !actual.split().is_empty())
+        let element = &self.elements[&id];
+        match &element.actual {
+            Some(actual) => !actual.split().is_empty(),
+            None => !element.running_parts.is_empty(),
+        }
     }
 
     /// `_splitPastWorkspaceElement` / `_splitFutureWorkspaceElement`: on each stack but the ignored ones, the
     /// element's part for that resource takes its place, or it goes when there is none.
     fn split_workspace_element(&mut self, id: u64, direction: Direction, ignore: &[String]) {
-        let element = &self.elements[&id];
-        let parts = element.actual.as_ref().expect("checked by can_split").split();
+        let element = self.elements.get_mut(&id).expect("checked by can_split");
+        let parts = match &element.actual {
+            Some(actual) => actual.split(),
+            None => std::mem::take(&mut element.running_parts),
+        };
         let label = element.label.clone();
         let resources = element.resources.clone();
         let mut individual = BTreeMap::new();
         for ((key, resource_label), actual) in parts {
-            let part = StackElement { id: 0, label: label.clone(), confirm_before_undo: false, group: 0, source: 0, order: 0, resources: vec![(key.clone(), resource_label)], kind: Kind::Resource { is_valid: true }, actual: Some(actual) };
+            let part = StackElement { id: 0, label: label.clone(), confirm_before_undo: false, group: 0, source: 0, order: 0, resources: vec![(key.clone(), resource_label)], kind: Kind::Resource { is_valid: true }, actual: Some(actual), running_parts: Vec::new() };
             individual.insert(key, part);
         }
         for (key, _) in resources {

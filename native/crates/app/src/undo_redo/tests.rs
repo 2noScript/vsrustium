@@ -302,6 +302,25 @@ fn a_running_element_locks_its_stacks() {
     assert_eq!(undo(&mut service, "a"), ["undo 1"]);
 }
 
+/// `_checkWorkspaceRedo` on a locked stack: a redo reaching a workspace element whose undo still runs splits it, as
+/// upstream's element keeps its `split` while it runs; each part redoes on its own once the undo finished.
+#[test]
+fn a_redo_splits_a_running_workspace_element() {
+    let mut service = UndoRedoService::default();
+    let split = TestElement { name: "edit", parts: vec![("a", "edit a"), ("b", "edit b")] };
+    service.push("edit".into(), resources(&["a", "b"]), 0, 0, false, split);
+    let Next::ConfirmWorkspace(prompt) = service.undo("a") else { panic!("asks") };
+    let Next::Run(running) = service.undo_in_all_files(prompt) else { panic!("runs") };
+    assert!(matches!(service.redo("b"), Next::Done));
+    assert_eq!(
+        std::mem::take(&mut service.warnings),
+        ["Could not redo 'edit' across all files because there is already an undo or redo operation running on a, b", "Could not redo 'edit' because there is already an undo or redo operation running."]
+    );
+    assert!(matches!(service.finish(running), Next::Done));
+    assert_eq!(redo(&mut service, "b"), ["redo edit b"]);
+    assert_eq!(redo(&mut service, "a"), ["redo edit a"]);
+}
+
 /// `_onError`: an element that failed drops the stacks of all its resources.
 #[test]
 fn a_failed_element_drops_its_stacks() {
