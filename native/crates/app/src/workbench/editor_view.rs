@@ -114,7 +114,7 @@ impl Workbench {
                 _ => part.child(self.breadcrumbs(editor, window, cx).opacity(self.unfocused_editor_opacity(window))),
             })
             .map(|part| match self.editors.active_diff() {
-                Some(diff) => part.child(self.diff_editor_body(diff, editor, window, cx)),
+                Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
                 None if self.playground_active() => part,
                 None if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) => part,
                 None if self.shows_webview(editor) => part.child(self.webview_editor_body(editor)),
@@ -794,6 +794,8 @@ impl Workbench {
                 workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), cx);
             }))
             .capture_any_mouse_down(cx.listener(|workbench, event: &MouseDownEvent, _, cx| {
+                // In a diff editor this is the modified side: a press focuses it.
+                workbench.editors.focus_diff_side(false);
                 workbench.hide_content_hover(cx);
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
@@ -1261,9 +1263,9 @@ impl Workbench {
     }
 
     pub(super) fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        // Of a notebook's cells or the playground's snippets only the focused one has the code editor's focus.
+        // Of a notebook's cells, the playground's snippets or a diff's sides only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
-        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
+        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some();
         let focused = self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;

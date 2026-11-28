@@ -179,7 +179,7 @@ impl Workbench {
         self.update_diff_editor();
         if !options["selection"].is_null() {
             let viewport = self.editors.viewport;
-            let editor = self.editors.active_mut().expect("the diff editor's modified model");
+            let editor = self.editors.active_diff_modified_mut().expect("the diff editor's modified model");
             let (start, end) = range(editor, &options["selection"]);
             editor.move_to(start, false);
             editor.move_to(end, true);
@@ -187,7 +187,7 @@ impl Workbench {
         } else if let Some(first) = self.editors.active_diff().and_then(|diff| diff.diff.as_ref()).and_then(|diff| diff.diff.changes.first().map(|change| change.modified.start)).filter(|_| existing.is_none()) {
             // textDiffEditor.ts `revealFirstDiff`: a new editor puts its cursor on the first change and shows it.
             let viewport = self.editors.viewport;
-            let editor = self.editors.active_mut().expect("the diff editor's modified model");
+            let editor = self.editors.active_diff_modified_mut().expect("the diff editor's modified model");
             let line = Position::new(first.saturating_sub(1).min(editor.document().lines.len() - 1), 0);
             editor.move_to(line, false);
             match viewport.height == 0. {
@@ -430,7 +430,7 @@ impl Workbench {
             return;
         }
         let viewport = self.editors.viewport;
-        let editor = self.editors.active_mut().expect("the diff editor's modified model");
+        let editor = self.editors.active_diff_modified_mut().expect("the diff editor's modified model");
         let line = editor.selection().head.line;
         let target = match next {
             true => changes.iter().copied().find(|&start| start > line).unwrap_or(changes[0]),
@@ -500,7 +500,7 @@ impl Workbench {
     pub(in crate::workbench) fn diff_original_floating_host(&self, window: &Window) -> Option<FloatingHost> {
         let input = self.editors.active_diff().filter(|input| !input.inline_now)?;
         let original = input.original_editor.as_ref()?;
-        let modified = self.editors.active()?;
+        let modified = input.modified_editor.as_ref()?;
         let mut metrics = EditorMetrics::measure(window, original.document().lines.len(), LineNumbers::On, self.editor_zoom.multiplier());
         metrics.decorations_width = self.diff_side_decorations_width(original, diff_decorations_width(metrics.char_width));
         let viewport = Viewport { width: self.diff_original_pane_width(input) - metrics.content_left(), ..self.editors.viewport };
@@ -620,7 +620,11 @@ impl Workbench {
             .text_color(self.color("editor.foreground"))
             .when(side_by_side, |pane| {
                 let leave = cx.listener(|workbench, hovered: &bool, _, cx| if !hovered { workbench.commenting_hover_moved(None, cx) });
+                let left = self.diff_original_left.clone();
                 pane.child(div().id("diff-original-hover").absolute().inset_0().on_hover(leave))
+                    .child(canvas(move |bounds, _, _| left.set(f32::from(bounds.left())), |_, _, _, _| {}).absolute().inset_0())
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(|workbench, _, _, _| workbench.selecting_text = false))
+                    .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|workbench, _, _, _| workbench.selecting_text = false))
             })
             .children(rows)
             .children(widgets)
@@ -654,6 +658,16 @@ impl Workbench {
         }
         if side_by_side {
             content = content.children(self.comment_range_highlights(original, index, char_width, window));
+            let focused = input.original_focused && self.editor_focus.is_focused(window);
+            let selection = self.color(if focused { "editor.selectionBackground" } else { "editor.inactiveSelectionBackground" });
+            for (first, last, _) in original.selections.iter().filter_map(|selection| super::selected_columns(*selection, index, text)) {
+                let (left, right) = (visible_column(text, first, tab_size) as f32 * char_width, visible_column(text, last, tab_size) as f32 * char_width);
+                content = content.child(div().absolute().top_0().bottom_0().left(px(left)).w(px(right - left)).bg(selection));
+            }
+            for head in original.selections.iter().map(|selection| selection.head).filter(|head| focused && head.line == index) {
+                let left = visible_column(text, head.column, tab_size) as f32 * char_width;
+                content = content.child(div().absolute().top_0().bottom_0().left(px(left)).w(px(2.)).bg(self.color("editorCursor.foreground")));
+            }
         }
         let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, index, tab_size);
         content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
@@ -667,8 +681,26 @@ impl Workbench {
             .child(div().w(px(decorations_width)).flex_none().when(change.is_some() && self.diff_render_indicators(), |lane| lane.child(self.diff_sign(ZoneSide::Original, metrics))))
             .child(content)
             .when(side_by_side, |row| {
+                // diffEditorEditors.ts: the original side is a code editor of its own, a press focuses it and places its cursor.
+                let visible_at = move |workbench: &Workbench, x: gpui::Pixels| ((f32::from(x) - workbench.diff_original_left.get() - content_left) / char_width).max(0.);
                 row.children(self.comment_glyph(original, index, metrics, cx))
-                    .on_mouse_move(cx.listener(move |workbench, _: &gpui::MouseMoveEvent, _, cx| workbench.commenting_hover_moved(Some((model_id, index)), cx)))
+                    .debug_selector(move || format!("diff-original-line-{index}"))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&workbench.editor_focus, cx);
+                        workbench.editors.focus_diff_side(true);
+                        workbench.selecting_text = true;
+                        let visible = visible_at(workbench, event.position.x);
+                        workbench.click_text(index, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
+                    }))
+                    .on_mouse_move(cx.listener(move |workbench, event: &gpui::MouseMoveEvent, _, cx| {
+                        workbench.commenting_hover_moved(Some((model_id, index)), cx);
+                        let original_focused = workbench.editors.active_diff().is_some_and(|diff| diff.original_focused);
+                        if event.pressed_button == Some(gpui::MouseButton::Left) && workbench.selecting_text && original_focused {
+                            let visible = visible_at(workbench, event.position.x);
+                            workbench.click_text(index, visible, event.modifiers, true, 1, cx);
+                        }
+                    }))
             })
     }
 
