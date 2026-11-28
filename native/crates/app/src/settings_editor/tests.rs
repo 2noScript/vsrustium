@@ -232,11 +232,13 @@ fn a_policy_value_shows_instead_of_the_scope_value_and_is_not_configured() {
 }
 
 #[test]
-fn markdown_runs_keep_code_and_links_and_drop_their_syntax() {
-    let (text, runs) = markdown_runs("Set `afterDelay` in [Files: Auto Save](#files.autoSave \"files.autoSave\") or [x] here.");
-    assert_eq!(text, "Set afterDelay in Files: Auto Save or [x] here.");
-    assert_eq!(runs, [(4..14, MarkdownRun::Code), (18..34, MarkdownRun::Link("#files.autoSave".into()))]);
-    assert_eq!(markdown_runs("a `b").0, "a `b");
+fn descriptions_render_emphasis_lists_and_setting_links() {
+    let blocks = description_blocks("Set `afterDelay` in `#files.autoSave#`, *only* here:\n\n- one\n- two");
+    let [Block::Paragraph(paragraph), Block::List { start: None, items }] = blocks.as_slice() else { panic!("{blocks:?}") };
+    assert_eq!(paragraph.text, "Set afterDelay in Files: Auto Save, only here:");
+    let styled: Vec<_> = paragraph.spans.iter().filter(|span| span.code || span.italic || span.link.is_some()).map(|span| (&paragraph.text[span.range.clone()], span.code, span.italic, span.link.as_deref())).collect();
+    assert_eq!(styled, [("afterDelay", true, false, None), ("Files: Auto Save", false, false, Some("#files.autoSave")), ("only", false, true, None)]);
+    assert_eq!(items.len(), 2);
 }
 
 #[test]

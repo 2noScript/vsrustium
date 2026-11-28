@@ -148,7 +148,7 @@ Class 3:
 - [ ] theme.rs:151 `.tmTheme` tokenColors M; file_icons.rs:245 parent folder keys S (workbench/services/themes)
 - [ ] cli.rs:167 stdin terminal encoding (platform/environment) S
 - [ ] keybindings_editor.rs:213 command args metadata (workbench/services/keybinding) M
-- [ ] settings_editor.rs:935 `@lang:` value M; :992 markdown M (workbench/contrib/preferences)
+- [ ] settings_editor.rs:935 `@lang:` value M (workbench/contrib/preferences)
 - [ ] explorer/nesting.rs:126 second `*` (workbench/contrib/files) S
 - [ ] walkthroughs.rs:643 `featuredFor` (workbench/contrib/welcomeGettingStarted) S
 - [ ] webview.rs:398 non-file resources (workbench/contrib/webview) M

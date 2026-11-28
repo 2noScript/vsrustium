@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::command_palette::locale_compare;
 use crate::default_settings::{Setting, SettingsGroup};
+use crate::markdown::{Block, MarkdownString};
 use crate::filters::{matches_base_contiguous_sub_string, matches_contiguous_sub_string, matches_contiguous_words, matches_sub_string, matches_words};
 
 pub const MODIFIED_SETTING_TAG: &str = "modified";
@@ -966,13 +967,6 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
     Inspection { value, default_value, is_configured, overridden_scopes, overridden_default_languages, has_policy_value }
 }
 
-/// One run of `renderSettingMarkdown`'s inline markdown: a code span or a link with its href.
-#[derive(Clone, Debug, PartialEq)]
-pub enum MarkdownRun {
-    Code,
-    Link(String),
-}
-
 /// `fixSettingLinks`: `` `#key#` `` and `'#key#'` become a link named "Category: Label", or that name quoted.
 pub fn fix_setting_links(text: &str, linkify: bool) -> String {
     let pattern = regex::Regex::new(r"`#([^#\s`]+)#`|'#([^#\s']+)#'").expect("the setting link pattern compiles");
@@ -988,42 +982,10 @@ pub fn fix_setting_links(text: &str, linkify: bool) -> String {
         .into_owned()
 }
 
-/// The plain text of a setting description and its code and link runs, as byte ranges of that text.
-// shortcut: inline code and links only; emphasis, lists and fenced blocks show their source text. Upgrade with a
-// markdown renderer shared with hovers.
-pub fn markdown_runs(markdown: &str) -> (String, Vec<(std::ops::Range<usize>, MarkdownRun)>) {
-    let mut text = String::new();
-    let mut runs = Vec::new();
-    let mut rest = markdown;
-    while let Some(start) = rest.find(['`', '[']) {
-        text.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        if rest[start..].starts_with('`')
-            && let Some(end) = after.find('`')
-        {
-            let code = &after[..end];
-            runs.push((text.len()..text.len() + code.len(), MarkdownRun::Code));
-            text.push_str(code);
-            rest = &after[end + 1..];
-            continue;
-        }
-        if rest[start..].starts_with('[')
-            && let Some(close) = after.find("](")
-            && let Some(end) = after[close + 2..].find(')')
-        {
-            let label = &after[..close];
-            let target = &after[close + 2..close + 2 + end];
-            let href = target.split_once(" \"").map_or(target, |(href, _)| href);
-            runs.push((text.len()..text.len() + label.len(), MarkdownRun::Link(href.to_string())));
-            text.push_str(label);
-            rest = &after[close + 2 + end + 1..];
-            continue;
-        }
-        text.push_str(&rest[start..start + 1]);
-        rest = after;
-    }
-    text.push_str(rest);
-    (text, runs)
+/// `renderSettingMarkdown`: the description with its setting links fixed, as a trusted markdown string.
+pub fn description_blocks(description: &str) -> Vec<Block> {
+    let value = fix_setting_links(description, true);
+    crate::markdown::parse(&MarkdownString { value: &value, is_trusted: &Value::Bool(true), support_theme_icons: false })
 }
 
 /// `matchesAllTags` with the setting's `tags` set: its schema tags, `modified` when configured and `hasPolicy`
