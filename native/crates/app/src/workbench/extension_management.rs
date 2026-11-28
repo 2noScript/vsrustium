@@ -66,7 +66,8 @@ impl Workbench {
             Some(Value::String(arg)) => {
                 let (id, version) = id_and_version(arg);
                 let options = args.get(1).cloned().unwrap_or_default();
-                let pre_release = options["installPreReleaseVersion"] == true;
+                // extensionsWorkbenchService.ts: `preferPreReleases` (not a stable build) when the options do not say.
+                let pre_release = options["installPreReleaseVersion"].as_bool().unwrap_or(!crate::product::is_stable());
                 match options.get("justification") {
                     Some(justification) => workbench.install_with_justification(id, version, pre_release, justification.clone(), window, cx),
                     None => workbench.install_from_gallery(id, version, pre_release, cx),

@@ -87,7 +87,8 @@ pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version:
         // The local host starts EagerManualStart: the main side sends $startExtensionHost.
         "autoStart": false,
         "remote": { "isRemote": false, "authority": null, "connectionData": null },
-        // A product without quality is not 'stable', so upstream forwards console stacks; extension tests turn both off.
+        // A dev build (no quality) forwards console stacks; the app turns them off on a packaged stable build, extension
+        // tests turn both off.
         "consoleForward": { "includeStack": true, "logNative": false },
         "uiKind": 1,
     })

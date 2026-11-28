@@ -7,7 +7,7 @@
 // runtime and `spctl -a`. Run on the Studio after a release build and port/tools/build-exthost:
 //   port/tools/studio 'port/tools/package-app'    env IDENTITY="Developer ID Application: ..." (default ad-hoc "-";
 //   a Developer ID signs in the GUI session), NOTARIZE=1 (notarize and staple), VSCODE_GPUI_EXTENSIONS (default the reference's extensions), OUT (default native/target/VSRustium.app),
-//   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release: quality insider, version <VERSION>-insider), TAG (the GitHub release tag, default v<version>),
+//   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release: quality insider, version <VERSION>-insider; else quality stable), TAG (the GitHub release tag, default v<version>),
 //   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}')
 // Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed":
 //   VSRustium-darwin-arm64.zip and darwin-arm64-prerelease.json, and darwin-arm64.json unless PRERELEASE=1.
@@ -22,14 +22,15 @@ const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(ref, 'extension
 const out = process.env.OUT ?? join(root, 'native/target/VSRustium.app');
 const identity = process.env.IDENTITY ?? '-';
 const prerelease = process.env.PRERELEASE === '1';
-// A pre-release is an Insiders build: quality `insider` and version `<VERSION>-insider`, as gulpfile.vscode.ts writes them.
+// A latest build is a VS Code stable build, quality `stable`; a pre-release is an Insiders build: quality `insider` and
+// version `<VERSION>-insider`, as gulpfile.vscode.ts writes them.
 const version = (process.env.VERSION ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version) + (prerelease ? '-insider' : '');
 // product.json of a built app: `commit` and `date` identify the build to the update service (update.rs `Build`).
 const product = {
 	...JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')),
 	...JSON.parse(readFileSync('port/product.json', 'utf8')),
 	version,
-	...(prerelease ? { quality: 'insider' } : {}),
+	quality: prerelease ? 'insider' : 'stable',
 	commit: (await Bun.$`git rev-parse HEAD`.text()).trim(),
 	date: new Date().toISOString(),
 	...JSON.parse(process.env.PRODUCT ?? '{}'),

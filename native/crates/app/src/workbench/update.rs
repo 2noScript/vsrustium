@@ -32,6 +32,18 @@ impl Workbench {
         for id in ["update.checking", "update.downloading", "update.install", "update.installUpdate"] {
             self.commands.register(id, |_, _, _, _| Outcome::done());
         }
+        // update.ts: a stable build only; the menu item is menus.rs'.
+        if crate::product::is_stable() {
+            self.commands.register("update.showUpdateReleaseNotes", |workbench, _, window, cx| {
+                let State::Ready { update, .. } = &workbench.update_state else { return Outcome::done() };
+                let version = update.product_version.clone();
+                if version.is_empty() {
+                    return Outcome::done();
+                }
+                // `showReleaseNotes`: the notes editor, else the release notes in the browser, as ShowCurrentReleaseNotesAction.
+                workbench.execute_command("update.showCurrentReleaseNotes", vec![version.into()], window, cx)
+            });
+        }
         for id in ["update.restart", "update.restartToUpdate"] {
             self.commands.register(id, |_, _, window, cx| {
                 quit_and_install(window, cx);
@@ -136,7 +148,7 @@ fn quit_and_install(window: &mut Window, cx: &mut Context<Workbench>) {
 }
 
 /// update.ts `isMajorMinorUpdate` over updateUtils.ts `tryParseVersion` (`major.minor.patch` at the start).
-fn is_major_minor_update(before: &str, after: &str) -> bool {
+pub(super) fn is_major_minor_update(before: &str, after: &str) -> bool {
     let parse = |version: &str| -> Option<(u64, u64)> {
         let mut parts = version.split(['.', '-']);
         let major = parts.next()?.parse().ok()?;
@@ -204,6 +216,41 @@ mod tests {
             assert!(update_titles(workbench, window).is_empty());
             assert_eq!(workbench.manage_activity_title(), "Manage");
         });
+    }
+
+    #[gpui::test]
+    fn a_stable_build_shows_the_release_notes_of_a_ready_minor_update(cx: &mut TestAppContext) {
+        let update = |product_version: &str| Update { version: "bbbb".into(), product_version: product_version.into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
+        let ready = |product_version: &str| State::Ready { update: update(product_version), app: "/tmp/VSRustium.app".into() };
+        // The checkout's product.json version, 1.147.x.
+        crate::product::load(Path::new(env!("VSCODE_SRC")), false);
+        for quality in [Some("stable"), Some("insider"), None] {
+            let _quality = crate::product::test_quality::set(quality);
+            let (workbench, cx) = workbench(cx);
+            let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.register_update_actions(window, cx);
+                let spy = shown.clone();
+                workbench.commands.register("update.showCurrentReleaseNotes", move |_, args, _, _| {
+                    spy.borrow_mut().push(args);
+                    Outcome::done()
+                });
+                let stable = quality == Some("stable");
+                let item = |workbench: &Workbench, window: &Window| update_titles(workbench, window).contains(&"Show Update Release Notes".to_owned());
+                workbench.update_state_changed(&ready("1.148.0"), window, cx);
+                assert_eq!(item(workbench, window), stable, "{quality:?}");
+                assert_eq!(workbench.commands.get("update.showUpdateReleaseNotes").is_some(), stable, "{quality:?}");
+                if stable {
+                    workbench.execute_command("update.showUpdateReleaseNotes", Vec::new(), window, cx);
+                    assert_eq!(*shown.borrow(), [vec![serde_json::json!("1.148.0")]]);
+                    workbench.update_state_changed(&ready("1.147.9"), window, cx);
+                    assert!(!item(workbench, window), "a patch update has no item");
+                    workbench.update_state_changed(&State::Idle { error: None, not_available: false }, window, cx);
+                    workbench.execute_command("update.showUpdateReleaseNotes", Vec::new(), window, cx);
+                    assert_eq!(shown.borrow().len(), 1, "only a ready update has notes to show");
+                }
+            });
+        }
     }
 
     #[gpui::test]

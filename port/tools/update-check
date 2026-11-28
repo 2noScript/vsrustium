@@ -3,7 +3,7 @@
 // port/tools/build-exthost. Packages N (1.147.0), N+1 (1.148.0), a pre-release P (1.149.0-insider) and a foreign-signed
 // N+1 with package-app, serves them with port/tools/update-feed laid out like GitHub releases, and runs N from a
 // folder of its own:
-//   latest: N checks, downloads N+1, Restart to Update relaunches N+1 from the same path and arguments, settings
+//   latest: N checks, downloads N+1, the Manage menu's Show Update Release Notes opens its notes, Restart to Update relaunches N+1 from the same path and arguments, settings
 //     kept, then the release notes editor with the release's body.
 //   metered: N on a metered connection skips its automatic check until the connection is not metered, then the title
 //     bar's Update entry restarts to N+1.
@@ -86,6 +86,27 @@ async function latest() {
 	const first = launch(run);
 	// The download, sha256, extraction and codesign --verify --deep of an 800 MB bundle: up to 2 minutes on a busy host.
 	check('latest: N downloads and verifies N+1', await waitFor(run.log, 'update#setState ready', 150_000));
+	// update.ts: a stable build's Manage menu has Show Update Release Notes above Restart to Update, the menu's last item.
+	check('latest: N is a stable build', JSON.parse(readFileSync(join(run.app, 'Contents/Resources/app/product.json'), 'utf8')).quality === 'stable');
+	// The Manage button's title carries the update badge's description.
+	const manage = await buttonOf(first.pid, 'Manage[^"]*');
+	check('latest: the Manage button is in the accessibility tree', manage !== undefined);
+	await cua('click', { pid: first.pid, window_id: manage!.window_id, element_token: manage!.token });
+	await Bun.sleep(1000);
+	await cua('get_window_state', { pid: first.pid, window_id: manage!.window_id, include_accessibility_tree: false, max_image_dimension: 2048, screenshot_out_file: join(scratch, 'manage-menu.png') });
+	const item = await buttonOf(first.pid, 'Show Update Release Notes', 'AXMenuItem');
+	check('latest: the Manage menu has Show Update Release Notes', item !== undefined);
+	await cua('click', { pid: first.pid, window_id: item!.window_id, element_token: item!.token });
+	check('latest: Show Update Release Notes fetches the notes of N+1', await waitUntil(() => count(join(scratch, 'feed.log'), 'GET /notes/tags/v1.148.0') > 0, 30_000));
+	let menuNotes = false;
+	for (const start = Date.now(); !menuNotes && Date.now() - start < 20_000; await Bun.sleep(1000)) {
+		menuNotes = (await windowTree(first.pid)).includes('Release Notes: 1.148.0');
+	}
+	check('latest: Show Update Release Notes opens the release notes editor', menuNotes);
+	await screenshot(first.pid, 'latest-update-release-notes');
+	// Closed, so the notes after the update are ProductContribution's, not a restored editor's.
+	await key(first.pid, 'hotkey', { keys: ['cmd', 'w'] });
+	const fetchedBefore = count(join(scratch, 'feed.log'), 'GET /notes/tags/v1.148.0');
 	const settings = readFileSync(join(run.data, 'User/settings.json'), 'utf8');
 	await palette(first.pid, 'Restart to Update');
 	check('latest: N quit', await waitUntil(() => first.exitCode !== null || first.signalCode !== null, 30_000));
@@ -101,7 +122,7 @@ async function latest() {
 	const pid = Number((await Bun.$`pgrep -f ${`${run.app}/Contents/MacOS/vsrustium --user-data-dir ${run.data}`}`.text()).trim().split('\n')[0]);
 	current = { pid, log: join(shipit, 'ShipIt_stderr.log') };
 	await windowOf(pid);
-	check('latest: the release notes fetched', await waitUntil(() => count(join(scratch, 'feed.log'), 'GET /notes/tags/v1.148.0') > 0, 30_000));
+	check('latest: the release notes fetched', await waitUntil(() => count(join(scratch, 'feed.log'), 'GET /notes/tags/v1.148.0') > fetchedBefore, 30_000));
 	let shown = false;
 	for (const start = Date.now(); !shown && Date.now() - start < 20_000; await Bun.sleep(1000)) {
 		shown = (await windowTree(pid)).includes('Release Notes: 1.148.0');
@@ -396,13 +417,13 @@ async function screenshot(pid: number, name: string) {
 	}
 }
 
-// The AX button of a label in the main window, as the element token of a fresh read.
-async function buttonOf(pid: number, label: string) {
+// The AX element of a label (a button unless `role` says) in the main window, as the element token of a fresh read.
+async function buttonOf(pid: number, label: string, role = 'AXButton') {
 	const { window_id } = await windowOf(pid);
 	await cua('get_window_state', { pid, window_id, max_image_dimension: 1 });
 	await Bun.sleep(500);
 	const state = await cua('get_window_state', { pid, window_id, max_image_dimension: 1 });
-	const row = (state.tree_markdown as string).match(new RegExp(`\\[(\\d+)\\] AXButton "${label}"`))?.[1];
+	const row = (state.tree_markdown as string).match(new RegExp(`\\[(\\d+)\\] ${role} "${label}"`))?.[1];
 	return row ? { window_id, token: `${state.snapshot_id}:${row}` } : undefined;
 }
 
