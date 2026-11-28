@@ -233,6 +233,18 @@ fn a_click_opens_the_comparison_and_keeps_the_row_selected_and_focused(cx: &mut 
 }
 
 #[gpui::test]
+fn an_item_label_draws_its_icons(cx: &mut TestAppContext) {
+    let (_dir, workbench, receiver, cx) = workbench_in("timeline-label-icons", cx);
+    workbench.update_in(cx, |workbench, _, cx| {
+        register_git(workbench, true, cx);
+        workbench.update_timeline(cx);
+    });
+    answer(&mut timeline_requests(&receiver)[0], json!([{ "handle": "git|1", "label": "$(github) Merge pull request", "timestamp": now_ms() - 60_000 }]));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("codicon-github").is_some());
+}
+
+#[gpui::test]
 fn shift_tab_reaches_the_title_toolbar_then_the_header(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("timeline-toolbar", cx);
     workbench.update_in(cx, |workbench, window, cx| {

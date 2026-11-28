@@ -651,7 +651,7 @@ impl Workbench {
         let background = self.color("button.background");
         let command = button["command"].clone();
         let title = command["title"].as_str().unwrap_or_default().to_string();
-        let label = self.highlighted_label(&title, &[], foreground, 16., foreground);
+        let label = self.button_label(&title, foreground);
         let main = div()
             .id(gpui::SharedString::from(format!("scm-action-button-{handle}")))
             .flex_1()

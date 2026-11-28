@@ -150,3 +150,24 @@ fn the_ref_picker_groups_refs_by_category() {
     assert_eq!(labels(&entries), ["All", "Auto", "--", "v1", "--branches", "a", "b"]);
     assert_eq!(ordered[selected[0] as usize - 2].id, "refs/tags/v1");
 }
+
+struct HistoryRow(gpui::Entity<Workbench>, HistoryItemViewModel);
+
+impl gpui::Render for HistoryRow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0.update(cx, |workbench, cx| workbench.scm_history_item_row(1, 0, &self.1, false, cx))
+    }
+}
+
+#[gpui::test]
+fn a_subject_draws_its_icons(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let view_model = merge_graph(&[HistoryItem { subject: "$(github) Merge pull request".into(), ..item("M", &[]) }]).remove(0);
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let workbench = cx.new(|cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        HistoryRow(workbench, view_model)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("codicon-github").is_some());
+}

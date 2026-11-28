@@ -49,7 +49,6 @@ pub fn svg_name(codicon: &str) -> &str {
         "symbol-value" => "symbol-enum",
         "symbol-text" => "symbol-key",
         "symbol-reference" => "go-to-file",
-        "symbol-customcolor" => "add",
         "symbol-folder" => "folder",
         "symbol-type-parameter" => "symbol-parameter",
         "symbol-null" => "symbol-boolean",
