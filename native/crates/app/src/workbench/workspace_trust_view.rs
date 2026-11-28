@@ -227,6 +227,7 @@ impl Workbench {
         let target = self.trust_target();
         let entry = StatusEntry {
             entry_id: "status.workspaceTrust".into(),
+            extension_id: None,
             id: "status.workspaceTrust".into(),
             name: "Workspace Trust".into(),
             text: "$(shield) Restricted Mode".into(),

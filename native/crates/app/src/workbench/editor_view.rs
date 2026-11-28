@@ -2296,19 +2296,21 @@ impl Workbench {
         // editorStatus.ts `updateColumnSelectionModeElement`, `updateTabFocusModeElement` and `updateInputModeElement`: prominent entries.
         let mut items = Vec::new();
         if self.editors.active().is_some() && self.setting("editor.columnSelection") == true {
-            items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection"));
+            items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
         }
         if self.tab_focus_mode() {
-            items.push(("Tab Moves Focus".to_string(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode"));
+            items.push(("Tab Moves Focus".to_string(), "Disable Accessibility Mode", "editor.action.toggleTabFocusMode", "status.editor.tabFocusMode"));
         }
         if self.overtype {
-            items.push(("OVR".to_string(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode"));
+            items.push(("OVR".to_string(), "Enable Insert Mode", "editor.action.toggleOvertypeInsertMode", "status.editor.inputMode"));
         }
         let prominent_items = items.len();
         // A webview, extension, walkthrough or multi diff editor shows no editor status entries.
         // editorStatusBar.ts `ActiveCellStatus`: a notebook editor shows its active cell (an interactive window's
         // focused input is its own editor).
         let interactive_input = self.editors.active().is_some_and(|active| self.is_interactive_input(active));
+        // editorStatusBar.ts `NotebookIndentationStatus`: a notebook's indentation is an entry of its own.
+        let notebook_indentation = |(label, tooltip, command, _)| (label, tooltip, command, "notebook.status.indentation");
         let notebook_cell = self.active_notebook_editor().filter(|_| !interactive_input).and_then(|editor| Some((editor.focus, self.host.notebooks.model(&editor.notebook)?.cells.len())));
         if let Some((input, cells)) = self.repl_input_status(window) {
             // Seen in the reference with the REPL input focused: its end of line only, between the indentation and
@@ -2319,10 +2321,10 @@ impl Workbench {
                 Some((editor, index, count)) => {
                     if let Some(editor) = editor {
                         let [_, indentation, ..] = Self::editor_status_entries(editor, &self.languages);
-                        items.push(indentation);
+                        items.push(notebook_indentation(indentation));
                     }
                     items.push(eol);
-                    items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell"));
+                    items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
                 }
             }
         } else if let Some((index, count)) = notebook_cell {
@@ -2337,10 +2339,10 @@ impl Workbench {
             items.extend(selection.into_iter().chain(indentation));
             if let Some(editor) = self.editors.active().filter(|editor| editor.document().scheme == crate::notebook::CELL_SCHEME && self.active_cell_has_editor()) {
                 let [_, indentation, ..] = Self::editor_status_entries(editor, &self.languages);
-                items.push(indentation);
+                items.push(notebook_indentation(indentation));
             }
             items.extend(encoding.into_iter().chain(eol).chain(language));
-            items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell"));
+            items.push((format!("Cell {} of {count}", index + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
         } else if let Some((input, notebook)) = self.editors.active().filter(|_| interactive_input).zip(self.active_notebook_editor()) {
             // An interactive window with its input focused: the input's entries (its `activeCodeEditor`), with the
             // notebook's indentation and active cell entries once it has a cell.
@@ -2350,16 +2352,16 @@ impl Workbench {
             let active_cell = self.host.notebooks.model(&notebook.notebook).and_then(|model| model.cells.get(notebook.focus)).and_then(|cell| self.cell_model(&cell.uri));
             if let Some(cell) = active_cell {
                 let [_, cell_indentation, ..] = Self::editor_status_entries(cell, &self.languages);
-                items.push(cell_indentation);
+                items.push(notebook_indentation(cell_indentation));
             }
             items.extend([encoding, eol, language]);
             if cells > 0 {
-                items.push((format!("Cell {} of {cells}", notebook.focus.min(cells - 1) + 1), "", "notebook.centerActiveCell"));
+                items.push((format!("Cell {} of {cells}", notebook.focus.min(cells - 1) + 1), "", "notebook.centerActiveCell", "notebook.activeCellStatus"));
             }
         } else if let Some(editor) = self.editors.active().filter(|editor| editor.document().open_error.is_some()) {
             // editorStatus.ts `updateMetadataElement`: a binary editor's size; a placeholder has no text editor entries.
             if let Some(crate::editor::OpenError::Binary(size)) = editor.document().open_error {
-                items.push((super::media_preview::format_size(size), "", ""));
+                items.push((super::media_preview::format_size(size), "", "", "status.editor.info"));
             }
         } else if let Some(editor) = self.editors.active().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
@@ -2370,8 +2372,8 @@ impl Workbench {
         // A search editor's and a notebook editor's input support neither encodings nor language changes
         // (toEditorWithEncodingSupport, toEditorWithLanguageSupport).
         let fixed_input = self.editors.active().is_some_and(|editor| editor.document().scheme == SEARCH_EDITOR_SCHEME) || self.active_notebook_editor().is_some();
-        let items: Vec<_> = items.into_iter().filter(|(_, _, command)| !fixed_input || !matches!(*command, "workbench.action.editor.changeEncoding" | "workbench.action.editor.changeLanguageMode")).collect();
-        let language_index = items.iter().position(|(_, _, command)| *command == "workbench.action.editor.changeLanguageMode");
+        let items: Vec<_> = items.into_iter().filter(|(_, _, command, _)| !fixed_input || !matches!(*command, "workbench.action.editor.changeEncoding" | "workbench.action.editor.changeLanguageMode")).collect();
+        let language_index = items.iter().position(|(_, _, command, _)| *command == "workbench.action.editor.changeLanguageMode");
         // languageStatus.ts: the combined entry sits left of the language entry, the pinned ones right of it.
         let (combined, pinned) = match language_index {
             Some(_) => self.language_status_items(foreground, cx),
@@ -2382,7 +2384,7 @@ impl Workbench {
         let (margin, padding) = self.status_item_spacing();
         // modernUI statusBar.css: in compact density a `.compact-left` label keeps the 4px padding and drops its left margin.
         let (compact_right_margin, compact_padding) = if self.compact_density() { (margin, padding) } else { (5., 3.) };
-        let items = items.into_iter().enumerate().map(|(index, (label, tooltip, command))| {
+        let items = items.into_iter().enumerate().map(|(index, (label, tooltip, command, id))| {
             let compact = compact_language && Some(index) == language_index;
             // The media preview's dimensions and file size entries have neither tooltip nor command.
             let hover = (!tooltip.is_empty()).then(|| self.hover_target(tooltip, super::hover::HoverContent::Text(tooltip.into()), super::hover::HoverOptions::status_bar()));
@@ -2405,25 +2407,29 @@ impl Workbench {
                         super::quick_access::show_failure(command.to_owned(), outcome, window, cx);
                     }))
                 });
+            let name = super::status_entries::editor_status_entry_name(id);
             if index >= prominent_items {
-                return item.into_any_element();
+                return (id.to_owned(), name.to_owned(), item.into_any_element());
             }
             // `.prominent-kind` colors the container around the label's 3px margins, with modernUI statusBar.css
             // cornerRadius.small (4px).
-            div().h_full().flex_none().rounded(px(4.)).text_color(prominent.1).when_some(prominent.0, |container, background| container.bg(background)).child(item).into_any_element()
+            let item = div().h_full().flex_none().rounded(px(4.)).text_color(prominent.1).when_some(prominent.0, |container, background| container.bg(background)).child(item);
+            (id.to_owned(), name.to_owned(), item.into_any_element())
         });
-        let mut items: Vec<gpui::AnyElement> = items.collect();
+        let mut items: Vec<(String, String, gpui::AnyElement)> = items.collect();
         if let Some(language_index) = language_index {
-            items.splice(language_index + 1..language_index + 1, self.language_detection_status_item(foreground, cx).into_iter().chain(pinned));
+            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), "Language Detection".to_owned(), item));
+            items.splice(language_index + 1..language_index + 1, detection.into_iter().chain(pinned));
             if let Some(combined) = combined {
-                items.insert(language_index, combined);
+                items.insert(language_index, ("status.languageStatus".to_owned(), "Editor Language Status".to_owned(), combined));
             }
         }
+        let items: Vec<_> = items.into_iter().filter_map(|(id, name, item)| self.status_bar_entry(&id, &name, None, item, cx)).collect();
         div().h_full().flex().text_color(foreground).children(items)
     }
 
-    /// editorStatus.ts entries of the editor: text, tooltip and command.
-    fn editor_status_entries(editor: &OpenEditor, languages: &crate::languages::Languages) -> [(String, &'static str, &'static str); 5] {
+    /// editorStatus.ts entries of the editor: text, tooltip, command and status bar id.
+    fn editor_status_entries(editor: &OpenEditor, languages: &crate::languages::Languages) -> [(String, &'static str, &'static str, &'static str); 5] {
         let document = &editor.document();
         let Indentation { tab_size, insert_spaces, .. } = document.indentation;
         let indent_size = document.indentation.indent_size();
@@ -2435,11 +2441,11 @@ impl Workbench {
         let encoding = SUPPORTED_ENCODINGS.iter().find(|supported| supported.id == document.encoding).map_or(document.encoding.as_str(), |supported| supported.label_short);
         let eol = if document.eol == "\r\n" { "CRLF" } else { "LF" };
         [
-            (selection_label(editor), "Go to Line/Column", "workbench.action.gotoLine"),
-            (indentation, "Select Indentation", super::editor_status::CHANGE_INDENTATION),
-            (encoding.into(), "Select Encoding", "workbench.action.editor.changeEncoding"),
-            (eol.into(), "Select End of Line Sequence", "workbench.action.editor.changeEOL"),
-            (languages.name(&document.language_id).to_string(), "Select Language Mode", "workbench.action.editor.changeLanguageMode"),
+            (selection_label(editor), "Go to Line/Column", "workbench.action.gotoLine", "status.editor.selection"),
+            (indentation, "Select Indentation", super::editor_status::CHANGE_INDENTATION, "status.editor.indentation"),
+            (encoding.into(), "Select Encoding", "workbench.action.editor.changeEncoding", "status.editor.encoding"),
+            (eol.into(), "Select End of Line Sequence", "workbench.action.editor.changeEOL", "status.editor.eol"),
+            (languages.name(&document.language_id).to_string(), "Select Language Mode", "workbench.action.editor.changeLanguageMode", "status.editor.mode"),
         ]
     }
 }

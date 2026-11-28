@@ -195,9 +195,14 @@ impl Workbench {
     }
 
     /// The combined entry, which goes left of the language entry, and the pinned entries, which go right of it.
-    pub(super) fn language_status_items(&self, foreground: Rgba, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<AnyElement>) {
+    /// The pinned entries come with their status bar id and name.
+    pub(super) fn language_status_items(&self, foreground: Rgba, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<(String, String, AnyElement)>) {
         let view = self.language_status_view();
-        let dedicated = view.dedicated.iter().map(|status| self.extension_status_item(&dedicated_entry(status), foreground, cx).into_any_element()).collect();
+        let dedicated = view.dedicated.iter().map(|status| {
+            let entry = dedicated_entry(status);
+            let item = self.extension_status_item(&entry, foreground, cx).into_any_element();
+            (entry.id, entry.name, item)
+        }).collect();
         (self.combined_language_status_item(&view, foreground, cx), dedicated)
     }
 
@@ -412,6 +417,7 @@ pub(super) fn dedicated_entry(status: &Status) -> StatusEntry {
     let tooltip = tooltip.or_else(|| Some(linked_text_label(&status.detail)).filter(|detail| !detail.is_empty()));
     StatusEntry {
         entry_id: format!("{ID}.{}", status.id),
+        extension_id: None,
         id: status.id.clone(),
         name: format!("{} (Language Status)", status.name),
         text: compute_text(&status.short_label, status.busy),
