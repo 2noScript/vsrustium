@@ -1,0 +1,121 @@
+//! navigationActions.ts `workbench.action.focusNextPart` and `focusPreviousPart` (F6 and Shift+F6).
+
+use gpui::{App, Context, Window};
+
+use super::Workbench;
+use crate::commands::Outcome;
+use super::layout::Part;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum FocusPart {
+    Editor,
+    Panel,
+    AuxiliaryBar,
+    StatusBar,
+    ActivityBar,
+    SideBar,
+    /// The agent sessions' chat part, which the port has not: never visible.
+    Chat,
+}
+
+impl Workbench {
+    pub(super) fn register_part_navigation_commands(&mut self) {
+        self.commands.register("workbench.action.focusNextPart", |workbench, _, window, cx| {
+            workbench.focus_next_or_previous_part(true, window, cx);
+            Outcome::done()
+        });
+        self.commands.register("workbench.action.focusPreviousPart", |workbench, _, window, cx| {
+            workbench.focus_next_or_previous_part(false, window, cx);
+            Outcome::done()
+        });
+    }
+
+    fn focus_next_or_previous_part(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let part = match self.focused_part(window, cx) {
+            Some(part) => self.visible_neighbour(part, next, window),
+            None => FocusPart::Editor,
+        };
+        self.focus_part(part, window, cx);
+    }
+
+    /// `getCurrentlyFocusedPart`: the part holding the focus, none when it is nowhere in the workbench.
+    pub(super) fn focused_part(&self, window: &Window, cx: &App) -> Option<FocusPart> {
+        if let Some(part) = self.focused_action_bar_part(window) {
+            return Some(part);
+        }
+        if self.status_bar_focus.is_focused(window) {
+            return Some(FocusPart::StatusBar);
+        }
+        if let Some(view) = self.focused_movable_view(window) {
+            return Some(match self.container_location(self.view_container(&self.movable_view(view)?)) {
+                Part::SideBar => FocusPart::SideBar,
+                Part::AuxiliaryBar => FocusPart::AuxiliaryBar,
+                _ => FocusPart::Panel,
+            });
+        }
+        window.focused(cx).map(|_| FocusPart::Editor)
+    }
+
+    /// navigationActions.ts `findVisibleNeighbour`: the part after `part` in F6's order, skipping the hidden ones; an
+    /// auxiliary window has only its editor and status bar.
+    fn visible_neighbour(&self, part: FocusPart, next: bool, window: &Window) -> FocusPart {
+        use FocusPart::*;
+        let neighbour = if self.auxiliary_part_of_window(window).is_some() {
+            if part == Editor { StatusBar } else { Editor }
+        } else {
+            match (part, next) {
+                (Editor, true) | (AuxiliaryBar, false) => Panel,
+                (Editor, false) | (SideBar, true) => Chat,
+                (Chat, true) | (Panel, false) => Editor,
+                (Chat, false) | (ActivityBar, true) => SideBar,
+                (Panel, true) | (StatusBar, false) => AuxiliaryBar,
+                (AuxiliaryBar, true) | (ActivityBar, false) => StatusBar,
+                (StatusBar, true) | (SideBar, false) => ActivityBar,
+            }
+        };
+        if neighbour == Editor || self.is_focus_part_visible(neighbour, window) {
+            return neighbour;
+        }
+        self.visible_neighbour(neighbour, next, window)
+    }
+
+    fn is_focus_part_visible(&self, part: FocusPart, window: &Window) -> bool {
+        match part {
+            FocusPart::Editor => true,
+            FocusPart::Panel => self.is_part_visible(Part::Panel),
+            FocusPart::AuxiliaryBar => self.is_part_visible(Part::AuxiliaryBar),
+            FocusPart::SideBar => self.is_part_visible(Part::SideBar),
+            FocusPart::ActivityBar => self.is_part_visible(Part::ActivityBar),
+            // The auxiliary window's status bar takes no focus in the port.
+            FocusPart::StatusBar => self.auxiliary_part_of_window(window).is_none() && self.is_status_bar_visible(),
+            FocusPart::Chat => false,
+        }
+    }
+
+    /// layout.ts `focusPart`.
+    fn focus_part(&mut self, part: FocusPart, window: &mut Window, cx: &mut Context<Self>) {
+        match part {
+            FocusPart::Editor | FocusPart::Chat => self.focus_group(self.editors.id, window, cx),
+            FocusPart::StatusBar => window.focus(&self.status_bar_focus, cx),
+            FocusPart::ActivityBar => drop(self.focus_action_bar("activity", window, cx)),
+            FocusPart::SideBar => self.focus_pane_composite(Part::SideBar, window, cx),
+            FocusPart::Panel => self.focus_pane_composite(Part::Panel, window, cx),
+            FocusPart::AuxiliaryBar => self.focus_pane_composite(Part::AuxiliaryBar, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// viewPaneContainer.ts `focus`: the active container's first expanded view.
+    fn focus_pane_composite(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        let container = if part == Part::SideBar { self.side_bar_container() } else { self.active_container_in(part) };
+        // The extensions viewlet is no view container in the port; its open command focuses its search box.
+        let Some(container) = container else { return drop(self.execute_command("workbench.view.extensions", Vec::new(), window, cx)) };
+        let views = self.views_in(container);
+        if let Some(view) = views.iter().find(|view| self.is_view_visible(view.id)).or(views.first()) {
+            drop(self.execute_command(&format!("{}.focus", view.id), Vec::new(), window, cx));
+        }
+    }
+}

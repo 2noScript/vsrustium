@@ -107,6 +107,16 @@ impl Workbench {
         self.action_bars.last.insert(bar, focus);
     }
 
+    /// The part holding the focused bar item.
+    pub(super) fn focused_action_bar_part(&self, window: &Window) -> Option<super::part_navigation::FocusPart> {
+        let drawn = self.action_bars.drawn.borrow();
+        let (bar, _) = drawn.iter().find(|(_, items)| items.iter().any(|item| item.focus.is_focused(window)))?;
+        Some(match *bar {
+            "activity" | "global-activity" => super::part_navigation::FocusPart::ActivityBar,
+            other => unreachable!("the action bar {other} has no part"),
+        })
+    }
+
     /// The focused bar item's bounds as last drawn.
     pub(super) fn focused_action_bar_item(&self, window: &Window) -> Option<Bounds<Pixels>> {
         let drawn = self.action_bars.drawn.borrow();

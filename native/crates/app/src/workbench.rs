@@ -7,6 +7,7 @@ pub mod accessible_view;
 pub mod new_file;
 mod action_bar;
 mod actions;
+mod part_navigation;
 mod activity_bar_menu;
 mod breakpoint_widget;
 mod bulk_text_edits;
@@ -990,6 +991,7 @@ impl Workbench {
         workbench.register_local_history_commands();
         workbench.register_extensions_view_commands();
         workbench.register_view_focus_commands();
+        workbench.register_part_navigation_commands();
         workbench.register_move_view_actions();
         workbench.register_workspace_recommendations_commands();
         workbench.register_localization_commands();
