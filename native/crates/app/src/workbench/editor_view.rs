@@ -739,7 +739,11 @@ impl Workbench {
         let first_line = lines.start;
         let mut rows = Vec::new();
         for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
-            rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx)));
+            // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor, not the empty area's press.
+            // shortcut: the diagonal fill zones' `suppressMouseDown` (cursor to the zone's position) is left out, add it with a zone kind on multi diff zones.
+            rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
+                self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            }));
             rows.push(row);
         }
         let minimap_width = self.minimap.info.as_ref().map_or(0., |(info, _)| info.width as f32);

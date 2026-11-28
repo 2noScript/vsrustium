@@ -282,3 +282,29 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     assert!(find.left() >= area.left() && find.right() <= area.right(), "the find widget {find:?} is over the focused original side {area:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn a_press_on_the_inline_deleted_lines_leaves_the_cursor(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-zone-press", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (modified, line_height) = workbench.read_with(cx, |workbench, _| {
+        (workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id, workbench.multi_diff_line_height())
+    });
+    let selection = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().selection())
+    };
+    let before = selection(cx);
+    let area = cx.debug_bounds(format!("text-area-{modified}").leak()).expect("the modified side draws as a code editor");
+    // Inline, the deleted "two" is a view zone between "one" and "TWO".
+    cx.simulate_click(point(area.right() - px(40.), area.top() + px(line_height * 1.5)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(selection(cx), before, "a press on a view zone is not a press below the last line");
+    std::fs::remove_dir_all(dir).unwrap();
+}
