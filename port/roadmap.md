@@ -1,6 +1,6 @@
 # Port roadmap
 
-Milestones from today to a shippable port, each with its scope, its done-when check and the ledger rows it moves. `port/ledger.md` stays the source of truth for status and evidence; this file only says in which milestone a row moves. Every `todo`, `stub` and `ported` row of the ledger is named exactly once below (checked by the command at the end).
+Milestones from today to a shippable port, each with its scope, its done-when check and the ledger rows it moves. `port/ledger.md` stays the source of truth for status and evidence; this file only says in which milestone a row moves. Open work, now and later, is listed in `port/todo.md`. Every `todo`, `stub` and `ported` row of the ledger is named exactly once below (checked by the command at the end).
 
 Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Code 1.147.0: UI, keyboard and mouse, the main-thread side the extension host calls, persistence, same look and behavior, upstream logic and tests ported, checked against the reference. Fewer complete features beat more partial ones; a `shortcut:` is only for a missing platform capability or a product decision.
 
@@ -221,10 +221,7 @@ Open:
 
 ## Open findings outside the milestones
 
-- Bun host dropped from 57 to 41 MiB between milestones 1 and 2, not investigated (`port/results/benchmark.md`).
-- Wu measured 99 MiB once and 154 to 156 MiB later, cause not investigated.
-- Bun runs without `@vscode/native-watchdog` (oven-sh/bun#18546): a host with a stuck event loop is not killed. Recheck on each Bun upgrade.
-- To fix (Artur, from the workbench/contrib/files pass, row stays verified): a long tooltip wraps one path segment earlier than the reference (GPUI line breaking vs Chromium's); after Cmd+W the pin button gets its hover style only on the next mouse move (GPUI re-hit-tests on input, not after a layout change); the ui-pair run showed no TypeScript suggest list after typing `x` (unchecked, suggest row); the Explorer was not paired in the light and high contrast themes.
+Moved to `port/todo.md`, the one list of open work.
 
 ## Coverage check
 
