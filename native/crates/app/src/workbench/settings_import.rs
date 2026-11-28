@@ -132,3 +132,47 @@ fn import_sources() -> Vec<Source> {
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     settings_import::sources(&home)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::host_sync::HostSync;
+    use crate::languages::Languages;
+
+    /// Enter on the contents pick imports every part, as they all start checked.
+    #[gpui::test]
+    fn accepting_the_contents_pick_imports_every_part(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-settings-import-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = Source { name: "Cursor", user_dir: dir.join("Cursor/User"), extensions_dir: dir.join(".cursor/extensions") };
+        std::fs::create_dir_all(&source.user_dir).unwrap();
+        std::fs::write(source.user_dir.join("settings.json"), r#"{ "editor.fontSize": 17 }"#).unwrap();
+        std::fs::write(source.user_dir.join("keybindings.json"), r#"[{ "key": "cmd+alt+7", "command": "workbench.action.files.save" }]"#).unwrap();
+        let user = dir.join("data/User");
+        std::fs::create_dir_all(&user).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut profiles = crate::user_data_profile::UserDataProfilesService::load(&dir.join("data"), &dir.join("extensions"));
+            let profile = profiles.resolve(None, None, false, false);
+            cx.set_global(profiles);
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.set_user_data_profiles(profile, cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"), cx);
+            workbench
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.pick_settings_import_contents(source, window, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let keybindings = workbench.read_with(cx, |workbench, _| workbench.user_data_profiles.state.as_ref().unwrap().current.keybindings_resource.clone());
+        assert!(std::fs::read_to_string(user.join("settings.json")).unwrap().contains(r#""editor.fontSize": 17"#));
+        assert!(std::fs::read_to_string(keybindings).unwrap().contains("cmd+alt+7"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
