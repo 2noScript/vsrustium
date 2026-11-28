@@ -163,7 +163,7 @@ impl Workbench {
                 Some(_) => {}
                 None => {
                     let document = match scheme.as_str() {
-                        "file" => match self.read_document(&model_path) {
+                        scheme if crate::editor::on_disk(scheme) => match self.read_document(scheme, &model_path) {
                             Ok(document) => document,
                             // shortcut: a backup of a file that is gone stays on disk; upstream opens it as an orphaned model.
                             Err(error) => {

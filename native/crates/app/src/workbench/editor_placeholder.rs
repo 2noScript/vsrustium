@@ -83,28 +83,28 @@ impl Workbench {
 
     pub(super) fn run_placeholder_action(&mut self, label: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
-        let (error, path, uri) = (editor.document().open_error.clone(), editor.document().path.clone(), editor.document().uri());
+        let (error, scheme, path, uri) = (editor.document().open_error.clone(), editor.document().scheme.clone(), editor.document().path.clone(), editor.document().uri());
         match (error, label) {
             // binaryFileEditor.ts `openInternal`: the Open With picker; its text editor reopens the file as text.
             (Some(OpenError::Binary(_)), _) => self.show_open_with_picker(uri, super::custom_editors::TEXT_EDITOR_ID.into(), false, true, window, cx),
-            (Some(OpenError::TooLarge(_)), "Open Anyway") => self.reopen_file_editor(&path, true, false, cx),
+            (Some(OpenError::TooLarge(_)), "Open Anyway") => self.reopen_file_editor(&scheme, &path, true, false, cx),
             (Some(OpenError::TooLarge(_)), _) => drop(self.execute_command("workbench.action.openSettings", vec![json!({ "query": "workbench.editorLargeFileConfirmation" })], window, cx)),
             (Some(OpenError::NotFound), _) => {
                 // textFileService.create, then the editor pinned.
                 if std::fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok() {
-                    self.reopen_file_editor(&path, false, false, cx);
+                    self.reopen_file_editor(&scheme, &path, false, false, cx);
                 }
             }
-            (Some(OpenError::Failed), "Try Again") => self.reopen_file_editor(&path, false, false, cx),
+            (Some(OpenError::Failed), "Try Again") => self.reopen_file_editor(&scheme, &path, false, false, cx),
             (Some(OpenError::Failed), _) => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
             (None, _) => {}
         }
     }
 
     /// `group.openEditor(input)` again: the active group's editor of `path` resolves its model anew.
-    pub(super) fn reopen_file_editor(&mut self, path: &Path, unlimited: bool, as_text: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is_file(path)) else { return };
-        let document = self.read_file_editor_document(path, unlimited, as_text);
+    pub(super) fn reopen_file_editor(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool, cx: &mut Context<Self>) {
+        let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is_on_disk(scheme, path)) else { return };
+        let document = self.read_file_editor_document(scheme, path, unlimited, as_text);
         self.editors.reload(index, document);
         self.editors_changed(cx);
         cx.notify();

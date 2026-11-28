@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use config::configuration::Overrides;
 use exthost::main_thread_files::resource;
 use files::encoding;
+use files::user_data::FileUserDataProvider;
 use files::watcher::{Change, ChangeType, Watcher};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -25,7 +26,7 @@ use super::text_input::SavePhase;
 use crate::commands::Outcome;
 use crate::editor::model_service::compute_edits;
 use crate::editor::view_state::{self, ViewStates};
-use crate::editor::{EditReason, OpenEditor, OpenError, TextDocument, uri_string};
+use crate::editor::{EditReason, OpenEditor, OpenError, TextDocument, on_disk, uri_string};
 use crate::host_sync::FileJob;
 use crate::languages::{BINARY_TEXT_FILE_MODE, PLAINTEXT};
 use crate::notifications::{Action, Notification, Run, Severity};
@@ -63,7 +64,7 @@ type Stat = (SystemTime, u64);
 
 #[derive(Default)]
 pub(super) struct TextFiles {
-    stats: HashMap<PathBuf, Stat>,
+    stats: HashMap<(String, PathBuf), Stat>,
     /// textFileEditorModel.ts `preferredLanguageId`: models whose language was picked, which `files.associations`
     /// leaves alone.
     pub preferred_languages: HashSet<(String, PathBuf)>,
@@ -166,22 +167,22 @@ impl Workbench {
         language.filter(|id| self.languages.is_registered(id))
     }
 
-    /// A file's model from disk, its stat kept for the save conflict check.
-    pub(super) fn read_document(&mut self, path: &Path) -> std::io::Result<TextDocument> {
+    /// A model of a disk provider's resource (`on_disk`), its stat kept for the save conflict check.
+    pub(super) fn read_document(&mut self, scheme: &str, path: &Path) -> std::io::Result<TextDocument> {
         let bytes = std::fs::read(path)?;
         if let Some(stat) = stat(path) {
-            self.text_files.stats.insert(path.to_path_buf(), stat);
+            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
         }
-        Ok(TextDocument::from_bytes("file", path, &bytes, None, &self.languages, &self.settings.lock().unwrap()))
+        Ok(TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &self.settings.lock().unwrap()))
     }
 
     /// A file editor's model as `TextFileEditor.setInput` resolves it: a file over `workbench.editorLargeFileConfirmation`
     /// (unless `unlimited`, Open Anyway), one that seems binary (unless `as_text`) or one that does not read is an
     /// empty model with its `OpenError`, which the editor placeholder shows.
-    pub(super) fn read_file_editor_document(&mut self, path: &Path, unlimited: bool, as_text: bool) -> TextDocument {
+    pub(super) fn read_file_editor_document(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool) -> TextDocument {
         let settings = self.settings.clone();
         let settings = settings.lock().unwrap();
-        let empty = |error| TextDocument { open_error: Some(error), ..TextDocument::from_text("file", path, "", "utf8".into(), None, &self.languages, &settings) };
+        let empty = |error| TextDocument { open_error: Some(error), ..TextDocument::from_text(scheme, path, "", "utf8".into(), None, &self.languages, &settings) };
         let overrides = Overrides { resource: Some(path), ..Overrides::default() };
         let limit_mb = settings.get_value(Some("workbench.editorLargeFileConfirmation"), &overrides).and_then(|value| value.as_f64()).unwrap_or(1024.);
         if let Ok(metadata) = std::fs::metadata(path)
@@ -199,12 +200,12 @@ impl Workbench {
             return empty(OpenError::Binary(bytes.len() as u64));
         }
         if let Some(stat) = stat(path) {
-            self.text_files.stats.insert(path.to_path_buf(), stat);
+            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
         }
-        let document = TextDocument::from_bytes("file", path, &bytes, None, &self.languages, &settings);
+        let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &settings);
         match as_text {
             // binaryFileEditor.ts `setPreferredLanguageId(BINARY_TEXT_FILE_MODE)`.
-            true => TextDocument::from_text("file", path, &encoding::decode(&bytes, &document.encoding), document.encoding, Some(BINARY_TEXT_FILE_MODE), &self.languages, &settings),
+            true => TextDocument::from_text(scheme, path, &encoding::decode(&bytes, &document.encoding), document.encoding, Some(BINARY_TEXT_FILE_MODE), &self.languages, &settings),
             false => document,
         }
     }
@@ -263,7 +264,7 @@ impl Workbench {
                 let written = write.await;
                 let saved = workbench.update(cx, |workbench, cx| {
                     if let Some(stat) = written.is_ok().then(|| stat(&path)).flatten() {
-                        workbench.text_files.stats.insert(path.clone(), stat);
+                        workbench.text_files.stats.insert((scheme.clone(), path.clone()), stat);
                     }
                     let saved = workbench.finish_save(&scheme, &path, version, written, cx);
                     workbench.save_signal(saved, reason);
@@ -274,9 +275,9 @@ impl Workbench {
             .detach();
             return receiver;
         }
-        if scheme == "file" {
+        if on_disk(&scheme) {
             let language_id = editor.document().language_id.clone();
-            let written = self.write_text_file(&path, &language_id, &bytes, options);
+            let written = self.write_text_file(&scheme, &path, &language_id, &bytes, options);
             let saved = self.finish_save(&scheme, &path, version, written, cx);
             self.save_signal(saved, reason);
             let _ = sender.send(saved);
@@ -302,11 +303,11 @@ impl Workbench {
     /// fileService.ts `validateWriteFile` with the model's last stat as `mtime` and `etag`, then the write: a file
     /// changed on disk since (newer, and of another size) fails with `FILE_MODIFIED_SINCE` unless
     /// `files.saveConflictResolution` is `overwriteFileOnDisk`.
-    fn write_text_file(&mut self, path: &Path, language_id: &str, bytes: &[u8], options: SaveOptions) -> Result<(), SaveError> {
+    fn write_text_file(&mut self, scheme: &str, path: &Path, language_id: &str, bytes: &[u8], options: SaveOptions) -> Result<(), SaveError> {
         let overrides = Overrides { resource: Some(path), override_identifier: Some(language_id) };
         let resolution = self.settings.lock().unwrap().get_value(Some("files.saveConflictResolution"), &overrides);
         let prevent_conflicts = resolution != Some(json!("overwriteFileOnDisk"));
-        if let (true, false, Some(&(mtime, size)), Some((disk_mtime, disk_size))) = (prevent_conflicts, options.ignore_modified_since, self.text_files.stats.get(path), stat(path))
+        if let (true, false, Some(&(mtime, size)), Some((disk_mtime, disk_size))) = (prevent_conflicts, options.ignore_modified_since, self.text_files.stats.get(&(scheme.to_string(), path.to_path_buf())), stat(path))
             && mtime < disk_mtime
             && size != disk_size
         {
@@ -318,16 +319,15 @@ impl Workbench {
                 eprintln!("unlocking {}: {error}", path.display());
             }
         }
-        // FileUserDataProvider: the user's settings, keybindings, tasks and extensions files are written atomically.
-        let user_data = ["settings.json", "keybindings.json", "tasks.json", "extensions.json"].iter().any(|name| path.ends_with(name))
-            && path.starts_with(self.settings.lock().unwrap().user_home());
+        let user_data = scheme == files::user_data::SCHEME
+            && FileUserDataProvider::new(self.settings.lock().unwrap().user_home()).enforce_atomic_write_file(&resource(&crate::editor::uri_value(scheme, path)));
         let written = match user_data {
             true => config::service::write_user_data_file(path, bytes),
             false => std::fs::write(path, bytes),
         };
         written.map_err(|error| write_error(path, error, options.unlock))?;
         if let Some(stat) = stat(path) {
-            self.text_files.stats.insert(path.to_path_buf(), stat);
+            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
         }
         Ok(())
     }
@@ -351,7 +351,8 @@ impl Workbench {
         let model = self.editors.model(scheme, path).expect("found above");
         self.host.send_saved(&self.editors, model, became_clean);
         // storedFileWorkingCopy.ts saves only a dirty model, and only those saves reach the history tracker.
-        if scheme == "file" && was_dirty {
+        if on_disk(scheme) && was_dirty {
+            // shortcut: a `vscode-userdata` model's history is kept under its file URI, as the local history views read only those; key it by its own URI once they take any scheme.
             self.add_local_history_entry(path, cx);
         }
         cx.notify();
@@ -464,7 +465,7 @@ impl Workbench {
     /// `saveAs(source, target)`: a read-only target asks to save anyway, an untitled model's associated file that
     /// exists asks to be replaced (#67946); the source's own file saves in place.
     fn save_as_to(&mut self, scheme: String, path: PathBuf, target: PathBuf, options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
-        if scheme == "file" && path == target {
+        if on_disk(&scheme) && path == target {
             return self.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { force: true, ..options }, cx);
         }
         let readonly = self.readonly("file", &target).is_some();
@@ -515,7 +516,7 @@ impl Workbench {
         let (selections, scroll) = (source.selections.clone(), source.scroll);
         if self.editors.model("file", &target).is_none() {
             let document = match target.exists() {
-                true => self.read_document(&target),
+                true => self.read_document("file", &target),
                 false => Ok(TextDocument::from_text("file", &target, "", encoding.clone(), None, &self.languages, &self.settings.lock().unwrap())),
             };
             match document {
@@ -585,7 +586,7 @@ impl Workbench {
     /// it has none of its own (`suggestFilename`), in the dialog's default folder; a file's own path.
     fn suggest_save_path(&self, scheme: &str, path: &Path) -> PathBuf {
         let Some(model) = self.editors.model(scheme, path) else { return path.to_path_buf() };
-        if scheme == "file" || model.text_model().associated_file {
+        if on_disk(scheme) || model.text_model().associated_file {
             return path.to_path_buf();
         }
         let mut name = crate::untitled::name(model, self.untitled_names_from_content());
@@ -605,7 +606,7 @@ impl Workbench {
     pub(super) fn files_associations_changed(&mut self, cx: &mut Context<Self>) {
         let associations = self.settings.lock().unwrap().get_value(Some("files.associations"), &Overrides::default()).unwrap_or_default();
         let mut changed = Vec::new();
-        for model in self.editors.editors.iter().chain(&self.editors.models).filter(|model| model.document().scheme == "file") {
+        for model in self.editors.editors.iter().chain(&self.editors.models).filter(|model| on_disk(&model.document().scheme)) {
             let document = &model.document();
             if self.text_files.preferred_languages.contains(&(document.scheme.clone(), document.path.clone())) {
                 continue;
@@ -613,11 +614,11 @@ impl Workbench {
             let configured = crate::languages::Languages::configured_language(&associations, &document.path);
             let language = configured.unwrap_or_else(|| self.languages.language_of(&document.path, &document.lines[0]).to_string());
             if language != document.language_id {
-                changed.push((document.path.clone(), language));
+                changed.push((document.scheme.clone(), document.path.clone(), language));
             }
         }
-        for (path, language) in changed {
-            self.set_model_language("file", &path, &language, cx);
+        for (scheme, path, language) in changed {
+            self.set_model_language(&scheme, &path, &language, cx);
         }
     }
 
@@ -638,7 +639,7 @@ impl Workbench {
     /// `textFileService.revert` of a file's model: read again in its encoding (`forceResolveFromFile`) and clean; a
     /// file that is gone leaves the text and only cleans the model.
     pub(super) fn revert_text_file(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
-        if scheme != "file" {
+        if !on_disk(scheme) {
             if let Some(model) = self.editors.model_mut(scheme, path) {
                 model.mark_saved();
             }
@@ -650,7 +651,7 @@ impl Workbench {
             Ok(bytes) => {
                 let sent = self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true);
                 if let Some(stat) = stat(path) {
-                    self.text_files.stats.insert(path.to_path_buf(), stat);
+                    self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
                 }
                 sent
             }
@@ -715,10 +716,9 @@ impl Workbench {
     /// outside them, and the stats of models that are gone.
     pub(super) fn text_files_editors_changed(&mut self) {
         self.host.untitled_names_from_content = self.untitled_names_from_content();
-        let open: HashSet<PathBuf> = self.editors.editors.iter().chain(&self.editors.models).filter(|model| model.document().scheme == "file").map(|model| model.document().path.clone()).collect();
-        self.text_files.stats.retain(|path, _| open.contains(path));
-        self.text_files.orphaned.retain(|path| open.contains(path));
         let models: HashSet<(String, PathBuf)> = self.editors.editors.iter().chain(&self.editors.models).map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
+        self.text_files.stats.retain(|key, _| models.contains(key));
+        self.text_files.orphaned.retain(|path| models.iter().any(|(scheme, open)| on_disk(scheme) && open == path));
         self.text_files.preferred_languages.retain(|key| models.contains(key));
         self.watch_visible_file();
         let shown = self.editors.active().map(|editor| editor.model_id);
@@ -762,7 +762,7 @@ impl Workbench {
             return;
         }
         let inside = |path: &Path| self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| path.starts_with(&folder.path)));
-        let visible = self.editors.active().filter(|editor| editor.document().scheme == "file" && !inside(&editor.document().path)).map(|editor| editor.document().path.clone());
+        let visible = self.editors.active().filter(|editor| on_disk(&editor.document().scheme) && !inside(&editor.document().path)).map(|editor| editor.document().path.clone());
         let text_files = &mut self.text_files;
         let watcher = text_files.watcher.as_mut().expect("started above");
         text_files.watched_files.retain(|path, id| {
@@ -785,13 +785,15 @@ impl Workbench {
     /// its model once it is still gone 100 ms later (#13665), or closes its clean editors with
     /// `workbench.editor.closeOnFileDelete`; a file added back ends the orphan state.
     pub(super) fn files_changed(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
-        for change in changes {
-            let Some(model) = self.editors.model("file", &change.path) else { continue };
+        // FileUserDataProvider.handleFileChanges: a disk change reaches the `vscode-userdata` model of the path too.
+        let resources = changes.into_iter().flat_map(|change| ["file", files::user_data::SCHEME].map(|scheme| (scheme, change.clone())));
+        for (scheme, change) in resources {
+            let Some(model) = self.editors.model(scheme, &change.path) else { continue };
             // editorPlaceholder.ts: a missing file's placeholder reopens once the file is there; other placeholders keep no model.
             let open_error = model.document().open_error.clone();
             if let Some(error) = open_error {
                 if error == OpenError::NotFound && matches!(change.kind, ChangeType::Added | ChangeType::Updated) {
-                    self.reopen_file_editor(&change.path, false, false, cx);
+                    self.reopen_file_editor(scheme, &change.path, false, false, cx);
                 }
                 continue;
             }
@@ -802,7 +804,7 @@ impl Workbench {
                         cx.notify();
                     }
                     if !dirty {
-                        self.reload_model(&change.path, cx);
+                        self.reload_model(scheme, &change.path, cx);
                     }
                     if self.editors.model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &change.path).is_some() {
                         let _ = self.read_conflict_resolution_model(&change.path);
@@ -813,7 +815,7 @@ impl Workbench {
                     cx.spawn(async move |workbench, cx| {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                         if !path.exists() {
-                            let _ = workbench.update(cx, |workbench, cx| workbench.file_deleted(path, cx));
+                            let _ = workbench.update(cx, |workbench, cx| workbench.file_deleted(scheme, path, cx));
                         }
                     })
                     .detach();
@@ -823,12 +825,12 @@ impl Workbench {
         }
     }
 
-    fn file_deleted(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn file_deleted(&mut self, scheme: &str, path: PathBuf, cx: &mut Context<Self>) {
         self.file_deleted_from_history(&path);
-        let Some(model) = self.editors.model("file", &path) else { return };
+        let Some(model) = self.editors.model(scheme, &path) else { return };
         let close = !model.is_dirty() && self.settings.lock().unwrap().get_value(Some("workbench.editor.closeOnFileDelete"), &Overrides::default()) == Some(json!(true));
         if close {
-            let mut indices: Vec<usize> = (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].document().is("file", &path)).collect();
+            let mut indices: Vec<usize> = (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].document().is(scheme, &path)).collect();
             indices.reverse();
             for index in indices {
                 self.editors.close(index);
@@ -842,15 +844,16 @@ impl Workbench {
 
     /// `resolveFromFile` after a change on disk: a file with the stat the model last saw is not read again
     /// (`FILE_NOT_MODIFIED_SINCE`), else its text replaces the model's as `updateModel` does and the model is clean.
-    fn reload_model(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn reload_model(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
         let Some(disk) = stat(path) else { return };
-        if self.text_files.stats.get(path) == Some(&disk) {
+        let key = (scheme.to_string(), path.to_path_buf());
+        if self.text_files.stats.get(&key) == Some(&disk) {
             return;
         }
         let Ok(bytes) = std::fs::read(path) else { return };
-        let encoding = self.editors.model("file", path).expect("the caller found the model").document().encoding.clone();
-        self.update_model("file", path, &encoding::decode(&bytes, &encoding), true);
-        self.text_files.stats.insert(path.to_path_buf(), disk);
+        let encoding = self.editors.model(scheme, path).expect("the caller found the model").document().encoding.clone();
+        self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true);
+        self.text_files.stats.insert(key, disk);
         cx.notify();
     }
 }

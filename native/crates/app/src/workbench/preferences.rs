@@ -45,8 +45,8 @@ fn default_settings_resource(target: Target) -> &'static str {
 impl Workbench {
     /// preferencesContribution.ts `createEditorInput`: the default settings beside a settings file the split settings
     /// editor opens: the user's, a single folder's, or a folder's of a multi-root workspace.
-    pub(super) fn split_settings_secondary(&self, path: &Path) -> Option<&'static str> {
-        match unsupported_settings::settings_file_target(&self.settings.lock().unwrap(), path)? {
+    pub(super) fn split_settings_secondary(&self, scheme: &str, path: &Path) -> Option<&'static str> {
+        match unsupported_settings::settings_file_target(&self.settings.lock().unwrap(), scheme, path)? {
             (_, true) => None,
             (target, false) => Some(default_settings_resource(target)),
         }
@@ -219,7 +219,12 @@ impl Workbench {
             Some(Err(error)) => return Outcome::error(error),
             None => return Outcome::done(),
         };
-        self.open_preferences_file(path, window, cx);
+        // preferencesService.ts `userSettingsResource`: the profile's settings.json is a `vscode-userdata` resource.
+        let scheme = match target {
+            Target::Workspace | Target::WorkspaceFolder => "file",
+            _ => files::user_data::SCHEME,
+        };
+        self.open_preferences_file(scheme, path, window, cx);
         // `doOpenSplitJSON`: the default settings of the target beside the file, read-only (`SplitSettingsEditorInput`).
         if self.setting("workbench.settings.useSplitJSON") == json!(true) || self.setting("workbench.settings.openDefaultSettings") == json!(true) {
             self.show_side_by_side(Path::new(default_settings_resource(target)), window, cx);
