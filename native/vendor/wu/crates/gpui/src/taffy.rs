@@ -2,7 +2,7 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
     util::{
-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
+        ceil_to_layout_unit, round_half_toward_zero, round_stroke_to_device_pixel,
         round_to_device_pixel,
     },
 };
@@ -261,7 +261,7 @@ impl TaffyLayoutEngine {
 
                     let measured_size: Size<Pixels> =
                         (node_context.measure)(known_dimensions, available_space, window, cx);
-                    snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
+                    snap_measured_size_to_layout_units(measured_size, scale_factor).into()
                 },
             )
             .expect(EXPECT_MESSAGE);
@@ -294,7 +294,8 @@ impl TaffyLayoutEngine {
     //     authored absolute lengths are rounded in `to_taffy`. This
     //     includes borders, padding, gaps, and explicit sizes.
     //     Custom-measured leaf nodes have their measured sizes rounded up
-    //     to integer device-pixel lengths.
+    //     to 1/64 device px, Chromium's LayoutUnit; whole px added up to
+    //     1 dp per leaf along a row (editor tabs drifted right).
     //
     //  2. Post-layout edge snapping. After Taffy resolves the tree, layout
     //     relationships such as flex shares, grid tracks, percentages, and
@@ -409,8 +410,8 @@ impl From<LayoutId> for NodeId {
     }
 }
 
-fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+fn snap_measured_size_to_layout_units(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
+    size.map(|d| ceil_to_layout_unit(d.0.max(0.0), scale_factor))
 }
 
 fn border_widths_to_taffy(

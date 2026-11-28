@@ -161,6 +161,12 @@ pub(crate) fn floor_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
     (logical * scale_factor).floor()
 }
 
+/// Chromium's LayoutUnit::FromFloatCeil in device px: LayoutNG keeps 1/64 px sizes and snaps only at paint.
+#[inline]
+pub(crate) fn ceil_to_layout_unit(logical: f32, scale_factor: f32) -> f32 {
+    (logical * scale_factor * 64.).ceil() / 64.
+}
+
 #[inline]
 pub(crate) fn ceil_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
     (logical * scale_factor).ceil()

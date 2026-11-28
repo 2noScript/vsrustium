@@ -2220,7 +2220,7 @@ impl Workbench {
         }
         items.extend(self.media_preview_status_entries());
         let prominent = (self.theme.color("statusBarItem.prominentBackground"), self.color("statusBarItem.prominentForeground"));
-        // GPUI rounds a text box up to a whole px, Chrome keeps the fraction: the shaped width keeps the items in place.
+        // Sized from the shaped label, within 1/64 device px of the text box's own LayoutUnit width (gpui/src/taffy.rs).
         let mut style = window.text_style();
         style.font_features = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
         let text_width = |label: &str| window.text_system().shape_line(label.to_owned().into(), px(12.), &[style.to_run(label.len())], None).width;
