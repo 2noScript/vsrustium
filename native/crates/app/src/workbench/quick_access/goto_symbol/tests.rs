@@ -83,3 +83,43 @@ fn the_picker_lists_the_symbols_and_goes_to_the_accepted_one(cx: &mut TestAppCon
     run(&workbench, cx, "workbench.action.gotoSymbol");
     workbench.read_with(cx, |workbench, _| assert!(workbench.quick_inputs.current().unwrap().focused.is_none(), "no active pick"));
 }
+
+/// gotoLineQuickAccess.ts and gotoSymbolQuickAccess.ts `gotoLocation`: Alt+Enter, and a symbol's Open to the Side
+/// button, open the active editor in SIDE_GROUP at the position, the first editor keeping its cursor.
+#[gpui::test]
+fn alt_enter_and_the_side_button_open_the_position_to_the_side(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, _) = open(cx, "goto-side", "function main() {\n  return 1;\n}\nconst other = 2;\n");
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let groups = workbench.groups_in_grid_order();
+            let heads: Vec<_> = groups.iter().map(|group| workbench.editors.group_active_tab(*group).unwrap().selection().head).collect();
+            (heads, groups.iter().position(|group| *group == workbench.editors.id))
+        })
+    };
+    run(&workbench, cx, "workbench.action.gotoLine");
+    cx.simulate_input("3:2");
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    run(&workbench, cx, "quickInput.accept");
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    let origin = crate::editor::Position::new(0, 0);
+    assert_eq!(state(cx), (vec![origin, crate::editor::Position::new(2, 1)], Some(1)));
+
+    run(&workbench, cx, "workbench.action.focusFirstEditorGroup");
+    workbench.update(cx, |workbench, _| workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]));
+    run(&workbench, cx, "workbench.action.gotoSymbol");
+    answer(&receiver, "$provideDocumentSymbols", json!([
+        { "name": "other", "detail": "", "kind": 13, "range": { "startLineNumber": 4, "startColumn": 1, "endLineNumber": 4, "endColumn": 17 }, "selectionRange": { "startLineNumber": 4, "startColumn": 7, "endLineNumber": 4, "endColumn": 12 }, "children": [] },
+    ]), cx);
+    let (handle, tooltip) = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        let row = &input.rows[input.order[0]].item;
+        (row.handle, row.buttons[0].tooltip.clone())
+    });
+    assert_eq!(tooltip.as_deref(), Some("Open to the Side"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.with_current_quick_input(window, cx, |input| input.events.push(crate::quick_input::Event::TriggerItemButton(handle, 0, None)));
+    });
+    cx.run_until_parked();
+    assert_eq!(state(cx), (vec![origin, crate::editor::Position::new(3, 6)], Some(1)), "the side group is reused");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "the button closes the picker");
+}

@@ -85,6 +85,29 @@ fn one_definition_moves_the_cursor_and_none_shows_a_message(cx: &mut TestAppCont
     workbench.read_with(cx, |workbench, _| assert!(workbench.editor_message_visible()));
 }
 
+/// goToCommands.ts `_openReference` with `openToSide`, and referencesController.ts `openReference` from the peek
+/// (Cmd+Enter): both open the result in SIDE_GROUP, a new group beside the active one.
+#[gpui::test]
+fn open_to_the_side_opens_the_result_in_a_group_beside(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "aside", "foo\nbar foo\nfoo\n");
+    run(&workbench, cx, "cursorDown");
+    run(&workbench, cx, "editor.action.revealDefinitionAside");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 1, 1, 4)]), cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.groups_in_grid_order().len(), 2);
+        assert_eq!(workbench.editors.id, workbench.groups_in_grid_order()[1]);
+        assert_eq!(workbench.editors.active().unwrap().selection().head, Position::new(0, 0));
+    });
+    run(&workbench, cx, "workbench.action.focusFirstEditorGroup");
+    run(&workbench, cx, "editor.action.peekDefinition");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 3, 1, 4), link(&dir, 2, 5, 8)]), cx);
+    run(&workbench, cx, "openReferenceToSide");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.groups_in_grid_order().len(), 2, "the side group is reused");
+        assert_eq!(workbench.editors.id, workbench.groups_in_grid_order()[1]);
+    });
+}
+
 #[gpui::test]
 fn several_definitions_open_the_peek_and_escape_closes_it(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx, "peek", "foo\nbar foo\nfoo\n");

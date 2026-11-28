@@ -88,6 +88,22 @@ impl Workbench {
         self.application_storage.lock().unwrap().set(ZERO_BASED_OFFSET_STORAGE_KEY, checked.to_string());
     }
 
+    /// gotoLineQuickAccess.ts `gotoLocation`: with Alt, Cmd and `openEditorPinned`, or the pick's side button, the
+    /// active editor opens in SIDE_GROUP at the position (this one's view state restored by the picker's hide).
+    pub(super) fn go_to_location(&mut self, position: Position, in_background: bool, force_side_by_side: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = window.modifiers();
+        let open_editor_pinned = self.setting("workbench.editor.enablePreviewFromQuickOpen") != serde_json::json!(true) || self.setting("workbench.editor.enablePreview") == serde_json::json!(false);
+        if !(modifiers.alt || open_editor_pinned && modifiers.platform || force_side_by_side) {
+            return self.go_to_position(position, in_background, window, cx);
+        }
+        let Some(editor) = self.editors.active() else { return };
+        let uri = editor.document().uri();
+        let (line, column) = (position.line + 1, crate::editor::utf16_column(&editor.document().lines[position.line], position.column) + 1);
+        let selection = serde_json::json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column });
+        let options = serde_json::json!({ "selection": selection, "pinned": modifiers.platform || open_editor_pinned, "preserveFocus": in_background, "position": super::super::webview_panels::SIDE_GROUP });
+        let _ = self.try_show_text_document(&uri, &options, window, cx);
+    }
+
     /// `gotoLocation`: the cursor at the position, revealed in the center; the editor takes focus unless the pick was
     /// accepted in the background. The view state to restore becomes this one, as the cursor change updates it.
     pub(super) fn go_to_position(&mut self, position: Position, in_background: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -103,6 +119,12 @@ impl Workbench {
         if !in_background {
             window.focus(&self.editor_focus, cx);
         }
+        let status = {
+            let document = self.editors.active().expect("checked above").document();
+            let line = &document.lines[position.line];
+            format!("Line {}, column {}: {line}", position.line + 1, crate::editor::utf16_column(line, position.column) + 1)
+        };
+        self.aria_status(&status);
     }
 
     /// The provider's disposal (picker hidden or another prefix typed): the highlight goes and the editor gets back the
