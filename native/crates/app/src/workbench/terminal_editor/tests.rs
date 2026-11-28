@@ -5,9 +5,13 @@ use gpui::TestAppContext;
 
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
+use crate::main_thread_quick_open::Owner;
+use crate::quick_input::{Entry, Event};
 use crate::menus::{MenuAction, MenuId};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::icon_select_box::IconTarget;
+use crate::workbench::terminal_view::TerminalInput;
 
 use super::{TERMINAL_EDITOR_SCHEME, terminal_editor_id};
 
@@ -64,5 +68,111 @@ fn terminals_move_between_the_editor_area_and_the_panel(cx: &mut TestAppContext)
         assert!(workbench.terminal_view.instance(id).is_none());
         assert!(workbench.terminal_view.editor_instances.is_empty());
         assert_eq!(workbench.terminal_view.active_editor, None);
+    });
+}
+
+#[gpui::test]
+fn a_terminal_tab_changes_its_color_and_icon(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-editor-pickers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let is_color_picker = |owner: &Owner| matches!(owner, Owner::Terminal(TerminalInput::Color { .. }));
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        let id = workbench.active_terminal_editor().unwrap();
+        let context = workbench.key_context(window);
+        let titles: Vec<String> = crate::menus::menu_actions(&workbench.menus, MenuId::EditorTitleContext, &context)
+            .into_iter()
+            .filter_map(|action| if let MenuAction::Command { title, .. } = action { Some(title) } else { None })
+            .collect();
+        let start = titles.iter().position(|title| title == "Change Color...").expect("terminalMenus.ts EditorTitleContext");
+        assert_eq!(titles[start..start + 5], ["Change Color...", "Change Icon...", "Move Terminal into Panel", "Rename...", "Toggle Size to Content Width"]);
+
+        // terminalIcon.ts `getStandardColors`: the eight non-bright ANSI colors, then Reset to default.
+        workbench.execute_command("workbench.action.terminal.changeColor", Vec::new(), window, cx);
+        let picker = workbench.quick_inputs.find_id(is_color_picker).expect("the color picker shows");
+        let labels: Vec<String> = workbench.quick_inputs.get(picker).unwrap().items().iter().map(|entry| match entry {
+            Entry::Item(item) => item.label.clone(),
+            _ => "---".into(),
+        }).collect();
+        assert_eq!(labels, ["$(circle-filled) Black", "$(circle-filled) Red", "$(circle-filled) Green", "$(circle-filled) Yellow", "$(circle-filled) Blue", "$(circle-filled) Magenta", "$(circle-filled) Cyan", "$(circle-filled) White", "---", "Reset to default"]);
+        workbench.quick_inputs.get_mut(picker).unwrap().set_selected_items(&[1]);
+        workbench.terminal_input_event(picker, Event::Accept(false), window, cx);
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.color.as_deref(), Some("terminal.ansiRed"));
+        workbench.flush_quick_input_events(window, cx);
+        assert!(workbench.quick_inputs.find_id(is_color_picker).is_none());
+
+        // iconPicker.ts: the quick widget picks an icon, Reset to default drops it for the launch config's.
+        workbench.execute_command("workbench.action.terminal.changeIcon", Vec::new(), window, cx);
+        assert!(matches!(workbench.icon_select.picker.as_ref().map(|picker| &picker.target), Some(IconTarget::Terminal(target)) if *target == id));
+        workbench.select_icon(Some("rocket"), window, cx);
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().icon(), "rocket");
+        assert!(workbench.icon_select.picker.is_none());
+        assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Terminal(TerminalInput::Icon))).is_none());
+        workbench.execute_command("workbench.action.terminal.changeIcon", Vec::new(), window, cx);
+        workbench.select_icon(None, window, cx);
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().icon(), "terminal");
+
+        // terminalInstance.ts `toggleSizeToContentWidth`: a 120 character line wrapped at 80 columns fixes 120.
+        let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+        workbench.terminal_view.instance_mut(id).unwrap().process("x".repeat(120).as_bytes(), &colors);
+        workbench.execute_command("workbench.action.terminal.sizeToContentWidth", Vec::new(), window, cx);
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().fixed_cols, Some(120));
+        workbench.execute_command("workbench.action.terminal.sizeToContentWidth", Vec::new(), window, cx);
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().fixed_cols, None);
+    });
+}
+
+#[gpui::test]
+fn a_terminal_editor_revives_with_its_history_after_a_restart(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-editor-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let new_workbench = || {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (app_root, settings) = (app_root.clone(), settings.clone());
+        move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    };
+    let screen = |workbench: &Workbench, id: u32| {
+        use alacritty_terminal::grid::Dimensions;
+        use alacritty_terminal::index::{Column, Line};
+        let term = &workbench.terminal_view.instance(id).unwrap().term;
+        (0..term.screen_lines() as i32).map(|line| (0..term.columns()).map(|column| term.grid()[Line(line)][Column(column)].c).collect::<String>().trim_end().to_owned()).collect::<Vec<_>>()
+    };
+
+    // terminalService.ts `_onWillShutdown`: the editor's terminal and its buffer are stored on quit.
+    let (first, first_cx) = cx.add_window_view(new_workbench());
+    let storage = first.update_in(first_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        let id = workbench.active_terminal_editor().unwrap();
+        let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        instance.process(b"$ echo restored-text\r\nrestored-text\r\n$ ", &colors);
+        instance.launch.color = Some("terminal.ansiRed".into());
+        workbench.save_editor_part_state();
+        workbench.persist_terminal_state();
+        workbench.workspace_storage.clone()
+    });
+
+    // terminalEditorSerializer.ts `deserialize` and ptyService.ts `_reviveTerminalProcess` on the next start.
+    let (second, second_cx) = cx.add_window_view(new_workbench());
+    second.update_in(second_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.workspace_storage = storage;
+        workbench.restore_editor_part_state();
+        workbench.revive_terminal_editors(window, cx);
+        let id = workbench.active_terminal_editor().expect("the terminal editor is restored");
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.color.as_deref(), Some("terminal.ansiRed"));
+        assert_eq!(screen(workbench, id)[..5], ["$ echo restored-text", "restored-text", "$", " *  History restored", ""]);
+        assert!(workbench.workspace_storage.lock().unwrap().get("terminal.integrated.bufferState").is_none(), "the buffers are revived once");
     });
 }

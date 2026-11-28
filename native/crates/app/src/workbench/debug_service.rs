@@ -1076,6 +1076,7 @@ impl Workbench {
                 let answer = match input.kind {
                     Kind::QuickPick => input.selected_handles().first().map(|handle| handle.to_string()),
                     Kind::InputBox => Some(input.input_box.value.clone()),
+                    Kind::Widget => None,
                 };
                 let Some(answer) = answer else { return };
                 if let Some(Owner::Debug(reply)) = self.quick_inputs.owner_mut(id)

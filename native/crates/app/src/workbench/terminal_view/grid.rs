@@ -404,6 +404,21 @@ fn paint_scrollbar(bounds: Bounds<Pixels>, rows: usize, history: usize, display_
     window.paint_quad(fill(slider, look.scrollbar_slider).corner_radii(px(4.)));
 }
 
+/// `_addScrollbar`'s DomScrollableElement: a 10px horizontal slider over the pane's bottom, sized to the part of
+/// the fixed width xterm it shows.
+pub fn paint_horizontal_scrollbar(pane: Bounds<Pixels>, xterm: Bounds<Pixels>, look: &Look, window: &mut Window) {
+    let track = f32::from(pane.size.width);
+    // `scrollWidth: this._fixedCols * charWidth + 40`
+    let scroll_width = f32::from(xterm.size.width) - GUTTER - look.scrollbar_width + 40.;
+    if scroll_width <= track {
+        return;
+    }
+    let slider_width = (track * track / scroll_width).max(20.);
+    let left = (track - slider_width) * f32::from(pane.origin.x - xterm.origin.x) / (scroll_width - track);
+    let slider = Bounds::new(point(pane.origin.x + px(left), pane.bottom() - px(10.)), size(px(slider_width), px(10.)));
+    window.paint_quad(fill(slider, look.scrollbar_slider));
+}
+
 /// xterm.js OverviewRulerRenderer: a left and top border, then each mark a third of the ruler wide at its line,
 /// 6 to 12 pixels tall by the pixels a line gets.
 fn paint_overview_ruler(canvas: Bounds<Pixels>, buffer_lines: usize, ruler: &OverviewRuler, window: &mut Window) {

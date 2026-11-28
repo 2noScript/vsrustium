@@ -404,6 +404,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.paste", "Paste", "3_edit", 3., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.clear", "Clear", "5_clear", 0., None, None),
     (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.selectAll", "Select All", "3_edit", 3., None, None),
+    (MenuId::TerminalEditorInstanceContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "9_config", 0., None, None),
     // terminalMenus.ts: the TerminalInstanceContext items of the commands the port has, the menu of the panel's terminal.
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.killViewOrEditor", "Kill Terminal", "7_kill", 0., None, None),
     (MenuId::TerminalInstanceContext, None, "workbench.action.terminal.copySelection", "Copy", "3_edit", 1., None, None),
@@ -439,6 +440,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.createTerminalEditorSameGroup", "New Terminal", "1_zzz_file", 30., Some("terminalProcessSupported"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.terminal.moveToTerminalPanel", "Move Terminal into Panel", "2_files", 0., Some("resourceScheme == 'vscode-terminal' && !layoutMode"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.terminal.rename", "Rename...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.changeColor", "Change Color...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.changeIcon", "Change Icon...", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
+    (MenuId::EditorTitleContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "2_files", 0., Some("resourceScheme == 'vscode-terminal'"), None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorUp", "Split Up", "2_split", 10., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorDown", "Split Down", "2_split", 20., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorLeft", "Split Left", "2_split", 30., None, None),

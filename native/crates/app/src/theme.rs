@@ -459,6 +459,14 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
             ThemeKind::HighContrastLight => hc_light,
         };
     }
+    if let Some([dark, light, hc, hc_light]) = crate::terminal::colors::ansi_default(key) {
+        return Hex(match kind {
+            ThemeKind::Dark => dark,
+            ThemeKind::Light => light,
+            ThemeKind::HighContrastDark => hc,
+            ThemeKind::HighContrastLight => hc_light,
+        });
+    }
     if let Some([dark, light, hc, hc_light]) = debug_colors::debug_default(key).or_else(|| welcome_colors::welcome_default(key)).or_else(|| notebook_colors::notebook_default(key)) {
         return match kind {
             ThemeKind::Dark => dark,

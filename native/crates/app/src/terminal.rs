@@ -15,6 +15,7 @@ pub mod profiles;
 pub mod prompt_input;
 pub mod quick_fix;
 pub mod environment_collection;
+pub mod fixed_dims;
 pub mod history;
 pub mod sticky_scroll;
 pub mod marks;
@@ -22,6 +23,7 @@ pub mod injection;
 pub mod pty;
 pub mod osc99;
 pub mod search;
+pub mod serialize;
 pub mod serialize_html;
 pub mod shell_integration;
 pub mod skip_shell;
@@ -108,6 +110,8 @@ pub struct TerminalInstance {
     pub started: Instant,
     /// The name the user gave with Rename (`TitleEventSource.Api` from the rename command).
     pub user_title: Option<String>,
+    /// terminalInstance.ts `_icon`: the icon Change Icon picked, over the launch config's.
+    pub user_icon: Option<String>,
     /// `${process}`: the foreground process of the PTY.
     pub process_title: String,
     /// `${sequence}`: the title the process set with OSC 0 or 2.
@@ -121,6 +125,10 @@ pub struct TerminalInstance {
     pub spawn_error: Option<String>,
     /// The cell size in pixels, for `CSI 14 t`.
     pub cell_size: (f32, f32),
+    /// terminalInstance.ts `_fixedCols` from Toggle Size to Content Width: the columns over the pane's.
+    pub fixed_cols: Option<u16>,
+    /// The horizontal scroll of a fixed width terminal, in pixels.
+    pub scroll_x: f32,
     /// Text the process asked to put on the clipboard (OSC 52).
     pub clipboard_requests: Vec<String>,
     /// OSC 99 notification sequences, the data after `99;`, for the workbench's handler.
@@ -225,6 +233,7 @@ impl TerminalInstance {
             pty: None,
             pid: None,
             user_title: None,
+            user_icon: None,
             process_title,
             sequence_title: None,
             cwd: None,
@@ -232,6 +241,8 @@ impl TerminalInstance {
             waiting_on_exit: false,
             spawn_error: None,
             cell_size: (0., 0.),
+            fixed_cols: None,
+            scroll_x: 0.,
             clipboard_requests: Vec::new(),
             osc99_sequences: Vec::new(),
             osc99: osc99::Osc99::default(),
@@ -318,6 +329,11 @@ impl TerminalInstance {
             return format!("& '{path}'");
         }
         escape_non_windows_path(&path, self.shell_type)
+    }
+
+    /// `_getIcon`: the picked icon, else the launch config's, else `terminal`.
+    pub fn icon(&self) -> &str {
+        self.user_icon.as_deref().or(self.launch.icon.as_deref()).unwrap_or("terminal")
     }
 
     /// The tab title, terminal.integrated.tabs.title `${process}` unless a name was given.
@@ -751,6 +767,11 @@ impl TerminalInstance {
 /// terminalStrings.ts `formatMessageForTerminal` with `excludeLeadingNewLine`: the inverted ` * ` mark, the message.
 pub fn format_message_for_terminal(message: &str) -> String {
     format!("\x1b[0m\x1b[7m * \x1b[0m {message} \x1b[0m\n\r")
+}
+
+/// terminalStrings.ts `formatMessageForTerminal` with `loudFormatting`: a new line, the mark, the message on blue.
+pub fn format_loud_message_for_terminal(message: &str) -> String {
+    format!("\r\n\x1b[0m\x1b[7m * \x1b[0;104m {message} \x1b[0m\n\r")
 }
 
 /// terminalTaskSystem.ts `initialText` of a shell or process task: `taskShellIntegrationStartSequence`, the echoed

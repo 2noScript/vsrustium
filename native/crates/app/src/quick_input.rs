@@ -16,6 +16,8 @@ use crate::input_box::InputBox;
 pub enum Kind {
     QuickPick,
     InputBox,
+    /// `QuickWidget`: a title over a widget its owner draws (`picker.widget`).
+    Widget,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -106,6 +108,8 @@ pub struct Item {
     pub strikethrough: bool,
     /// iconlabel.css `.italic`: the label and description in italics.
     pub italic: bool,
+    /// `iconClasses` of terminalIcon.ts `getColorClass`: the theme color that paints the label's first codicon.
+    pub icon_color: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -375,7 +379,7 @@ impl QuickInput {
         }
         let prompt = self.prompt.as_ref().filter(|prompt| !prompt.is_empty());
         match self.kind {
-            Kind::QuickPick => prompt.cloned(),
+            Kind::QuickPick | Kind::Widget => prompt.cloned(),
             Kind::InputBox => Some(match prompt {
                 Some(prompt) => format!("{prompt} (Press 'Enter' to confirm or 'Escape' to cancel)"),
                 None => "Press 'Enter' to confirm your input or 'Escape' to cancel".to_owned(),

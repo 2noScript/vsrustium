@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use alacritty_terminal::grid::Dimensions;
 use gpui::{Context, Div, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
@@ -11,7 +12,9 @@ use super::terminal_view::TerminalLocation;
 use super::webview_panels::SIDE_GROUP;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, TextDocument};
+use crate::terminal::colors::TerminalColors;
 use crate::terminal::profiles::Profile;
+use crate::terminal::{ShellLaunchConfig, TerminalInstance, format_loud_message_for_terminal};
 
 /// network.ts `Schemas.vscodeTerminal`.
 pub const TERMINAL_EDITOR_SCHEME: &str = "vscode-terminal";
@@ -28,7 +31,7 @@ pub(super) enum EditorTarget {
 }
 
 /// shortcut: the path is `/{instanceId}` without terminalUri.ts's workspace id segment and title fragment, enough
-/// while nothing reads terminal editor resources back; add both when serializing terminal editors.
+/// while nothing reads terminal editor resources back (the editor memento stores the id); add both when something does.
 fn terminal_editor_path(id: u32) -> PathBuf {
     PathBuf::from(format!("/{id}"))
 }
@@ -203,6 +206,126 @@ impl Workbench {
         }
         div().flex_1().min_h_0().flex().child(pane)
     }
+
+    /// terminalProcessManager.ts `shouldPersist`: a shell under `enablePersistentSessions`, not a task's or an
+    /// extension's pty.
+    fn terminal_persists(&self, instance: &TerminalInstance) -> bool {
+        self.setting("terminal.integrated.enablePersistentSessions") != false && !instance.launch.extension_pty && !instance.launch.is_feature_terminal
+    }
+
+    /// terminalEditorSerializer.ts `serialize`: the editor of a persistent terminal, by its process id.
+    pub(super) fn serialized_terminal_editor(&self, editor: &OpenEditor) -> Option<Value> {
+        let instance = self.terminal_view.instance(terminal_editor_id(editor)?)?;
+        if !self.terminal_persists(instance) {
+            return None;
+        }
+        let value = json!({
+            "id": instance.id,
+            "pid": instance.pid.unwrap_or(0),
+            "title": instance.title(),
+            "titleSource": title_source(instance),
+            "cwd": "",
+            "icon": { "id": instance.icon() },
+            "color": instance.launch.color,
+            "hasChildProcesses": false,
+            "isFeatureTerminal": instance.launch.is_feature_terminal,
+            "hideFromUser": instance.launch.hide_from_user,
+            "shellIntegrationNonce": instance.launch.nonce,
+        });
+        Some(json!({ "id": TERMINAL_EDITOR_INPUT, "value": value.to_string() }))
+    }
+
+    /// terminalService.ts `_onWillShutdown` on quit, with localTerminalBackend.ts `persistTerminalState` and
+    /// ptyService.ts `serializeTerminalState`: each persistent editor terminal with its buffer replay.
+    // shortcut: panel terminals are left out, as the port does not restore the panel's terminal layout; add them with it.
+    pub(super) fn persist_terminal_state(&self) {
+        if self.setting("terminal.integrated.persistentSessionReviveProcess") == "never" {
+            self.workspace_storage.lock().unwrap().delete(BUFFER_STATE_KEY);
+            return;
+        }
+        let scrollback = self.setting("terminal.integrated.persistentSessionScrollback").as_u64().unwrap_or(100) as usize;
+        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let mut state = Vec::new();
+        for id in &self.terminal_view.editor_instances {
+            let Some(instance) = self.terminal_view.instance(*id).filter(|instance| self.terminal_persists(instance)) else { continue };
+            let launch = &instance.launch;
+            let cwd = instance.cwd.clone().unwrap_or_else(|| launch.cwd.to_string_lossy().into_owned());
+            state.push(json!({
+                "id": instance.id,
+                "shellLaunchConfig": { "name": launch.name, "executable": launch.executable, "args": launch.args },
+                "processDetails": { "cwd": cwd, "title": instance.title(), "titleSource": title_source(instance), "icon": { "id": instance.icon() }, "color": launch.color },
+                "replayEvent": { "events": [{ "cols": instance.term.columns(), "rows": instance.term.screen_lines(), "data": instance.serialize_buffer(scrollback) }] },
+                "timestamp": timestamp,
+            }));
+        }
+        let serialized = json!({ "version": 1, "state": state }).to_string();
+        self.workspace_storage.lock().unwrap().set(BUFFER_STATE_KEY, serialized);
+    }
+
+    /// terminalEditorSerializer.ts `deserialize` and terminalEditorService.ts `reviveInput`: the editor of a stored
+    /// terminal; its shell starts in `revive_terminal_editors`. Without a stored buffer there is nothing to revive.
+    pub(super) fn revive_terminal_editor(&mut self, value: &Value) -> Option<TextDocument> {
+        let stored: Value = serde_json::from_str(self.workspace_storage.lock().unwrap().get(BUFFER_STATE_KEY)?).ok()?;
+        let terminal = stored["state"].as_array()?.iter().find(|terminal| terminal["id"] == value["id"])?;
+        let (launch, details, replay) = (&terminal["shellLaunchConfig"], &terminal["processDetails"], &terminal["replayEvent"]["events"][0]);
+        let cwd = PathBuf::from(details["cwd"].as_str()?);
+        // ptyService.ts `_reviveTerminalProcess`: a name only for a title the API gave, a freshly resolved environment.
+        let launch = ShellLaunchConfig {
+            name: (details["titleSource"] == TITLE_SOURCE_API).then(|| details["title"].as_str().map(str::to_owned)).flatten(),
+            executable: PathBuf::from(launch["executable"].as_str()?),
+            args: launch["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
+            env: self.terminal_environment(&Default::default()),
+            cwd,
+            icon: details["icon"]["id"].as_str().map(str::to_owned),
+            color: details["color"].as_str().map(str::to_owned),
+            ..ShellLaunchConfig::default()
+        };
+        let size = (replay["cols"].as_u64().unwrap_or(80) as u16, replay["rows"].as_u64().unwrap_or(30) as u16);
+        // `initialText` goes out with `writeln`.
+        let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal("History restored"));
+        let id = self.terminal_view.reserve_id();
+        self.terminal_view.revives.push(TerminalRevive { id, launch, size, initial_text });
+        Some(TextDocument::from_text(TERMINAL_EDITOR_SCHEME, &terminal_editor_path(id), "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()))
+    }
+
+    /// localTerminalBackend.ts `getTerminalLayoutInfo`: the restored editors' shells start, each after its replayed
+    /// buffer, and the stored buffers are dropped.
+    pub fn revive_terminal_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let revives = std::mem::take(&mut self.terminal_view.revives);
+        if revives.is_empty() {
+            return;
+        }
+        self.workspace_storage.lock().unwrap().delete(BUFFER_STATE_KEY);
+        let colors = TerminalColors::new(&self.theme);
+        for revive in revives {
+            self.add_terminal_with_id(revive.id, revive.launch, revive.size, TerminalLocation::Editor, window, cx);
+            self.terminal_view.editor_instances.push(revive.id);
+            let instance = self.terminal_view.instance_mut(revive.id).expect("the instance was just added");
+            instance.process(revive.initial_text.as_bytes(), &colors);
+        }
+        self.editors_changed(cx);
+        self.sync_terminals_to_host();
+    }
+}
+
+/// terminalEditorInput.ts `TerminalEditorInput.ID`.
+pub(super) const TERMINAL_EDITOR_INPUT: &str = "workbench.editors.terminal";
+/// terminalStorageKeys.ts `TerminalBufferState`.
+const BUFFER_STATE_KEY: &str = "terminal.integrated.bufferState";
+/// terminal.ts `TitleEventSource.Api` and `.Process`.
+const TITLE_SOURCE_API: u8 = 0;
+const TITLE_SOURCE_PROCESS: u8 = 1;
+
+/// A restored terminal editor waiting for a window to start its shell in.
+pub(super) struct TerminalRevive {
+    id: u32,
+    launch: ShellLaunchConfig,
+    size: (u16, u16),
+    initial_text: String,
+}
+
+fn title_source(instance: &TerminalInstance) -> u8 {
+    if instance.user_title.is_some() || instance.launch.name.is_some() { TITLE_SOURCE_API } else { TITLE_SOURCE_PROCESS }
 }
 
 #[cfg(test)]

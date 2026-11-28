@@ -66,6 +66,8 @@ pub struct TerminalView {
     active_group: usize,
     /// terminalEditorService.ts instances: the terminals the editor area shows, in no group.
     pub(super) editor_instances: Vec<u32>,
+    /// The restored terminal editors whose process starts once a window is there (`reviveInput`).
+    pub(super) revives: Vec<super::terminal_editor::TerminalRevive>,
     /// `terminalService.activeInstance` when it is an editor's terminal, else the active group's pane is.
     pub(super) active_editor: Option<u32>,
     next_id: u32,
@@ -139,6 +141,10 @@ pub enum TerminalInput {
     Profiles { profiles: Vec<Profile>, set_default: bool, in_editor: bool },
     /// `renameWithQuickPick` for an instance id.
     Rename(u32),
+    /// `changeColor`'s picker: the standard color keys by handle, then Reset to default.
+    Color { instance: u32, colors: Vec<&'static str> },
+    /// `changeIcon`'s `IconPicker` quick widget.
+    Icon,
     /// The "Configure Terminal Profile" button's name input: the profile to copy and the names already configured.
     ProfileName { profile: Profile, existing: Vec<String> },
     /// Send Sequence's input box.
@@ -162,6 +168,7 @@ impl TerminalView {
             groups: Vec::new(),
             active_group: 0,
             editor_instances: Vec::new(),
+            revives: Vec::new(),
             active_editor: None,
             next_id: 1,
             metrics: None,
@@ -199,6 +206,11 @@ impl TerminalView {
     pub(super) fn group_active_instance_id(&self) -> Option<u32> {
         let group = self.groups.get(self.active_group)?;
         group.instances.get(group.active).copied()
+    }
+
+    pub(super) fn reserve_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id - 1
     }
 
     pub(super) fn instance(&self, id: u32) -> Option<&TerminalInstance> {
@@ -330,6 +342,28 @@ impl Workbench {
             if let Some(id) = workbench.terminal_view.active_instance_id() {
                 workbench.show_terminal_rename(id, window, cx);
             }
+            Outcome::done()
+        });
+        self.commands.register("workbench.action.terminal.changeColor", |workbench, _, window, cx| {
+            if let Some(id) = workbench.terminal_view.active_instance_id() {
+                workbench.show_terminal_color_picker(id, window, cx);
+            }
+            Outcome::done()
+        });
+        self.commands.register("workbench.action.terminal.changeIcon", |workbench, _, window, cx| {
+            if let Some(id) = workbench.terminal_view.active_instance_id() {
+                workbench.show_terminal_icon_picker(id, window, cx);
+            }
+            Outcome::done()
+        });
+        self.commands.register("workbench.action.terminal.sizeToContentWidth", |workbench, _, window, cx| {
+            let Some(id) = workbench.terminal_view.active_instance_id() else { return Outcome::done() };
+            let char_width = workbench.terminal_metrics(window).cell_width;
+            if let Some(instance) = workbench.terminal_view.instance_mut(id) {
+                instance.toggle_size_to_content_width(char_width);
+            }
+            workbench.terminal_view.focus.focus(window, cx);
+            cx.notify();
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.clear", |workbench, _, _, cx| {
@@ -508,12 +542,16 @@ impl Workbench {
         self.add_terminal_at(launch, TerminalLocation::Panel { split_from }, window, cx)
     }
 
-    pub(super) fn add_terminal_at(&mut self, mut launch: ShellLaunchConfig, location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) -> u32 {
-        let id = self.terminal_view.next_id;
-        self.terminal_view.next_id += 1;
-        self.prepare_terminal_launch(&mut launch);
+    pub(super) fn add_terminal_at(&mut self, launch: ShellLaunchConfig, location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) -> u32 {
+        let id = self.terminal_view.reserve_id();
         let view = &self.terminal_view;
-        let (cols, rows) = view.active_instance_id().and_then(|id| view.instance(id)).map_or((80, 30), |instance| (instance.term.columns() as u16, instance.term.screen_lines() as u16));
+        let size = view.active_instance_id().and_then(|id| view.instance(id)).map_or((80, 30), |instance| (instance.term.columns() as u16, instance.term.screen_lines() as u16));
+        self.add_terminal_with_id(id, launch, size, location, window, cx);
+        id
+    }
+
+    pub(super) fn add_terminal_with_id(&mut self, id: u32, mut launch: ShellLaunchConfig, (cols, rows): (u16, u16), location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_terminal_launch(&mut launch);
         let hidden = launch.hide_from_user;
         let (mut instance, receiver) = TerminalInstance::new(id, launch, cols, rows, self.terminal_config());
         if let Some(message) = instance.spawn_error.clone() {
@@ -549,7 +587,6 @@ impl Workbench {
         self.start_title_poll(cx);
         self.start_cursor_blink(cx);
         cx.notify();
-        id
     }
 
     /// terminalInstance.ts `reuseTerminal` of a task terminal: `launch` runs in it, after `initial_text`.
@@ -885,6 +922,43 @@ impl Workbench {
         self.flush_quick_input_events(window, cx);
     }
 
+    /// terminalInstance.ts `changeColor`: a quick pick of the standard colors, each a colored `circle-filled`.
+    fn show_terminal_color_picker(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = crate::terminal::colors::standard_colors();
+        let mut entries = Vec::new();
+        for (handle, key) in colors.iter().enumerate() {
+            let label = format!("$(circle-filled) {}", key.replace("terminal.ansi", ""));
+            entries.push(Entry::Item(Item { handle: handle as i64, label, description: Some((*key).into()), icon_color: Some((*key).into()), ..Item::default() }));
+        }
+        entries.push(Entry::Separator(None));
+        entries.push(Entry::Item(Item { handle: colors.len() as i64, label: "Reset to default".into(), ..Item::default() }));
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.match_on_description = true;
+        input.placeholder = Some("Select a color for the terminal".into());
+        input.set_items(entries);
+        let quick_input = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Color { instance: id, colors }));
+        self.show_quick_input(quick_input, window, cx);
+        self.flush_quick_input_events(window, cx);
+    }
+
+    /// terminalInstance.ts `changeIcon`: iconPicker.ts `IconPicker.pickIcons` in a quick widget titled "Change icon".
+    fn show_terminal_icon_picker(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let mut input = QuickInput::new(0, Kind::Widget);
+        input.title = Some("Change icon".into());
+        let quick_input = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Icon));
+        self.show_quick_input(quick_input, window, cx);
+        self.show_icon_select_box(super::icon_select_box::IconTarget::Terminal(id), window, cx);
+        self.flush_quick_input_events(window, cx);
+    }
+
+    /// `changeIcon`'s result: the picked icon, or `None` from Reset to default for the launch config's.
+    pub(super) fn set_terminal_icon(&mut self, id: u32, icon: Option<String>, cx: &mut Context<Self>) {
+        if let Some(instance) = self.terminal_view.instance_mut(id) {
+            instance.user_icon = icon;
+        }
+        cx.notify();
+    }
+
     pub fn terminal_input_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Owner::Terminal(owner)) = self.quick_inputs.owner(id) else { return };
         let owner = owner.clone();
@@ -946,6 +1020,21 @@ impl Workbench {
                 }
             }
             (event, TerminalInput::RunRecent { kind, picks, fuzzy, instance }) => self.run_recent_input_event(id, event, kind, picks, fuzzy, instance, window, cx),
+            (Event::Accept(_), TerminalInput::Color { instance, colors }) => {
+                let selected = self.quick_inputs.get(id).and_then(|input| input.selected_handles().first().copied());
+                self.hide_quick_input_by_id(id, window, cx);
+                let Some(handle) = selected else { return };
+                // Reset to default has no `id`, so the color is unset.
+                let color = colors.get(handle as usize).map(|key| (*key).to_owned());
+                if let Some(instance) = self.terminal_view.instance_mut(instance) {
+                    instance.launch.color = color;
+                }
+                cx.notify();
+            }
+            (Event::Hide, TerminalInput::Icon) => {
+                self.quick_inputs.remove(id);
+                self.hide_icon_select_box(window, cx);
+            }
             (Event::Hide, _) => self.quick_inputs.remove(id),
             (Event::Accept(_), TerminalInput::DecorationVisibility) => self.hide_quick_input_by_id(id, window, cx),
             (event, TerminalInput::DecorationVisibility) => self.decoration_visibility_event(event),
@@ -1115,7 +1204,7 @@ impl Workbench {
     /// terminalIcon.ts: the instance's codicon (`terminal` without one) in its `color` (`getColorClass`).
     pub(super) fn terminal_instance_icon(&self, instance: &TerminalInstance, foreground: gpui::Rgba) -> Div {
         let color = instance.launch.color.as_deref().and_then(|color| self.theme.color(color)).unwrap_or(foreground);
-        self.icon(instance.launch.icon.as_deref().unwrap_or("terminal"), 16., 16., color)
+        self.icon(instance.icon(), 16., 16., color)
     }
 
     /// The primary status's codicon; `~spin` turns as codicon-animations.css `codicon-modifier-spin` does (1.5s, 30 steps).
@@ -1366,19 +1455,36 @@ impl Workbench {
             find_match: self.color("terminal.findMatchBackground"),
             find_highlight: self.color("terminal.findMatchHighlightBackground"),
         };
-        let (cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, f32::from(bounds.size.height) - 2. * grid::PADDING_BLOCK);
+        let fixed_cols = self.terminal_view.instance(id).and_then(|instance| instance.fixed_cols);
+        // `_evaluateColsAndRows`: a fixed width leaves 5px for its horizontal scroll bar.
+        let scroll_bar_height = if fixed_cols.is_some() { 5. } else { 0. };
+        let (fitted_cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, f32::from(bounds.size.height) - 2. * grid::PADDING_BLOCK - scroll_bar_height);
+        let cols = fixed_cols.unwrap_or(fitted_cols);
         let config = self.terminal_config();
-        self.terminal_view.pane_bounds.insert(id, bounds);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
+        // `_addScrollbar`: the xterm element as wide as its columns, scrolled inside the pane.
+        let xterm_bounds = match fixed_cols {
+            Some(fixed) => {
+                let width = fixed as f32 * metrics.cell_width + GUTTER + scrollbar_width;
+                let scroll_width = fixed as f32 * metrics.cell_width + 40.;
+                instance.scroll_x = instance.scroll_x.clamp(0., (scroll_width - f32::from(bounds.size.width)).max(0.));
+                Bounds::new(gpui::point(bounds.origin.x - px(instance.scroll_x), bounds.origin.y), gpui::size(px(width), bounds.size.height))
+            }
+            None => bounds,
+        };
         instance.cell_size = (metrics.cell_width, metrics.cell_height);
         let resized = instance.resize(cols, rows);
         instance.configure(config);
+        self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
         let instance = self.terminal_view.instance(id).expect("resized above");
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-            grid::paint(bounds, instance, &look, window);
+            grid::paint(xterm_bounds, instance, &look, window);
             if let Some(sticky) = &sticky {
-                grid::paint_sticky_scroll(bounds, instance, sticky, &sticky_look, &look, window);
+                grid::paint_sticky_scroll(xterm_bounds, instance, sticky, &sticky_look, &look, window);
+            }
+            if look.hovered && fixed_cols.is_some() {
+                grid::paint_horizontal_scrollbar(bounds, xterm_bounds, &look, window);
             }
         });
         if resized {
@@ -1580,6 +1686,11 @@ impl Workbench {
             return;
         }
         let Some(metrics) = self.terminal_view.metrics.clone() else { return };
+        if let Some(instance) = self.terminal_view.instance_mut(id).filter(|instance| instance.fixed_cols.is_some()) {
+            // `scrollYToX: false`: only a horizontal delta scrolls the fixed width xterm; painting clamps it.
+            instance.scroll_x -= f32::from(event.delta.pixel_delta(px(metrics.cell_height)).x);
+            cx.notify();
+        }
         let units = match event.delta {
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.,
             ScrollDelta::Lines(delta) => delta.y,
