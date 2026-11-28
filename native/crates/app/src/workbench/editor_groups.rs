@@ -1064,7 +1064,7 @@ impl Workbench {
         self.activate_group(target);
         // The drop picked the group: a locked one takes the files too.
         for path in files {
-            self.open_file_in_active_group(path, true, window, cx);
+            self.open_file_in_active_group("file", path, true, window, cx);
         }
         window.focus(&self.editor_focus.clone(), cx);
         cx.notify();

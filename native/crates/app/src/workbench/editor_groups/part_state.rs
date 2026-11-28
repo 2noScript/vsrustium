@@ -88,7 +88,7 @@ impl Workbench {
                 notebook
             } else {
                 match document.scheme.as_str() {
-                    "file" => json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": exthost::scan::file_uri(&document.path) }).to_string() }),
+                    scheme if crate::editor::on_disk(scheme) => json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() }),
                     // `EditorWalkThroughInputSerializer.serialize` is ''.
                     super::super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => json!({ "id": PLAYGROUND_INPUT, "value": "" }),
                     TERMINAL_EDITOR_SCHEME => match self.serialized_terminal_editor(editor) {
@@ -173,7 +173,7 @@ impl Workbench {
             let path = value["resourceJSON"]["path"].as_str().map(PathBuf::from);
             let document = match (editor["id"].as_str(), path) {
                 // A file deleted since is left out, as `FileEditorInput` would show its error placeholder.
-                (Some(FILE_EDITOR_INPUT), Some(path)) => match self.read_document(&path) {
+                (Some(FILE_EDITOR_INPUT), Some(path)) => match self.read_document(value["resourceJSON"]["scheme"].as_str().unwrap_or("file"), &path) {
                     Ok(document) => document,
                     Err(_) => continue,
                 },

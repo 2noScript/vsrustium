@@ -1030,32 +1030,37 @@ impl Workbench {
     /// A single click opens a preview editor and keeps the focus in the Explorer, a double click opens a pinned
     /// one and focuses it (`workbench.editor.enablePreview`).
     pub fn open_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_disk_resource("file", path, pinned, window, cx);
+    }
+
+    /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file.
+    pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         // editorGroupFinder.ts `handleModalEditorPart`: an editor opened without preserveFocus closes the modal.
         if pinned {
             self.close_modal_editor(window, cx);
         }
         self.leave_side_group();
-        self.leave_locked_group("file", &path);
-        self.open_file_in_active_group(path, pinned, window, cx);
+        self.leave_locked_group(scheme, &path);
+        self.open_file_in_active_group(scheme, path, pinned, window, cx);
     }
 
-    pub(super) fn open_file_in_active_group(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_file_in_active_group(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         // The group of a side by side editor opens the file, not its secondary side's.
         self.leave_side_group();
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
             return self.open_search_editor_file(path, pinned, window, cx);
         }
-        if let Some(view_type) = self.custom_editor_for("file", &path) {
+        if let Some(view_type) = self.custom_editor_for(scheme, &path) {
             let options = serde_json::json!({ "pinned": pinned, "preserveFocus": !pinned });
-            drop(self.open_with_resolver(&exthost::scan::file_uri(&path), Some(&view_type), options, window, cx));
+            drop(self.open_with_resolver(&crate::editor::uri_value(scheme, &path), Some(&view_type), options, window, cx));
             return;
         }
-        self.open_text_file(path, pinned, window, cx);
+        self.open_text_file(scheme, path, pinned, window, cx);
     }
 
     /// Opens or activates the file in the text editor, whatever editor its resource resolves to.
-    pub(super) fn open_text_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match self.editors.find(&path) {
+    pub(super) fn open_text_file(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.editors.find(scheme, &path) {
             Some(index) => {
                 self.editors.activate(index);
                 if pinned {
@@ -1063,10 +1068,10 @@ impl Workbench {
                 }
             }
             // A model without an editor, as a search replace leaves it, keeps its text.
-            None => match self.editors.models.iter().position(|model| model.document().is_file(&path)) {
+            None => match self.editors.models.iter().position(|model| model.document().is_on_disk(scheme, &path)) {
                 Some(index) => self.editors.show_model(index, !pinned),
                 None => {
-                    let document = self.read_file_editor_document(&path, false, false);
+                    let document = self.read_file_editor_document(scheme, &path, false, false);
                     self.editors.open(document, !pinned);
                 }
             },
@@ -1085,8 +1090,8 @@ impl Workbench {
             self.close_group_if_empty(self.editors.id);
         }
         self.editors.columns = if self.editors.has_several_groups() { self.groups_in_grid_order() } else { Vec::new() };
-        for (group, path, index) in std::mem::take(&mut self.editors.closed) {
-            self.remember_closed_editor(group, path, index);
+        for (group, scheme, path, index) in std::mem::take(&mut self.editors.closed) {
+            self.remember_closed_editor(group, scheme, path, index);
         }
         self.release_closed_wait_files(cx);
         self.record_navigation(None);

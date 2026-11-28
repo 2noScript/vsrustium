@@ -135,7 +135,7 @@ impl TextDocument {
     /// A document of any scheme from its bytes, decoded as `TextFileService.readStream` does: in the `requested`
     /// encoding, else the one its BOM or zero bytes show, else `files.encoding`.
     pub fn from_bytes(scheme: &str, path: &Path, bytes: &[u8], requested: Option<&str>, languages: &Languages, settings: &Settings) -> Self {
-        let resource = (scheme == "file").then_some(path);
+        let resource = on_disk(scheme).then_some(path);
         let detected = crate::encoding_guess::detect(bytes, settings, resource, false);
         let encoding = encoding::read_encoding(settings, resource, requested, detected.as_deref());
         let text = encoding::decode(bytes, &encoding);
@@ -178,13 +178,19 @@ impl TextDocument {
     }
 
     /// uriIdentityService.ts `extUri.isEqual` for the disk, which has no PathCaseSensitive: a path in any case.
-    pub fn is_file(&self, path: &Path) -> bool {
-        self.scheme == "file" && self.path.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+    pub fn is_on_disk(&self, scheme: &str, path: &Path) -> bool {
+        self.scheme == scheme && on_disk(scheme) && self.path.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
     }
 
     pub fn name(&self) -> String {
         split_query(&self.scheme, &self.path).0.file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
+}
+
+/// fileService.ts `hasProvider` for the providers the workbench reads itself: the disk (`file`) and
+/// fileUserDataProvider.ts over it (`vscode-userdata`). A model of either reads and writes its path on disk.
+pub fn on_disk(scheme: &str) -> bool {
+    matches!(scheme, "file" | files::user_data::SCHEME)
 }
 
 /// The `UriComponents` of a model's scheme and path, as the extension host revives them.
@@ -780,8 +786,8 @@ pub struct EditorGroup {
     pub columns: Vec<u32>,
     /// The panel's code editor shows (the Output view is visible): the host sees it as a visible text editor.
     pub panel_editor_shown: bool,
-    /// Closed file editors as (group, path, tab index), for the workbench's Reopen Closed Editor.
-    pub closed: Vec<(u32, PathBuf, usize)>,
+    /// Closed file editors as (group, scheme, path, tab index), for the workbench's Reopen Closed Editor.
+    pub closed: Vec<(u32, String, PathBuf, usize)>,
     /// The active group's last editor closed (`closeEmptyGroups` closes the group then).
     pub closed_last_editor: bool,
     pub editors: Vec<OpenEditor>,
@@ -1026,9 +1032,9 @@ impl EditorGroup {
         self.editors.iter().position(|editor| editor.model_id == id)
     }
 
-    /// The open editor of `path`, if any.
-    pub fn find(&self, path: &Path) -> Option<usize> {
-        self.editors.iter().position(|editor| editor.document().is_file(path))
+    /// The open editor of the resource, if any.
+    pub fn find(&self, scheme: &str, path: &Path) -> Option<usize> {
+        self.editors.iter().position(|editor| editor.document().is_on_disk(scheme, path))
     }
 
     /// Opens a document right of the active editor, or in place of the preview editor when this open is a preview too.
@@ -1434,14 +1440,14 @@ impl EditorGroup {
 
     /// `updateEditorViewState` of a file editor (`tracksEditorViewState`: `FileEditorInput` only).
     pub fn save_view_state(&mut self, editor: &OpenEditor) {
-        if editor.document().scheme == "file" {
+        if on_disk(&editor.document().scheme) {
             self.view_states.save(&editor.document().uri_string(), editor.view_state(self.viewport));
         }
     }
 
     /// `loadEditorViewState` for an editor new in the group: not with `workbench.editor.restoreViewState` off.
     fn restore_view_state(&mut self, editor: &mut OpenEditor) {
-        if editor.document().scheme != "file" || !self.disposed.setting_enabled("workbench.editor.restoreViewState", &editor.document().path) {
+        if !on_disk(&editor.document().scheme) || !self.disposed.setting_enabled("workbench.editor.restoreViewState", &editor.document().path) {
             return;
         }
         let uri = editor.document().uri_string();
@@ -1510,8 +1516,8 @@ impl EditorGroup {
 
     pub fn close(&mut self, index: usize) {
         let closed = self.editors.remove(index);
-        if closed.document().scheme == "file" && !self.diffs.contains_key(&closed.model_id) {
-            self.closed.push((self.id, closed.document().path.clone(), index));
+        if on_disk(&closed.document().scheme) && !self.diffs.contains_key(&closed.model_id) {
+            self.closed.push((self.id, closed.document().scheme.clone(), closed.document().path.clone(), index));
         }
         self.remove_input(&closed.model_id);
         let shown = self.recent.first().copied();

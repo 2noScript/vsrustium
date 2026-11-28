@@ -87,7 +87,7 @@ fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut Test
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.clone(), cx);
         workbench
     });
-    let resource = crate::editor::uri_string("file", &file);
+    let resource = crate::editor::uri_string(files::user_data::SCHEME, &file);
     workbench.read_with(cx, |workbench, _| {
         let default = workbench.keybindings.defaults.iter().find(|item| item.command == DEFINE_KEYBINDING_COMMAND).unwrap();
         assert_eq!(
@@ -104,7 +104,7 @@ fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut Test
     cx.simulate_keystrokes("cmd-k cmd-k");
     assert!(!workbench.read_with(cx, |workbench, _| workbench.define_widget_shown(true)), "another file has no Define Keybinding");
 
-    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("cmd-k cmd-k");
     cx.run_until_parked();

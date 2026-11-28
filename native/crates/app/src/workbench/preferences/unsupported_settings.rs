@@ -47,17 +47,14 @@ impl Workbench {
         let mut rendered = Vec::new();
         for editor in &self.editors.editors {
             let document = &editor.document();
-            if document.scheme != "file" {
-                continue;
-            }
-            let Some((target, in_workspace_file)) = settings_file_target(&settings, &document.path) else { continue };
+            let Some((target, in_workspace_file)) = settings_file_target(&settings, &document.scheme, &document.path) else { continue };
             let text = document.lines.join("\n");
             let profile_file = profile_file(&settings, &document.path);
             let markers = unsupported_settings_markers(&text, target, in_workspace_file, &settings.registry, &settings.configuration.policy, &profile_file);
-            rendered.push((document.path.clone(), markers));
+            rendered.push((document.uri_string(), document.uri(), markers));
         }
         drop(settings);
-        let open: Vec<String> = rendered.iter().map(|(path, _)| crate::editor::uri_string("file", path)).collect();
+        let open: Vec<String> = rendered.iter().map(|(uri, ..)| uri.clone()).collect();
         let stale: Vec<String> = self
             .diagnostics
             .service
@@ -69,8 +66,7 @@ impl Workbench {
         for resource in stale {
             self.remove_workbench_markers(OWNER, &resource, cx);
         }
-        for (path, markers) in rendered {
-            let uri = json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" });
+        for (_, uri, markers) in rendered {
             self.change_workbench_markers(OWNER, uri, &markers, cx);
         }
     }
@@ -78,12 +74,13 @@ impl Workbench {
 
 /// The settings target of `path` and whether its settings sit under the workspace file's `settings` key; `None` for
 /// any other file. A single folder's settings file is the workspace's, as `getEditableSettingsURI` has it.
-pub(super) fn settings_file_target(settings: &Settings, path: &Path) -> Option<(Target, bool)> {
+pub(super) fn settings_file_target(settings: &Settings, scheme: &str, path: &Path) -> Option<(Target, bool)> {
     let user_files = settings.user_files();
-    if path == user_files.settings || user_files.default_settings.as_deref() == Some(path) {
-        return Some((Target::UserLocal, false));
+    if scheme == files::user_data::SCHEME {
+        let user = path == user_files.settings || user_files.default_settings.as_deref() == Some(path);
+        return user.then_some((Target::UserLocal, false));
     }
-    let workspace = settings.workspace.as_ref()?;
+    let workspace = settings.workspace.as_ref().filter(|_| scheme == "file")?;
     if workspace.file.as_deref() == Some(path) {
         return Some((Target::Workspace, true));
     }

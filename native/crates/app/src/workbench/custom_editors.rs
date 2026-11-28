@@ -212,7 +212,7 @@ impl Workbench {
         match waits_for_extensions {
             true => self.open_file(path, true, window, cx),
             false => {
-                self.open_text_file(path, true, window, cx);
+                self.open_text_file("file", path, true, window, cx);
                 if !editors_known {
                     self.set_editor_type_control_before_registration();
                 }
@@ -306,8 +306,8 @@ impl Workbench {
         if editor_id == TEXT_EDITOR_ID
             && let Some(editor) = self.editors.active().filter(|editor| matches!(editor.document().open_error, Some(crate::editor::OpenError::Binary(_))))
         {
-            let path = editor.document().path.clone();
-            self.reopen_file_editor(&path, false, true, cx);
+            let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
+            self.reopen_file_editor(&scheme, &path, false, true, cx);
             return Outcome::done();
         }
         if current == editor_id {

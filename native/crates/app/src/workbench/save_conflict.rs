@@ -57,7 +57,7 @@ impl Workbench {
     /// encoding and language, and follows the file while it is open.
     pub(super) fn read_conflict_resolution_model(&mut self, path: &Path) -> Result<(), String> {
         let bytes = std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?;
-        let model = self.editors.model("file", path);
+        let model = self.editors.model("file", path).or_else(|| self.editors.model(files::user_data::SCHEME, path));
         let encoding = model.map_or_else(|| "utf8".to_string(), |model| model.document().encoding.clone());
         let language_id = model.map(|model| model.document().language_id.clone());
         let text = encoding::decode(&bytes, &encoding);
