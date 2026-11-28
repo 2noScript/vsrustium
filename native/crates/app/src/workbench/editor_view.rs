@@ -37,6 +37,7 @@ use serde_json::json;
 use super::Workbench;
 use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
+use super::terminal_editor::TERMINAL_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
 use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
@@ -106,7 +107,7 @@ impl Workbench {
                 crate::output::OUTPUT_SCHEME => part.child(self.output_title_actions(window, cx)),
                 MULTI_DIFF_EDITOR_SCHEME => part.child(self.multi_diff_editor_body(window, cx)),
                 // breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider.
-                "untitled" => part,
+                "untitled" | TERMINAL_EDITOR_SCHEME => part,
                 // mergeEditor.ts: the merge editor has no breadcrumbs.
                 _ if self.editors.active_merge().is_some() => part,
                 _ if compact || self.setting("breadcrumbs.enabled") == json!(false) => part,
@@ -119,6 +120,7 @@ impl Workbench {
                 None if self.shows_webview(editor) => part.child(self.webview_editor_body(editor)),
                 None if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) => part.child(self.notebook_editor_body(window, cx)),
                 None if editor.document().scheme == MULTI_DIFF_EDITOR_SCHEME => part,
+                None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),
                 None if editor.document().open_error.is_some() => part.child(self.editor_placeholder(cx)),
                 None => match (self.editors.active_merge(), secondary) {
                     (Some(merge), _) => part.child(self.merge_editor_body(merge, editor, window, cx)),
@@ -223,6 +225,7 @@ impl Workbench {
         }
         actions.extend(self.multi_diff_title_actions(&context, cx));
         actions.extend(self.merge_title_actions(cx));
+        actions.extend(self.terminal_editor_title_action(cx).map(|action| (0., action)));
         let resource = self.editors.active().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
         // preferences.contribution.ts `_workbench.openUserSettingsEditor` (order 1) on a user settings.json outside a
@@ -298,7 +301,7 @@ impl Workbench {
         // `getTitle(Verbosity.LONG)`: a search editor's and a webview's is its name.
         let title = match (self.editors.diffs.get(&editor.model_id), editor.document().scheme.as_str()) {
             (Some(diff), _) => diff.title(|side| crate::quick_input::path_label(crate::editor::split_query(&side.scheme, &side.path).0, None)),
-            (None, SEARCH_EDITOR_SCHEME | WEBVIEW_PANEL_SCHEME | super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME) => self.editor_name(editor),
+            (None, SEARCH_EDITOR_SCHEME | WEBVIEW_PANEL_SCHEME | super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME) => self.editor_name(editor),
             // labels.ts: an untitled label's title is its name and its path.
             (None, "untitled") if !editor.text_model().associated_file => match self.untitled_description(editor) {
                 Some(path) => format!("{} \u{2022} {path}", self.editor_name(editor)),
@@ -531,6 +534,9 @@ impl Workbench {
         // `ExtensionsInput.getIcon`.
         if document.scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME {
             return Some(self.icon("extensions", 16., 16., foreground).h(px(line_height)));
+        }
+        if document.scheme == TERMINAL_EDITOR_SCHEME {
+            return self.terminal_editor_icon(editor, foreground).map(|icon| icon.h(px(line_height)));
         }
         if let Some(icon) = self.webview_icon(&document.path) {
             return Some(div().flex().items_center().h(px(line_height)).child(gpui::img(icon.to_path_buf()).size(px(16.))));
@@ -2182,7 +2188,7 @@ impl Workbench {
             if let Some(crate::editor::OpenError::Binary(size)) = editor.document().open_error {
                 items.push((super::media_preview::format_size(size), "", ""));
             }
-        } else if let Some(editor) = self.editors.active().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME)) {
+        } else if let Some(editor) = self.editors.active().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
             items.extend(Self::editor_status_entries(editor, &self.languages));
         }

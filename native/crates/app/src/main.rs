@@ -553,10 +553,15 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.start_backups(&user_data, backup_folder, window, cx);
                 perf::mark("code/willRestoreEditors");
                 let resolver_cache = workbench.take_editor_resolver_cache();
-                workbench.set_restored_editor_type_controls();
+                // shortcut: the memento only says the editors are known, the control lists the installed ones; list the
+                // memento's own editors if an extension change between sessions has to show.
+                let editors_known = workbench.custom_editors_known_at_startup();
+                if !editors_known {
+                    workbench.set_restored_editor_type_controls();
+                }
                 let restores_parts = file.is_none();
                 if let Some(file) = file {
-                    workbench.open_startup_file(file, &resolver_cache, window, cx);
+                    workbench.open_startup_file(file, &resolver_cache, editors_known, window, cx);
                 } else if workbench.editors.active().is_some() && window.focused(cx).is_none() {
                     // editorGroupView.ts `restoreEditors`: the active group's restored editor takes the focus unless
                     // something else took it meanwhile.
@@ -595,7 +600,10 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                     while let Some(line) = receiver.next().await {
                         eprintln!("{line}");
                         if line.starts_with(HANDSHAKE_PREFIX) {
-                            let _ = workbench.update(cx, |workbench, _| workbench.host.installed_extensions_registered = true);
+                            let _ = workbench.update(cx, |workbench, _| {
+                                workbench.host.installed_extensions_registered = true;
+                                workbench.store_custom_editors_memento();
+                            });
                             perf::mark("code/didLoadExtensions");
                         }
                         let (true, Some(path)) = (line.starts_with(ACTIVATED_PREFIX), screenshot.as_ref()) else { continue };

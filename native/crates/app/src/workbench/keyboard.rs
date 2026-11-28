@@ -398,7 +398,7 @@ impl Workbench {
         }
         if let Some(editor) = self.editors.active() {
             // breadcrumbsControl.ts `update`: every editor with a resource has breadcrumbs but untitled and merge editors.
-            let breadcrumbs_possible = editor.document().scheme != "untitled" && self.editors.active_merge().is_none();
+            let breadcrumbs_possible = !matches!(editor.document().scheme.as_str(), "untitled" | super::terminal_editor::TERMINAL_EDITOR_SCHEME) && self.editors.active_merge().is_none();
             context.insert("breadcrumbsPossible".into(), json!(breadcrumbs_possible));
             context.insert("breadcrumbsVisible".into(), json!(breadcrumbs_possible && !self.drawing_compact_part() && self.setting("breadcrumbs.enabled") != json!(false)));
             context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && !self.breadcrumb_symbols(editor).is_empty()));
