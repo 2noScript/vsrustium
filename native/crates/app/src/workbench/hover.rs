@@ -53,6 +53,8 @@ pub enum HoverContent {
     Markdown(String),
     /// languageStatus.ts `_combinedEntryTooltip`: one row per status of the current view model.
     LanguageStatus,
+    /// updateTooltip.ts, pointing at the title bar's update entry.
+    Update,
 }
 
 /// What the target's hover delegate decides.
@@ -66,17 +68,21 @@ pub struct HoverOptions {
     /// `setupDelayedHover`'s `groupId`: moving to a target of the showing hover's group shows at once.
     group: Option<&'static str>,
     max_height_ratio: f32,
+    /// `persistence.sticky`: the hover stays until a click outside it or a key.
+    sticky: bool,
+    /// `AnchorAlignment.RIGHT`: above or below, the hover's right edge meets the target's.
+    anchor_right: bool,
 }
 
 impl HoverOptions {
     /// getDefaultHoverDelegate('mouse'): tabs and Explorer rows.
     pub fn mouse() -> Self {
-        HoverOptions { position: HoverPosition::Below, follows_mouse: true, instant: false, group: None, max_height_ratio: 0.5 }
+        HoverOptions { position: HoverPosition::Below, follows_mouse: true, instant: false, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false }
     }
 
     /// createInstantHoverDelegate: the title bar's actions and command center.
     pub fn instant() -> Self {
-        HoverOptions { position: HoverPosition::Above, follows_mouse: false, instant: true, group: None, max_height_ratio: 0.5 }
+        HoverOptions { position: HoverPosition::Above, follows_mouse: false, instant: true, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false }
     }
 
     /// statusbarPart.ts's WorkbenchHoverDelegate, with `maxHeightRatio: 0.9`.
@@ -106,7 +112,15 @@ impl HoverOptions {
 
     /// compositeBarActions.ts: `HoverStyle.Pointer` on the side away from the side bar.
     pub fn composite_bar(position: HoverPosition) -> Self {
-        HoverOptions { position, follows_mouse: false, instant: false, group: Some("composite-bar-actions"), max_height_ratio: 0.5 }
+        HoverOptions { position, follows_mouse: false, instant: false, group: Some("composite-bar-actions"), max_height_ratio: 0.5, sticky: false, anchor_right: false }
+    }
+
+    pub fn sticky(self) -> Self {
+        HoverOptions { sticky: true, ..self }
+    }
+
+    pub fn anchored_right(self) -> Self {
+        HoverOptions { anchor_right: true, ..self }
     }
 }
 
@@ -149,6 +163,11 @@ impl Hovers {
     #[cfg(test)]
     pub fn shown_text(&self) -> Option<&str> {
         self.shown.as_ref().map(|hover| hover.text.as_str())
+    }
+
+    /// Whether the sticky hover of the target `id` shows.
+    pub fn sticky_shown(&self, id: &str) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky && shown.target.id == ElementId::from(id.to_owned()))
     }
 }
 
@@ -238,7 +257,7 @@ impl Workbench {
     /// CompositeMouseTracker's `onMouseOut`: the hover hides once the pointer stays out of the target, and of the
     /// hover when it has a link, for 200ms.
     fn hide_hover_later(&mut self, cx: &mut Context<Self>) {
-        let Some(shown) = self.hovers.shown.as_ref() else { return };
+        let Some(shown) = self.hovers.shown.as_ref().filter(|shown| !shown.target.options.sticky) else { return };
         self.hovers.last_hide = Some(cx.background_executor().now());
         let serial = shown.serial;
         self.hovers.hiding = Some(cx.spawn(async move |workbench, cx| {
@@ -293,7 +312,10 @@ impl Workbench {
         self.hovers.dismissed = self.hovers.target.is_some();
         self.hovers.locked = false;
         self.hovers.mouse_in_hover = false;
-        if self.hovers.shown.take().is_some() {
+        if let Some(shown) = self.hovers.shown.take() {
+            if shown.target.content == HoverContent::Update && shown.target.options.sticky {
+                self.update_tooltip_dismissed();
+            }
             self.hovers.last_hide = Some(cx.background_executor().now());
             cx.notify();
         }
@@ -304,6 +326,7 @@ impl Workbench {
             HoverContent::Text(text) | HoverContent::Preview(text) | HoverContent::Markdown(text) => text.clone(),
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(title, command, &self.key_context(window)),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
+            HoverContent::Update => "Update".into(),
         }
     }
 
@@ -311,8 +334,10 @@ impl Workbench {
         let hover = self.hovers.shown.as_ref()?;
         let preview = matches!(hover.target.content, HoverContent::Preview(_));
         let markdown = matches!(hover.target.content, HoverContent::Markdown(_));
+        let update = hover.target.content == HoverContent::Update;
         let language_status = match &hover.target.content {
             HoverContent::LanguageStatus => Some(self.language_status_hover(window, cx)),
+            HoverContent::Update => Some(self.update_tooltip(window, cx)),
             _ => None,
         };
         let interactive_rows = language_status.is_some();
@@ -338,7 +363,8 @@ impl Workbench {
         }
         let size = Size { width: (content_width + 2. * PADDING_X).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH };
         let viewport = window.viewport_size();
-        let target = hover.target.bounds;
+        // A tooltip shown by itself has no hovered target: it points at where the entry was laid out.
+        let target = if update { self.update_entry_bounds()? } else { hover.target.bounds };
         let target = Bounds { origin: point(f32::from(target.origin.x), f32::from(target.origin.y)), size: Size { width: f32::from(target.size.width), height: f32::from(target.size.height) } };
         let mouse_x = hover.target.mouse_x.filter(|_| hover.target.options.follows_mouse);
         let layout = layout_hover(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, target, size, &hover.target.options, mouse_x);
@@ -353,7 +379,7 @@ impl Workbench {
             .left(px(layout.origin.x))
             .top(px(layout.origin.y))
             .w(px(size.width))
-            .h(px(size.height))
+            .when(!update, |panel| panel.h(px(size.height)))
             .px(px(PADDING_X))
             .py(px(PADDING_Y))
             .border_1()
@@ -400,6 +426,7 @@ impl Workbench {
             ))
             // hideOnHover is off for markdown with a link: the pointer may move onto the hover to click it. A locked
             // hover tracks the pointer too (`_lockMouseTracker`), to hide once Alt is up and the pointer leaves.
+            .when(hover.target.options.sticky, |panel| panel.on_mouse_down_out(cx.listener(|workbench, _, _, cx| workbench.dismiss_hover(cx))))
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.hovers.mouse_in_hover = *hovered;
                 match hovered {
@@ -600,7 +627,13 @@ pub fn layout_hover(viewport: Size<f32>, target: Bounds<f32>, size: Size<f32>, o
         (None, HoverPosition::Right) => right,
         (None, HoverPosition::Left) => left - hover_width,
         (None, _) => {
-            let x = if pointer { center.x - client.width / 2. } else { left };
+            let x = if options.anchor_right {
+                right - hover_width
+            } else if pointer {
+                center.x - client.width / 2.
+            } else {
+                left
+            };
             right_aligned = x + hover_width >= viewport.width;
             if right_aligned { (viewport.width - hover_width - WINDOW_EDGE_MARGIN).max(0.) } else { x }
         }

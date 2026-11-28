@@ -1,9 +1,7 @@
 //! workbench/contrib/update (update.ts `UpdateContribution` and `ProductContribution`, update.contribution.ts) over
 //! the app's update service (`crate::update`): the update commands, the Manage menu's update items (menus.rs, group
-//! `7_update`) and badge, "There are currently no updates available." after an explicit check, the error of an
-//! explicit check, and the release notes prompt after an update. The title bar's update entry and tooltip
-//! (updateTitleBarEntry.ts) are not ported: the port behaves as upstream with `update.titleBar: false`, which shows
-//! an error as the notification upstream showed before the title bar entry (update.ts before #306251).
+//! `7_update`) and badge, "There are currently no updates available." after an explicit check, and the release
+//! notes after an update. The title bar's entry, which shows an explicit check's error, is update_title_bar.rs.
 
 use gpui::{Context, PromptLevel, Window};
 
@@ -11,13 +9,14 @@ use super::Workbench;
 use super::activity::Badge;
 use super::lifecycle::quit_all_windows;
 use crate::commands::Outcome;
-use crate::notifications::{Notification, Severity};
+use crate::notifications::Severity;
 use crate::update::State;
 
 impl Workbench {
     pub fn register_update_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let service = crate::update::service(cx);
         self.update_state = service.read(cx).state().clone();
+        self.update_title_bar_state_changed(window, cx);
         cx.subscribe_in(&service, window, |workbench, _, state, window, cx| workbench.update_state_changed(state, window, cx)).detach();
         for id in ["update.check", "update.checkForUpdate"] {
             self.commands.register(id, |_, _, _, cx| {
@@ -50,32 +49,26 @@ impl Workbench {
         service.update(cx, |service, cx| service.reconfigure(mode.as_str().unwrap_or("default"), channel.as_str().unwrap_or("latest"), cx));
     }
 
-    /// `onUpdateStateChange`.
-    fn update_state_changed(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) {
-        match state {
-            State::Idle { error: Some(error), .. } => {
-                if let Some(message) = preprocess_error(error) {
-                    // Only the hint's own link becomes a link: other errors may quote the feed, which a release controls.
-                    let hint = message != *error;
-                    let mut notification = Notification::new(Severity::Error, message);
-                    notification.source = Some("Update Service".into());
-                    notification.legacy_links = hint;
-                    self.notify(notification);
-                }
-            }
-            // Shown by the window that had the focus last.
-            State::Idle { not_available: true, .. } if window.is_window_active() => {
-                let _ = window.prompt(PromptLevel::Info, "There are currently no updates available.", None, &["OK"], cx);
-            }
-            _ => {}
-        }
+    /// `onUpdateStateChange`, then the title bar entry's `onStateChange`.
+    pub(super) fn update_state_changed(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) {
         self.update_state = state.clone();
+        // Shown by the window that had the focus last.
+        if let State::Idle { error: None, not_available: true } = state
+            && window.is_window_active()
+        {
+            let _ = window.prompt(PromptLevel::Info, "There are currently no updates available.", None, &["OK"], cx);
+        }
+        self.update_title_bar_state_changed(window, cx);
         cx.notify();
     }
 
     /// `updateBadge` on the Manage item: 1 while an update waits, a progress badge while checking or downloading;
-    /// its description joins the item's hover title.
+    /// its description joins the item's hover title. `UpdateGlobalActivityBadgeVisibleContext`: none while the title
+    /// bar entry shows beside the activity bar on top (macOS menus are native, so the menu bar counts as visible).
     pub(super) fn update_badge(&self) -> Option<(Badge, String)> {
+        if self.update_title_bar_entry_visible() && self.setting("workbench.activityBar.location") == "top" {
+            return None;
+        }
         let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
         match &self.update_state {
             State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => Some((Badge::Number(1), format!("New {name} update available."))),
@@ -140,18 +133,6 @@ fn quit_and_install(window: &mut Window, cx: &mut Context<Workbench>) {
         }
     })
     .detach();
-}
-
-/// updateUtils.ts `preprocessError`: network drops are not shown; Squirrel's read-only hint points at quarantine.
-fn preprocess_error(error: &str) -> Option<String> {
-    let lower = error.to_lowercase();
-    if lower.contains("the request timed out") || lower.contains("the network connection was lost") {
-        return None;
-    }
-    Some(error.replace(
-        "See https://github.com/Squirrel/Squirrel.Mac/issues/182 for more information",
-        "This might mean the application was put on quarantine by macOS. See [this link](https://github.com/microsoft/vscode/issues/7426#issuecomment-425093469) for more information",
-    ))
 }
 
 /// update.ts `isMajorMinorUpdate` over updateUtils.ts `tryParseVersion` (`major.minor.patch` at the start).
@@ -226,16 +207,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_explicit_checks_error_is_an_update_service_notification(cx: &mut TestAppContext) {
+    fn an_explicit_checks_error_shows_in_the_title_bar_tooltip(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.update_state_changed(&State::Idle { error: Some("The request timed out.".into()), not_available: false }, window, cx);
+            workbench.update_state_changed(&State::Idle { error: Some("boom".into()), not_available: false }, window, cx);
             assert!(workbench.notifications.model.items.is_empty());
-            let read_only = crate::update::install::check_writable(Path::new("/System/Applications/Calculator.app")).unwrap_err().to_string();
-            workbench.update_state_changed(&State::Idle { error: Some(read_only), not_available: false }, window, cx);
-            let item = &workbench.notifications.model.items[0];
-            assert!(item.message.raw.starts_with("Cannot update while running on a read-only volume."));
-            assert_eq!(item.source.as_deref(), Some("Update Service"));
+            assert!(workbench.update_title_bar_entry_visible());
+            assert!(workbench.hovers.sticky_shown(super::super::update_title_bar::TOOLTIP));
+            workbench.dismiss_hover(cx);
+            assert!(!workbench.update_title_bar_entry_visible(), "a dismissed error hides the entry");
+            let update = crate::update::Update { version: "b".into(), product_version: "1.148.0".into(), timestamp: 2, url: String::new(), sha256hash: String::new() };
+            workbench.update_state_changed(&State::Downloaded { update }, window, cx);
+            assert!(workbench.update_title_bar_entry_visible());
         });
     }
 
@@ -269,14 +254,5 @@ mod tests {
         assert!(!is_major_minor_update("", "1.148.0"));
         // isMajorMinorUpdate compares each part on its own, as upstream does.
         assert!(is_major_minor_update("2.5.0", "1.6.0"));
-    }
-
-    #[test]
-    fn squirrels_read_only_hint_points_at_quarantine_and_network_drops_are_quiet() {
-        let message = crate::update::install::check_writable(std::path::Path::new("/System/Applications/Calculator.app")).unwrap_err().to_string();
-        let shown = preprocess_error(&message).unwrap();
-        assert!(shown.starts_with("Cannot update while running on a read-only volume."));
-        assert!(shown.ends_with("This might mean the application was put on quarantine by macOS. See [this link](https://github.com/microsoft/vscode/issues/7426#issuecomment-425093469) for more information."));
-        assert_eq!(preprocess_error("The request timed out."), None);
     }
 }

@@ -75,6 +75,7 @@ pub(crate) mod host;
 mod power;
 mod relauncher;
 mod update;
+mod update_title_bar;
 pub(crate) mod customize_layout;
 mod quick_pick_pin;
 pub(crate) mod perf_view;
@@ -317,6 +318,7 @@ pub struct Workbench {
     relauncher: relauncher::Relauncher,
     /// The update service's last state (update.ts `UpdateContribution.state`).
     update_state: crate::update::State,
+    update_title_bar: update_title_bar::UpdateTitleBar,
     user_activity: user_activity::UserActivity,
     welcome: welcome_page::WelcomePage,
     playground: walkthrough_part::Playground,
@@ -647,6 +649,7 @@ impl Workbench {
             metered: Default::default(),
             relauncher: Default::default(),
             update_state: crate::update::State::Uninitialized,
+            update_title_bar: Default::default(),
             user_activity: Default::default(),
             welcome: Default::default(),
             playground: Default::default(),
@@ -1190,6 +1193,7 @@ impl Workbench {
             .gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!auxiliary, |right| right.children(self.notifications_title_bar_item(foreground, cx)))
+            .when(!compact, |right| right.children(self.update_title_bar_entry(!auxiliary, cx)))
             // titlebarPart.ts: a compact editor window shows `MenuId.CompactWindowEditorTitle` (a diff's Previous and
             // Next Change).
             .when(compact, |right| right.children(self.diff_title_actions(cx).into_iter().filter(|(order, _)| *order < 12.).map(|(_, action)| action)))
