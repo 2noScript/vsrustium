@@ -149,7 +149,10 @@ impl Workbench {
             while let Some(line) = status_lines.next().await {
                 eprintln!("{line}");
                 if line.starts_with(crate::HANDSHAKE_PREFIX) {
-                    let _ = workbench.update(cx, |workbench, _| workbench.host.installed_extensions_registered = true);
+                    let _ = workbench.update(cx, |workbench, _| {
+                        workbench.host.installed_extensions_registered = true;
+                        workbench.store_custom_editors_memento();
+                    });
                 }
             }
         })

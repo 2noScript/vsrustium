@@ -35,6 +35,7 @@ const RANK_TEXT_EDITOR: u8 = 2;
 /// `RegisteredEditorPriority.option`.
 const RANK_OPTION: u8 = 1;
 const RESOLVER_CACHE_KEY: &str = "editorOverrideService.cache";
+const CUSTOM_EDITORS_MEMENTO_KEY: &str = "memento/customEditors";
 
 #[derive(Default)]
 pub struct CustomEditors {
@@ -155,6 +156,40 @@ impl Workbench {
         self.profile_storage.lock().unwrap().set(RESOLVER_CACHE_KEY, Value::from(patterns).to_string());
     }
 
+    /// contributedCustomEditors.ts `update` once the extensions registered: the custom editors go to the profile
+    /// memento, which the next start's resolver reads before the extensions register again.
+    pub fn store_custom_editors_memento(&self) {
+        let mut editors = Vec::new();
+        for extension in &self.extensions {
+            let is_builtin = extension.description["isBuiltin"] == true;
+            let provider = match is_builtin {
+                true => "Built-in".to_owned(),
+                false => extension.description["displayName"].as_str().map_or(extension.id.clone(), str::to_owned),
+            };
+            for contribution in extension.description["contributes"]["customEditors"].as_array().into_iter().flatten() {
+                let priority = &contribution["priority"];
+                let editor = stored_priority(priority.as_str().or(priority["textEditor"].as_str()), is_builtin).unwrap_or("default");
+                let diff = priority["diffEditor"].as_str().and_then(|diff| stored_priority(Some(diff), is_builtin)).unwrap_or("explicit");
+                editors.push(json!({
+                    "id": contribution["viewType"],
+                    "displayName": contribution["displayName"],
+                    "providerDisplayName": provider,
+                    "selector": contribution.get("selector").cloned().unwrap_or_else(|| json!([])),
+                    "priority": { "editor": editor, "diff": diff },
+                }));
+            }
+        }
+        self.profile_storage.lock().unwrap().set(CUSTOM_EDITORS_MEMENTO_KEY, json!({ "editors": editors }).to_string());
+    }
+
+    /// ContributedCustomEditors' constructor: the previous session's memento registers its custom editors before the
+    /// extensions do, so a restored editor's control lists them from the start.
+    pub fn custom_editors_known_at_startup(&self) -> bool {
+        let storage = self.profile_storage.lock().unwrap();
+        let memento: Option<Value> = storage.get(CUSTOM_EDITORS_MEMENTO_KEY).and_then(|raw| serde_json::from_str(raw).ok());
+        memento.is_some_and(|memento| memento["editors"].as_array().is_some_and(|editors| !editors.is_empty()))
+    }
+
     /// The previous session's `editorOverrideService.cache`, read and removed on startup as the resolver does.
     pub fn take_editor_resolver_cache(&mut self) -> Vec<String> {
         let mut storage = self.profile_storage.lock().unwrap();
@@ -166,7 +201,7 @@ impl Workbench {
     /// The command line's file on startup. editorResolverService.ts `resolveEditor` runs before the extensions
     /// registered their editors and waits for them only when the cache or a user association names the file's glob,
     /// so on a first start a `.ipynb` opens as JSON in the text editor. The media previews are registered by then.
-    pub fn open_startup_file(&mut self, path: PathBuf, resolver_cache: &[String], window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_startup_file(&mut self, path: PathBuf, resolver_cache: &[String], editors_known: bool, window: &mut Window, cx: &mut Context<Self>) {
         let waits_for_extensions = resource_matcher("file", &path).is_some_and(|matches| {
             resolver_cache.iter().any(|pattern| matches(pattern))
                 || self.editor_associations().iter().any(|(pattern, view_type)| view_type != TEXT_EDITOR_ID && matches(pattern))
@@ -176,7 +211,9 @@ impl Workbench {
             true => self.open_file(path, true, window, cx),
             false => {
                 self.open_text_file(path, true, window, cx);
-                self.set_editor_type_control_before_registration();
+                if !editors_known {
+                    self.set_editor_type_control_before_registration();
+                }
             }
         }
     }
@@ -673,6 +710,18 @@ fn rank_of(priority: Option<&str>, is_builtin: bool) -> u8 {
         Some("explicit") => 0,
         Some("builtin") if is_builtin => RANK_BUILTIN,
         _ => RANK_DEFAULT,
+    }
+}
+
+/// contributedCustomEditors.ts `getSinglePriorityFromContribution`.
+fn stored_priority(priority: Option<&str>, is_builtin: bool) -> Option<&'static str> {
+    match priority? {
+        "default" => Some("default"),
+        "option" => Some("option"),
+        "explicit" => Some("explicit"),
+        "builtin" if is_builtin => Some("builtin"),
+        "builtin" => Some("default"),
+        _ => None,
     }
 }
 
