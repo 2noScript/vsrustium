@@ -54,9 +54,8 @@ pub(crate) struct CommandLine {
 }
 
 impl CommandLine {
-    /// The paths that exist, relative to `cwd`; with `--goto` each one's `:line:column` is cut off first.
-    // shortcut: a file that does not exist is left out where upstream opens it to be created on save; port that with
-    // `filesToOpenOrCreate`'s untitled editors.
+    /// The paths relative to `cwd`; with `--goto` each one's `:line:column` is cut off first. A path that does not
+    /// exist is a file to create (`ignoreFileNotFound`).
     pub fn from_args(args: &ParsedArgs, cwd: &Path) -> CommandLine {
         let mut command_line = CommandLine { new_window: args.flag("new-window"), reuse_window: args.flag("reuse-window"), ..CommandLine::default() };
         let mut files = Vec::new();
@@ -72,10 +71,8 @@ impl CommandLine {
                 false => (arg.clone(), None, None),
             };
             let path = cwd.join(path);
-            if !path.exists() {
-                continue;
-            }
-            match Openable::of(path) {
+            let openable = if path.exists() { Openable::of(path) } else { Openable::File(path) };
+            match openable {
                 Openable::Workspace(path) if args.flag("add") && path.is_dir() => command_line.folders_to_add.push(path),
                 Openable::Workspace(path) => command_line.workspaces.push(path),
                 Openable::File(path) => files.push(FileToOpen { path, line, column }),
@@ -115,6 +112,11 @@ impl Workbench {
             outcomes.push(self.execute_command("_workbench.diff", args, window, cx));
         }
         for file in &files.open {
+            // editor.ts `pathsToEditors`: a file that does not exist opens untitled, saved to its path (`forceUntitled`).
+            if !file.path.exists() {
+                outcomes.push(self.execute_command("_workbench.open", vec![uri_value("untitled", &file.path), json!([null, { "pinned": true }])], window, cx));
+                continue;
+            }
             match (file.line, startup) {
                 (Some(line), _) => {
                     let selection = json!({ "startLineNumber": line, "startColumn": file.column.unwrap_or(1) });
@@ -164,7 +166,7 @@ impl Workbench {
                 shown.extend([diff.original.path.clone(), diff.modified.path.clone()]);
             } else if let Some(merge) = self.editors.merges.get(&editor.model_id) {
                 shown.push(merge.result.path.clone());
-            } else if editor.document().scheme == "file" {
+            } else if editor.document().scheme == "file" || editor.text_model().associated_file {
                 shown.push(editor.document().path.clone());
             }
         }
