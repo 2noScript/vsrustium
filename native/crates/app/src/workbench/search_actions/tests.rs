@@ -83,6 +83,17 @@ fn find_in_files_searches_the_folder_with_the_options(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// searchview.css: the message is inline text, each word at its exact width, so the link starts where the text ends.
+#[gpui::test]
+fn the_message_words_take_their_exact_width(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-message-width", cx);
+    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);
+    let left = |selector: &'static str, cx: &mut VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
+    // NoopTextSystem: "4 results in 2 files - " is 23 chars of 7.8px; six words rounded up to whole points would end at 182.
+    assert_eq!(left("search-message-link-0", cx) - left("search-message", cx) - 22., 179.5);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn typing_searches_after_the_debounce_and_an_invalid_regex_does_not(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("search-type", cx);
