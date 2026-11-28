@@ -569,6 +569,7 @@ impl Workbench {
         if let Some(part) = self.part_of_group(group) {
             self.editor_groups.switch_part(part);
         }
+        self.find_editor_changed();
     }
 
     /// Runs `run` with `group` as the active group, then brings the active group and part back.

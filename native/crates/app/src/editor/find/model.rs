@@ -58,6 +58,12 @@ impl FindModel {
         self.research(editor, state, viewport, false, None);
     }
 
+    /// `onDidChangeModelContent` from an edit in another code editor of the model, seen once this one is active or drawn.
+    pub fn edited_elsewhere(&mut self, editor: &mut OpenEditor, state: &mut FindState, viewport: Viewport) {
+        self.set_start_position(editor.selection().head);
+        self.research(editor, state, viewport, false, None);
+    }
+
     pub fn find_scopes(&self, editor: &OpenEditor) -> Option<Vec<Range<Position>>> {
         let (lines, eol_len) = (&editor.document().lines, editor.document().eol.len());
         let scopes: Vec<_> = self.scopes.iter().map(|&[start, end]| document_position(lines, eol_len, start)..document_position(lines, eol_len, end)).collect();

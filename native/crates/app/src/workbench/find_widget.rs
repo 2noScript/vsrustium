@@ -63,6 +63,9 @@ pub struct FindWidget {
     pub button_focus: HashMap<&'static str, FocusHandle>,
     /// The model the controller is bound to; another active model restarts the find there (`onDidChangeModel`).
     model_id: Option<u32>,
+    /// The model's version the matches were last found or updated in; an edit in another code editor of the model
+    /// finds them again (`FindModelBoundToEditorModel` listens to the model's content changes).
+    version_id: u32,
     /// The width the sash set (`_resized`).
     resized_width: Option<f32>,
     /// The widget width and pointer x when a sash drag started.
@@ -92,16 +95,28 @@ type SelectionHighlightKey = (u32, u32, Vec<Selection>, SelectionHighlightQuery)
 
 impl FindWidget {
     pub fn new(cx: &mut Context<Workbench>) -> Self {
+        let button_focus = BUTTON_IDS.into_iter().map(|id| (id, cx.focus_handle())).collect();
+        Self::with_focus(cx.focus_handle(), cx.focus_handle(), button_focus)
+    }
+
+    /// The widget of another code editor: its own state, the same focus handles, as only the focused code editor's
+    /// widget tracks them (the others draw without focus).
+    pub(super) fn sibling(&self) -> Self {
+        Self::with_focus(self.find_focus.clone(), self.replace_focus.clone(), self.button_focus.clone())
+    }
+
+    fn with_focus(find_focus: FocusHandle, replace_focus: FocusHandle, button_focus: HashMap<&'static str, FocusHandle>) -> Self {
         FindWidget {
             controller: FindController::new(FindOptions::default(), QueryOptions::default()),
             find_input: InputBox::default(),
             replace_input: InputBox::default(),
             find_view: InputView::default(),
             replace_view: InputView::default(),
-            find_focus: cx.focus_handle(),
-            replace_focus: cx.focus_handle(),
-            button_focus: BUTTON_IDS.into_iter().map(|id| (id, cx.focus_handle())).collect(),
+            find_focus,
+            replace_focus,
+            button_focus,
             model_id: None,
+            version_id: 0,
             resized_width: None,
             sash_drag: None,
             sash_hover: None,
@@ -305,6 +320,7 @@ impl Workbench {
         // findModel.ts reveals matches with `ScrollType.Smooth`.
         let scrolled = self.animate_scroll_from(scroll, cx) || self.editors.viewport.top_whitespace != top_whitespace;
         let editor = self.editors.active().expect("checked above");
+        self.find.version_id = editor.text_model().version_id;
         match &change {
             Some(change) => {
                 self.host.send_content_change(&self.editors, editor, change);
@@ -535,8 +551,10 @@ impl Workbench {
         true
     }
 
-    /// A newly active model rebinds the controller: a visible find searches it (`onDidChangeModel`).
+    /// The active code editor's widget comes in (code_editors.rs `bind_find_widget`), and a newly active model rebinds
+    /// its controller: a visible find searches it (`onDidChangeModel`).
     pub(super) fn find_editor_changed(&mut self) {
+        self.bind_find_widget();
         let viewport = self.editors.viewport;
         let query = self.stored_query_options(QueryOptions::default());
         let Some(editor) = self.editors.active_mut() else {
@@ -544,11 +562,17 @@ impl Workbench {
             self.find.model_id = None;
             return;
         };
+        let version_id = editor.text_model().version_id;
         if self.find.model_id == Some(editor.model_id) {
+            if self.find.version_id != version_id {
+                self.find.controller.edited_elsewhere(editor, viewport);
+                self.find.version_id = version_id;
+            }
             return;
         }
         self.find.model_id = Some(editor.model_id);
         self.find.controller.editor_changed(editor, viewport, query);
+        self.find.version_id = version_id;
     }
 
     /// An edit the find did not make: its matches follow the text, and the next search starts at the cursor.
@@ -562,6 +586,7 @@ impl Workbench {
         }
         self.find.controller.cursor_moved(editor);
         multicursor::end_session_if_stale(&mut self.find.controller, editor, viewport, &match_mode);
+        self.find.version_id = editor.text_model().version_id;
     }
 
     fn selected_text_match_mode(&self) -> String {
@@ -946,7 +971,7 @@ impl Workbench {
 
     /// `ContextScopedFindInput`'s input box: 25px tall with a 1px border, the focused one outlined in `focusBorder`.
     fn find_input_box(&self, id: InputId, width: f32, placeholder: &str, window: &Window, cx: &mut Context<Self>) -> Div {
-        let focused = self.input_focus(id).is_focused(window);
+        let focused = !self.editor_groups.drawing_inactive && self.input_focus(id).is_focused(window);
         let border = if focused { self.color("focusBorder") } else { self.color("input.border") };
         let controls_width = if id == InputId::Find { 66. } else { 22. };
         let history = if id == InputId::Find { &self.find.find_history } else { &self.find.replace_history };
@@ -1056,7 +1081,7 @@ impl Workbench {
     fn focusable_button(&self, button: Stateful<Div>, id: &'static str, enabled: bool, cx: &mut Context<Self>, trigger: fn(&mut Workbench, &mut Window, &mut Context<Workbench>)) -> Stateful<Div> {
         let focus_border = self.color("focusBorder");
         button
-            .track_focus(&self.find.button_focus[id])
+            .when(!self.editor_groups.drawing_inactive, |button| button.track_focus(&self.find.button_focus[id]))
             .focus(move |button| button.border_color(focus_border))
             .when(enabled, |button| {
                 button

@@ -341,6 +341,17 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
 
     workbench.update(cx, |workbench, _| workbench.editors.focus_diff_side(false));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name()), "b.txt");
+    let revealed = workbench.update(cx, |workbench, _| {
+        workbench.find_editor_changed();
+        workbench.find.controller.state.is_revealed
+    });
+    assert!(!revealed, "the modified side has its own find widget, closed");
+    workbench.update(cx, |workbench, _| workbench.editors.focus_diff_side(true));
+    let revealed = workbench.update(cx, |workbench, _| {
+        workbench.find_editor_changed();
+        workbench.find.controller.state.is_revealed
+    });
+    assert!(revealed, "the original side's widget stayed open");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

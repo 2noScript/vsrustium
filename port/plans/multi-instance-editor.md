@@ -78,9 +78,15 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
   `follow_content_hover_editor` hides it once its editor did not draw it (`the_mouse_over_an_unfocused_cell_shows_its_hover`,
   `the_mouse_over_another_groups_editor_shows_its_hover`). A press on an unfocused cell or snippet shares the hit test,
   view zones and wrapped segments counted (`a_click_on_a_wrapped_line_of_an_unfocused_cell_places_the_cursor_there`).
+- Done: a find widget per code editor (findController.ts: a controller and widget per `CodeEditorWidget`).
+  `Workbench::find` is the active code editor's; the others park in `CodeEditors::finds` by group and instance (the
+  group's text editor pane, whose model changes with the tab and restarts a visible find as `onDidChangeModel` does;
+  a diff's original or modified side; a merge result; a stacked editor by model id). `find_editor_changed` binds it
+  (`bind_find_widget`) on every path that changes the active code editor: `activate_group`, `with_code_editor`,
+  `focus_code_editor`, the editors-changed hook and each find action. The histories move with the binding (one per
+  window); the query options come from workspace storage on each model change. A parked widget whose model another
+  editor edited finds again once bound (`FindController::edited_elsewhere`, by version id). An unfocused code editor
+  and another group's editor draw their own widget and find decorations, without tracking the shared focus handles
+  (`each_group_keeps_its_own_find_widget_and_shares_the_history`, `the_original_side_takes_the_focus_selection_and_find`).
 - Deferred (manager, session 87944dab): the notebook cell and playground instance pass, and the ui-pair pairs for the
   diff original side.
-
-## Gaps kept named
-
-- Find: one find widget per group, drawn in the focused instance; upstream each editor keeps its own open widget.
