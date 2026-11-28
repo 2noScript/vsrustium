@@ -316,10 +316,6 @@ impl EditorGrid {
         self.maximized.is_some()
     }
 
-    pub fn maximized(&self) -> Option<u32> {
-        self.maximized
-    }
-
     /// arrangeGroups EXPAND (gridview.ts `expandView`): each ancestor gives the group's side all it can.
     pub fn expand(&mut self, group: u32) {
         self.restore();
@@ -914,7 +910,7 @@ mod tests {
         assert_eq!(grid.bounds(), [(4, rect(0., 0., 1600., 1200.))]);
         assert!(grid.sashes(4.).is_empty());
         grid.restore();
-        assert_eq!(grid.maximized(), None);
+        assert!(!grid.is_maximized());
         assert_eq!(grid.bounds(), before);
 
         grid.maximize(2);

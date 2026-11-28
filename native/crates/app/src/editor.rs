@@ -1284,6 +1284,7 @@ impl EditorGroup {
     }
 
     /// Drops the models without an editor that nothing references any more.
+    #[cfg(test)]
     pub fn release_models(&mut self, now: Instant) {
         self.release_models_except(now, |_| false);
     }

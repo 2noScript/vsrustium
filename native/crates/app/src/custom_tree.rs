@@ -157,17 +157,6 @@ impl CustomTree {
         }
         missing
     }
-
-    /// The parents of `handle` from the root down, by `parentHandle`.
-    pub fn parent_chain(&self, handle: &str) -> Vec<String> {
-        let mut chain = Vec::new();
-        let mut current = self.items.get(handle).and_then(|item| item.parent.clone());
-        while let Some(parent) = current {
-            current = self.items.get(&parent).and_then(|item| item.parent.clone());
-            chain.insert(0, parent);
-        }
-        chain
-    }
 }
 
 #[cfg(test)]
@@ -189,7 +178,6 @@ mod tests {
         tree.set_children(Some("a"), vec![item("a/1", Some("a"), 0)]);
         let rows: Vec<_> = tree.rows().into_iter().map(|(item, depth)| (item.handle.clone(), depth)).collect();
         assert_eq!(rows, vec![("a".into(), 0), ("b".into(), 0), ("b/1".into(), 1), ("c".into(), 0)]);
-        assert_eq!(tree.parent_chain("b/1"), vec!["b".to_string()]);
     }
 
     #[test]

@@ -550,21 +550,6 @@ impl DebugModel {
         BreakpointsChange { added: vec![id], ..Default::default() }
     }
 
-    /// `updateFunctionBreakpoint`: `name`, `condition` and `hitCondition` when given.
-    pub fn update_function_breakpoint(&mut self, id: &str, update: &Map<String, Value>) -> BreakpointsChange {
-        let Some(breakpoint) = self.function_breakpoints.iter_mut().find(|breakpoint| breakpoint.base.id == id) else { return BreakpointsChange::default() };
-        if let Some(name) = update.get("name").and_then(Value::as_str) {
-            breakpoint.name = name.to_owned();
-        }
-        if let Some(condition) = update.get("condition") {
-            breakpoint.base.condition = condition.as_str().map(str::to_owned);
-        }
-        if let Some(hit_condition) = update.get("hitCondition") {
-            breakpoint.base.hit_condition = hit_condition.as_str().map(str::to_owned);
-        }
-        BreakpointsChange { changed: vec![id.to_owned()], ..Default::default() }
-    }
-
     /// `removeFunctionBreakpoints`: all of them without an id.
     pub fn remove_function_breakpoints(&mut self, id: Option<&str>) -> BreakpointsChange {
         let removed: Vec<String> = self.function_breakpoints.iter().filter(|breakpoint| id.is_none_or(|id| breakpoint.base.id == id)).map(|breakpoint| breakpoint.base.id.clone()).collect();

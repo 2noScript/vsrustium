@@ -100,6 +100,7 @@ pub fn output_mime_types<'a>(display_order: &[String], mimes: &[&'a str], render
 
 /// The mime type and renderer that show an output (cellOutputViewModel.ts `resolveMimeTypes`): the first with a
 /// renderer. None when no renderer takes any of its mimes.
+#[cfg(test)]
 pub fn pick_output_renderer<'a>(display_order: &[String], mimes: &[&'a str], renderers: &'a [Renderer], preferred: impl Fn(&str) -> Option<&'a str>) -> Option<(&'a str, &'a Renderer)> {
     output_mime_types(display_order, mimes, renderers, preferred).into_iter().find_map(|(mime, renderer)| renderer.map(|renderer| (mime, renderer)))
 }
