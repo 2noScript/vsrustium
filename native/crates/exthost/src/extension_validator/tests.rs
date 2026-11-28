@@ -294,6 +294,15 @@ fn checks_browser_only_extensions() {
 }
 
 #[test]
+fn accepts_a_pre_release_product_version() {
+    let manifest = |engine: &str| serde_json::json!({ "name": "test", "publisher": "test", "version": "0.0.0", "engines": { "vscode": engine }, "main": "something" });
+    for engine in ["^1.149.0", "^1.147.0", ">=1.149.0", "1.x.x"] {
+        assert!(is_valid_extension_version("1.149.0-pre.1", PRODUCT_DATE, &manifest(engine), false).is_ok(), "{engine}");
+    }
+    assert!(is_valid_extension_version("1.149.0-pre.1", PRODUCT_DATE, &manifest("^1.150.0"), false).is_err());
+}
+
+#[test]
 fn parses_and_normalizes() {
     let parsed = parse_version("^1.10.2").unwrap();
     assert_eq!((parsed.has_caret, parsed.major_base, parsed.minor_base, parsed.patch_base), (true, 1, 10, 2));

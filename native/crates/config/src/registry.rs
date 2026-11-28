@@ -107,6 +107,19 @@ impl Registry {
             let default = schema.get("default").cloned();
             registry.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: None, schema });
         }
+        // Port addition (port/notes.md "Update feed"): upstream's channel is the build's quality.
+        let schema = json!({
+            "type": "string",
+            "enum": ["latest", "pre-release"],
+            "default": "latest",
+            "scope": 1,
+            "description": "Configure which releases you receive updates from. The updates are fetched from the GitHub releases of VSRustium.",
+            "enumDescriptions": ["Receive only releases that are not marked as pre-release.", "Receive pre-releases too, and any newer release."],
+            "tags": ["usesOnlineServices"],
+            "section": { "id": "update", "title": "Update", "order": 15 },
+            "restricted": false,
+        });
+        registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!("latest")), source: None, schema });
         registry.register_defaults(
             &json!({
                 "[plaintext]": { "editor.unicodeHighlight.ambiguousCharacters": false, "editor.unicodeHighlight.invisibleCharacters": false },

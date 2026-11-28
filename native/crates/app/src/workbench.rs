@@ -314,6 +314,8 @@ pub struct Workbench {
     accessibility: accessibility::AccessibilityState,
     metered: power::MeteredConnection,
     relauncher: relauncher::Relauncher,
+    /// The update service's last state (update.ts `UpdateContribution.state`).
+    update_state: crate::update::State,
     user_activity: user_activity::UserActivity,
     welcome: welcome_page::WelcomePage,
     playground: walkthrough_part::Playground,
@@ -442,7 +444,6 @@ pub struct Workbench {
     pub(crate) context_menu: Option<context_menu::ContextMenu>,
     /// The activity bar's Manage button, the anchor of its menu.
     manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
-    update_state: update::UpdateState,
     context_menus_shown: usize,
     pub(crate) notifications: notifications_view::NotificationsUi,
     /// Extension status bar entries, in statusbarModel.ts order.
@@ -537,6 +538,7 @@ impl Render for Workbench {
         self.accessibility_frame(cx);
         self.update_metered_connection(cx);
         self.check_relaunch_settings(window, cx);
+        self.sync_update_settings(cx);
         self.welcome_page_frame(window, cx);
         self.follow_customize_layout(window, cx);
         let viewport = window.viewport_size();
@@ -643,6 +645,7 @@ impl Workbench {
             accessibility,
             metered: Default::default(),
             relauncher: Default::default(),
+            update_state: crate::update::State::Uninitialized,
             user_activity: Default::default(),
             welcome: Default::default(),
             playground: Default::default(),
@@ -747,7 +750,6 @@ impl Workbench {
             menus: crate::menus::workbench_menus(),
             context_menu: None,
             manage_bounds: Rc::default(),
-            update_state: Default::default(),
             context_menus_shown: 0,
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
