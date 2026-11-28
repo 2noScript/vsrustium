@@ -368,7 +368,7 @@ impl Workbench {
             .when(editor.preview, |label| label.italic())
             .children(self.document_icon(editor, ITEM_HEIGHT, foreground).map(|icon| icon.mr(px(6.))))
             .child(self.editor_name(editor))
-            .children(description.map(|description| div().ml(px(6.5)).text_size(px(11.7)).opacity(opacity).child(description)));
+            .children(description.map(|description| super::icon_label::label_description().opacity(opacity).child(description)));
         // `OpenEditorRenderer` passes `explorer.decorations` as the label's `fileDecorations`; the focused list's
         // selection foreground wins over the decoration's color.
         let decoration = (editor.document().scheme == "file").then(|| self.file_decoration(&editor.document().path, false)).flatten();

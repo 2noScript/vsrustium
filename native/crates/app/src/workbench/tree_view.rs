@@ -443,7 +443,7 @@ impl Workbench {
             .children(self.tree_item_icon(item, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
             .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
-            .children(description.map(|description| div().flex_1().min_w_0().ml(px(6.5)).truncate().text_size(px(11.7)).opacity(0.7).child(description)))
+            .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
             .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, &command, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {

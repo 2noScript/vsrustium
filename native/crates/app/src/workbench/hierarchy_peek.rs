@@ -555,7 +555,7 @@ impl Workbench {
             .whitespace_nowrap()
             .child(self.icon(codicon, 16., 16., icon_color).mr(px(6.)).flex_none())
             .child(div().flex_none().when(item.deprecated, |name| name.line_through()).child(item.name.replace('\n', "\u{23ce}")))
-            .when(!item.detail.is_empty(), |label| label.child(div().ml(px(6.5)).text_size(px(11.7)).opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().child(item.detail.clone())));
+            .when(!item.detail.is_empty(), |label| label.child(super::icon_label::label_description().opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().child(item.detail.clone())));
         div()
             .id(("hierarchy-row", index))
             .absolute()
