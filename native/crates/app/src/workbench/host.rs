@@ -96,8 +96,15 @@ impl Workbench {
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
             let ended = workbench.lifecycle.session_ended.take();
             let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && folder.is_none());
-            // A reload keeps the window's command line profile; another folder in this window resolves its own.
-            let profile = if reason == ShutdownReason::Reload { workbench.cli_profile.clone() } else { Default::default() };
+            // A reload keeps the window's command line profile, or its transient one; another folder in this window
+            // resolves its own.
+            let transient = workbench.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| current.is_transient);
+            let profile = match (reason == ShutdownReason::Reload, transient) {
+                (true, Some(current)) => CliProfile { name: Some(current.name.clone()), temp: false },
+                (true, None) => workbench.cli_profile.clone(),
+                (false, _) => Default::default(),
+            };
+            workbench.user_data_profiles.reloading = reason == ShutdownReason::Reload;
             let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, ..WindowRequest::default() };
             workbench.lifecycle.window_closed = true;
             workbench.remove_auxiliary_windows(cx);
