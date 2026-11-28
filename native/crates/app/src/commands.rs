@@ -103,7 +103,7 @@ impl Workbench {
         // there would run a key's command after the keys typed behind it.
         let run_now = !self.host.activation_events.contains(&event) || activation.clone().now_or_never().is_some() || !self.host.installed_extensions_registered;
         if let Some(handler) = self.commands.get(id).filter(|_| run_now) {
-            let outcome = handler(self, args, window, cx);
+            let outcome = self.run_handler(id, &handler, args, window, cx);
             if let Some(side) = side {
                 self.return_to_side_group(side);
             }
@@ -118,7 +118,7 @@ impl Workbench {
                 return;
             }
             let outcome = workbench.update_in(cx, |workbench, window, cx| match workbench.commands.get(&id) {
-                Some(handler) => handler(workbench, args, window, cx),
+                Some(handler) => workbench.run_handler(&id, &handler, args, window, cx),
                 None => Outcome::error(format!("command '{id}' not found")),
             });
             let result = match outcome {
@@ -130,6 +130,19 @@ impl Workbench {
         })
         .detach();
         Outcome::Pending(receiver)
+    }
+
+    /// Runs a command's handler; the multi-cursor commands then announce the cursors they added.
+    fn run_handler(&mut self, id: &str, handler: &Handler, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let announced = crate::editor::ANNOUNCES_CURSOR_CHANGE.contains(&id);
+        let before = self.editors.active().filter(|_| announced).map(|editor| editor.selections.clone());
+        let outcome = handler(self, args, window, cx);
+        if let Some(before) = before
+            && let Some(message) = self.editors.active().and_then(|editor| editor.cursor_change_announcement(&before))
+        {
+            self.aria_status(&message);
+        }
+        outcome
     }
 
     /// `runCommands` (commands.contribution.ts): runs `{ commands }` in order, each an id or `{ command, args }`
