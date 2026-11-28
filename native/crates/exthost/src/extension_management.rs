@@ -360,7 +360,7 @@ impl WindowExtensions {
     /// Runs `job` on disk, then `_deltaExtensions`: the configuration extension point, then the host.
     /// Answers the running extensions afterwards; an extension that already activated stays until a restart.
     pub fn run(&mut self, session: &mut Session, job: Job) -> anyhow::Result<Vec<ScannedExtension>> {
-        let (to_add, to_remove) = match job {
+        let (mut to_add, to_remove) = match job {
             Job::InstallVsix(vsix) => {
                 let installed = self.user.install_vsix(&vsix)?;
                 let id = installed.id.clone();
@@ -378,6 +378,7 @@ impl WindowExtensions {
             }
             Job::Delta(to_add, to_remove) => (to_add, to_remove),
         };
+        crate::proposed_api::update_enabled_api_proposals(&mut to_add);
         let (to_add, to_remove) = session.applicable_delta(&to_add, &to_remove);
         self.running.retain(|extension| !to_remove.contains(&extension.id.to_lowercase()));
         self.running.extend(to_add.iter().map(|extension| (*extension).clone()));

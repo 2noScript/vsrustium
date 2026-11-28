@@ -159,7 +159,7 @@ use theme::load_theme;
 use workbench::Workbench;
 
 /// The flags followed by a value; the other arguments without `--` are the folder and the file.
-pub const VALUE_FLAGS: [&str; 11] = ["--profile", "--user-data-dir", "--shared-data-dir", "--extensions-dir", "--locale", "--screenshot", "--screenshot-keys", "--screenshot-input", "--theme", "--open-url", "--export-default-keybindings"];
+pub const VALUE_FLAGS: [&str; 12] = ["--enable-proposed-api", "--profile", "--user-data-dir", "--shared-data-dir", "--extensions-dir", "--locale", "--screenshot", "--screenshot-keys", "--screenshot-input", "--theme", "--open-url", "--export-default-keybindings"];
 
 /// The indexes of the folder and file arguments: those that are neither a flag nor a flag's value.
 pub(crate) fn positional_indexes(args: &[String]) -> Vec<usize> {
@@ -218,6 +218,15 @@ fn main() -> anyhow::Result<()> {
     let workspace = paths.next_if(|_| opens_workspace).map(Workspace::open);
     let file = paths.next();
     let development = ExtensionDevelopment::from_args(&args)?;
+    exthost::proposed_api::init(exthost::proposed_api::ProposedApi::new(
+        &exthost::proposed_api::Environment {
+            is_built: app_root.ends_with("Contents/Resources/app"),
+            is_extension_development: development.is_some(),
+            quality: product::quality(),
+            enabled_proposed_api: exthost::proposed_api::enabled_proposed_api(&args),
+        },
+        product::get("extensionEnabledApiProposals"),
+    ));
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
     let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
@@ -389,6 +398,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     if let Some(development) = &development {
         development.add_extension(&mut extensions)?;
     }
+    exthost::proposed_api::update_enabled_api_proposals(&mut extensions);
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     perf::mark("code/willInitStorage");
     let storage = match extension_tests {
