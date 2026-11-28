@@ -270,6 +270,13 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     let changed: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$acceptModelChanged").map(|message| message.args[0]["path"].clone()).collect();
     assert_eq!(changed, [json!(dir.join("b.txt"))], "the host sees the edit of the file, not of the multi diff tab");
     assert_eq!(tab(cx), (true, false), "the edit makes the tab dirty and pins it");
+    let tabs = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|tab| (tab.document().path.clone(), tab.preview)).collect::<Vec<_>>());
+    assert_eq!(tabs(cx).len(), 1);
+    cx.executor().advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    assert_eq!(tabs(cx)[1], (dir.join("b.txt"), false), "textFileEditorTracker opens the dirty file pinned");
+    let active = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().is_some());
+    assert!(active, "the dirty file's editor opens inactive");
     let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
     run("undo", cx);
     cx.run_until_parked();

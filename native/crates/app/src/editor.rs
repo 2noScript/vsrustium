@@ -1366,10 +1366,7 @@ impl EditorGroup {
                 index
             }
             None => {
-                // `openEditor`: a new editor goes after the sticky ones, a sticky one last among them.
-                let sticky_count = self.sticky_count();
-                let after_active = self.active_index().map_or(self.editors.len(), |active| active + 1);
-                let index = if editor.sticky { after_active.min(sticky_count) } else { after_active.max(sticky_count) };
+                let index = self.open_index(editor.sticky);
                 self.editors.insert(index, editor);
                 index
             }
@@ -1377,6 +1374,31 @@ impl EditorGroup {
         self.activate(index);
         if self.editors.len() == 1 {
             self.opened_first_editor = Some(self.id);
+        }
+    }
+
+    /// `openEditor`: a new editor goes right of the active one and after the sticky ones, a sticky one last among them.
+    fn open_index(&self, sticky: bool) -> usize {
+        let sticky_count = self.sticky_count();
+        let after_active = self.active_index().map_or(self.editors.len(), |active| active + 1);
+        if sticky { after_active.min(sticky_count) } else { after_active.max(sticky_count) }
+    }
+
+    /// Opens an editor of the open model `scheme`/`path` pinned with `inactive: true`: right after the most recent
+    /// editor in the MRU, active only in an empty group (editorGroupModel.ts `openEditor`).
+    pub fn open_inactive(&mut self, scheme: &str, path: &Path) {
+        let model = self.model(scheme, path).expect("an open model").model.clone();
+        self.next_model_id += 1;
+        let mut editor = OpenEditor::of_model(model, false, self.next_model_id);
+        self.restore_view_state(&mut editor);
+        let index = self.open_index(false);
+        let id = editor.model_id;
+        self.editors.insert(index, editor);
+        if self.recent.is_empty() {
+            self.activate(index);
+            self.opened_first_editor = Some(self.id);
+        } else {
+            self.recent.insert(1, id);
         }
     }
 
