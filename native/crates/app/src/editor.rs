@@ -806,6 +806,9 @@ pub struct EditorGroup {
     /// model id: the model the group's code editor edits, the focused one (`INotebookEditor.activeCodeEditor`).
     /// The others draw as `embedded_code_editor`s without the focus.
     pub stacked_editors: HashMap<u32, crate::diff_editor::Side>,
+    /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
+    /// `active` answers with it.
+    pub drawn: Option<u32>,
     /// `$registerTextEditorDecorationType` render options by decoration type key.
     pub decoration_types: HashMap<String, serde_json::Value>,
     pub disposed: model_service::DisposedModels,
@@ -819,6 +822,9 @@ pub struct EditorGroup {
 impl EditorGroup {
     /// The model the code editor edits: the active editor's, or the modified side of the active diff editor.
     pub fn active(&self) -> Option<&OpenEditor> {
+        if let Some(id) = self.drawn {
+            return self.editor_by_id(id);
+        }
         let tab = self.active_tab()?;
         self.code_editor_of(tab)
     }
@@ -850,6 +856,9 @@ impl EditorGroup {
     }
 
     pub fn active_mut(&mut self) -> Option<&mut OpenEditor> {
+        if let Some(id) = self.drawn {
+            return self.code_editor_mut(id);
+        }
         let id = *self.recent.first()?;
         if self.diffs.get(&id).is_some_and(|diff| diff.modified_editor.is_some()) {
             let diff = self.diffs.get_mut(&id).expect("checked above");

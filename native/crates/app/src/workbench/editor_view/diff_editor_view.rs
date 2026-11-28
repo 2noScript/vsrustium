@@ -482,7 +482,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .when(!input.inline_now, |pane| pane.when_some(border, |pane, border| pane.border_l_1().border_color(border)))
-            .child(self.text_area(modified, window, cx))
+            .children(self.code_editor_area(modified, window, cx))
             .when(!input.inline_now, |pane| pane.when_some(shadow, |pane, shadow| pane.child(div().absolute().top_0().bottom_0().left(px(-6.)).w(px(6.)).child(side_shadow(shadow)))));
         body.child(modified_pane).child(self.diff_overview(input, modified, cx).w(px(DIFF_OVERVIEW_WIDTH)).flex_none().h_full())
     }

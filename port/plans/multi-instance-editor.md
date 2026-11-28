@@ -49,11 +49,15 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
 
 - Done: the focus pointer for the diff editor's original side (`DiffInput.original_focused`, `EditorGroup::focus_diff_side`,
   `active_diff_modified_mut`); the pane stays hand drawn, with plain selection and cursor (port/notes.md, Diff editor).
-- Open: the drawing seam above. The render chain below `editor_group_body` is `&self` (`notebook_editor_body`,
-  `cell_editor`, `snippet_editor`, `multi_diff_list`), so drawing an unfocused instance through `text_area` needs either
-  those functions on `&mut self` (clone the cell and file data they borrow) or the instance's viewport and bounds
-  readable through a `Cell` while it draws. Multi diff files also need their own `OpenEditor`s per side, attached as
-  `EditorGroup::attach_side_editors` does for a diff, before typing can reach them.
+- Done: the drawing seam, workbench/code_editors.rs. Simpler than the design above: no `focused_code_editors` map
+  (the existing pointers stay: `stacked_editors`, `original_focused`) and no `Cell` viewport. The focused code editor
+  owns the group's viewport, text area cells and minimap info; the others park theirs by (group, model id).
+  `editor_group_body` draws, before the tab body, the unfocused ones its body asked for last frame
+  (`code_editor_area`), each through `text_area` inside `with_code_editor` (`EditorGroup::drawn`: `active()` answers
+  with it); layout and wheel go through the same swap. Notebook cells and playground snippets draw this way (their
+  press still goes through the cell's or snippet's cover, which focuses it first). Each text area's element id carries
+  its model id: two text areas sharing one id shared one hover state and redrew forever.
+- Open: the diff original pane through `code_editor_area`; multi diff files as `OpenEditor`s per side.
 
 ## Gaps kept named
 

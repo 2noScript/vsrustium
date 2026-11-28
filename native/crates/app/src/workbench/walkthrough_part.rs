@@ -380,7 +380,9 @@ impl Workbench {
         let height = snippet_height(editor, self.editor_metrics(editor, window).line_height);
         let active = self.editors.active().is_some_and(|active| std::ptr::eq(active, editor));
         let path = editor.document().path.clone();
+        let model_id = editor.model_id;
         div()
+            .debug_selector(move || format!("snippet-editor-{model_id}"))
             .h(px(height))
             .flex()
             .overflow_hidden()

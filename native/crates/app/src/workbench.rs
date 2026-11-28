@@ -12,6 +12,7 @@ mod configuration;
 mod configuration_migration;
 mod content_hover;
 mod content_hover_view;
+mod code_editors;
 mod editor_groups;
 pub(crate) mod auxiliary_windows;
 mod history_actions;
@@ -335,6 +336,7 @@ pub struct Workbench {
     fold_controls: editor_view::FoldControls,
     sticky_scroll: editor_view::sticky_scroll_view::StickyScroll,
     minimap: minimap_view::Minimap,
+    code_editors: code_editors::CodeEditors,
     unicode_highlight: unicode_highlight::UnicodeHighlight,
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
     auto_save: auto_save::AutoSave,
@@ -665,6 +667,7 @@ impl Workbench {
             fold_controls: Default::default(),
             sticky_scroll: editor_view::sticky_scroll_view::StickyScroll::new(cx),
             minimap: Default::default(),
+            code_editors: Default::default(),
             unicode_highlight: Default::default(),
             unusual_line_terminators: Default::default(),
             auto_save: Default::default(),
