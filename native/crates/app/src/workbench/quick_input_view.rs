@@ -134,7 +134,7 @@ impl QuickInputs {
         self.get(self.visible?)
     }
 
-    fn current_mut(&mut self) -> Option<&mut QuickInput> {
+    pub(super) fn current_mut(&mut self) -> Option<&mut QuickInput> {
         self.get_mut(self.visible?)
     }
 }
@@ -271,6 +271,11 @@ impl Workbench {
         {
             context.insert("inFilesPicker".into(), true.into());
         }
+        if let Some(Owner::QuickAccess(_)) = self.quick_inputs.owner(input.id)
+            && super::quick_access::is_views_picker(&input.input_box.value)
+        {
+            context.insert("inViewsPicker".into(), true.into());
+        }
         if !self.quick_inputs.focus.is_focused(window) {
             return;
         }
@@ -305,6 +310,8 @@ impl Workbench {
             ("workbench.action.quickOpenNavigatePrevious", Focus::Previous),
             ("workbench.action.quickOpenNavigateNextInFilePicker", Focus::Next),
             ("workbench.action.quickOpenNavigatePreviousInFilePicker", Focus::Previous),
+            ("workbench.action.quickOpenNavigateNextInViewPicker", Focus::Next),
+            ("workbench.action.quickOpenNavigatePreviousInViewPicker", Focus::Previous),
         ];
         for (id, focus) in focus_commands {
             self.commands.register(id, move |workbench, _, window, cx| {

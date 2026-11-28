@@ -7,10 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use config::workspace::Workspace;
+use gpui::Modifiers;
 use serde_json::Value;
 
 use crate::filters::{self, Matches};
 use crate::input_box::InputBox;
+use crate::keybindings::Chord;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -187,6 +189,10 @@ pub struct QuickInput {
     /// Counts the `items` and `activeItems` assignments; each resets the list's scroll unless it is kept.
     pub list_updates: u64,
     pub item_activation: ItemActivation,
+    /// `quickNavigate`: the one-chord keybindings whose modifier, released, accepts the active item.
+    pub quick_navigate: Vec<Chord>,
+    /// The modifiers held at the last change, to tell which one a change released.
+    pub held_modifiers: Modifiers,
     pub buttons: Vec<Button>,
     items: Vec<Entry>,
     generation: u64,
@@ -239,6 +245,8 @@ impl QuickInput {
             keep_scroll_position: false,
             list_updates: 0,
             item_activation: ItemActivation::First,
+            quick_navigate: Vec::new(),
+            held_modifiers: Modifiers::default(),
             buttons: Vec::new(),
             items: Vec::new(),
             generation: 0,
@@ -410,6 +418,27 @@ impl QuickInput {
             }
         }
         self.events.push(Event::Accept(false));
+    }
+
+    /// `registerQuickNavigation`: releasing a modifier of a quick navigate keybinding accepts the active item, once.
+    pub fn modifiers_changed(&mut self, held: Modifiers) {
+        let was = std::mem::replace(&mut self.held_modifiers, held);
+        if self.can_select_many || self.quick_navigate.is_empty() {
+            return;
+        }
+        let released = |was: bool, now: bool| was && !now;
+        // The shift check is optimistic: shift released with another modifier held navigates back instead.
+        let shift_released = released(was.shift, held.shift) && !(held.control || held.alt || held.platform);
+        let triggered = self.quick_navigate.iter().any(|chord| {
+            (chord.shift && shift_released) || (chord.alt && released(was.alt, held.alt)) || (chord.ctrl && released(was.control, held.control)) || (chord.meta && released(was.platform, held.platform))
+        });
+        if !triggered {
+            return;
+        }
+        if !self.active_items.is_empty() {
+            self.accept(false);
+        }
+        self.quick_navigate.clear();
     }
 
     /// `accept(inBackground)` of the current input (`quickInput.accept`, `quickInput.acceptInBackground`).

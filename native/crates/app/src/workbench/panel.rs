@@ -675,7 +675,7 @@ impl Workbench {
 pub(super) struct CompositeTab {
     pub id: &'static str,
     pub title: &'static str,
-    view: &'static str,
+    pub view: &'static str,
 }
 
 impl Workbench {

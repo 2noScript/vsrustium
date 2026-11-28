@@ -447,7 +447,7 @@ impl Workbench {
     }
 
     /// The side bar, panel and secondary side bar containers with a view, in the order Move View lists them.
-    fn containers_by_location(&self) -> Vec<(Part, &'static str, String)> {
+    pub(super) fn containers_by_location(&self) -> Vec<(Part, &'static str, String)> {
         let mut containers = Vec::new();
         for part in [Part::SideBar, Part::Panel, Part::AuxiliaryBar] {
             let mut ids: Vec<&'static str> = match part {

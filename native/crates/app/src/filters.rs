@@ -95,6 +95,26 @@ pub fn matches_fuzzy(word: &str, target: &str) -> Option<Matches> {
     matches_prefix(word, target).or_else(|| matches_camel_case(word, target)).or_else(|| matches_contiguous_sub_string(word, target))
 }
 
+/// `matchesFuzzy(word, target, true)`: the separate filter matches substring letters apart.
+pub fn matches_fuzzy_separate(word: &str, target: &str) -> Option<Matches> {
+    if word.is_empty() {
+        return Some(vec![0..0]);
+    }
+    if let Some(range) = wildcard_match(&lower_chars(word), &lower_chars(target)) {
+        return Some(vec![range]);
+    }
+    matches_prefix(word, target).or_else(|| matches_camel_case(word, target)).or_else(|| matches_sub_string(word, target))
+}
+
+/// strings.ts `fuzzyContains`: the query's characters appear in `target` in order, case-insensitively.
+pub fn fuzzy_contains(target: &str, query: &str) -> bool {
+    if target.is_empty() || query.is_empty() {
+        return false;
+    }
+    let mut target = target.chars().flat_map(char::to_lowercase);
+    query.chars().flat_map(char::to_lowercase).all(|wanted| target.any(|found| found == wanted))
+}
+
 pub fn matches_base_contiguous_sub_string(word: &str, target: &str) -> Option<Matches> {
     if word.is_empty() {
         return Some(vec![0..0]);
