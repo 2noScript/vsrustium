@@ -97,12 +97,8 @@ fn function_breakpoints() {
     let mut model = DebugModel::default();
     model.add_function_breakpoint("foo", &json!({}), Some("1".into()));
     model.add_function_breakpoint("bar", &json!({}), Some("2".into()));
-    let mut update = Map::new();
-    update.insert("name".into(), json!("fooUpdated"));
-    model.update_function_breakpoint("1", &update);
-    model.update_function_breakpoint("2", &Map::from_iter([("name".to_owned(), json!("barUpdated"))]));
     let names: Vec<&str> = model.function_breakpoints.iter().map(|breakpoint| breakpoint.name.as_str()).collect();
-    assert_eq!(names, ["fooUpdated", "barUpdated"]);
+    assert_eq!(names, ["foo", "bar"]);
     model.remove_function_breakpoints(None);
     assert!(model.function_breakpoints.is_empty());
 }

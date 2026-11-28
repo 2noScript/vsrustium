@@ -281,10 +281,10 @@ impl Element for &'static str {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self)
+        text_layout.prepaint(bounds, self, window)
     }
 
     fn paint(
@@ -355,10 +355,10 @@ impl Element for SharedString {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self.as_ref())
+        text_layout.prepaint(bounds, self.as_ref(), window)
     }
 
     fn paint(
@@ -581,10 +581,10 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text, window)
     }
 
     fn paint(
@@ -611,7 +611,7 @@ impl IntoElement for StyledText {
 
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
-pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
+pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>, Rc<Cell<Option<LayoutId>>>);
 
 struct TextLayoutInner {
     len: usize,
@@ -635,14 +635,15 @@ impl TextLayout {
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         // Unsnapped as Chromium's LayoutUnit line boxes: 13 lines of 18.2px end 2.6px lower than 13 snapped to 18px.
         // The glyphs still snap where `paint_glyph` quantizes their origin.
-        let line_height = text_style.line_height.to_pixels(font_size.into(), window.rem_size());
+        let strut_size = text_style.strut_size.map_or(font_size, |size| size.to_pixels(window.rem_size()));
+        let line_height = text_style.line_height.to_pixels(strut_size.into(), window.rem_size());
 
         let runs = if let Some(runs) = runs {
             runs
         } else {
             vec![text_style.to_run(text.len())]
         };
-        window.request_measured_layout(Default::default(), {
+        let layout_id = window.request_measured_layout(Default::default(), {
             let element_state = self.clone();
 
             move |known_dimensions, available_space, window, cx| {
@@ -775,10 +776,15 @@ impl TextLayout {
 
                 size
             }
-        })
+        });
+        self.1.set(Some(layout_id));
+        layout_id
     }
 
-    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
+    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str, window: &mut Window) {
+        let layout_id = self.1.get().expect("layout is requested before prepaint");
+        let mut bounds = bounds;
+        bounds.origin.x += window.layout_subpixel_x(layout_id);
         let mut element_state = self.0.borrow_mut();
         let element_state = element_state
             .as_mut()

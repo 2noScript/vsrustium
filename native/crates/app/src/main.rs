@@ -286,7 +286,7 @@ fn main() -> anyhow::Result<()> {
         workbench::accessibility::watch_assistive_apps(cx);
         cx.spawn(async move |cx| {
             while let Some(url) = futures::StreamExt::next(&mut urls).await {
-                drop(cx.update(|cx| workbench::url_handler::open_system_url(url, cx)));
+                cx.update(|cx| workbench::url_handler::open_system_url(url, cx));
             }
         })
         .detach();

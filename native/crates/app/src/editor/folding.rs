@@ -318,6 +318,7 @@ struct PreviousRegion {
 /// indentRangeProvider.ts `computeRanges`: a region from each line to the last line below it indented
 /// deeper, and from each start marker to its end marker. `offSide` languages end a region before the
 /// blank lines that follow it.
+#[cfg(test)]
 pub fn compute_ranges(lines: &[String], tab_size: usize, off_side: bool, markers: Option<&FoldingMarkers>) -> FoldingRegions {
     compute_ranges_limited(lines, tab_size, off_side, markers, MAX_FOLDING_REGIONS_FOR_INDENT)
 }

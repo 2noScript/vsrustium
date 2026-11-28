@@ -5128,6 +5128,13 @@ impl Window {
         bounds
     }
 
+    /// How far right of its snapped `layout_bounds` the node's LayoutUnit origin lies. Chromium paints text and
+    /// icon glyphs there, positioned horizontally at subpixels, while the boxes around them snap to device pixels.
+    pub fn layout_subpixel_x(&mut self, layout_id: LayoutId) -> Pixels {
+        let scale_factor = self.scale_factor();
+        self.layout_engine.as_mut().unwrap().subpixel_x(layout_id, scale_factor)
+    }
+
     /// This method should be called during `prepaint`. You can use
     /// the returned [Hitbox] during `paint` or in an event handler
     /// to determine whether the inserted hitbox was the topmost.

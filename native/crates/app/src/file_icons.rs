@@ -3,11 +3,15 @@
 //! Font glyph outlines are read from the theme's woff font and drawn as SVG; image icons are drawn from their file.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use exthost::scan::ScannedExtension;
-use gpui::{AnyElement, Div, Rgba, div, img, prelude::*, px, svg};
+use gpui::{
+    AnyElement, App, Bounds, Div, Edges, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, Position, Rgba, Style, TransformationMatrix,
+    Window, chromium_baseline, div, img, prelude::*, px, size, svg,
+};
 use serde_json::Value;
 
 use crate::theme::{ThemeKind, parse_hex};
@@ -147,16 +151,10 @@ impl FileIconTheme {
         }
         let (outline, units_per_em) = definition.outline.as_ref()?;
         let glyph_size = font_size * self.font_scale;
-        // Chrome rounds the font's ascent (1em for icon fonts, no descent) to whole pixels and centers it in the line.
-        let ascent = glyph_size.round();
-        let baseline = ((line_height - ascent) / 2.).floor() + ascent;
         let scale = glyph_size / units_per_em;
         // The glyph may be wider than the 16px box; CSS lets it overflow.
         let width = 24.;
-        let svg_text = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{line_height}" viewBox="0 0 {width} {line_height}"><path transform="translate(0 {baseline}) scale({scale} -{scale})" d="{outline}"/></svg>"#
-        );
-        let glyph = svg().data(svg_text.as_bytes()).absolute().top_0().left_0().w(px(width)).h(px(line_height)).text_color(definition.color.unwrap_or(foreground));
+        let glyph = Glyph { outline: outline.clone(), scale, glyph_size, line_height, width, color: definition.color.unwrap_or(foreground) };
         Some(div().relative().w(px(16.)).h(px(line_height)).flex_none().child(glyph))
     }
 
@@ -274,6 +272,67 @@ pub(crate) fn font_character(text: &str) -> Option<char> {
     }
 }
 
+/// An icon font glyph drawn where Chromium draws the `::before` text: on a baseline laid out in device px, at the
+/// subpixel x of its LayoutUnit origin. Both depend on the window, so the SVG is made at paint.
+struct Glyph {
+    outline: String,
+    scale: f32,
+    glyph_size: f32,
+    line_height: f32,
+    width: f32,
+    color: Rgba,
+}
+
+impl IntoElement for Glyph {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Glyph {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, LayoutId) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges { top: px(0.).into(), left: px(0.).into(), ..Default::default() },
+            size: size(px(self.width).into(), px(self.line_height).into()),
+            ..Default::default()
+        };
+        let layout_id = window.request_layout(style, [], cx);
+        (layout_id, layout_id)
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut LayoutId, _: &mut Window, _: &mut App) {}
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout_id: &mut LayoutId, _: &mut (), window: &mut Window, cx: &mut App) {
+        let Glyph { outline, scale, glyph_size, line_height, width, color } = &*self;
+        let x = window.layout_subpixel_x(*layout_id).as_f32();
+        // An icon font's ascent is 1em, its descent 0.
+        let baseline = chromium_baseline(px(*line_height), px(*glyph_size), px(0.), window.scale_factor()).as_f32();
+        let svg_text = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{line_height}" viewBox="0 0 {width} {line_height}"><path transform="translate({x} {baseline}) scale({scale} -{scale})" d="{outline}"/></svg>"#
+        );
+        let mut hasher = DefaultHasher::new();
+        svg_text.hash(&mut hasher);
+        let path = format!("__file_icon_glyph__{}", hasher.finish());
+        if let Err(error) = window.paint_svg(bounds, path.into(), Some(svg_text.as_bytes()), TransformationMatrix::unit(), (*color).into(), cx) {
+            eprintln!("file icon glyph: {error:#}");
+        }
+    }
+}
+
 pub(crate) fn glyph_outline(face: &ttf_parser::Face, character: char) -> Option<(String, f32)> {
     struct SvgPath(String);
     impl ttf_parser::OutlineBuilder for SvgPath {
@@ -327,6 +386,16 @@ mod tests {
         assert_eq!(color("_info_light"), Some([73, 139, 167]));
         assert!(theme.definitions["_default"].outline.is_some());
         assert!(!theme.has_folder_icons());
+    }
+
+    /// The seti.json and explorer ui-pairs: a 19.5px Seti glyph's ink sits at the reference's device px only with
+    /// the half leading floored in device px (rounding in px put it 1 device px low in 22px and 24px lines).
+    #[test]
+    fn a_glyph_s_baseline_is_laid_out_in_device_pixels() {
+        let baseline = |line_height, scale_factor| chromium_baseline(px(line_height), px(19.5), px(0.), scale_factor);
+        assert_eq!(baseline(22., 2.), px(20.5));
+        assert_eq!(baseline(24., 2.), px(21.5));
+        assert_eq!(baseline(22., 1.), px(21.));
     }
 
     #[test]

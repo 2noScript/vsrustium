@@ -791,17 +791,6 @@ impl OpenEditor {
         ContentChanged { changes, version_id: self.text_model().version_id, is_undoing, is_redoing: !is_undoing, reason: EditReason::ApplyEdits, was_dirty }
     }
 
-    /// The text as it was written; the saved version is the clean one from now on.
-    pub fn save(&mut self) -> std::io::Result<()> {
-        // A content provider's model has no file to write; models of extension file system providers save through the host.
-        if self.document().scheme != "file" {
-            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("no file system provider for {}", self.document().scheme)));
-        }
-        std::fs::write(&self.document().path, self.saved_bytes())?;
-        self.mark_saved();
-        Ok(())
-    }
-
     /// The document as saving writes it: its EOL, in its encoding, with the BOM that encoding takes.
     pub fn saved_bytes(&self) -> Vec<u8> {
         let document = &self.document();
@@ -1545,21 +1534,17 @@ pub(super) mod tests {
 
     #[test]
     fn saving_makes_the_current_version_clean() {
-        let dir = std::env::temp_dir().join(format!("code-gpui-edit-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
         let mut editor = editor("a", "\r\n");
-        editor.document_mut().path = dir.join("a.txt");
         editor.document_mut().encoding = "utf8bom".into();
         editor.move_to(at(0, 1), false);
         editor.enter(no_rules(Strategy::Full));
-        editor.save().unwrap();
-        assert_eq!(std::fs::read(&editor.document().path).unwrap(), b"\xEF\xBB\xBFa\r\n");
+        assert_eq!(editor.saved_bytes(), b"\xEF\xBB\xBFa\r\n");
+        editor.mark_saved();
         assert!(!editor.is_dirty());
         editor.undo();
         assert!(editor.is_dirty());
         editor.redo();
         assert!(!editor.is_dirty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

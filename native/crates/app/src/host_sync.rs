@@ -951,7 +951,9 @@ mod tests {
         assert!(diagnostics(&session) > before, "no diagnostics after the edit; console: {:#?}", session.log.console);
 
         let was_dirty = group.active().unwrap().is_dirty();
-        group.active_mut().unwrap().save().unwrap();
+        let editor = group.active_mut().unwrap();
+        std::fs::write(&editor.document().path, editor.saved_bytes()).unwrap();
+        editor.mark_saved();
         sync.send_saved(&group, group.active().unwrap(), was_dirty);
         forward(&mut session);
         assert!(!session.log.console.iter().any(|line| line.starts_with("[unexpected]")), "{:#?}", session.log.console);

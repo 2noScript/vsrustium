@@ -2,7 +2,7 @@
 //! suggestions ⌃Space." and "Start typing to dismiss or don't show this again.", dismissed by any key or click.
 
 use alacritty_terminal::grid::Dimensions;
-use gpui::{AnyElement, Bounds, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Bounds, MouseButton, MouseDownEvent, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
