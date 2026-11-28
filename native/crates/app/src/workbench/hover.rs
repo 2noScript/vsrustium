@@ -368,6 +368,9 @@ impl Workbench {
     /// A managed hover (`ActionViewItem`) traps the focus and gives it back to the element; a delayed one does
     /// neither, and shows nothing when its hover already shows (`showInstantHover`'s identity check).
     fn show_and_focus_hover_for_active_element(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_update_tooltip(window, cx) {
+            return;
+        }
         let Some((id, managed)) = self.focused_hover_target(window) else { return };
         let Some(target) = self.hovers.painted.borrow().get(&id).cloned() else { return };
         if !managed && self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id == id) {
@@ -399,7 +402,7 @@ impl Workbench {
     /// as their own element in the port.
     fn focused_hover_target(&self, window: &Window) -> Option<(ElementId, bool)> {
         let status_entry = || self.focused_status_entry_bounds(window).and_then(|bounds| self.painted_hover_within(bounds));
-        if let Some(id) = self.accessible_view_focused_hover(window).or_else(|| self.timeline_focused_hover(window)).or_else(|| self.banner_focused_hover(window)).or_else(status_entry).or_else(|| self.focused_action_bar_item(window).and_then(|bounds| self.painted_hover_within(bounds))) {
+        if let Some(id) = self.accessible_view_focused_hover(window).or_else(|| self.timeline_focused_hover(window)).or_else(|| self.banner_focused_hover(window)).or_else(|| self.focused_editor_tab_hover(window)).or_else(status_entry).or_else(|| self.focused_action_bar_item(window).and_then(|bounds| self.painted_hover_within(bounds))) {
             return Some((id, true));
         }
         // settingsWidgets.ts rows: `setupDelayedHover`.

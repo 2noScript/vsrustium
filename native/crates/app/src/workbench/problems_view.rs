@@ -308,7 +308,7 @@ impl Workbench {
             },
             visible: |_| true,
             // markersView.ts: the tab counts every marker the view shows.
-            badge: |workbench| Some(workbench.diagnostics.service.read(ReadOptions::default()).len()),
+            badge: |workbench| Some(super::panel::NumberBadge { number: workbench.diagnostics.service.read(ReadOptions::default()).len(), description: |total| format!("Total {total} Problems") }),
         });
         // viewsService.ts `registerOpenViewAction`: a focused view's command hides its part, else it opens focused.
         self.commands.register("workbench.actions.view.problems", |workbench, _, window, cx| {

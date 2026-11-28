@@ -534,6 +534,48 @@ fn the_panel_title_bars_take_the_keyboard_focus_with_their_hover(cx: &mut TestAp
     assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_movable_view(window)), Some("workbench.panel.markers.view"));
 }
 
+/// compositeBarActions.ts `computeTitle`: a panel tab's hover appends its badge's description.
+#[gpui::test]
+fn a_panel_tab_hover_appends_the_badge_description(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-panel-badge", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let marker = |line: usize| serde_json::json!({ "severity": 8, "message": "bad", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
+        workbench.diagnostics.service.change_one("test", "file:///w/a.ts", &[marker(1), marker(2)], false);
+        drop(workbench.execute_command("workbench.panel.markers.view.focus", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("panel-composite-bar", window, cx)));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    let text = shown(&workbench, cx).expect("the Problems tab's hover");
+    assert!(text.starts_with("Problems (") && text.ends_with(") - Total 2 Problems"), "{text}");
+}
+
+/// The side bar title's "Views and More Actions..." is the tab stop before the first pane header.
+#[gpui::test]
+fn the_side_bar_title_more_actions_is_the_tab_stop_before_the_first_pane_header(cx: &mut TestAppContext) {
+    use crate::workbench::view_panes::PaneContainer;
+    let (workbench, cx) = open_workbench("hover-container-title", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let first = workbench.update_in(cx, |workbench, window, cx| {
+        let first = workbench.panes(PaneContainer::Explorer).view.as_ref().expect("the explorer is laid out").ids()[0];
+        workbench.focus_pane_header(first, window, cx);
+        first
+    });
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    let item = workbench.update_in(cx, |workbench, window, _| {
+        let handles = workbench.action_bars.handles.borrow();
+        handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
+    });
+    assert_eq!(item.as_deref(), Some("explorer:more"), "Shift+Tab from the first header");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert_eq!(shown(&workbench, cx).as_deref(), Some("Views and More Actions..."));
+    cx.simulate_keystrokes("escape tab");
+    cx.run_until_parked();
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.pane_header_focused(first, window)), "Tab from the title");
+}
+
 /// A side bar view alone in its container merges its actions into the composite title, the tab stop before its body.
 #[gpui::test]
 fn a_merged_view_title_is_the_tab_stop_before_its_body(cx: &mut TestAppContext) {
@@ -550,4 +592,78 @@ fn a_merged_view_title_is_the_tab_stop_before_its_body(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();
     assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_input(window)), Some(InputId::Search(SearchField::Query)), "Tab from the title");
+}
+
+/// multiEditorTabsControl.ts: the active tab is the group title's tab stop before the editor; the arrows, Home and
+/// End open their editor and keep the focus on its tab, Enter opens it with the focus, showHover shows its hover.
+#[gpui::test]
+fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-editor-tab", cx);
+    let dir = std::env::temp_dir().join(format!("code-gpui-hover-editor-tab-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join(name), true, window, cx));
+    }
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.watch_editor_focus(window, cx);
+        window.activate_window();
+        window.focus(&workbench.editor_focus, cx);
+    });
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| {
+            let name = workbench.editors.active().unwrap().document().path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, workbench.editor_tab_focus.is_focused(window), workbench.editor_focus.is_focused(window))
+        })
+    };
+    let state_of = |name: &str, tab: bool, editor: bool| (name.to_string(), tab, editor);
+
+    cx.simulate_keystrokes("ctrl-shift-m shift-tab");
+    assert_eq!(state(cx), state_of("c.txt", true, false), "Shift+Tab from the editor");
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), state_of("b.txt", true, false));
+    cx.simulate_keystrokes("home left");
+    assert_eq!(state(cx), state_of("a.txt", true, false), "no tab before the first");
+    cx.simulate_keystrokes("end right");
+    assert_eq!(state(cx), state_of("c.txt", true, false), "no tab after the last");
+    cx.simulate_keystrokes("up");
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert!(shown(&workbench, cx).is_some_and(|text| text.contains("b.txt")), "{:?}", shown(&workbench, cx));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), state_of("b.txt", true, false), "the hover gives the tab its focus back");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), state_of("b.txt", false, true), "Tab goes on to the editor");
+    cx.simulate_keystrokes("shift-tab enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    assert_eq!(state(cx), state_of("b.txt", false, true), "Enter opens the editor with the focus");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// updateTitleBarEntry.ts: the entry is `MenuId.TitleBarUpdate`'s toolbar, a tab stop before the activity bar, and
+/// `workbench.action.showHover` on it shows its sticky tooltip with the focus on its buttons (`focusTooltip`).
+#[gpui::test]
+fn show_hover_on_the_update_title_bar_entry_focuses_its_tooltip(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-update-entry", cx);
+    cx.update(|window, _| window.activate_window());
+    let update = crate::update::Update { version: "b".into(), product_version: "1.148.0".into(), timestamp: 2, url: String::new(), sha256hash: String::new() };
+    workbench.update_in(cx, |workbench, window, cx| workbench.update_state_changed(&crate::update::State::Downloaded { update }, window, cx));
+    cx.run_until_parked();
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| (workbench.focused_action_bar(window), workbench.hovers.sticky_shown(super::super::update_title_bar::TOOLTIP), workbench.update_title_bar.focused_button))
+    };
+
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(state(cx), (Some("title-update"), false, None), "Shift+Tab from the activity bar");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
+    assert_eq!(state(cx), (Some("title-update"), true, Some(0)), "the tooltip with its first button focused");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx), (Some("title-update"), true, Some(1)), "Tab stays in the tooltip");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), (Some("title-update"), false, None));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(state(cx).0, Some("activity"), "Tab goes on to the activity bar");
 }

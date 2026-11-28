@@ -509,7 +509,7 @@ impl Workbench {
             };
             // shortcut: a view with its own actions keeps only its "..." (panecomposite.ts puts the Views submenu before
             // the view's secondary actions); merge the menus when a merged view's Views submenu has an enabled toggle.
-            let more = pane.actions.is_none().then(|| self.view_container_more_actions(container.key(), cx));
+            let more = pane.actions.is_none().then(|| self.container_title_more(container, id, cx));
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
             let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, Default::default(), div().flex().flex_none().child(actions), cx))).children(more);
             // The title's actions are the tab stop before the view's content.
@@ -526,7 +526,25 @@ impl Workbench {
             }));
             return frame.child(title).child(body);
         }
-        frame.child(self.side_bar_title_text(title.to_string()).child(self.view_container_more_actions(container.key(), cx))).child(self.pane_view_element(container, ordered, window, cx))
+        let bar = container.key();
+        // The title's "..." is the tab stop before the first pane header.
+        let title = self.side_bar_title_text(title.to_string()).child(self.container_title_more(container, bar, cx)).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key != "tab" || event.keystroke.modifiers.shift {
+                return;
+            }
+            let first = workbench.panes(container).view.as_ref().and_then(|view| view.ids().first().copied());
+            if let Some(focus) = first.and_then(|first| workbench.panes(container).focus.get(first).cloned()) {
+                cx.stop_propagation();
+                window.focus(&focus, cx);
+            }
+        }));
+        frame.child(title).child(self.pane_view_element(container, ordered, window, cx))
+    }
+
+    /// The container title's "..." as the one item of the title's action bar `bar`.
+    fn container_title_more(&self, container: PaneContainer, bar: &'static str, cx: &mut Context<Self>) -> Div {
+        let more = self.view_container_more_actions(container.key(), cx);
+        self.action_bar(bar, false, Default::default(), div().flex().flex_none().child(self.action_bar_item(bar, "more", more, cx)), cx)
     }
 
     /// The panes in the pane view's order: the given ones, the moved views' (`prepare_moved_view_panes`), else a
@@ -770,6 +788,13 @@ impl Workbench {
                         }
                         "tab" if expanded && !shift => {
                             if workbench.focus_action_bar(id, window, cx) {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
+                        // The container title's "..." is the tab stop before the first header.
+                        "tab" if shift && index == 0 => {
+                            if workbench.focus_action_bar(container.key(), window, cx) {
                                 cx.stop_propagation();
                             }
                             return;

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Animation, AnimationExt, Bounds, ClickEvent, Context, Div, Keystroke, Pixels, Rgba, Size, Stateful, Window, canvas, div, img, linear_color_stop, linear_gradient,
+    AnyElement, Animation, AnimationExt, Bounds, ClickEvent, Context, Div, Keystroke, Pixels, Rgba, Size, Window, canvas, div, img, linear_color_stop, linear_gradient,
     prelude::*, px, relative,
 };
 use serde_json::{Value, json};
@@ -20,6 +20,8 @@ use crate::update::{DisablementReason, State, Update};
 
 /// The tooltip's hover target id.
 pub(super) const TOOLTIP: &str = "update-title-bar";
+/// The entry's action bar.
+pub(super) const TOOLBAR: &str = "title-update";
 const WIDTH: f32 = 300.;
 const PADDING: f32 = 6.;
 const GAP: f32 = 12.;
@@ -32,7 +34,7 @@ pub struct UpdateTitleBar {
     /// The entry's bounds in the main window, where the tooltip points.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// `trapFocus`: the tooltip's focused button, set when a click on the entry opened it.
-    focused_button: Option<usize>,
+    pub(super) focused_button: Option<usize>,
 }
 
 /// The entry's look: updateTitleBarEntry.css `.prominent`, `.update-disabled`, `.progress-indefinite` and
@@ -99,7 +101,7 @@ impl Workbench {
 
     /// `UpdateTitleBarEntry.render` and `onStateChange`: the state's label, its look, and a click that runs the
     /// state's action or opens the tooltip.
-    pub(super) fn update_title_bar_entry(&self, track_bounds: bool, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn update_title_bar_entry(&self, track_bounds: bool, cx: &mut Context<Self>) -> Option<Div> {
         if !self.update_title_bar_entry_visible() {
             return None;
         }
@@ -147,8 +149,10 @@ impl Workbench {
             .child(self.hover_target(TOOLTIP, HoverContent::Update, HoverOptions::instant().anchored_right()))
             .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.run_update_title_bar_action(window, cx)));
         // A new place redraws once more, so the tooltip shown with it points at the entry.
-        let entry = entry.when(track_bounds, |entry| {
-            entry.child(
+        if !track_bounds {
+            return Some(div().child(entry));
+        }
+        let entry = self.action_bar_item(TOOLBAR, "update", entry, cx).child(
                 canvas(
                     move |painted, window, _| {
                         if bounds.replace(painted) != painted {
@@ -159,9 +163,19 @@ impl Workbench {
                 )
                 .absolute()
                 .size_full(),
-            )
-        });
-        Some(entry)
+            );
+        // titlebarPart.ts: `MenuId.TitleBarUpdate` is a toolbar of its own, one tab stop.
+        Some(self.action_bar(TOOLBAR, false, super::action_bar::TabOrder { previous: Vec::new(), next: vec!["activity"] }, div().child(entry), cx))
+    }
+
+    /// updateTitleBarEntry.ts: `workbench.action.showHover` on the focused entry shows its tooltip focused
+    /// (`focusTooltip`). True when the entry has the focus.
+    pub(super) fn focus_update_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.focused_action_bar(window) != Some(TOOLBAR) {
+            return false;
+        }
+        self.show_update_tooltip(true, window, cx);
+        true
     }
 
     /// `runAction`.
