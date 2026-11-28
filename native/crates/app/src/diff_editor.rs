@@ -61,6 +61,11 @@ pub struct DiffInput {
     pub original_editor: Option<OpenEditor>,
     /// The original editor has the focus (`getFocusedCodeEditor`): editor commands, find and the cursor act in it.
     pub original_focused: bool,
+    /// Side by side, the original editor's diff zones and unchanged region placeholders as placed in it.
+    pub placed_original_zones: Vec<(u32, DiffZone)>,
+    pub placed_original_unchanged: Vec<(u32, usize)>,
+    /// The scroll both side editors had after the last sync: the side that differs from it scrolled.
+    pub synced_scroll: crate::editor::Scroll,
 }
 
 /// The diff of the models' versions it was computed for.
@@ -72,7 +77,7 @@ pub struct ComputedDiff {
 
 impl DiffInput {
     pub fn new(original: Side, modified: Side, label: Option<String>) -> Self {
-        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false }
+        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: crate::editor::Scroll::default() }
     }
 
     /// `computeLabels` name: the preferred label, else `original ↔ modified`.

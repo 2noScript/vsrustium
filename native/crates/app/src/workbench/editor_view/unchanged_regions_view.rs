@@ -345,6 +345,6 @@ impl Workbench {
 }
 
 /// A 1-based `[start, end)` line range as the editor's 0-based hidden lines.
-fn zero_based(range: diff::LineRange) -> std::ops::Range<usize> {
+pub(super) fn zero_based(range: diff::LineRange) -> std::ops::Range<usize> {
     range.start - 1..range.end - 1
 }

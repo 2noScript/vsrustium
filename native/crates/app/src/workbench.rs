@@ -350,8 +350,6 @@ pub struct Workbench {
     text_area_left: Rc<Cell<f32>>,
     /// The diff editor's width as last laid out, for the inline breakpoint.
     diff_part_width: Rc<Cell<f32>>,
-    /// The window x of the diff editor's original pane, where its presses count columns from.
-    diff_original_left: Rc<Cell<f32>>,
     /// The text area's window bounds at paint, where content widgets that may overflow it lay out.
     text_area_bounds: Rc<Cell<gpui::Bounds<f32>>>,
     editor_message: editor_message::EditorMessages,
@@ -679,7 +677,6 @@ impl Workbench {
             fold_mouse_down: None,
             text_area_left: Rc::default(),
             diff_part_width: Rc::default(),
-            diff_original_left: Rc::default(),
             text_area_bounds: Rc::default(),
             editor_message: Default::default(),
             inspect_tokens: Default::default(),

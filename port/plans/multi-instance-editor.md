@@ -60,7 +60,12 @@ No registry and no events: the pointer is a map entry, focus moves by a direct c
 - Done: a notebook cell's editor takes a wheel it can scroll before the list (`cell_editor_wheel`, capture phase: GPUI
   bubbles in reverse paint order, so the list layer painted after the cells would run first in either phase).
 - Done: the focused code editor's cursor blinks (`editor_view/cursor_blink.rs`).
-- Open: the diff original pane through `code_editor_area`; multi diff files as `OpenEditor`s per side.
+- Done: the diff original pane side by side draws through `code_editor_area`: the original editor takes its side's
+  alignment zones and unchanged region placeholders (`place_original_zones`), its removed line decorations
+  (`diff_side_of`), and its scroll is synced with the modified one each frame (`sync_diff_scroll`: the side that moved
+  since the last sync wins). Comment thread zone widgets draw in an unfocused editor too. Inline the original stays the
+  line number strip.
+- Open: multi diff files as `OpenEditor`s per side.
 
 ## Gaps kept named
 
