@@ -37,6 +37,8 @@ pub enum ListId {
     Explorer,
     Search,
     KeybindingsTable,
+    /// The settings editor's `.settings-tree-container`.
+    SettingsTree,
     /// An editor group's tab bar (multiEditorTabsControl.ts `tabsScrollbar`); `upper` is the sticky tabs' own bar.
     EditorTabs { group: u32, upper: bool },
     /// The cell list of the notebook editor of this tab model id.
@@ -125,6 +127,7 @@ impl Workbench {
             ListId::Explorer => ListScroller::Div(self.explorer.scroll.clone()),
             ListId::Search => ListScroller::Div(self.search.scroll.0.borrow().base_handle.clone()),
             ListId::KeybindingsTable => ListScroller::List(self.keybindings_editor.list.clone()),
+            ListId::SettingsTree => ListScroller::List(self.settings_editor.tree.clone()),
             ListId::EditorTabs { group, upper } => {
                 let scroll = self.tab_scroll(group, upper);
                 ListScroller::Tabs { sticky_width: scroll.sticky_width.get(), handle: scroll.handle }
@@ -173,7 +176,7 @@ impl Workbench {
     pub(super) fn horizontal_scrolling(&self, list: ListId) -> bool {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
-            ListId::KeybindingsTable | ListId::CommentThread { .. } => false,
+            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } => false,
             ListId::EditorTabs { .. } => true,
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
         }
