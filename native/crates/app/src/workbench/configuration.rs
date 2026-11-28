@@ -103,6 +103,9 @@ impl Workbench {
             self.host.send_syntax_highlighting_theme_changed();
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
+        if affects(change, "workbench.editor.enablePreview") {
+            self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
+        }
         if affects(change, "window.appIcon") {
             self.sync_app_icon();
         }

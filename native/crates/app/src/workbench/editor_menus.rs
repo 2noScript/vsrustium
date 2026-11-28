@@ -19,6 +19,7 @@ impl Workbench {
         self.commands.register("workbench.action.toggleKeepEditors", |workbench, _, _, cx| {
             let enabled = workbench.setting("workbench.editor.enablePreview") == json!(true);
             workbench.update_setting("workbench.editor.enablePreview", json!(!enabled));
+            workbench.editors.set_previews_disabled(enabled);
             cx.notify();
             Outcome::done()
         });

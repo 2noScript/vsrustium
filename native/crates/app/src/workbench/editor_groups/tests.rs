@@ -326,6 +326,34 @@ fn auto_lock_groups_locks_a_new_group_of_a_listed_editor(cx: &mut TestAppContext
     assert_eq!(locked, [false, true]);
 }
 
+/// editorGroupView.ts: with `workbench.editor.enablePreview` off a single click opens pinned, and turning it off
+/// (Toggle Keep Editors) pins the preview editor; a settings change turning it on again brings previews back.
+#[gpui::test]
+fn previews_off_pins_every_opened_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("no-preview", &[], cx);
+    let open_preview = |name: &str, cx: &mut gpui::VisualTestContext| {
+        let path = dir.join(name);
+        std::fs::write(&path, "hello").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, false, window, cx));
+    };
+    open_preview("a.txt", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        drop(workbench.execute_command("workbench.action.toggleKeepEditors", Vec::new(), window, cx));
+    });
+    open_preview("b.txt", cx);
+    open_preview("c.txt", cx);
+    workbench.update(cx, |workbench, cx| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value("workbench.editor.enablePreview", None, config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    });
+    open_preview("d.txt", cx);
+    let previews = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.preview).collect::<Vec<_>>());
+    assert_eq!(previews, [false, false, false, true]);
+}
+
 /// editorGroupFinder.ts `handleGroupActivation`: SIDE_GROUP passes over a locked side group unless it has the
 /// opening editor.
 #[gpui::test]

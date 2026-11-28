@@ -964,6 +964,7 @@ impl Workbench {
         })
         .detach();
         workbench.customize_theme();
+        workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
     }
 

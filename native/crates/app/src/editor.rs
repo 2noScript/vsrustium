@@ -814,6 +814,8 @@ pub struct EditorGroup {
     pub locked: HashSet<u32>,
     /// The group whose first editor just opened, which `workbench.editor.autoLockGroups` may lock.
     pub opened_first_editor: Option<u32>,
+    /// `workbench.editor.enablePreview` is off: editorGroupView.ts `openEditor` pins every editor it opens.
+    pub previews_disabled: bool,
 }
 
 impl EditorGroup {
@@ -1300,6 +1302,10 @@ impl EditorGroup {
     }
 
     fn insert(&mut self, mut editor: OpenEditor, preview: bool) {
+        let preview = preview && !self.previews_disabled;
+        if self.previews_disabled {
+            editor.preview = false;
+        }
         self.restore_view_state(&mut editor);
         let preview_index = self.editors.iter().position(|editor| editor.preview).filter(|_| preview);
         let index = match preview_index {
@@ -1369,6 +1375,17 @@ impl EditorGroup {
 
     pub fn pin(&mut self, index: usize) {
         self.editors[index].preview = false;
+    }
+
+    /// editorGroupView.ts `onDidChangePartOptions`: turning previews off pins every group's preview editor.
+    pub fn set_previews_disabled(&mut self, disabled: bool) {
+        self.previews_disabled = disabled;
+        if disabled {
+            let groups = self.other_groups.iter_mut().map(|group| &mut group.editors);
+            for editor in std::iter::once(&mut self.editors).chain(groups).flatten() {
+                editor.preview = false;
+            }
+        }
     }
 
     pub fn sticky_count(&self) -> usize {
