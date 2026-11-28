@@ -270,6 +270,8 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     cx.executor().advance_clock(std::time::Duration::from_millis(500));
     cx.run_until_parked();
     assert!(hidden(cx), "the focused file side's cursor blinks");
+    assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeLanguageMode").is_some(), "the focused side's status entries show");
+    assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEncoding").is_none(), "`toEditorWithEncodingSupport` of a multi diff editor is null");
     cx.simulate_input("x");
     cx.run_until_parked();
     assert_eq!(line("b.txt", cx), "TWOx");
