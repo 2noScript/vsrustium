@@ -349,7 +349,8 @@ impl Workbench {
                 let parts = rendered_parts(&item.hint, &mut line_total.1, layout.maximum_length, fixed.get(&id).copied());
                 let chars: usize = parts.iter().map(|part| part.text.chars().count()).sum();
                 let columns = chars as f32 * layout.font_size / layout.editor_font_size + self.inlay_hint_padding_px(&item.hint, &layout) / (layout.editor_font_size * EDITOR_CHAR_EM);
-                injections.push(InjectedText { position: item.position, columns, owner: InjectionOwner::InlayHint, id, at_range_start: !item.after });
+                let content = parts.iter().map(|part| part.text.as_str()).collect();
+                injections.push(InjectedText { position: item.position, columns, content, owner: InjectionOwner::InlayHint, id, at_range_start: !item.after });
                 rendered.insert(id, parts);
                 if injections.len() > MAX_DECORATORS {
                     break;

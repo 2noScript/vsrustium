@@ -110,7 +110,7 @@ impl Workbench {
             for (side, attachment, position) in [(0, &style.before, decoration.start), (1, &style.after, decoration.end)] {
                 let Some(attachment) = attachment.as_ref().filter(|attachment| !attachment.content_text.is_empty()) else { continue };
                 let columns = attachment.content_text.chars().count() as f32;
-                injections.push(InjectedText { position, columns, owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
+                injections.push(InjectedText { position, columns, content: attachment.content_text.clone(), owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
             }
         }
         injections
