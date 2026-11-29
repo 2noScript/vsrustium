@@ -716,9 +716,6 @@ impl Workbench {
     /// The file a custom editor or media preview panel shows.
     pub(super) fn webview_resource(&self, path: &Path) -> Option<PathBuf> {
         let panel = self.webview_panel(path)?;
-        if let Some(media) = &panel.media {
-            return Some(media.path.clone());
-        }
         let resource = &panel.custom.as_ref()?.resource;
         (resource["scheme"] == "file").then(|| PathBuf::from(resource["path"].as_str().unwrap_or_default()))
     }
