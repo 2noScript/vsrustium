@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use config::registry::Registry;
 use config::service::Settings;
 use exthost::scan::scan_extension;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{AppContext, TestAppContext, VisualTestContext};
 
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -20,6 +20,20 @@ fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyW
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     vcx.run_until_parked();
     (workbench, vcx.update(|window, _| window.window_handle()))
+}
+
+/// `open_window_or_log` for a test: an empty workbench window with the request's files.
+pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::App) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let opened = cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+        cx.new(|cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.open_command_line_files(request.files, None, window, cx);
+            workbench
+        })
+    });
+    opened.unwrap();
 }
 
 /// windowActions.ts `BaseSwitchWindow`: each window with its close button, the next window active, and a row's

@@ -193,7 +193,12 @@ fn a_terminal_editor_tab_draws_its_icon_as_a_predefined_file_icon(cx: &mut TestA
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
     });
     cx.run_until_parked();
-    let icon = cx.debug_bounds("codicon-terminal").expect("the tab shows the terminal icon");
+    // The default profile's icon: `terminal` for zsh, `terminal-bash` for bash.
+    let icon_id = workbench.update(cx, |workbench, _| {
+        let id = workbench.active_terminal_editor().unwrap();
+        format!("codicon-{}", workbench.terminal_view.instance(id).unwrap().icon())
+    });
+    let icon = cx.debug_bounds(icon_id.leak()).expect("the tab shows the terminal icon");
     assert_eq!(icon.size, gpui::size(gpui::px(13.), gpui::px(13.)));
     let icon_box = cx.debug_bounds("predefined-file-icon").expect("the icon sits in its 16px box");
     assert_eq!(icon.origin - icon_box.origin, gpui::point(gpui::px(3.), gpui::px(5.)), "3px in, floor((24 - 13) / 2) down");
@@ -256,7 +261,8 @@ fn a_terminal_tab_changes_its_color_and_icon(cx: &mut TestAppContext) {
         assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Terminal(TerminalInput::Icon))).is_none());
         workbench.execute_command("workbench.action.terminal.changeIcon", Vec::new(), window, cx);
         workbench.select_icon(None, window, cx);
-        assert_eq!(workbench.terminal_view.instance(id).unwrap().icon(), "terminal");
+        let instance = workbench.terminal_view.instance(id).unwrap();
+        assert_eq!(instance.icon(), instance.launch.icon.as_deref().unwrap_or("terminal"));
 
         // terminalInstance.ts `toggleSizeToContentWidth`: a 120 character line wrapped at 80 columns fixes 120.
         let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);

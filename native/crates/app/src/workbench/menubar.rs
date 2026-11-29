@@ -180,7 +180,7 @@ impl Workbench {
     /// menubar.ts `createOpenRecentMenuItem`: an entry that fails to open leaves the list.
     fn open_recent_menu_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, entry)) = self.installed_menubar.as_ref().and_then(|menubar| menubar.recent.get(index)).cloned() else { return };
-        if !self.open_window(vec![recent_openable(&entry)], false, window, cx) {
+        if !self.open_window(vec![recent_openable(&entry)], None, false, window, cx) {
             let uri = recently_opened::location(&entry).to_string();
             recently_opened::remove(&mut self.shared_storage.lock().unwrap(), &[&uri]);
             self.recently_opened_changed(window, cx);
