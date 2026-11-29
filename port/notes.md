@@ -989,3 +989,4 @@ GPUI or Rust std limits Artur accepted as differences from 1.147.0; one line eac
 - GPUI's StyledText holds no inline elements: a dialog's message icon sits beside the text, so wraps under it differ.
 - GPUI text runs carry no font size: code spans of setting descriptions keep 13px where settingsEditor2.css sets 11px.
 - No screen reader announcements: the search editor's match navigation has no `alert`.
+- GPUI text runs have no overline, double underline, baseline shift, font family or animation: the Debug Console drops SGR 53 (overline), 5/6 (blink), 10-20 (fonts) and 73/74 (super/subscript), and draws 21 (double underline) as a single underline.

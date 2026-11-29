@@ -2,6 +2,7 @@
 //! sessions), its storage (debugStorage.ts) and the breakpoint DTOs mainThreadDebugService.ts exchanges with the
 //! extension host. Sessions, threads and the debug adapter protocol live in `debug/session.rs`.
 
+pub mod ansi;
 pub mod configuration;
 pub mod session;
 #[cfg(test)]
