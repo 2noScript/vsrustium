@@ -680,6 +680,24 @@ impl Workbench {
         }
     }
 
+    /// diffEditorViewZones.ts: the alignment fills of `editor`'s side are `suppressMouseDown` zones, its deleted lines not.
+    pub(super) fn suppresses_mouse_down(&self, editor: &OpenEditor, id: u32) -> bool {
+        if let Some((index, side)) = self.editors.multi_diff_side(editor.model_id) {
+            // Side by side, a file side's placed zones are fills; inline, the modified side's are its deleted lines.
+            let file = &self.editors.active_multi_diff().expect("a multi diff side is of the active one").files[index];
+            let placed = if side == ZoneSide::Original { &file.placed_zones.0 } else { &file.placed_zones.1 };
+            return self.diff_side_by_side() && placed.contains(&id);
+        }
+        let Some((input, side)) = self.diff_side_of(editor) else {
+            return false;
+        };
+        let placed_zones = match side {
+            ZoneSide::Modified => &input.placed_zones,
+            ZoneSide::Original => &input.placed_original_zones,
+        };
+        placed_zones.iter().any(|(placed, zone)| *placed == id && zone.content == ZoneContent::Fill)
+    }
+
     /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
     fn deleted_lines(&self, lines: LineRange, change: usize, line_height: f32, content_left: f32) -> Div {
         let Some(input) = self.editors.active_diff() else { return div() };

@@ -451,6 +451,35 @@ fn a_press_on_the_inline_deleted_lines_leaves_the_cursor(cx: &mut TestAppContext
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// diffEditorViewZones.ts fills are `suppressMouseDown` zones: a press in the upper half takes the end of the line
+/// above, in the lower half the start of the line below (mouseTarget.ts `_getZoneAtCoord`).
+#[gpui::test]
+fn a_press_on_a_side_by_side_fill_places_the_cursor_around_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-fill-press", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (original, line_height) = workbench.read_with(cx, |workbench, _| (workbench.editors.active_multi_diff().unwrap().files[0].original_editor.as_ref().unwrap().model_id, workbench.multi_diff_line_height()));
+    let area = cx.debug_bounds(format!("text-area-{original}").leak()).expect("the original side draws as a code editor");
+    let mut press = |y: f32| {
+        // The original's fill for the inserted line 4 sits below its line 3.
+        let position = point(area.right() - px(40.), area.top() + px(line_height * y));
+        cx.simulate_click(position, Modifiers::none());
+        workbench.update_in(cx, |workbench, window, _| {
+            let file = &workbench.editors.active_multi_diff().unwrap().files[0];
+            (file.original_editor.as_ref().unwrap().selections[0].end(), workbench.editor_focus.is_focused(window))
+        })
+    };
+    assert_eq!(press(3.25), (crate::editor::Position::new(2, 5), true));
+    assert_eq!(press(3.75), (crate::editor::Position::new(3, 0), true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn the_find_widget_space_of_a_file_side_moves_its_rows_down(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, px};

@@ -1053,9 +1053,15 @@ impl Workbench {
         let mut rows = Vec::new();
         for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
             // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
-            // shortcut: the diagonal fill zones' `suppressMouseDown` (cursor to the zone's position) is left out, add it with a zone kind on multi diff zones.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
-                self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx).on_mouse_down(MouseButton::Left, |_, window, cx| {
+                let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
+                if self.suppresses_mouse_down(editor, zone.2) {
+                    // mouseTarget.ts `_getZoneAtCoord`: the upper half presses the end of the line above, the lower half the start of the line below.
+                    let line_below = zone.0;
+                    let (upper, lower) = if line_below > 0 { ((line_below - 1, f32::MAX), (line_below, 0.)) } else { ((line_below, 0.), (line_below, 0.)) };
+                    return body.child(self.zone_press_half(upper, cx).top_0()).child(self.zone_press_half(lower, cx).bottom_0());
+                }
+                body.on_mouse_down(MouseButton::Left, |_, window, cx| {
                     cx.stop_propagation();
                     window.blur(cx);
                 })
@@ -2361,6 +2367,20 @@ impl Workbench {
     pub(super) fn click_text(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, cx: &mut Context<Self>) {
         let position = self.text_position(line, visible);
         self.dispatch_mouse(position, visible, modifiers, select, click_count, true, cx);
+    }
+
+    /// Half of a `suppressMouseDown` view zone: a press there focuses the editor and starts a mouse-down operation at
+    /// `(line, visible)` (mouseHandler.ts `_onMouseDown`).
+    fn zone_press_half(&self, (line, visible): (usize, f32), cx: &mut Context<Self>) -> Div {
+        div().absolute().left_0().right_0().h_1_2().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&workbench.editor_focus, cx);
+                workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+                workbench.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
+            }),
+        )
     }
 
     /// The position a press at visible column `visible` of `line` takes.
