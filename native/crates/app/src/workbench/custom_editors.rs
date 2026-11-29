@@ -35,6 +35,8 @@ const RANK_TEXT_EDITOR: u8 = 2;
 /// `RegisteredEditorPriority.option`.
 const RANK_OPTION: u8 = 1;
 const RESOLVER_CACHE_KEY: &str = "editorOverrideService.cache";
+/// editorResolverService.ts `conflictingDefaultsStorageID`.
+const CONFLICTING_DEFAULTS_KEY: &str = "editorOverrideService.conflictingDefaults";
 const CUSTOM_EDITORS_MEMENTO_KEY: &str = "memento/customEditors";
 /// NotebookProviderInfoStore's `CUSTOM_EDITORS_STORAGE_ID`.
 const NOTEBOOK_EDITORS_MEMENTO_KEY: &str = "memento/notebookEditors";
@@ -118,7 +120,15 @@ impl Workbench {
         let view_type = match (override_id, uri_parts(resource)) {
             (Some("default"), _) | (None, Err(_)) => None,
             (Some(view_type), _) => Some(view_type.to_owned()),
-            (None, Ok((scheme, path))) => self.custom_editor_for(scheme, &path),
+            (None, Ok((scheme, path))) => {
+                let view_type = self.custom_editor_for(scheme, &path);
+                if let Some(view_type) = &view_type
+                    && self.conflicting_default(scheme, &path)
+                {
+                    self.prompt_conflicting_defaults(resource, view_type, window, cx);
+                }
+                view_type
+            }
         };
         match view_type {
             Some(view_type) if self.is_notebook_type(&view_type) => {
@@ -141,10 +151,53 @@ impl Workbench {
 
     /// editorResolverService.ts `getDefaultEditorSelection` for a resource: the view type of the custom editor that
     /// opens it, None for the text editor.
-    // shortcut: of two default editors for one resource the first opens, where upstream also asks which to use.
     pub(super) fn custom_editor_for(&self, scheme: &str, path: &Path) -> Option<String> {
         let (view_type, _) = self.default_editor(scheme, path, true, false);
         (view_type != TEXT_EDITOR_ID).then_some(view_type)
+    }
+
+    /// `getDefaultEditorSelection` `conflictingDefault`: without a user association for the resource, more than one
+    /// editor that is not exclusive opens it at builtin priority or above.
+    fn conflicting_default(&self, scheme: &str, path: &Path) -> bool {
+        let path = &self.pattern_resource(scheme, path);
+        let Some(matches) = resource_matcher(scheme, path) else { return false };
+        if !self.matching_associations(&matches, false).is_empty() {
+            return false;
+        }
+        let defaults = self.editor_contributions().into_iter().filter(|contribution| (RANK_BUILTIN..RANK_EXCLUSIVE).contains(&contribution.rank) && contribution.patterns.iter().any(|pattern| matches(pattern)));
+        defaults.count() > 1
+    }
+
+    /// editorResolverService.ts `doHandleConflictingDefaults`: a warning offers to configure the default or keep
+    /// `view_type`; once it closes, the editors matching the resource are remembered for its extension's glob and it
+    /// does not ask again while `view_type` is among them.
+    fn prompt_conflicting_defaults(&mut self, resource: &Value, view_type: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok((scheme, path)) = uri_parts(resource) else { return };
+        let glob = format!("*{}", path.extension().map(|extension| format!(".{}", extension.to_string_lossy())).unwrap_or_default());
+        let stored = self.profile_storage.lock().unwrap().get(CONFLICTING_DEFAULTS_KEY).and_then(|raw| serde_json::from_str::<Value>(raw).ok()).unwrap_or_default();
+        if stored[&glob].as_array().is_some_and(|ids| ids.iter().any(|id| id == view_type)) {
+            return;
+        }
+        let editors = self.resource_editors(scheme, &path, false);
+        let label = editors.iter().find(|(id, ..)| id == view_type).map(|(_, label, ..)| label.clone()).unwrap_or_default();
+        let ids: Vec<String> = editors.into_iter().map(|(id, ..)| id).collect();
+        let keep = format!("Keep {label}");
+        let answer = self.prompt_notification(crate::notifications::Severity::Warning, "There are multiple default editors available for the resource.", &["Configure Default", &keep]);
+        let (resource, current) = (resource.clone(), view_type.to_owned());
+        cx.spawn_in(window, async move |workbench, cx| {
+            let Ok(answer) = answer.await else { return };
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                // `CONFIGURE_DEFAULT_EDITOR_COMMAND_ID`: the picker sets the new default and replaces the editor.
+                if answer == Ok(json!(0)) {
+                    workbench.show_open_with_picker(resource, current, true, true, window, cx);
+                }
+                let mut storage = workbench.profile_storage.lock().unwrap();
+                let mut stored = storage.get(CONFLICTING_DEFAULTS_KEY).and_then(|raw| serde_json::from_str::<Value>(raw).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                stored[&glob] = json!(ids);
+                storage.set(CONFLICTING_DEFAULTS_KEY, stored.to_string());
+            });
+        })
+        .detach();
     }
 
     /// editorResolverService.ts `cacheEditors` on `onWillSaveState`: the globs of every editor but the optional ones,

@@ -214,3 +214,38 @@ fn working_copy_uri_is_the_view_type_and_the_utf16_base64_of_the_resource() {
     assert_eq!(uri.path, "/ZgBpAGwAZQA6AC8ALwAvAGEAIABiAC4AYgBpAG4A");
     assert_eq!(uri.query, r#"{"$mid":1,"path":"/a b.bin","scheme":"file"}"#);
 }
+
+/// editorResolverService.ts `doHandleConflictingDefaults`: two default editors for a.bin and no association warn once;
+/// closing the warning keeps the first and stores the editors for `*.bin`, so the next open does not ask.
+#[gpui::test]
+fn two_default_editors_for_a_resource_ask_once_which_to_keep(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    let editors = json!({ "displayName": "Test", "contributes": { "customEditors": [
+        { "viewType": VIEW_TYPE, "displayName": "Test Edit", "selector": [{ "filenamePattern": "*.bin" }] },
+        { "viewType": "test.other", "displayName": "Test Other", "selector": [{ "filenamePattern": "*.bin" }] },
+    ] } });
+    workbench.update(cx, |workbench, _| workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.test".into(), location: PathBuf::new(), description: editors }));
+    let warnings = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let items = workbench.notifications.model.items.iter().filter(|item| item.message.raw == "There are multiple default editors available for the resource.");
+            items.map(|item| (item.key, item.primary.iter().map(|action| action.label.clone()).collect::<Vec<_>>())).collect::<Vec<_>>()
+        })
+    };
+    let open_a = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource(&dir), None, json!({}), window, cx)));
+        cx.run_until_parked();
+    };
+
+    open_a(cx);
+    let shown = warnings(cx);
+    assert_eq!(shown.iter().map(|(_, labels)| labels.clone()).collect::<Vec<_>>(), [["Configure Default", "Keep Test Edit"]]);
+    workbench.update_in(cx, |workbench, window, cx| workbench.close_notification(shown[0].0, window, cx));
+    cx.run_until_parked();
+    let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("editorOverrideService.conflictingDefaults").map(str::to_owned));
+    assert_eq!(stored.as_deref(), Some(r#"{"*.bin":["test.edit","test.other","default"]}"#));
+    open_a(cx);
+    assert!(warnings(cx).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
