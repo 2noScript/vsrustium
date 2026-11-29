@@ -148,6 +148,9 @@ impl Workbench {
             ScmChange::Registered(handle) => self.scm_registered(handle, args.get(7).cloned().unwrap_or(Value::Null), cx),
             ScmChange::Changed => {}
         }
+        if method == "$spliceResourceStates" {
+            self.scm_group_resources_changed(cx);
+        }
         let handle = args.first().and_then(Value::as_u64);
         if method == "$setInputBoxValue"
             && let Some(handle) = handle

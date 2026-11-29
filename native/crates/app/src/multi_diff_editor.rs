@@ -129,14 +129,24 @@ impl MultiDiffInput {
     }
 
     /// Replaces the files when another open asks for other resources; the same ones keep their state.
+    /// multiDiffEditorInput.ts keys each item by its modified and original URIs: a file of the same sides keeps its
+    /// state, and the active file stays active while it is listed (`activeDiffItem`).
     pub fn set_files(&mut self, files: Vec<FileDiff>) {
-        let same = |a: &FileDiff, b: &FileDiff| a.original == b.original && a.modified == b.modified;
-        if self.files.len() != files.len() || self.files.iter().zip(&files).any(|(a, b)| !same(a, b)) {
-            self.files = files;
-            self.scroll_top = 0.;
-            self.cursor = None;
+        let active = self.cursor.map(|(file, line)| (self.files[file].original.clone(), self.files[file].modified.clone(), line));
+        let mut old = std::mem::take(&mut self.files);
+        for file in files {
+            let kept = old.iter().position(|old| old.original == file.original && old.modified == file.modified);
+            self.files.push(match kept {
+                Some(index) => old.swap_remove(index),
+                None => file,
+            });
+        }
+        self.cursor = active.and_then(|(original, modified, line)| Some((self.files.iter().position(|file| file.original == original && file.modified == modified)?, line)));
+        if self.cursor.is_none() {
             self.original_focused = false;
         }
+        self.hovered_header = None;
+        self.file_list_focus = None;
     }
 
     /// The code editor with the focus: the active file's original or modified one.

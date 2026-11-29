@@ -165,6 +165,35 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// scmMultiDiffSourceResolver.ts `ScmResolvedMultiDiffSource` follows its group: a splice adds the new file, and a file
+/// that stays keeps its state (multiDiffEditorInput.ts keys items by their URIs).
+#[gpui::test]
+fn an_scm_group_editor_follows_the_group_and_keeps_each_file_state(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-scm-group", cx);
+    std::fs::write(dir.join("c.txt"), "c").unwrap();
+    let root = dir.to_string_lossy().to_string();
+    let raw = |handle: u64, name: &str| {
+        let uri = file_uri(&dir.join(name));
+        json!([handle, uri, [null, null], "Modified", false, false, "", null, null, uri])
+    };
+    let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+    let request = |cx: &mut VisualTestContext, method: &str, args: Vec<Value>| workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_scm_request(method, &args, window, cx)));
+    request(cx, "$registerSourceControl", vec![json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, json!(false), input]);
+    request(cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw(1, "a.txt")]]]]])]);
+    let options = json!({ "title": "Changes", "repositoryUri": { "scheme": "file", "path": root }, "resourceGroupId": "workingTree" });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openScmMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| workbench.active_multi_diff_mut().unwrap().files[0].collapsed = true);
+    request(cx, "$spliceResourceStates", vec![json!(0), json!([[2, [[1, 0, [raw(2, "c.txt")]]]]])]);
+    cx.run_until_parked();
+    let files = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.editors.active_multi_diff().unwrap();
+        input.files.iter().map(|file| (file.modified.as_ref().unwrap().path.file_name().unwrap().to_string_lossy().to_string(), file.collapsed)).collect::<Vec<_>>()
+    });
+    assert_eq!(files, [("a.txt".to_string(), true), ("c.txt".to_string(), false)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// scmMultiDiffSourceResolver.ts `goToFileEditorTitle`: Open File names the editor of a history item's file
 /// "{name} ({display id})" (fileEditorInput.ts `preferredName`), and its title puts the name before the path.
 #[gpui::test]

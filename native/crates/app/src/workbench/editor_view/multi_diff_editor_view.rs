@@ -67,6 +67,9 @@ impl std::ops::Deref for SideLines<'_> {
         }
     }
 }
+/// scmMultiDiffSourceResolver.ts `ScmMultiDiffSourceResolver.scheme`.
+const SCM_MULTI_DIFF_SOURCE: &str = "scm-multi-diff-source";
+
 impl Workbench {
     pub(in crate::workbench) fn register_multi_diff_editor_commands(&mut self) {
         self.commands.register("_workbench.openMultiDiffEditor", |workbench, args, window, cx| workbench.open_multi_diff_editor(args, window, cx));
@@ -166,7 +169,6 @@ impl Workbench {
 
     /// scmMultiDiffSourceResolver.ts `OpenScmGroupAction`: `{ title, repositoryUri, resourceGroupId }`, the group's
     /// resources sorted by path, with the `scmResourceGroup` and `scmProvider` context keys.
-    // shortcut: the group's resources when opened, where upstream's resolver follows the group; until a group change re-resolves open editors.
     fn open_scm_multi_diff_editor(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let options = args.first().cloned().unwrap_or(Value::Null);
         let repository = match uri_parts(&options["repositoryUri"]) {
@@ -174,22 +176,59 @@ impl Workbench {
             Err(error) => return Outcome::Ready(Err(error)),
         };
         let group_id = options["resourceGroupId"].as_str().unwrap_or_default();
-        let Some(provider) = self.scm.model.providers.iter().find(|provider| uri_parts(&provider.root_uri).is_ok_and(|(_, root)| root == repository)) else { return Outcome::done() };
-        let Some(group) = provider.groups.iter().find(|group| group.id == group_id) else { return Outcome::done() };
-        let mut resources: Vec<&crate::scm::Resource> = group.resources.iter().collect();
-        resources.sort_by_key(|resource| uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default());
-        let resources = resources
-            .into_iter()
-            .map(|resource| (resource.multi_diff_original.clone().unwrap_or(Value::Null), resource.multi_diff_modified.clone().unwrap_or(Value::Null), resource.uri.clone()))
-            .collect();
-        let context_keys = vec![("scmResourceGroup".to_string(), json!(group.id)), ("scmProvider".to_string(), json!(provider.id))];
-        let source = json!({ "scheme": "scm-multi-diff-source", "path": format!("{}?{group_id}", repository.display()) });
+        let Some((resources, context_keys)) = self.scm_group_resources(&repository, group_id) else { return Outcome::done() };
+        let source = json!({ "scheme": SCM_MULTI_DIFF_SOURCE, "path": format!("{}?{group_id}", repository.display()) });
         let mut input = match self.multi_diff_input(&source, &options["title"], resources) {
             Ok(input) => input,
             Err(error) => return Outcome::Ready(Err(error)),
         };
         input.context_keys = context_keys;
         self.open_multi_diff_resources(input, (Value::Null, None), window, cx)
+    }
+
+    /// `ScmResolvedMultiDiffSource.resources`: the group's resources sorted by path, and its context keys.
+    fn scm_group_resources(&self, repository: &Path, group_id: &str) -> Option<(Vec<(Value, Value, Value)>, Vec<(String, Value)>)> {
+        let provider = self.scm.model.providers.iter().find(|provider| uri_parts(&provider.root_uri).is_ok_and(|(_, root)| root == repository))?;
+        let group = provider.groups.iter().find(|group| group.id == group_id)?;
+        let mut resources: Vec<&crate::scm::Resource> = group.resources.iter().collect();
+        resources.sort_by_key(|resource| uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default());
+        let resources = resources
+            .into_iter()
+            .map(|resource| (resource.multi_diff_original.clone().unwrap_or(Value::Null), resource.multi_diff_modified.clone().unwrap_or(Value::Null), resource.uri.clone()))
+            .collect();
+        Some((resources, vec![("scmResourceGroup".to_string(), json!(group.id)), ("scmProvider".to_string(), json!(provider.id))]))
+    }
+
+    /// `ScmResolvedMultiDiffSource` observes its group's `onDidChangeResources`: every open editor of an SCM group
+    /// takes the group's new files once their models load (multiDiffEditorInput.ts keeps the documents of before
+    /// while the new ones resolve).
+    pub(in crate::workbench) fn scm_group_resources_changed(&mut self, cx: &mut Context<Self>) {
+        let mut updates = Vec::new();
+        for (id, input) in &self.editors.multi_diffs {
+            let Some(source) = input.source.as_ref().filter(|source| source.scheme == SCM_MULTI_DIFF_SOURCE) else { continue };
+            let source_path = source.path.to_string_lossy();
+            let Some((repository, group_id)) = source_path.rsplit_once('?') else { continue };
+            let Some((resources, _)) = self.scm_group_resources(Path::new(repository), group_id) else { continue };
+            let Ok(new) = self.multi_diff_input(&Value::Null, &Value::Null, resources) else { continue };
+            let same = new.files.len() == input.files.len() && new.files.iter().zip(&input.files).all(|(new, old)| new.original == old.original && new.modified == old.modified);
+            if !same {
+                updates.push((*id, new.files));
+            }
+        }
+        for (id, files) in updates {
+            let loaded = self.load_multi_diff_models(&files);
+            cx.spawn(async move |workbench, cx| {
+                let resolved = loaded.await;
+                drop(workbench.update(cx, |workbench, cx| {
+                    workbench.open_multi_diff_models(resolved, cx);
+                    let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
+                    input.set_files(files);
+                    workbench.update_multi_diff_editor();
+                    cx.notify();
+                }));
+            })
+            .detach();
+        }
     }
 
     /// scmMultiDiffSourceResolver.ts `ScmHistoryItemResolver`: a `scm-history-item` source's query names the repository
@@ -234,32 +273,12 @@ impl Workbench {
     /// `reveal` is a modified URI and the line to reveal in it.
     fn open_multi_diff_resources(&mut self, input: MultiDiffInput, reveal: (Value, Option<usize>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let reveal = side_of(&reveal.0).ok().flatten().map(|side| (side, reveal.1));
-        let missing: Vec<&Side> = input.files.iter().flat_map(|file| [&file.original, &file.modified]).flatten().filter(|side| self.editors.model(&side.scheme, &side.path).is_none()).collect();
-        let contents: Vec<_> = missing
-            .into_iter()
-            .map(|side| {
-                let uri = uri_value(&side.scheme, &side.path);
-                let content = (side.scheme != "file").then(|| self.host.call("workbench", "resolveTextContent", vec![uri.clone()]));
-                (uri, content)
-            })
-            .collect();
+        let loaded = self.load_multi_diff_models(&input.files);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let mut resolved = Vec::new();
-            for (uri, content) in contents {
-                let content = match content {
-                    Some(content) => content.await.ok().and_then(Result::ok),
-                    None => Some(Value::Null),
-                };
-                resolved.push((uri, content));
-            }
+            let resolved = loaded.await;
             let result = workbench.update_in(cx, |workbench, window, cx| {
-                for (uri, content) in resolved {
-                    // A model that does not load leaves its file with the binary file placeholder.
-                    if let Some(content) = content {
-                        workbench.try_open_document(&uri, &Value::Null, &content, false, cx).ok();
-                    }
-                }
+                workbench.open_multi_diff_models(resolved, cx);
                 workbench.show_multi_diff_editor(input, reveal, cx);
                 // multiDiffEditorWidget.ts: an open without `preserveFocus` focuses the first change.
                 window.focus(&workbench.editor_focus, cx);
@@ -269,6 +288,39 @@ impl Workbench {
         })
         .detach();
         Outcome::Pending(receiver)
+    }
+
+    /// The contents of the files' sides that have no model: a content provider's text, `Null` for a file read from disk.
+    fn load_multi_diff_models(&self, files: &[FileDiff]) -> impl std::future::Future<Output = Vec<(Value, Option<Value>)>> + use<> {
+        let missing: Vec<&Side> = files.iter().flat_map(|file| [&file.original, &file.modified]).flatten().filter(|side| self.editors.model(&side.scheme, &side.path).is_none()).collect();
+        let contents: Vec<_> = missing
+            .into_iter()
+            .map(|side| {
+                let uri = uri_value(&side.scheme, &side.path);
+                let content = (side.scheme != "file").then(|| self.host.call("workbench", "resolveTextContent", vec![uri.clone()]));
+                (uri, content)
+            })
+            .collect();
+        async move {
+            let mut resolved = Vec::new();
+            for (uri, content) in contents {
+                let content = match content {
+                    Some(content) => content.await.ok().and_then(Result::ok),
+                    None => Some(Value::Null),
+                };
+                resolved.push((uri, content));
+            }
+            resolved
+        }
+    }
+
+    fn open_multi_diff_models(&mut self, resolved: Vec<(Value, Option<Value>)>, cx: &mut Context<Self>) {
+        for (uri, content) in resolved {
+            // A model that does not load leaves its file with the binary file placeholder.
+            if let Some(content) = content {
+                self.try_open_document(&uri, &Value::Null, &content, false, cx).ok();
+            }
+        }
     }
 
     /// `openEditor` of a `MultiDiffEditorInput`: an open one of the same source is activated with the new files,
