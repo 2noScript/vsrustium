@@ -59,7 +59,6 @@ Status: `open`, `in progress`, `waiting on Artur`, `later` (postponed), `done`, 
 | M23 Linux | app/src/diagnostics.rs:308 | open | [linux S] machine info from `/proc` (CPU model, memory, release). Linux shows now: sysctl fails, fields empty. |  |
 | M23 Linux | app/src/workbench/menubar.rs:173 | open | [linux M] menu bar in the custom title bar. Linux shows now: no menu bar; gpui_linux `set_menus` keeps the menus and draws none. |  |
 | M23 Linux | port/tools/build-exthost:1 | open | [linux M] Linux builds of the host's native modules (@vscode/spdlog, kerberos). Linux shows now: the dev run loads upstream's macOS builds, spdlog fails to load (`invalid ELF header`) and the host's file logs are missing. |  |
-| Later | Oniguruma warnings | later | The app logs "Invalid regular expression ... unmatched range specifier" for the css, html, less, scss, handlebars and jsx-tags grammars at start (release clean clone), not investigated. |  |
 | Later | Bun host size | later | Dropped from 57 to 41 MiB between milestones 1 and 2, not investigated (`port/results/benchmark.md`). |  |
 | Later | Wu memory | later | Measured 99 MiB once and 154 to 156 MiB later, cause not investigated. |  |
 | Later | Bun native-watchdog | later | Bun runs without `@vscode/native-watchdog` (oven-sh/bun#18546): a host with a stuck event loop is not killed; recheck on each Bun upgrade. |  |
