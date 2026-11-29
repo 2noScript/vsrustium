@@ -566,7 +566,8 @@ impl Workbench {
         let word_separators = setting("editor.wordSeparators").and_then(|value| value.as_str().map(str::to_string)).unwrap_or(word_operations::DEFAULT_WORD_SEPARATORS.to_string());
         let (brackets, quotes, comments) = (setting("editor.autoClosingBrackets"), setting("editor.autoClosingQuotes"), setting("editor.autoClosingComments"));
         let overtype = setting("editor.autoClosingOvertype").and_then(|value| value.as_str().map(str::to_string)).unwrap_or("auto".to_string());
-        let closing = auto_closing::Options { brackets: AutoClose::from_setting(brackets.as_ref()), quotes: AutoClose::from_setting(quotes.as_ref()), comments: AutoClose::from_setting(comments.as_ref()), overtype: &overtype, word_separators: &word_separators };
+        let surround = setting("editor.autoSurround").and_then(|value| value.as_str().map(str::to_string)).unwrap_or("languageDefined".to_string());
+        let closing = auto_closing::Options { brackets: AutoClose::from_setting(brackets.as_ref()), quotes: AutoClose::from_setting(quotes.as_ref()), comments: AutoClose::from_setting(comments.as_ref()), overtype: &overtype, surround: &surround, word_separators: &word_separators };
         drop(settings);
         let selections_before = editor.selections.clone();
         drop(document);
