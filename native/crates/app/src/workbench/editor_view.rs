@@ -970,7 +970,7 @@ impl Workbench {
     pub(super) fn line_numbers(&self, editor: &OpenEditor) -> LineNumbers {
         let overrides = config::configuration::Overrides { resource: Some(&editor.document().path), override_identifier: Some(&editor.document().language_id) };
         let setting = self.settings.lock().unwrap().get_value(Some("editor.lineNumbers"), &overrides);
-        match setting.as_ref().and_then(|value| value.as_str()) {
+        match editor.line_numbers_override.or_else(|| setting.as_ref().and_then(|value| value.as_str())) {
             // outputView.ts `OutputEditor.getConfigurationOverrides`: output editors hide line numbers.
             _ if editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
             _ if self.zen_mode_hides_line_numbers() => LineNumbers::Off,
@@ -1673,7 +1673,11 @@ impl Workbench {
         // currentLineHighlight.css: high contrast draws the exact border 1px wide.
         let line_border_width = if self.theme.kind.is_high_contrast() { 1. } else { 2. };
         // editorOptions.ts: overtype input mode draws `overtypeCursorStyle`, else `cursorStyle`; only block and line are drawn.
-        let block_cursor = self.setting(if self.overtype { "editor.overtypeCursorStyle" } else { "editor.cursorStyle" }) == json!("block");
+        let cursor_style = match (self.overtype, editor.cursor_style_override) {
+            (false, Some(style)) => json!(style),
+            (overtype, _) => self.setting(if overtype { "editor.overtypeCursorStyle" } else { "editor.cursorStyle" }),
+        };
+        let block_cursor = cursor_style == json!("block");
         let cursor_background = self.theme.color("editorCursor.background");
         // outputView.ts `OutputEditor.getConfigurationOverrides`: renderLineHighlight none.
         // cellEditorOptions.ts: renderLineHighlightOnlyWhenFocus.

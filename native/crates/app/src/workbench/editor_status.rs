@@ -147,7 +147,7 @@ impl Workbench {
     fn send_indentation_if_changed(&self, before: Option<Indentation>) {
         let Some(editor) = self.editors.active() else { return };
         if before.is_some_and(|before| before != editor.document().indentation) {
-            self.host.send_options(editor);
+            self.host.send_options(editor, &self.settings.lock().unwrap());
         }
     }
 

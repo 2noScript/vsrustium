@@ -165,7 +165,14 @@ impl Workbench {
         if super::editor_view::cursor_blink::EDITOR_OPTION_NAMES.iter().any(|name| affects(change, &format!("editor.{name}"))) {
             *self.cursor_blink.borrow_mut() = super::editor_view::cursor_blink::CursorBlink::default();
         }
+        let active_indentation = self.editors.active().map(|editor| editor.document().indentation);
         self.update_model_options(before);
+        // mainThreadEditor.ts `_updatePropertiesNow` on the model's options or the code editor's configuration changing.
+        if let Some(editor) = self.editors.active()
+            && (active_indentation != Some(editor.document().indentation) || affects(change, "editor.cursorStyle") || affects(change, "editor.lineNumbers"))
+        {
+            self.host.send_options(editor, &self.settings.lock().unwrap());
+        }
         if ["editor.folding", "editor.foldingStrategy", "editor.foldingMaximumRegions", "editor.defaultFoldingRangeProvider"].iter().any(|key| affects(change, key)) {
             self.trigger_folding_model_changed(cx);
         }
@@ -234,7 +241,6 @@ impl Workbench {
     /// modelService.ts `_updateModelOptions` for each model whose creation options changed.
     fn update_model_options(&mut self, before: Vec<CreationOptions>) {
         let after = self.model_creation_options();
-        let active_before = self.editors.active().map(|editor| editor.document().indentation);
         let models = self.editors.editors.iter_mut().chain(&mut self.editors.models);
         for ((model, old), new) in models.zip(before).zip(after) {
             if old == new {
@@ -245,11 +251,6 @@ impl Workbench {
                 false => Indentation { tab_size: new.tab_size, indent_size: new.indent_size, insert_spaces: new.insert_spaces },
             };
             model.set_indentation(indentation);
-        }
-        if let Some(editor) = self.editors.active()
-            && active_before != Some(editor.document().indentation)
-        {
-            self.host.send_options(editor);
         }
     }
 }

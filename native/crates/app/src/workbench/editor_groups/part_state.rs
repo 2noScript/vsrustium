@@ -125,7 +125,7 @@ impl Workbench {
         }
         self.restore_part_state(MAIN_PART, &state);
         self.editors.columns = if self.part_groups(MAIN_PART).len() > 1 { self.groups_in_grid_order() } else { Vec::new() };
-        self.host.send_changes(&self.editors);
+        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
     }
 
     /// `doCreateGridControlWithPreviousState` of `part`, whose one empty group is the active one.

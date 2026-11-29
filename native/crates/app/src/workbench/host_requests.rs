@@ -614,18 +614,18 @@ impl Workbench {
         Ok(Value::Null)
     }
 
-    /// `_setIndentConfiguration`: tab size, indent size and spaces, or "auto" to detect them again from the text.
-    // shortcut: cursorStyle and lineNumbers are not applied; the editor draws a line cursor and line numbers only.
+    /// mainThreadEditor.ts `setConfiguration`: `_setIndentConfiguration` (tab size, indent size and spaces, or "auto" to
+    /// detect them again from the text), then the code editor's `cursorStyle` and `lineNumbers`.
     fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
         let editor = self.editors.active_mut().expect("checked by host_request");
-        let before = editor.document().indentation;
+        let before = crate::host_sync::options(editor, &self.settings.lock().unwrap());
         if options["tabSize"] == json!("auto") || options["insertSpaces"] == json!("auto") {
             let created = creation_options(&self.settings.lock().unwrap().configuration, &editor.document().path, &editor.document().language_id);
             let insert_spaces = options["insertSpaces"].as_bool().unwrap_or(created.insert_spaces);
             let tab_size = options["tabSize"].as_u64().map_or(created.tab_size, |size| size as usize);
             editor.detect_indentation(insert_spaces, tab_size);
         } else {
-            let mut indentation = before;
+            let mut indentation = editor.document().indentation;
             if let Some(insert_spaces) = options["insertSpaces"].as_bool() {
                 indentation.insert_spaces = insert_spaces;
             }
@@ -639,8 +639,27 @@ impl Workbench {
             }
             editor.set_indentation(indentation);
         }
-        if editor.document().indentation != before {
-            self.host.send_options(editor);
+        // `cursorStyleToString`
+        match options["cursorStyle"].as_u64() {
+            Some(1) => editor.cursor_style_override = Some("line"),
+            Some(2) => editor.cursor_style_override = Some("block"),
+            Some(3) => editor.cursor_style_override = Some("underline"),
+            Some(4) => editor.cursor_style_override = Some("line-thin"),
+            Some(5) => editor.cursor_style_override = Some("block-outline"),
+            Some(6) => editor.cursor_style_override = Some("underline-thin"),
+            _ => {}
+        }
+        if !options["lineNumbers"].is_null() {
+            editor.line_numbers_override = Some(match options["lineNumbers"].as_u64() {
+                Some(1) => "on",
+                Some(2) => "relative",
+                Some(3) => "interval",
+                _ => "off",
+            });
+        }
+        let settings = self.settings.lock().unwrap();
+        if crate::host_sync::options(editor, &settings) != before {
+            self.host.send_options(editor, &settings);
             cx.notify();
         }
         Ok(Value::Null)

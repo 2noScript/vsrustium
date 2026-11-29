@@ -89,6 +89,37 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// mainThreadEditor.ts `setConfiguration`: the code editor takes the extension's cursorStyle and lineNumbers
+/// (`updateOptions`), and `_updatePropertiesNow` sends the changed options back once.
+#[gpui::test]
+fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-set-options-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("far.js"), "one\ntwo").unwrap();
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let added: Vec<Value> = messages.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| message.args[0]["addedEditors"][0]["options"].clone()).collect();
+    assert_eq!((&added[0]["cursorStyle"], &added[0]["lineNumbers"]), (&json!(1), &json!(1)));
+
+    let set = |options: Value, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", "$trySetOptions", &[json!(id), options], window, cx));
+    assert_eq!(set(json!({ "cursorStyle": 2, "lineNumbers": 2 }), cx), Ok(Value::Null));
+    let line_numbers = workbench.read_with(cx, |workbench, _| workbench.line_numbers(workbench.editors.active().unwrap()));
+    assert_eq!(line_numbers, crate::workbench::editor_view::LineNumbers::Relative);
+    let sent: Vec<Value> = messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").map(|message| message.args[1]["options"].clone()).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((&sent[0]["cursorStyle"], &sent[0]["lineNumbers"]), (&json!(2), &json!(2)));
+    // An unchanged configuration sends nothing.
+    set(json!({ "cursorStyle": 2, "lineNumbers": 2 }), cx).unwrap();
+    assert_eq!(messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn text_editor_show_and_hide_open_and_close_the_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("show-hide-editor", cx);
