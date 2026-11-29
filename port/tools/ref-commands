@@ -63,11 +63,15 @@ try {
 			labels[item.command.id] = label(item.command);
 			commandPalette.push({ id: item.command.id, title: text(item.command.title), titleKey: key(item.command.title), category: text(item.command.category), categoryKey: key(item.command.category), description: text(item.command.metadata?.description), descriptionKey: key(item.command.metadata?.description), when: item.when?.serialize(), precondition: item.command.precondition?.serialize() });
 		}
+		// menusExtensionPoint.ts reports an extension command whose id MenuRegistry.getCommand already knows.
+		const menuCommands = [];
 		for (const [id, command] of MenuRegistry.getCommands()) {
 			if (!command.source) {
 				labels[id] = label(command);
+				menuCommands.push(id);
 			}
 		}
+		menuCommands.sort();
 		// unboundCommands.ts leaves registered commands with metadata.args out of the unbound ones.
 		const commandsWithArgs = [...CommandsRegistry.getCommands()].filter(([, command]) => command.metadata?.args?.length).map(([id]) => id).sort();
 		const contextKeys = [...RawContextKey.all()].sort((a, b) => a.key.localeCompare(b.key));
@@ -94,15 +98,24 @@ try {
 		const { Registry } = await load('/vs/platform/registry/common/platform.js');
 		const views = await load('/vs/workbench/common/views.js');
 		const viewsRegistry = Registry.as(views.Extensions.ViewsRegistry);
+		// viewsExtensionPoint.ts warns of views for a container it does not know and of an id already registered.
+		const viewContainers = [];
+		const viewIds = [];
 		for (const container of Registry.as(views.Extensions.ViewContainersRegistry).all) {
 			addTitle(container.id, container.title);
+			if (!container.extensionId) {
+				viewContainers.push(container.id);
+			}
 			for (const view of viewsRegistry.getViews(container)) {
+				if (!view.extensionId) {
+					viewIds.push(view.id);
+				}
 				addTitle(view.id, view.name);
 				addTitle(view.id, view.containerTitle);
 				addTitle(view.id, view.singleViewPaneContainerTitle);
 			}
 		}
-		return { labels, commandPalette, commandsWithArgs, nlsKeys, contextKeys };
+		return { labels, commandPalette, commandsWithArgs, menuCommands, viewContainers: viewContainers.sort(), viewIds: viewIds.sort(), nlsKeys, contextKeys };
 	})()`);
 	const { contextKeys, ...commands } = JSON.parse(JSON.stringify(dump).replace(/\uE000[\uE001-\uF000]{2}/g, ''));
 	writeFileSync(out, JSON.stringify(commands, null, '\t') + '\n');

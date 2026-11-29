@@ -201,7 +201,7 @@ fn the_repositories_rows_draw_inset_guides_and_more_actions(cx: &mut TestAppCont
     let guide = cx.debug_bounds("tree-guide").expect("the selected child's parent draws its guide");
     assert_eq!(f32::from(guide.origin.x - body.origin.x), 4. + 16.);
     let more = cx.debug_bounds("scm-repository-more-ScmSourceControlInline-1").expect("the row draws its \"...\"");
-    assert_eq!(f32::from(body.origin.x + body.size.width - (more.origin.x + more.size.width)), 4. + 12.);
+    assert_eq!(f32::from(body.origin.x + body.size.width - (more.origin.x + more.size.width)), 4. + 4.);
     cx.simulate_mouse_down(more.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| {

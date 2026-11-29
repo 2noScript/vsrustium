@@ -205,3 +205,48 @@ fn update_commands_take_the_product_name_as_category() {
     assert_eq!(check.label(), "VSRustium: Check for Updates...");
     assert_eq!(reference_label("update.checkForUpdate"), Some("VSRustium: Check for Updates..."));
 }
+
+/// menusExtensionPoint.ts `isValidCommand` and `handleCommand`: an invalid command is skipped with an error, an id
+/// already registered is an info message.
+#[test]
+fn contributed_command_messages() {
+    let first = ScannedExtension { id: "test.first".into(), location: "/first".into(), description: serde_json::json!({ "name": "first", "displayName": "First", "contributes": { "commands": [{ "command": "shared.run", "title": "Run" }] } }) };
+    let second = ScannedExtension {
+        id: "test.commands".into(),
+        location: "/commands".into(),
+        description: serde_json::json!({ "name": "commands", "contributes": { "commands": [
+            null,
+            { "title": "No Id" },
+            { "command": "c.untitled" },
+            { "command": "c.blank", "title": " " },
+            { "command": "c.object", "title": { "value": "Object" } },
+            { "command": "c.short", "title": "Short", "shortTitle": 3 },
+            { "command": "c.enablement", "title": "Enablement", "enablement": true },
+            { "command": "c.category", "title": "Category", "category": "  " },
+            { "command": "c.icon", "title": "Icon", "icon": { "dark": "dark.svg" } },
+            { "command": "shared.run", "title": "Run Again" },
+            { "command": "workbench.action.reloadWindow", "title": "Reload" },
+            { "command": "c.valid", "title": "Valid", "icon": { "dark": "dark.svg", "light": "light.svg" } }
+        ] } }),
+    };
+    let menu = menu(&[first, second]);
+    let messages: Vec<_> = crate::perf::messages("test.commands").into_iter().map(|(severity, message)| format!("{severity:?}: {message}")).collect();
+    assert_eq!(
+        messages,
+        [
+            "Error: expected non-empty value.",
+            "Error: property `command` is mandatory and must be of type `string`",
+            "Error: property `title` is mandatory and must be of type `string` or `object`",
+            "Error: property `title` is mandatory and must be of type `string`",
+            "Error: properties `title.value` and `title.original` are mandatory and must be of type `string`",
+            "Error: properties `shortTitle.value` and `shortTitle.original` are mandatory and must be of type `string`",
+            "Error: property `precondition` can be omitted or must be of type `string`",
+            "Error: property `category` is mandatory and must be of type `string`",
+            "Error: property `icon` can be omitted or must be either a string or a literal like `{dark, light}`",
+            "Info: Command `shared.run` already registered by First (test.first)",
+            "Info: Command `workbench.action.reloadWindow` already registered",
+        ]
+    );
+    let ids: Vec<_> = menu.iter().filter(|item| item.source.as_ref().is_some_and(|source| source.id == "test.commands")).map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["c.valid"]);
+}
