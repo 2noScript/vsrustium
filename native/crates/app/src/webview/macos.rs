@@ -149,6 +149,11 @@ impl Webview {
         }
     }
 
+    /// Whether the view or one of its subviews is the window's first responder.
+    pub fn has_keyboard(&self) -> bool {
+        self.view.window().is_some_and(|window| self.is_first_responder(&window))
+    }
+
     fn is_first_responder(&self, window: &NSWindow) -> bool {
         // WKWebView hands first responder to an internal subview while editing; any descendant counts.
         let Some(responder) = window.firstResponder() else { return false };
