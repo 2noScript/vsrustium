@@ -1,10 +1,11 @@
 //! mouseHandler.ts presses on the glyph margin and line numbers (`startedOnLineNumbers`): viewController.ts
 //! `dispatchMouse` selects whole lines (`lineSelect`, `lineSelectDrag`), or with the multi-cursor modifier adds a
-//! cursor on the line (`createCursor` with `wholeLine`) or extends the last one (`lastCursorLineSelect`).
+//! cursor on the line (`createCursor` with `wholeLine`) or selects the line with the last one (`lastCursorLineSelect`).
 
 use gpui::{Context, Div, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent};
 
 use super::Workbench;
+use super::editor_view::MouseDown;
 use crate::editor::{Position, Reveal, Selection};
 
 impl Workbench {
@@ -13,65 +14,43 @@ impl Workbench {
         gutter
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 window.focus(&workbench.editor_focus, cx);
-                workbench.gutter_line_select(line, event.modifiers, cx);
+                workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: true });
+                workbench.gutter_line_select(line, event.modifiers, event.modifiers.shift, true, cx);
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_line_number_context_menu(line, event.position, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    workbench.gutter_line_select_drag(line, cx);
+                if event.pressed_button == Some(MouseButton::Left) && workbench.drag_scrolling.is_none() {
+                    workbench.drag_select(line, 0., event.modifiers, cx);
                 }
             }))
     }
 
-    pub(super) fn gutter_line_select(&mut self, line: usize, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+    /// `dispatchMouse` with `startedOnLineNumbers`, `in_selection_mode` being Shift on the press or a drag.
+    pub(super) fn gutter_line_select(&mut self, line: usize, modifiers: gpui::Modifiers, in_selection_mode: bool, reveal: bool, cx: &mut Context<Self>) {
         let multi_cursor = match self.multi_cursor_modifier_is_cmd() {
             true => modifiers.platform,
             false => modifiers.alt,
         };
         let editor = self.editors.active_mut().expect("the gutter is clickable only with an editor open");
         let before = editor.selections.clone();
-        let (start, end) = line_range(&editor.document().lines, line);
-        match (multi_cursor, modifiers.shift) {
-            (true, true) => editor.last_cursor_select_line(line),
+        let position = Position::new(line, 0);
+        let shown = match (multi_cursor, in_selection_mode) {
+            (true, true) => {
+                editor.last_cursor_line_select(position, false);
+                Reveal::Nothing
+            }
             (true, false) => {
+                let end = if line + 1 < editor.document().lines.len() { Position::new(line + 1, 0) } else { crate::editor::cursor::line_end(&editor.document().lines, position) };
                 let mut selections = editor.selections.clone();
-                selections.push(Selection { anchor: start, head: end });
+                selections.push(Selection { anchor: position, head: end });
                 editor.set_selections(selections);
+                Reveal::All
             }
-            (false, true) => {
-                let anchor = editor.selection().anchor;
-                self.line_select_start = Some((anchor, anchor));
-                return self.gutter_line_select_drag(line, cx);
+            (false, in_selection_mode) => {
+                editor.line_select(position, in_selection_mode);
+                Reveal::All
             }
-            (false, false) => editor.set_selections(vec![Selection { anchor: start, head: end }]),
-        }
-        self.line_select_start = Some((start, end)).filter(|_| !multi_cursor);
-        self.cursors_changed(before, Reveal::All, "mouse", cx);
-    }
-
-    /// `CursorMoveCommands.line` in selection mode: from the line range where the press started to `line`.
-    pub(super) fn gutter_line_select_drag(&mut self, line: usize, cx: &mut Context<Self>) {
-        let Some((entering_start, entering_end)) = self.line_select_start else { return };
-        let editor = self.editors.active_mut().expect("the gutter is clickable only with an editor open");
-        let before = editor.selections.clone();
-        let (start, end) = line_range(&editor.document().lines, line);
-        let head = match line.cmp(&entering_start.line) {
-            std::cmp::Ordering::Less => start,
-            std::cmp::Ordering::Greater => end,
-            std::cmp::Ordering::Equal => entering_end,
         };
-        // `SingleCursorState._computeSelection`: a head before the start range selects from its end.
-        let anchor = if entering_start != entering_end && head <= entering_start { entering_end } else { entering_start };
-        editor.set_selections(vec![Selection { anchor, head }]);
-        self.cursors_changed(before, Reveal::All, "mouse", cx);
+        self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
     }
-}
-
-/// The selection of a whole line: to the next line's start, or the last line's end.
-fn line_range(lines: &[String], line: usize) -> (Position, Position) {
-    let end = match line + 1 < lines.len() {
-        true => Position::new(line + 1, 0),
-        false => Position::new(line, lines[line].chars().count()),
-    };
-    (Position::new(line, 0), end)
 }

@@ -82,7 +82,7 @@ impl OpenEditor {
         changes
     }
 
-    fn bracket_pairs(&self, languages: &Languages) -> DocumentBrackets {
+    pub(super) fn bracket_pairs(&self, languages: &Languages) -> DocumentBrackets {
         self.document().tokens.pairs(languages, &self.document().lines, &self.document().language_id)
     }
 }
