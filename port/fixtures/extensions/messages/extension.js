@@ -18,6 +18,16 @@ const shows = {
 		left.tooltip = 'Left entry from an extension';
 		left.command = 'portMessages.info';
 		left.show();
+		// Right aligned: the reference's remote indicator moves the left entries.
+		const plain = vscode.window.createStatusBarItem('portMessages.plain', vscode.StatusBarAlignment.Right, 1002);
+		plain.text = '$(bell) Port plain';
+		plain.command = 'portMessages.info';
+		plain.show();
+		const colored = vscode.window.createStatusBarItem('portMessages.colored', vscode.StatusBarAlignment.Right, 1001);
+		colored.text = '$(check) Port colored';
+		colored.color = '#00FF00';
+		colored.command = 'portMessages.info';
+		colored.show();
 		const right = vscode.window.createStatusBarItem('portMessages.right', vscode.StatusBarAlignment.Right, 1000);
 		right.text = 'Port warning';
 		right.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
@@ -25,6 +35,11 @@ const shows = {
 	},
 	openDialog: () => vscode.window.showOpenDialog({ canSelectMany: true, openLabel: 'Pick Files', filters: { 'JSON': ['json'] } }),
 	saveDialog: () => vscode.window.showSaveDialog({ saveLabel: 'Store', title: 'Save from an extension' }),
+	inlayHints: async () => {
+		vscode.languages.registerInlayHintsProvider({ pattern: '**/notes.txt' }, {
+			provideInlayHints: () => [Object.assign(new vscode.InlayHint(new vscode.Position(0, 10), 'a long hint label that wraps', vscode.InlayHintKind.Parameter), { paddingLeft: true, paddingRight: true })],
+		});
+	},
 	decorations: async () => {
 		vscode.window.registerFileDecorationProvider({
 			provideFileDecoration: uri => uri.path.endsWith('.json') ? { badge: 'P', tooltip: 'Port decoration', color: new vscode.ThemeColor('charts.red'), propagate: true } : undefined,

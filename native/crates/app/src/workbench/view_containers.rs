@@ -327,7 +327,7 @@ impl Workbench {
                 }
             };
             let title: &'static str = static_id(&container.title);
-            items.push(self.action_bar_item("activity", id, icon.id(id), cx).relative().children(self.container_activity_badge(id)).cursor_pointer().child(self.action_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx))));
+            items.push(self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), id, title, cx).relative().children(self.container_activity_badge(id)).cursor_pointer().child(self.action_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx))));
         }
         items
     }
