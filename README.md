@@ -38,7 +38,14 @@ pie showData
 
 ## Download
 
-Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, for Apple silicon. The app updates itself from there:
+Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, one zip per Mac:
+
+| Mac | file |
+|---|---|
+| Apple silicon (arm64), M1 and later | `VSRustium-<version>-darwin-arm64.zip` |
+| Intel (x64) | `VSRustium-<version>-darwin-x64.zip` |
+
+The app updates itself from there, with the build for its Mac:
 
 | channel | builds | setting |
 |---|---|---|
