@@ -22,7 +22,7 @@ use super::view_filter::ViewFilter;
 use crate::commands::Outcome;
 use crate::filters::matches_fuzzy;
 use crate::input_box::InputBox;
-use crate::markdown::{Block, MarkdownString, parse, plain_text};
+use crate::markdown::{Block, MarkdownString, parse_labeling_images, plain_text};
 use crate::markers_filter::matches_fuzzy2;
 use crate::contextkey::Expr;
 use crate::menus::{Entry, MenuAction, MenuId, MenuItem, menu_group_actions};
@@ -581,14 +581,14 @@ impl Workbench {
     }
 }
 
-/// `getRenderedComment` then `renderElement`: a markdown body's blocks without its leading rules, cut to the first.
 /// `MarshalledCommentThread` (`MarshalledId.CommentThread`, 7), the context of the row's actions.
 fn marshalled_thread(controller: u64, thread: u64) -> Value {
     json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread })
 }
 
+/// `getRenderedComment` then `renderElement`: a markdown body's blocks without its leading rules, cut to the first.
 fn preview_blocks(body: &Value) -> Vec<Block> {
-    let mut blocks = parse(&MarkdownString::from_value(body));
+    let mut blocks = parse_labeling_images(&MarkdownString::from_value(body));
     while blocks.len() > 1 && blocks[0] == Block::Rule {
         blocks.remove(0);
     }
@@ -653,6 +653,7 @@ mod tests {
         let preview = |value: &str| plain_text(&preview_blocks(&json!({ "value": value })));
         assert_eq!(preview("---\n\n# **Bold** title\n\nmore"), "Bold title");
         assert_eq!(preview("Some `code` and [a link](https://example.com)\n\n- item"), "Some code and a link");
+        assert_eq!(preview("See ![the chart](chart.png) and ![](x.png)"), "See Image: the chart and Image");
     }
 
     /// commentsTreeViewer.ts `commentsOnContextMenu`: a thread's menu has the built-in Reply, enabled while the thread
