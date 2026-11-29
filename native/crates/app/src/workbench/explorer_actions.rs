@@ -308,7 +308,7 @@ impl Workbench {
         context.insert("listSupportsMultiselect".into(), json!(true));
         context.insert("listHasSelectionOrFocus".into(), json!(tree.focused.is_some() || !tree.selected.is_empty()));
         context.insert("listDoubleSelection".into(), json!(tree.selected.len() == 2));
-        let rows = tree.rows();
+        let rows = if tree.focused.is_some() { tree.rows() } else { Vec::new() };
         let focused_index = tree.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.path == *focused));
         if let Some(index) = focused_index {
             let row = &rows[index];
@@ -335,7 +335,7 @@ impl Workbench {
         context.insert("explorerResourceMoveableToTrash".into(), json!(tree.focused.is_some() && self.setting("files.enableTrash") == json!(true)));
         context.insert("explorerResourceCut".into(), json!(tree.cut && !tree.clipboard.is_empty()));
         context.insert("fileCopied".into(), json!(tree.file_copied));
-        let navigation = tree.focused.as_ref().and_then(|focused| tree.navigation_at(focused));
+        let navigation = focused_index.and_then(|index| tree.navigation(&rows[index]));
         context.insert("explorerViewletCompressedFocus".into(), json!(navigation.is_some()));
         self.explorer_find_context(context);
         if let Some(navigation) = navigation {
