@@ -95,13 +95,16 @@ impl Classifier {
 
 /// `ModelLineProjectionData`: where each view line ends (the last one at the line's length) as a char column and the
 /// drawn width of the injected text at that column still on the view line, their visible columns with the injected
-/// text before them, and the indent of every view line after the first.
+/// text before them, and the indent of every view line after the first. `hint_splits` are the breaks inside a padded
+/// inlay hint label part, as (the injection's index on the line, the label char after the break): each piece draws
+/// the part's padding, so the hint is wider by `WrapWidth::hint_split_padding` per split.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineBreaks {
     pub offsets: Vec<usize>,
     pub injected: Vec<f32>,
     pub visible_columns: Vec<f64>,
     pub wrapped_indent: usize,
+    pub hint_splits: Vec<(usize, usize)>,
 }
 
 impl LineBreaks {
@@ -130,26 +133,29 @@ struct Unit<'a> {
     drawn: Option<f64>,
     /// The drawn width of the injected units at `column` before this one.
     injected_before: f64,
+    /// A hint's label char after its first: the injection's index on the line, the char's index, and the padding a
+    /// wrap before it adds to the piece before and the piece after (`WrapWidth::hint_split_padding`).
+    hint_char: Option<(usize, usize, f64, f64)>,
 }
 
 /// `text` with `injections` (by column) applied, as units. An injection's chars share its text width evenly, as a
 /// monospace font draws them at any size.
 fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
     let mut units = Vec::new();
-    let mut pending = injections.iter().peekable();
+    let mut pending = injections.iter().enumerate().peekable();
     for (column, c) in text.chars().map(Some).chain([None]).enumerate() {
         let mut injected_before = 0.;
         let mut push = |units: &mut Vec<Unit<'a>>, c, fixed, wrap_width, drawn: f64| {
-            units.push(Unit { column, c, fixed, wrap_width, drawn: Some(drawn), injected_before });
+            units.push(Unit { column, c, fixed, wrap_width, drawn: Some(drawn), injected_before, hint_char: None });
             injected_before += drawn;
         };
-        while let Some(injection) = pending.next_if(|injection| injection.position.column == column) {
+        while let Some((injection_index, injection)) = pending.next_if(|(_, injection)| injection.position.column == column) {
             let (columns, chars) = (injection.columns as f64, injection.content.chars().count());
             match injection.wrap {
                 WrapWidth::Fixed => push(&mut units, None, injection.content.as_str(), Some(columns), columns),
                 WrapWidth::Chars if chars == 0 => push(&mut units, None, "", Some(0.), columns),
                 WrapWidth::Chars => injection.content.chars().for_each(|c| push(&mut units, Some(c), "", None, columns / chars as f64)),
-                WrapWidth::Hint { left, right, padding } => {
+                WrapWidth::Hint { left, right, padding, .. } => {
                     let (left, right, padding) = (left as f64, right as f64, padding as f64);
                     if left > 0. {
                         push(&mut units, None, "", Some(left), left);
@@ -160,6 +166,10 @@ fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
                         let first = if index == 0 { padding } else { 0. };
                         let last = if index + 1 == chars { padding } else { 0. };
                         push(&mut units, Some(c), "", None, first + share + last);
+                        let (split_right, split_left) = injection.wrap.hint_split_padding(index);
+                        if index > 0 && split_right + split_left > 0. {
+                            units.last_mut().expect("pushed above").hint_char = Some((injection_index, index, split_right as f64, split_left as f64));
+                        }
                     }
                     if right > 0. {
                         push(&mut units, None, "", Some(right), right);
@@ -168,7 +178,7 @@ fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
             }
         }
         if c.is_some() {
-            units.push(Unit { column, c, fixed: "", wrap_width: None, drawn: None, injected_before });
+            units.push(Unit { column, c, fixed: "", wrap_width: None, drawn: None, injected_before, hint_char: None });
         }
     }
     units
@@ -256,12 +266,24 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
     if breaks.is_empty() {
         return None;
     }
-    let (mut offsets, mut injected): (Vec<usize>, Vec<f32>) = breaks.iter().map(|&i| (units[i].column, units[i].injected_before as f32)).unzip();
+    let splits: Vec<usize> = breaks.iter().copied().filter(|&i| units[i].hint_char.is_some()).collect();
+    // The padding the splits at `column` before unit `end` add.
+    let split_padding = |end: usize, column: usize| -> f64 {
+        splits.iter().filter(|&&i| i < end && units[i].column == column).map(|&i| units[i].hint_char.map_or(0., |(_, _, right, left)| right + left)).sum()
+    };
+    let mut offsets = Vec::new();
+    let mut injected = Vec::new();
+    for &i in &breaks {
+        let own_right_side = units[i].hint_char.map_or(0., |(_, _, right, _)| right);
+        offsets.push(units[i].column);
+        injected.push((units[i].injected_before + split_padding(i, units[i].column) + own_right_side) as f32);
+    }
     let trailing: f64 = units.iter().filter(|unit| unit.column == model_chars.len()).filter_map(|unit| unit.drawn).sum();
     offsets.push(model_chars.len());
-    injected.push(trailing as f32);
+    injected.push((trailing + split_padding(units.len(), model_chars.len())) as f32);
     visible_columns.push(visible);
-    Some(LineBreaks { offsets, injected, visible_columns, wrapped_indent })
+    let hint_splits = splits.iter().map(|&i| units[i].hint_char.map(|(injection, char, ..)| (injection, char)).expect("a split")).collect();
+    Some(LineBreaks { offsets, injected, visible_columns, wrapped_indent, hint_splits })
 }
 
 /// The injected texts on `line`, from all of them by position.
@@ -475,6 +497,14 @@ impl OpenEditor {
             true => view_line + self.word_wrap.view_line_count_of(line) - 1,
             false => view_line,
         }
+    }
+
+    /// `LineBreaks::hint_splits` of model line `line` while it wraps.
+    pub fn hint_splits(&self, line: usize) -> &[(usize, usize)] {
+        if !self.wraps() {
+            return &[];
+        }
+        self.word_wrap.breaks[line].as_ref().map_or(&[], |breaks| &breaks.hint_splits)
     }
 
     /// The model line and chars that view line `view_line` shows.

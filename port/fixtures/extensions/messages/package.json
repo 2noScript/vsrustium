@@ -19,7 +19,8 @@
 			{ "command": "portMessages.status", "title": "Port Messages: Status" },
 			{ "command": "portMessages.openDialog", "title": "Port Messages: Open Dialog" },
 			{ "command": "portMessages.saveDialog", "title": "Port Messages: Save Dialog" },
-			{ "command": "portMessages.decorations", "title": "Port Messages: Decorations" }
+			{ "command": "portMessages.decorations", "title": "Port Messages: Decorations" },
+			{ "command": "portMessages.inlayHints", "title": "Port Messages: Inlay Hints" }
 		]
 	}
 }

@@ -55,12 +55,16 @@ impl Workbench {
     /// Each injected text of model line `line`, drawn by its owner at its x.
     pub(super) fn injected_text_elements(&self, editor: &OpenEditor, line: usize, layout: &LineLayout, metrics: &EditorMetrics, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let injections = editor.injected_text_on(line);
+        let hint_splits = editor.hint_splits(line);
         let mut elements = Vec::new();
         for (index, x) in layout.injection_x() {
             let injection = &injections[index];
             let left = x * metrics.char_width;
             let element = match injection.owner {
-                InjectionOwner::InlayHint => self.inlay_hint_element(editor, injection.id, left, metrics.line_height, cx),
+                InjectionOwner::InlayHint => {
+                    let splits: Vec<usize> = hint_splits.iter().filter(|(split, _)| *split == index).map(|(_, char)| *char).collect();
+                    self.inlay_hint_element(editor, injection.id, &splits, left, metrics.line_height, cx)
+                }
                 InjectionOwner::Color => self.color_decorator_element(editor, injection.id, left, metrics.line_height, cx),
                 InjectionOwner::GhostText => self.ghost_text_element(injection.id, left, metrics.line_height),
                 InjectionOwner::DecorationContent => self.decoration_content_element(editor, injection.id, left, metrics.line_height),
