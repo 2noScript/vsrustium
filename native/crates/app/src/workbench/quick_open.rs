@@ -65,6 +65,7 @@ impl Workbench {
         self.restore_problems_state();
         self.restore_debug_console_state();
         self.restore_outline_state();
+        self.restore_testing_filter();
     }
 
     /// `handleActiveEditorChangeInHistory`. Upstream saves on shutdown only; the port saves on each change, as its

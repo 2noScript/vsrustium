@@ -36,6 +36,7 @@ pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
 mod testing_continuous;
+mod testing_filter;
 mod testing_item_menu;
 pub(crate) mod testing_service;
 mod testing_view;
@@ -902,7 +903,7 @@ impl Workbench {
             refactor_preview: Default::default(),
             breakpoint_widget: None,
             testing: Default::default(),
-            testing_view: Default::default(),
+            testing_view: testing_view::TestingView::new(cx),
             multi_diff_layout_logs: Vec::new(),
             multi_diff_sash: Default::default(),
         };
