@@ -37,6 +37,14 @@ pub struct ConfigurationProvider {
     pub has_resolve2: bool,
 }
 
+/// Whether a focus change opens the frame, and with `focusStackFrame`'s `preserveFocus` or without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reveal {
+    No,
+    PreservingFocus,
+    TakingFocus,
+}
+
 /// The focus of debugViewModel.ts: a session, a thread of it and a frame of that thread.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DebugFocus {
@@ -583,6 +591,9 @@ impl Workbench {
             let ids = enabled.iter().map(|breakpoint| breakpoint.base.id.clone()).collect();
             replies.push(self.send_breakpoint_request(session_id, "setDataBreakpoints", json!({ "breakpoints": breakpoints }), ids, cx));
         }
+        if let Some(reply) = self.send_instruction_breakpoints(session_id, cx) {
+            replies.push(reply);
+        }
         // debugSession.ts `sendExceptionBreakpoints`: only once the adapter has filters.
         let session_filters: Vec<&crate::debug::ExceptionBreakpoint> = self.debug.model.exception_breakpoints_for(Some(session_id)).collect();
         if !session_filters.is_empty() {
@@ -600,6 +611,29 @@ impl Workbench {
             replies.push(self.send_breakpoint_request(session_id, "setExceptionBreakpoints", arguments, ids, cx));
         }
         replies
+    }
+
+    /// debugService.ts `sendInstructionBreakpoints` to one session: none unless the adapter supports them.
+    pub(crate) fn send_instruction_breakpoints(&mut self, session_id: &str, cx: &mut Context<Self>) -> Option<Reply> {
+        let session = self.debug.session(session_id)?;
+        if session.capabilities["supportsInstructionBreakpoints"] != true || session.no_debug() || !session.initialized {
+            return None;
+        }
+        let activated = self.debug.model.breakpoints_activated;
+        let enabled: Vec<&crate::debug::InstructionBreakpoint> = self.debug.model.instruction_breakpoints.iter().filter(|breakpoint| breakpoint.base.enabled && activated).collect();
+        let breakpoints: Vec<Value> = enabled.iter().map(|breakpoint| breakpoint.to_dap()).collect();
+        let ids = enabled.iter().map(|breakpoint| breakpoint.base.id.clone()).collect();
+        Some(self.send_breakpoint_request(session_id, "setInstructionBreakpoints", json!({ "breakpoints": breakpoints }), ids, cx))
+    }
+
+    /// debugService.ts `addInstructionBreakpoint` and `removeInstructionBreakpoints` after the model: every
+    /// session gets the instruction breakpoints again.
+    pub(crate) fn instruction_breakpoints_changed(&mut self, change: BreakpointsChange, cx: &mut Context<Self>) {
+        self.breakpoints_changed(change, false, cx);
+        let ids: Vec<String> = self.debug.sessions.iter().map(|session| session.id.clone()).collect();
+        for id in ids {
+            self.send_instruction_breakpoints(&id, cx);
+        }
     }
 
     /// debugSession.ts `sendBreakpoints`: the file's enabled breakpoints; the answer verifies them by position.
@@ -825,6 +859,7 @@ impl Workbench {
                 end_column: frame["endColumn"].as_u64().map_or(column, |end| end as u32),
                 presentation_hint: frame["presentationHint"].as_str().map(str::to_owned),
                 can_restart: frame["canRestart"] == true,
+                instruction_pointer_reference: frame["instructionPointerReference"].as_str().map(str::to_owned),
             })
             .collect();
         thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize > thread.frames.len());
@@ -837,7 +872,9 @@ impl Workbench {
         let focused_is_running = self.debug.focused_session().is_none_or(|session| session.state(self.debug.focus.thread) != State::Stopped);
         if focused.is_none() || focused == Some(session_id) || focused_is_running {
             let target = self.debug.focus_target(Some(session_id), Some(thread_id));
-            self.set_debug_focus(target, true, window, cx);
+            // debugSession.ts: `preserveFocus` is `!debug.focusEditorOnBreak`.
+            let reveal = if self.setting("debug.focusEditorOnBreak") == json!(false) { Reveal::PreservingFocus } else { Reveal::TakingFocus };
+            self.set_debug_focus(target, reveal, window, cx);
         }
         if self.setting("debug.openDebug") == "openOnDebugBreak" {
             self.show_debug_view(cx);
@@ -863,7 +900,7 @@ impl Workbench {
 
     /// debugService.ts `focusStackFrame`: the view model's focus, the frame's file opened at its line, the
     /// variables and watches of the frame, and `$acceptStackFrameFocus` for the host.
-    pub(crate) fn set_debug_focus(&mut self, focus: DebugFocus, reveal: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_debug_focus(&mut self, focus: DebugFocus, reveal: Reveal, window: &mut Window, cx: &mut Context<Self>) {
         let session_changed = focus.session != self.debug.focus.session;
         self.debug.focus = focus;
         if session_changed {
@@ -875,8 +912,9 @@ impl Workbench {
         self.send_stack_frame_focus();
         self.debug.scopes.clear();
         self.debug.children.clear();
-        if reveal && let Some(frame) = self.debug.focused_frame().cloned() {
-            self.reveal_stack_frame(&frame, window, cx);
+        self.disassembly_focus_changed(cx);
+        if reveal != Reveal::No && let Some(frame) = self.debug.focused_frame().cloned() {
+            self.reveal_stack_frame(&frame, reveal == Reveal::PreservingFocus, window, cx);
         }
         self.toggle_exception_widget(cx);
         self.update_debug_inline_values(cx);
@@ -893,8 +931,18 @@ impl Workbench {
         self.host.send("ExtHostDebugService", "$acceptStackFrameFocus", vec![value]);
     }
 
-    /// `StackFrame.openInEditor`: the file at the frame's line, revealed in the center if outside the view.
-    fn reveal_stack_frame(&mut self, frame: &StackFrame, window: &mut Window, cx: &mut Context<Self>) {
+    /// `StackFrame.openInEditor`: the file at the frame's line, revealed in the center if outside the view; the
+    /// Disassembly view instead when it is active, or after an instruction breakpoint or instruction step.
+    fn reveal_stack_frame(&mut self, frame: &StackFrame, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if frame.instruction_pointer_reference.is_some() {
+            let thread = self.debug.focused_session().zip(self.debug.focus.thread).and_then(|(session, id)| session.thread(id));
+            let reason = thread.map(|thread| thread.stopped_details["reason"].clone()).unwrap_or_default();
+            let stepped_instruction = reason == "step" && thread.is_some_and(|thread| thread.last_stepping_granularity == Some("instruction"));
+            if self.disassembly_view_active() || (!preserve_focus && (reason == "instruction breakpoint" || stepped_instruction)) {
+                self.open_disassembly_view(window, cx);
+                return;
+            }
+        }
         let Some(path) = frame.path() else { return };
         let path = PathBuf::from(path);
         if !path.is_file() {
@@ -1272,7 +1320,7 @@ fn set_one_session_data(model: &mut DebugModel, session_id: &str, capabilities: 
         return;
     }
     let model_bases = model.function_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base).chain(model.data_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base));
-    let mut bases = model_bases.chain(model.exception_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base));
+    let mut bases = model_bases.chain(model.exception_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base)).chain(model.instruction_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base));
     if let Some(base) = bases.find(|base| base.id == id) {
         base.set_session_data(session_id, Some(data));
     }
@@ -1536,6 +1584,10 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         let id = crate::debug::generate_uuid();
         workbench.debug.next_handle += 1;
         let session = Session::new(id.clone(), workbench.debug.next_handle, config.clone(), unresolved, folder_uri.clone(), options.clone());
+        // disassemblyView.ts `onDidChangeState`: a debug run that starts clears the view.
+        if workbench.debug.state() == State::Inactive {
+            workbench.clear_disassembly();
+        }
         workbench.debug.add_session(session);
         // debug.openDebug: the view opens on the first session start, not for Run Without Debugging.
         let open_debug = workbench.setting("debug.openDebug");
@@ -1560,7 +1612,7 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
                 workbench.host.send("ExtHostDebugService", "$acceptDebugSessionStarted", vec![dto]);
                 if workbench.debug.focus.session.is_none() {
                     let focus = workbench.debug.focus_target(Some(&session_id), None);
-                    workbench.set_debug_focus(focus, false, window, cx);
+                    workbench.set_debug_focus(focus, Reveal::No, window, cx);
                 }
                 cx.notify();
             })?;
@@ -1672,7 +1724,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
         }
         if should_focus || workbench.debug.focus.session.is_none() {
             let focus = workbench.debug.focus_target(Some(session_id), None);
-            workbench.set_debug_focus(focus, false, window, cx);
+            workbench.set_debug_focus(focus, Reveal::No, window, cx);
         }
         cx.notify();
     })

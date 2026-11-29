@@ -35,6 +35,7 @@ mod debug_toolbar;
 pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
+mod disassembly_view;
 mod testing_continuous;
 mod testing_item_menu;
 pub(crate) mod testing_service;
@@ -411,6 +412,7 @@ pub struct Workbench {
     inlay_hints: inlay_hints::InlayHints,
     debug_inline_values: debug_inline_values::DebugInlineValues,
     debug_hover: debug_hover::DebugHover,
+    disassembly_view: disassembly_view::DisassemblyView,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -789,6 +791,7 @@ impl Workbench {
             inlay_hints: Default::default(),
             debug_inline_values: Default::default(),
             debug_hover: Default::default(),
+            disassembly_view: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),

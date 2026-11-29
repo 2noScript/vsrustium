@@ -103,6 +103,47 @@ fn function_breakpoints() {
     assert!(model.function_breakpoints.is_empty());
 }
 
+fn instruction_references(model: &DebugModel) -> Vec<(&str, i64)> {
+    model.instruction_breakpoints.iter().map(|breakpoint| (breakpoint.instruction_reference.as_str(), breakpoint.offset)).collect()
+}
+
+#[test]
+fn instruction_breakpoints() {
+    let mut model = DebugModel::default();
+    let change = model.add_instruction_breakpoint("0xCCCCFFFF", 0, 0, &json!({}));
+    assert!(change.session_only);
+    model.add_instruction_breakpoint("0xCCCCEEEE", 1, 0, &json!({}));
+    assert_eq!(instruction_references(&model), [("0xCCCCFFFF", 0), ("0xCCCCEEEE", 1)]);
+}
+
+#[test]
+fn remove_instruction_breakpoints_prefers_the_address_when_the_reference_changed() {
+    let mut model = DebugModel::default();
+    model.add_instruction_breakpoint("oldRef", 0, 0x1000, &json!({}));
+    model.remove_instruction_breakpoints(Some("newRef"), Some(0), Some(0x1000));
+    assert!(model.instruction_breakpoints.is_empty());
+}
+
+#[test]
+fn remove_instruction_breakpoints_falls_back_to_reference_and_offset() {
+    let mut model = DebugModel::default();
+    model.add_instruction_breakpoint("ref", 4, 0x2000, &json!({}));
+    model.remove_instruction_breakpoints(Some("other"), Some(4), None);
+    assert_eq!(model.instruction_breakpoints.len(), 1);
+    model.remove_instruction_breakpoints(Some("ref"), Some(4), None);
+    assert!(model.instruction_breakpoints.is_empty());
+}
+
+#[test]
+fn remove_instruction_breakpoints_by_address_leaves_the_others() {
+    let mut model = DebugModel::default();
+    model.add_instruction_breakpoint("refA", 0, 0x3000, &json!({}));
+    model.add_instruction_breakpoint("refB", 0, 0x4000, &json!({}));
+    model.remove_instruction_breakpoints(None, None, Some(0x3000));
+    let remaining: Vec<u64> = model.instruction_breakpoints.iter().map(|breakpoint| breakpoint.address).collect();
+    assert_eq!(remaining, [0x4000]);
+}
+
 #[test]
 fn multiple_sessions_verify_one_location() {
     let mut model = DebugModel::default();

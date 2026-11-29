@@ -43,6 +43,7 @@ pub struct StackFrame {
     pub end_column: u32,
     pub presentation_hint: Option<String>,
     pub can_restart: bool,
+    pub instruction_pointer_reference: Option<String>,
 }
 
 impl StackFrame {
@@ -76,6 +77,8 @@ pub struct Thread {
     pub frames: Vec<StackFrame>,
     /// `totalFrames` when the adapter reported more than were fetched.
     pub total_frames: Option<u64>,
+    /// debugModel.ts `Thread.lastSteppingGranularity`: the granularity of the last step request.
+    pub last_stepping_granularity: Option<&'static str>,
 }
 
 impl Thread {

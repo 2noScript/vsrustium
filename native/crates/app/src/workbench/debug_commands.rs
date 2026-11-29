@@ -65,7 +65,7 @@ impl Workbench {
             workbench.remove_repl_expressions(&session_id);
             Outcome::Pending(workbench.restart_session(session_id, None, window, cx))
         });
-        for (id, command, granularity) in [
+        for (id, command, step) in [
             ("workbench.action.debug.continue", "continue", false),
             ("workbench.action.debug.stepOver", "next", true),
             ("workbench.action.debug.stepInto", "stepIn", true),
@@ -73,7 +73,7 @@ impl Workbench {
             ("workbench.action.debug.stepBack", "stepBack", true),
             ("workbench.action.debug.reverseContinue", "reverseContinue", false),
         ] {
-            self.commands.register(id, move |workbench, _, window, cx| workbench.run_thread_command(command, granularity, window, cx));
+            self.commands.register(id, move |workbench, _, window, cx| workbench.run_thread_command(command, step, window, cx));
         }
         self.commands.register("workbench.action.debug.pause", |workbench, _, window, cx| {
             let (Some(session), thread) = (workbench.debug.focus.session.clone(), workbench.debug.focus.thread) else { return Outcome::done() };
@@ -122,6 +122,7 @@ impl Workbench {
             let mut change = workbench.debug.model.remove_breakpoints(&ids);
             change.removed.extend(workbench.debug.model.remove_function_breakpoints(None).removed);
             change.removed.extend(workbench.debug.model.remove_data_breakpoints(None).removed);
+            change.removed.extend(workbench.debug.model.remove_instruction_breakpoints(None, None, None).removed);
             workbench.breakpoints_changed(change, true, cx);
             Outcome::done()
         });
@@ -174,6 +175,16 @@ impl Workbench {
             workbench.evaluate_in_repl(expression, window, cx);
             Outcome::done()
         });
+        self.commands.register("debug.action.openDisassemblyView", |workbench, _, window, cx| {
+            workbench.open_disassembly_view(window, cx);
+            Outcome::done()
+        });
+        self.commands.register("debug.action.toggleDisassemblyViewSourceCode", |workbench, _, _, cx| {
+            let shown = workbench.setting("debug.disassemblyView.showSourceCode") != json!(false);
+            workbench.update_setting("debug.disassemblyView.showSourceCode", json!(!shown));
+            cx.notify();
+            Outcome::done()
+        });
         self.commands.register("editor.debug.action.runToCursor", |workbench, _, window, cx| workbench.run_to_cursor(window, cx));
         self.commands.register("workbench.debug.action.toggleRepl", |workbench, _, window, cx| {
             match workbench.debug_console_visible() && workbench.debug_console.focus.is_focused(window) {
@@ -222,15 +233,22 @@ impl Workbench {
 
     /// Continue and the step commands on the focused thread (debugSession.ts `next`, `stepIn`, `stepOut`):
     /// the thread runs again at once, before the adapter's `continued` event.
-    fn run_thread_command(&mut self, command: &str, granularity: bool, _window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    fn run_thread_command(&mut self, command: &str, step: bool, _window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (Some(session_id), Some(thread)) = (self.debug.focus.session.clone(), self.debug.focus.thread) else { return Outcome::done() };
-        self.thread_command(&session_id, thread, command, granularity, cx)
+        self.thread_command(&session_id, thread, command, step, cx)
     }
 
-    fn thread_command(&mut self, session_id: &str, thread: i64, command: &str, granularity: bool, cx: &mut Context<Self>) -> Outcome {
+    fn thread_command(&mut self, session_id: &str, thread: i64, command: &str, step: bool, cx: &mut Context<Self>) -> Outcome {
         let mut arguments = json!({ "threadId": thread });
-        if granularity && self.debug.session(session_id).is_some_and(|session| session.capabilities["supportsSteppingGranularity"] == true) {
-            arguments["granularity"] = json!("statement");
+        // debugCommands.ts: a step from the disassembly view steps one instruction.
+        let granularity = (step && self.disassembly_view_active()).then_some("instruction");
+        if let Some(granularity) = granularity {
+            arguments["granularity"] = json!(granularity);
+        }
+        if step
+            && let Some(thread) = self.debug.session_mut(session_id).and_then(|session| session.threads.iter_mut().find(|candidate| candidate.id == thread))
+        {
+            thread.last_stepping_granularity = granularity;
         }
         let wait = self.debug.session(session_id).and_then(|session| session.wait_to_resume.clone());
         let reply = match wait {
@@ -474,6 +492,11 @@ impl Workbench {
         context.insert("restartFrameSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsRestartFrame"] == true)));
         let thread = focused.zip(self.debug.focus.thread).and_then(|(session, id)| session.thread(id));
         context.insert("threadHasMultipleStackFrames".into(), json!(thread.is_some_and(|thread| thread.frames.len() > 1 || thread.total_frames.is_some())));
+        context.insert("disassembleRequestSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsDisassembleRequest"] == true)));
+        context.insert("focusedStackFrameHasInstructionReference".into(), json!(self.debug.focused_frame().is_some_and(|frame| frame.instruction_pointer_reference.is_some())));
+        context.insert("disassemblyViewFocus".into(), json!(self.disassembly_view_active()));
+        let language = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().language_id.clone());
+        context.insert("languageSupportsDisassembleRequest".into(), json!(language.is_some_and(|language| self.debug.debuggers.iter().any(|debugger| debugger.interested_in_language(&language)))));
         let simple = state == State::Inactive && !self.workspace_folders().iter().any(|folder| !self.folder_launch(folder).configurations.is_empty());
         context.insert("debugUx".into(), json!(if simple { "simple" } else { "default" }));
         context.insert(format!("viewContainer.{VIEWLET_ID}.enabled"), json!(true));
@@ -649,5 +672,35 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.restart_session("s".into(), None, window, cx)));
         cx.run_until_parked();
         assert!(did_trigger(&workbench, cx).is_empty(), "a restart clears the session's triggers");
+    }
+
+    #[gpui::test]
+    fn a_step_in_the_disassembly_view_steps_one_instruction(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, _, _| {
+            let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+            session.initialized = true;
+            session.capabilities = json!({ "supportsDisassembleRequest": true, "supportsSteppingGranularity": true });
+            session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+            session.stop_threads(&json!({ "reason": "step", "threadId": 1 }));
+            workbench.debug.sessions.push(session);
+            workbench.debug.focus.session = Some("s".into());
+            workbench.debug.focus.thread = Some(1);
+        });
+        let step = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.run_thread_command("next", true, window, cx)));
+            cx.run_until_parked();
+            host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).find(|request| request["command"] == "next").unwrap()["arguments"]["granularity"].clone()
+        };
+        assert_eq!(step(cx), Value::Null, "a step in a text editor leaves the granularity to the adapter");
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.sessions[0].stop_threads(&json!({ "reason": "step", "threadId": 1 }));
+            workbench.open_disassembly_view(window, cx);
+        });
+        assert_eq!(step(cx), json!("instruction"));
     }
 }

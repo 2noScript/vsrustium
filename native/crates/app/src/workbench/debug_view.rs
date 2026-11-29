@@ -553,7 +553,7 @@ impl Workbench {
                         .child(div().flex_none().mr(px(8.)).text_size(px(11.)).text_color(description).child(file))
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             let focus = super::debug_service::DebugFocus { session: Some(session_id.clone()), thread: Some(thread_id), frame: Some(frame_id) };
-                            workbench.set_debug_focus(focus, true, window, cx);
+                            workbench.set_debug_focus(focus, super::debug_service::Reveal::PreservingFocus, window, cx);
                         }));
                     rows.push(row.into_any_element());
                 }
@@ -624,6 +624,24 @@ impl Workbench {
                         let line = line as usize;
                         workbench.select_range(&path, crate::anything_quick_access::TextRange { start_line_number: line, start_column: 1, end_line_number: line, end_column: 1 }, cx);
                     }))
+                    .into_any_element(),
+            );
+        }
+        // breakpointsView.ts `renderInstructionBreakpoint`: the address, the regular icon unless disabled or unsupported.
+        for breakpoint in &model.instruction_breakpoints {
+            let id = breakpoint.base.id.clone();
+            let icon = if !breakpoint.base.enabled || !model.breakpoints_activated {
+                "debug-breakpoint-disabled"
+            } else if !breakpoint.supported() {
+                "debug-breakpoint-unverified"
+            } else {
+                "debug-breakpoint"
+            };
+            rows.push(
+                self.debug_row(format!("instruction/{id}"), 0, None)
+                    .child(self.breakpoint_icon(icon, 16.))
+                    .child(self.debug_checkbox(&id, breakpoint.base.enabled, cx))
+                    .child(div().child(format!("0x{:x}", breakpoint.address)))
                     .into_any_element(),
             );
         }

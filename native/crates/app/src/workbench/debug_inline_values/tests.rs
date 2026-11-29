@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
-use crate::workbench::debug_service::DebugFocus;
+use crate::workbench::debug_service::{DebugFocus, Reveal};
 
 #[test]
 fn hover_content_puts_each_pair_on_its_line_indented_past_its_equals() {
@@ -92,7 +92,7 @@ fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut Te
     let (workbench, host, cx) = workbench(cx, &file);
     workbench.update(cx, |workbench, _| drop(workbench.settings.lock().unwrap().update_value("debug.inlineValues", Some(&json!("on")), config::service::Target::User, None, &[]).unwrap()));
     let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
-    workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus, false, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus, Reveal::No, window, cx));
     cx.run_until_parked();
     respond(&workbench, &host, &[("scopes", json!({ "scopes": [{ "name": "Local", "variablesReference": 4, "expensive": false }] }))], cx);
     let variables = json!({ "variables": [{ "name": "a", "value": "1", "variablesReference": 0 }, { "name": "b", "value": "2", "variablesReference": 0 }] });
@@ -124,12 +124,12 @@ fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
     std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
     let (workbench, host, cx) = workbench(cx, &file);
     let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
-    workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus.clone(), false, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus.clone(), Reveal::No, window, cx));
     cx.run_until_parked();
     assert!(host.try_iter().all(|message| message.method != "$provideInlineValues"), "auto without a provider shows nothing");
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.language_features.register(REGISTER, vec![json!(3), json!("*")]);
-        workbench.set_debug_focus(focus, false, window, cx);
+        workbench.set_debug_focus(focus, Reveal::No, window, cx);
     });
     cx.run_until_parked();
     let range = |line: u64, start: u64, end: u64| json!({ "startLineNumber": line, "startColumn": start, "endLineNumber": line, "endColumn": end });

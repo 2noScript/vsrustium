@@ -323,7 +323,7 @@ impl Workbench {
         let child = children.iter().find(|session| session.state(None) == crate::debug::session::State::Stopped).or(children.first());
         let target = child.map_or(session_id.to_owned(), |session| session.id.clone());
         let focus = self.debug.focus_target(Some(&target), None);
-        self.set_debug_focus(focus, false, window, cx);
+        self.set_debug_focus(focus, super::debug_service::Reveal::No, window, cx);
     }
 
     /// repl.ts `clearRepl`: empties the shown console; a cleared inactive session leaves the picker.

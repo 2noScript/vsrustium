@@ -4,6 +4,7 @@
 
 pub mod ansi;
 pub mod configuration;
+pub mod disassembly;
 pub mod session;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ pub struct SessionData {
     pub supports_conditional: bool,
     pub supports_hit_conditional: bool,
     pub supports_function: bool,
+    pub supports_instruction: bool,
 }
 
 impl SessionData {
@@ -55,6 +57,7 @@ impl SessionData {
             supports_conditional: capabilities["supportsConditionalBreakpoints"] == true,
             supports_hit_conditional: capabilities["supportsHitConditionalBreakpoints"] == true,
             supports_function: capabilities["supportsFunctionBreakpoints"] == true,
+            supports_instruction: capabilities["supportsInstructionBreakpoints"] == true,
         }
     }
 }
@@ -308,6 +311,28 @@ pub struct DataBreakpoint {
     pub access_types: Option<Value>,
 }
 
+/// `InstructionBreakpoint`: debugStorage.ts does not store these.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstructionBreakpoint {
+    pub base: BaseBreakpoint,
+    pub instruction_reference: String,
+    pub offset: i64,
+    pub address: u64,
+}
+
+impl InstructionBreakpoint {
+    pub fn to_dap(&self) -> Value {
+        let mut breakpoint = json!({ "instructionReference": self.instruction_reference, "condition": self.base.condition, "hitCondition": self.base.hit_condition, "mode": self.base.mode, "offset": self.offset });
+        strip_nulls(&mut breakpoint);
+        breakpoint
+    }
+
+    /// `supported`: true until a session answers.
+    pub fn supported(&self) -> bool {
+        self.base.data.as_ref().is_none_or(|data| data.supports_instruction)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExceptionBreakpoint {
     pub base: BaseBreakpoint,
@@ -369,13 +394,14 @@ pub struct DebugModel {
     pub function_breakpoints: Vec<FunctionBreakpoint>,
     pub exception_breakpoints: Vec<ExceptionBreakpoint>,
     pub data_breakpoints: Vec<DataBreakpoint>,
+    pub instruction_breakpoints: Vec<InstructionBreakpoint>,
     pub breakpoints_activated: bool,
     pub watch_expressions: Vec<WatchExpression>,
 }
 
 impl Default for DebugModel {
     fn default() -> Self {
-        DebugModel { breakpoints: Vec::new(), function_breakpoints: Vec::new(), exception_breakpoints: Vec::new(), data_breakpoints: Vec::new(), breakpoints_activated: true, watch_expressions: Vec::new() }
+        DebugModel { breakpoints: Vec::new(), function_breakpoints: Vec::new(), exception_breakpoints: Vec::new(), data_breakpoints: Vec::new(), instruction_breakpoints: Vec::new(), breakpoints_activated: true, watch_expressions: Vec::new() }
     }
 }
 
@@ -486,6 +512,13 @@ impl DebugModel {
                 Some(None) => {}
             }
         }
+        for breakpoint in &mut self.instruction_breakpoints {
+            match find(&breakpoint.base.id) {
+                None => breakpoint.base.set_session_data(session_id, None),
+                Some(Some(found)) => breakpoint.base.set_session_data(session_id, Some(found)),
+                Some(None) => {}
+            }
+        }
         BreakpointsChange { session_only: true, ..Default::default() }
     }
 
@@ -529,7 +562,8 @@ impl DebugModel {
         let sources = self.breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
         let functions = self.function_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
         let data = self.data_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
-        for base in sources.chain(functions).chain(data) {
+        let instructions = self.instruction_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
+        for base in sources.chain(functions).chain(data).chain(instructions) {
             if base.enabled != enable {
                 base.enabled = enable;
                 changed.push(base.id.clone());
@@ -546,7 +580,8 @@ impl DebugModel {
         let functions = self.function_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
         let data = self.data_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
         let exceptions = self.exception_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
-        sources.chain(functions).chain(data).chain(exceptions)
+        let instructions = self.instruction_breakpoints.iter_mut().map(|breakpoint| &mut breakpoint.base);
+        sources.chain(functions).chain(data).chain(exceptions).chain(instructions)
     }
 
     pub fn add_function_breakpoint(&mut self, name: &str, options: &Value, id: Option<String>) -> BreakpointsChange {
@@ -571,6 +606,26 @@ impl DebugModel {
     pub fn remove_data_breakpoints(&mut self, id: Option<&str>) -> BreakpointsChange {
         let removed: Vec<String> = self.data_breakpoints.iter().filter(|breakpoint| id.is_none_or(|id| breakpoint.base.id == id)).map(|breakpoint| breakpoint.base.id.clone()).collect();
         self.data_breakpoints.retain(|breakpoint| !removed.contains(&breakpoint.base.id));
+        BreakpointsChange { removed, ..Default::default() }
+    }
+
+    /// `addInstructionBreakpoint`: only the sessions hear of it.
+    pub fn add_instruction_breakpoint(&mut self, instruction_reference: &str, offset: i64, address: u64, options: &Value) -> BreakpointsChange {
+        let id = generate_uuid();
+        self.instruction_breakpoints.push(InstructionBreakpoint { base: BaseBreakpoint::new(id.clone(), options), instruction_reference: instruction_reference.to_owned(), offset, address });
+        BreakpointsChange { added: vec![id], session_only: true, ..Default::default() }
+    }
+
+    /// `removeInstructionBreakpoints`: by address, which stays when a new disassemble changes the reference;
+    /// else by reference and offset; all of them with neither.
+    pub fn remove_instruction_breakpoints(&mut self, instruction_reference: Option<&str>, offset: Option<i64>, address: Option<u64>) -> BreakpointsChange {
+        let matches = |breakpoint: &InstructionBreakpoint| match (address, instruction_reference) {
+            (Some(address), _) => breakpoint.address == address,
+            (None, Some(reference)) if !reference.is_empty() => breakpoint.instruction_reference == reference && offset.is_none_or(|offset| breakpoint.offset == offset),
+            _ => true,
+        };
+        let removed: Vec<String> = self.instruction_breakpoints.iter().filter(|breakpoint| matches(breakpoint)).map(|breakpoint| breakpoint.base.id.clone()).collect();
+        self.instruction_breakpoints.retain(|breakpoint| !removed.contains(&breakpoint.base.id));
         BreakpointsChange { removed, ..Default::default() }
     }
 
@@ -764,7 +819,7 @@ impl DebugModel {
             .collect();
         let watch_expressions = list(WATCH_EXPRESSIONS_KEY).iter().map(|value| WatchExpression { id: id(value), name: text(value, "name").unwrap_or_default() }).collect();
         let breakpoints_activated = get(BREAKPOINTS_ACTIVATED_KEY).is_none_or(|value| value != "false");
-        DebugModel { breakpoints, function_breakpoints, exception_breakpoints, data_breakpoints, breakpoints_activated, watch_expressions }
+        DebugModel { breakpoints, function_breakpoints, exception_breakpoints, data_breakpoints, instruction_breakpoints: Vec::new(), breakpoints_activated, watch_expressions }
     }
 }
 

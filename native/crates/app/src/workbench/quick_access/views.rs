@@ -145,7 +145,7 @@ impl Workbench {
             ViewTarget::Command(id) => drop(self.execute_command(&id, Vec::new(), window, cx)),
             ViewTarget::DebugConsole(session) => {
                 let focus = self.debug.focus_target(Some(&session), None);
-                self.set_debug_focus(focus, true, window, cx);
+                self.set_debug_focus(focus, crate::workbench::debug_service::Reveal::PreservingFocus, window, cx);
                 if !self.is_view_visible(REPL_VIEW_ID) {
                     drop(self.execute_command(&format!("{REPL_VIEW_ID}.focus"), Vec::new(), window, cx));
                 }

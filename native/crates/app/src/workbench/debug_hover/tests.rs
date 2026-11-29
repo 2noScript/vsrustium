@@ -64,7 +64,7 @@ fn workbench<'a>(cx: &'a mut TestAppContext, file: &Path, capabilities: Value) -
         let frame = StackFrame { id: 9, name: "f".into(), source: json!({ "path": file.to_string_lossy() }), line: 2, column: 3, end_line: 2, end_column: 3, ..Default::default() };
         session.thread_mut(1).unwrap().frames = vec![frame];
         workbench.debug.sessions.push(session);
-        workbench.set_debug_focus(DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) }, false, window, cx);
+        workbench.set_debug_focus(DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) }, crate::workbench::debug_service::Reveal::No, window, cx);
         workbench
     });
     cx.run_until_parked();
