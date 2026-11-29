@@ -157,6 +157,23 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     assert_eq!(visible(&workbench, cx), json!(true));
     cx.run_until_parked();
 
+    // Files View & Position moves the list to the left of the diffs and back.
+    let positions = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::MultiDiffEditorFilesViewAndPosition, &context)
+    });
+    assert!(format!("{positions:?}").contains("On the Left") && format!("{positions:?}").contains("On the Right"), "{positions:?}");
+    let list_left = |cx: &mut VisualTestContext| cx.debug_bounds("multi-diff-file-list").expect("the file list draws").left();
+    let right = list_left(cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.positionFileListLeft", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListPosition"].clone()), json!("left"));
+    let left = list_left(cx);
+    assert!(left < right, "the list moved from x {right:?} to {left:?}");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.positionFileListRight", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(list_left(cx), right);
+
     // The layout debug state opens as a jsonl model in the side group, which then logs each change as a JSON patch.
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.openLayoutDebug", Vec::new(), window, cx)));
     let lines = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone());

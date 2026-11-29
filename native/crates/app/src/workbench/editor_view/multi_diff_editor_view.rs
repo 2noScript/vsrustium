@@ -35,6 +35,8 @@ const BINARY_PLACEHOLDER_HEIGHT: f32 = 100.;
 const FILE_LIST_SETTING: &str = "multiDiffEditor.experimental.fileList";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListHiddenStorageKey` (StorageScope.PROFILE).
 const FILE_LIST_HIDDEN_KEY: &str = "multiDiffEditor.fileListHidden";
+/// common/multiDiffEditor.ts `multiDiffEditorFileListPositionStorageKey` (StorageScope.PROFILE): `left`, else right.
+const FILE_LIST_POSITION_KEY: &str = "multiDiffEditor.fileListPosition";
 /// multiDiffEditorWithFileListWidget.ts `DEFAULT_FILE_LIST_WIDTH`.
 const FILE_LIST_WIDTH: f32 = 260.;
 /// editorOptions.ts defaults of the item's DiffEditorWidget, which unlike textEditor.ts and textDiffEditor.ts sets
@@ -121,6 +123,21 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        // actions.ts `SetFileListPositionAction` (`setMultiDiffEditorFileListPosition`).
+        for (id, left) in [("multiDiffEditor.positionFileListLeft", true), ("multiDiffEditor.positionFileListRight", false)] {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                if workbench.editors.active_multi_diff().is_none() || !workbench.multi_diff_file_list_enabled() {
+                    return Outcome::done();
+                }
+                let mut storage = workbench.profile_storage.lock().unwrap();
+                match left {
+                    true => storage.set(FILE_LIST_POSITION_KEY, "left".into()),
+                    false => storage.delete(FILE_LIST_POSITION_KEY),
+                }
+                cx.notify();
+                Outcome::done()
+            });
+        }
         self.commands.register("multiDiffEditor.openLayoutDebug", |workbench, _, _, cx| {
             workbench.open_multi_diff_layout_debug(cx);
             Outcome::done()
@@ -134,6 +151,11 @@ impl Workbench {
     /// `observableMultiDiffEditorFileListVisible`: the setting is on and the user has not hidden the list.
     fn multi_diff_file_list_visible(&self) -> bool {
         self.multi_diff_file_list_enabled() && self.profile_storage.lock().unwrap().get(FILE_LIST_HIDDEN_KEY) != Some("true")
+    }
+
+    /// `observableMultiDiffEditorFileListPosition`.
+    fn multi_diff_file_list_on_left(&self) -> bool {
+        self.profile_storage.lock().unwrap().get(FILE_LIST_POSITION_KEY) == Some("left")
     }
 
     /// actions.ts `OpenMultiDiffEditorLayoutDebugAction`: an `inmemory` jsonl model in the side group whose first line
@@ -502,6 +524,7 @@ impl Workbench {
         context.insert("multiDiffEditorFileListAvailable".into(), json!(enabled));
         context.insert("multiDiffEditorFileListEnabled".into(), json!(self.multi_diff_file_list_visible()));
         context.insert("multiDiffEditorFileListVisible".into(), json!(self.multi_diff_file_list_visible()));
+        context.insert("multiDiffEditorFileListPosition".into(), json!(if self.multi_diff_file_list_on_left() { "left" } else { "right" }));
         if self.multi_diff_file_list_focus.is_focused(window) {
             context.insert("listFocus".into(), json!(true));
             context.insert("multiDiffEditorFileListFocus".into(), json!(true));
@@ -759,19 +782,18 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("{id}-hover")), HoverContent::Action { title, command }, HoverOptions::mouse()))
     }
 
-    /// multiDiffEditorWithFileListWidget.ts: the diffs, with the file list right of them while it is visible.
+    /// multiDiffEditorWithFileListWidget.ts: the diffs, with the file list on its side of them while it is visible.
     pub(super) fn multi_diff_editor_body(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let list = self.multi_diff_list(window, cx);
-        let body = div().flex_1().min_h_0().flex().child(list);
-        match self.multi_diff_file_list_visible() {
-            true => body.child(self.multi_diff_file_list(window, cx)),
-            false => body,
+        let file_list = self.multi_diff_file_list_visible().then(|| self.multi_diff_file_list(window, cx));
+        match self.multi_diff_file_list_on_left() {
+            true => div().flex_1().min_h_0().flex().children(file_list).child(list),
+            false => div().flex_1().min_h_0().flex().child(list).children(file_list),
         }
     }
 
-    /// multiDiffEditorFileList.ts in its default place right of the diffs: one row per file, its label and status
-    /// letter; a click reveals the file.
-    // shortcut: a flat list at the default width, without the tree view mode, the left position or a sash; until requested.
+    /// multiDiffEditorFileList.ts: one row per file, its label and status letter; a click reveals the file.
+    // shortcut: a flat list in input order at the default width, without the tree view mode or a sash; until requested.
     fn multi_diff_file_list(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let input = self.editors.active_multi_diff().expect("drawn for the active multi diff editor");
         let (foreground, description) = (self.color("foreground"), self.color("descriptionForeground"));
@@ -812,6 +834,7 @@ impl Workbench {
         });
         div()
             .id("multi-diff-file-list")
+            .debug_selector(|| "multi-diff-file-list".into())
             .track_focus(&self.multi_diff_file_list_focus)
             .w(px(FILE_LIST_WIDTH))
             .flex_none()
