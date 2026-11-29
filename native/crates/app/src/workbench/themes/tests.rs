@@ -42,7 +42,7 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         workbench.color_themes = color_themes(&extensions).unwrap();
         workbench
     });
@@ -130,7 +130,7 @@ fn the_file_icon_theme_picker_previews_writes_and_restores(cx: &mut TestAppConte
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         workbench.file_icons = crate::file_icons::FileIconTheme::load(&extensions, "vs-seti").ok();
         workbench.extensions = extensions.clone();
         workbench
@@ -183,7 +183,7 @@ fn the_product_icon_theme_picker_writes_the_accepted_theme(cx: &mut TestAppConte
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         workbench.extensions = extensions.clone();
         workbench
     });

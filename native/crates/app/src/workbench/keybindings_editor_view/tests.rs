@@ -146,7 +146,7 @@ fn keybindings_editor_window<'a>(cx: &'a mut TestAppContext, name: &str, content
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.quick_access.menu = crate::command_palette::menu(&[]);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.clone(), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.clone());
         workbench.skip_dialogs = true;
         workbench
     });
@@ -165,8 +165,8 @@ fn an_extension_source_opens_the_extension(cx: &mut TestAppContext) {
     let (workbench, cx, file) = keybindings_editor_window(cx, "extension-source", "");
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let markdown = scan_extension(&app_root.join("extensions/markdown-language-features"), true).unwrap();
-    workbench.update(cx, |workbench, cx| {
-        workbench.load_keybindings(crate::keybindings::default_keybindings(std::slice::from_ref(&markdown)), file, cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(std::slice::from_ref(&markdown)), file);
         workbench.extensions_viewlet.installed = vec![markdown.clone()];
         workbench.extensions = vec![markdown];
     });

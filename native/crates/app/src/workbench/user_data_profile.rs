@@ -323,6 +323,7 @@ impl Workbench {
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_profile(files);
         self.keybindings.user_file = Some(profile.keybindings_resource.clone());
+        self.watch_user_keybindings();
         self.set_user_keybindings(crate::keybindings::user_keybindings(&profile.keybindings_resource));
         if let Err(error) = std::fs::create_dir_all(&profile.global_storage_home) {
             self.notify_error(format!("{}: {error}", profile.global_storage_home.display()));
