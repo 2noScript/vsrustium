@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::peek_view::{LayoutStorage, PeekKind, PeekLayout, UI_FONT};
 use crate::commands::Outcome;
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, TextDocument, VerticalReveal, utf16_column};
+use crate::editor::decoration_types::TextDecoration;
+use crate::editor::{OpenEditor, PeekOwner, Position, TextDocument, VerticalReveal, Viewport, char_column, utf16_column};
 use crate::hierarchy_model::{Direction, HierarchyItem, HierarchyKind, HierarchyTree};
 use crate::language_features::Candidate;
 
@@ -82,11 +83,13 @@ struct HierarchyWidget {
     focused: Option<usize>,
     selected: Option<usize>,
     tree_scroll: f32,
-    preview_scroll: f32,
     documents: Vec<TextDocument>,
     /// The prepare and children requests of this peek, dropped with it.
     _requests: Vec<Task<()>>,
 }
+
+/// callHierarchy.css `.call-decoration`, typeHierarchy.css `.type-decoration`: the preview's ranges.
+pub(super) const HIERARCHY_DECORATION: &str = "hierarchy-decoration";
 
 impl Workbench {
     pub(super) fn register_hierarchy_commands(&mut self) {
@@ -193,7 +196,6 @@ impl Workbench {
             focused: None,
             selected: None,
             tree_scroll: 0.,
-            preview_scroll: 0.,
             documents: Vec::new(),
             _requests: Vec::new(),
         });
@@ -273,22 +275,38 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `_updatePreview`: the focused row's preview file read and centered on the marked ranges.
+    /// `_updatePreview`: the focused row's file (`createModelReference`: a file no editor has open becomes a model) in
+    /// the preview editor, its ranges decorated and revealed in the center.
     fn update_hierarchy_preview(&mut self) {
         let Some(widget) = self.hierarchy_peek.widget.as_ref() else { return };
         let (Some(tree), Some(focused)) = (&widget.tree, widget.focused) else { return };
         let (uri, resource, ranges) = tree.preview(focused);
         let mut documents = std::mem::take(&mut self.hierarchy_peek.widget.as_mut().expect("checked above").documents);
         self.read_peek_document(&uri, &resource, &mut documents);
-        let line_count = self.peek_document(&uri, &documents).map_or(1, |document| document.lines.len());
-        let line = match ranges.iter().min() {
-            Some(first) => (first.start.0 + ranges.iter().map(|range| range.end.0).max().unwrap_or(first.start.0)) / 2,
-            None => 1,
-        };
-        let scroll = self.peek_preview_scroll(line.saturating_sub(1), line_count, self.peek_body_height(PeekKind::Hierarchy));
-        let widget = self.hierarchy_peek.widget.as_mut().expect("checked above");
-        widget.documents = documents;
-        widget.preview_scroll = scroll;
+        let (scheme, path) = super::host_requests::uri_parts(&resource).map(|(scheme, path)| (scheme.to_string(), path)).unwrap_or_default();
+        if let Some(index) = documents.iter().position(|document| document.is(&scheme, &path))
+            && self.editors.model(&scheme, &path).is_none()
+        {
+            self.editors.open_model(documents.remove(index));
+        }
+        self.hierarchy_peek.widget.as_mut().expect("checked above").documents = documents;
+        // `createModelReference` of a file that cannot be read rejects: the preview keeps what it showed.
+        if self.editors.model(&scheme, &path).is_none() {
+            return;
+        }
+        let preview = self.editors.show_in_peek_editor(PeekOwner::Hierarchy, &scheme, &path, || unreachable!("the model is open")).editor.model_id;
+        let viewport = Viewport { height: self.peek_body_height(PeekKind::Hierarchy), ..self.code_editor_viewport(preview) };
+        let peek = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::Hierarchy).expect("just shown");
+        peek.viewport = viewport;
+        let preview = &mut peek.editor;
+        let position = |(line, column): (usize, usize)| Position::new(line - 1, char_column(&preview.document().lines[line - 1], column - 1));
+        let decorations = ranges.iter().map(|range| TextDecoration { key: HIERARCHY_DECORATION.into(), start: position(range.start), end: position(range.end), render_options: None }).collect();
+        let full_range = ranges.iter().map(|range| range.start).min().zip(ranges.iter().map(|range| range.end).max()).map(|(start, end)| (position(start), position(end)));
+        preview.text_decorations = decorations;
+        if let Some((start, end)) = full_range {
+            preview.reveal_range(start, end, VerticalReveal::Center, viewport);
+        }
+        self.send_host_changes();
     }
 
     /// `endCallHierarchy` on the peek's close: the layout and the direction stored, the session released.
@@ -296,6 +314,7 @@ impl Workbench {
         let Some(widget) = self.hierarchy_peek.widget.take() else { return };
         let spec = spec(widget.kind);
         self.close_peek_zone(&widget.layout, Some(&spec.layout));
+        self.drop_peek_editor(PeekOwner::Hierarchy);
         self.profile_storage.lock().unwrap().set(spec.direction_key, widget.direction.storage_value().to_string());
         for root in &widget.roots {
             self.host.send("ExtHostLanguageFeatures", spec.release, vec![json!(widget.handle), json!(root.session_id())]);
@@ -309,7 +328,7 @@ impl Workbench {
     /// The controller's `onDidChangeModel`, run on every render: another model in the editor ends the session.
     pub(super) fn follow_hierarchy_peek_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(widget) = &self.hierarchy_peek.widget else { return };
-        if self.editors.active().is_none_or(|editor| editor.model_id != widget.layout.model_id) {
+        if self.editors.pane_editor().is_none_or(|editor| editor.model_id != widget.layout.model_id) {
             self.close_hierarchy_peek(false, window, cx);
         }
     }
@@ -420,7 +439,7 @@ impl Workbench {
     }
 
     /// The peek: the title with the direction toggle and close in the head, the preview and the tree in the body.
-    pub(super) fn hierarchy_peek_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn hierarchy_peek_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let widget = self.hierarchy_peek.widget.as_ref().filter(|widget| widget.layout.model_id == editor.model_id)?;
         let label = match (&widget.state, &widget.tree) {
             (State::Loading, _) => "Loading...".to_string(),
@@ -445,37 +464,26 @@ impl Workbench {
                 (message.when(focused, |message| message.border_1().border_color(self.color("focusBorder"))).into_any_element(), false)
             }
             State::Data => {
-                let preview = self.hierarchy_preview(widget, preview_width, body_height, char_width, window, cx);
+                let preview = self.hierarchy_preview(preview_width, body_height, window, cx);
                 (div().size_full().flex().child(preview).child(self.hierarchy_tree(widget, body_height, window, cx)).into_any_element(), true)
             }
         }, cx)
     }
 
-    fn hierarchy_preview(&self, widget: &HierarchyWidget, width: f32, height: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let preview = widget.tree.as_ref().zip(widget.focused).map(|(tree, focused)| tree.preview(focused));
-        let document = preview.as_ref().and_then(|(uri, ..)| self.peek_document(uri, &widget.documents));
-        let marks: Vec<(usize, usize, usize, usize)> = preview.iter().flat_map(|(_, _, ranges)| ranges).map(|range| (range.start.0 - 1, range.start.1 - 1, range.end.0 - 1, range.end.1 - 1)).collect();
-        // The preview only reveals the marks (`revealRangeInCenter`); its cursor stays on the first line.
-        let cursor_line = 0;
-        let line_count = document.as_ref().map_or(0, |document| document.lines.len());
-        self.peek_preview_lines("hierarchy-peek-preview", document.as_deref(), &marks, cursor_line, widget.preview_scroll, width, height, char_width, window)
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, _, cx| {
-                let delta = f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y);
-                let max = (line_count as f32 * LINE_HEIGHT - height).max(0.);
-                let Some(widget) = workbench.hierarchy_peek.widget.as_mut() else { return };
-                widget.preview_scroll = (widget.preview_scroll - delta).clamp(0., max);
-                cx.stop_propagation();
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                // `_editor.onMouseDown` with a double click: the focused item's file opens.
-                if event.click_count == 2
-                    && let Some(node) = workbench.hierarchy_peek.widget.as_ref().and_then(|widget| widget.focused)
-                {
-                    workbench.open_hierarchy_item(node, window, cx);
+    /// The preview editor; `_editor.onMouseDown` with a double click opens the focused item's file.
+    fn hierarchy_preview(&self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.peek_editor_view(PeekOwner::Hierarchy, "hierarchy-peek-preview", width, height, window, cx)
+            .capture_any_mouse_down(cx.listener(|_, event: &MouseDownEvent, window, cx| {
+                if event.button != MouseButton::Left || event.click_count != 2 {
+                    return;
                 }
+                cx.defer_in(window, |workbench, window, cx| {
+                    if let Some(node) = workbench.hierarchy_peek.widget.as_ref().and_then(|widget| widget.focused) {
+                        workbench.open_hierarchy_item(node, window, cx);
+                    }
+                });
             }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
     fn hierarchy_tree(&self, widget: &HierarchyWidget, height: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

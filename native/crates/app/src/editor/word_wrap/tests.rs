@@ -329,6 +329,29 @@ fn a_widget_anchor_on_a_non_ascii_line_keeps_the_fractional_offset() {
     let editor = group.active_mut().unwrap();
     assert_eq!(editor.segment_pixel_left(editor.segment(0), 9, 7.224), 9. * 7.224);
 }
+/// monospaceLineBreaksComputer.ts breaks the line with its injected text applied: "ab |cccc |dddd|xy" breaks at the
+/// space inside the 9 column injection before `x`, whose column stays on the first view line, before the injection.
+#[test]
+fn a_line_breaks_inside_its_injected_text() {
+    let mut group = editor("ab xy", 10);
+    let editor = group.active_mut().unwrap();
+    let hint = crate::editor::injected_text::InjectedText {
+        position: Position::new(0, 3),
+        columns: 9.,
+        content: "cccc dddd".into(),
+        owner: crate::editor::injected_text::InjectionOwner::InlayHint,
+        id: 0,
+        at_range_start: true,
+    };
+    editor.set_injected_text(crate::editor::injected_text::InjectionOwner::InlayHint, vec![hint]);
+    let segments = [editor.segment(0), editor.segment(1)];
+    let edges = segments.map(|segment| (segment.start, segment.start_injected, segment.end, segment.end_injected));
+    assert_eq!(edges, [(0, 0., 3, 5.), (3, 5., 5, 0.)]);
+    assert_eq!((editor.position_view_line(Position::new(0, 3), false), editor.position_view_line(Position::new(0, 4), false)), (0, 1));
+    // The second view line is "ddddxy": `y` 5 columns in.
+    assert_eq!((editor.segment_visible_column(segments[1], 4), editor.wrapped_line_width(1)), (5., Some(6.)));
+}
+
 #[test]
 fn view_lines_map_wrapped_and_folded_lines() {
     let mut group = editor("aaaa bbbb cccc\nx\n  yyy zzzz", 6);

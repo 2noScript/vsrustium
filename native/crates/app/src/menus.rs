@@ -752,12 +752,18 @@ pub fn workbench_menus() -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Expr::deserialize(&toggled)), alt: None };
         items.push(MenuItem { menu: MenuId::DiffEditorViewSubmenu, entry, title: title.into(), group: "1_view".into(), order, when: when.and_then(Expr::deserialize) });
     }
-    // multiDiffEditor/browser/actions.ts `SetFileListPositionAction`, checked by the list's position.
+    // multiDiffEditor/browser/actions.ts `SetFileListPositionAction` and `SetFileListViewModeAction`, checked by the
+    // list's position and view mode.
     let file_list = Expr::deserialize("activeEditor == 'multiDiffEditor' && config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable");
     for (id, title, position, order) in [("multiDiffEditor.positionFileListLeft", "On the Left", "left", 1.), ("multiDiffEditor.positionFileListRight", "On the Right", "right", 2.)] {
         let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListPosition == '{position}'")));
         let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };
         items.push(MenuItem { menu: MenuId::MultiDiffEditorFilesViewAndPosition, entry, title: title.into(), group: "2_position".into(), order, when: file_list.clone() });
+    }
+    for (id, title, mode, order) in [("multiDiffEditor.viewFileListAsList", "View as List", "list", 1.), ("multiDiffEditor.viewFileListAsTree", "View as Tree", "tree", 2.)] {
+        let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListViewMode == '{mode}'")));
+        let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };
+        items.push(MenuItem { menu: MenuId::MultiDiffEditorFilesViewAndPosition, entry, title: title.into(), group: "1_view".into(), order, when: file_list.clone() });
     }
     // terminal.stickyScroll.contribution.ts: Toggle Sticky Scroll, checked by its setting.
     let entry = Entry::Command { id: "workbench.action.terminal.toggleStickyScroll".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("config.terminal.integrated.stickyScroll.enabled == true")), alt: None };

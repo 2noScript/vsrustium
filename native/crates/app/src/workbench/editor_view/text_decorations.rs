@@ -16,13 +16,13 @@ use crate::theme::parse_hex;
 impl Workbench {
     /// The style of one decoration: its type's options with the decoration's own `renderOptions` over them.
     fn decoration_style(&self, decoration: &TextDecoration) -> Option<DecorationStyle> {
-        // referencesWidget.css `.reference-decoration`, the references peek preview's own decoration type.
+        // referencesWidget.css `.reference-decoration` and the hierarchy peeks' alike, their previews' own decoration types.
         let reference = serde_json::json!({ "backgroundColor": { "id": "peekViewEditor.matchHighlightBackground" }, "border": "2px solid", "borderColor": { "id": "peekViewEditor.matchHighlightBorder" } });
         // findWidget.ts theming: `.findMatch` and `.findMatchInline`.
         let find_border = if self.theme.kind.is_high_contrast() { "1px dotted" } else { "1px solid" };
         let find_match = serde_json::json!({ "backgroundColor": { "id": "editor.findMatchHighlightBackground" }, "border": find_border, "borderColor": { "id": "editor.findMatchHighlightBorder" }, "color": { "id": "editor.findMatchHighlightForeground" }, "overviewRulerColor": { "id": "editorOverviewRuler.findMatchForeground" }, "overviewRulerLane": 2 });
         let options = match decoration.key.as_str() {
-            super::super::references_peek::REFERENCE_DECORATION => &reference,
+            super::super::references_peek::REFERENCE_DECORATION | super::super::hierarchy_peek::HIERARCHY_DECORATION => &reference,
             super::super::output_view::FILTER_MATCH_DECORATION => &find_match,
             key => self.editors.decoration_types.get(key)?,
         };
@@ -110,7 +110,7 @@ impl Workbench {
             for (side, attachment, position) in [(0, &style.before, decoration.start), (1, &style.after, decoration.end)] {
                 let Some(attachment) = attachment.as_ref().filter(|attachment| !attachment.content_text.is_empty()) else { continue };
                 let columns = attachment.content_text.chars().count() as f32;
-                injections.push(InjectedText { position, columns, owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
+                injections.push(InjectedText { position, columns, content: attachment.content_text.clone(), owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
             }
         }
         injections

@@ -28,10 +28,20 @@ fn the_call_hierarchy_peek_lists_the_callers_and_flips_direction(cx: &mut TestAp
     let call = json!({ "startLineNumber": 5, "startColumn": 20, "endLineNumber": 5, "endColumn": 24 });
     answer(&receiver, "$provideCallHierarchyIncomingCalls", json!([{ "from": item(&dir, "other", 5), "fromRanges": [call] }]), cx);
     assert_eq!(rows(&workbench, cx), ["main", "  other"]);
-    workbench.read_with(cx, |workbench, _| {
+    let preview = workbench.read_with(cx, |workbench, _| {
         let widget = workbench.hierarchy_peek.widget.as_ref().unwrap();
         assert!(matches!(widget.state, State::Data));
         assert_eq!(widget.focused, Some(1));
+        // `_updatePreview`: an embedded editor of the caller's model with the call decorated.
+        let preview = workbench.editors.peek_editor(crate::editor::PeekOwner::Hierarchy).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&preview.model, &workbench.editors.pane_editor().unwrap().model));
+        let decorated: Vec<_> = preview.text_decorations.iter().map(|decoration| (decoration.start, decoration.end)).collect();
+        assert_eq!(decorated, [(Position::new(4, 19), Position::new(4, 23))]);
+        preview.model_id
+    });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.focus_code_editor(preview, window, cx);
+        assert_eq!(workbench.key_context(window)["inReferenceSearchEditor"], json!(true));
     });
 
     run(&workbench, cx, "editor.showOutgoingCalls");

@@ -1,7 +1,8 @@
 //! The display language (mainImpl.ts, base/node/nls.ts): the locale from `--locale`, argv.json `locale` or the OS,
 //! the language pack it resolves to, and the workbench strings that pack translates. Upstream looks each message up by
-//! module and key; the port's strings are English literals, so the index of src/vs `localize` calls (build.rs) maps
-//! an English message to its module and key, and the pack's `vscode` translation file gives the text.
+//! module and key. Command Palette items carry the `module#key` of the reference's call (port/tools/ref-commands);
+//! the port's other strings are English literals, so the index of src/vs `localize` calls (build.rs) maps an English
+//! message to its module and key. The pack's `vscode` translation file gives the text.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ use serde_json::Value;
 const INDEX: &str = include_str!(concat!(env!("OUT_DIR"), "/nls_index.tsv"));
 
 static TRANSLATIONS: OnceLock<HashMap<String, String>> = OnceLock::new();
+static CONTENTS: OnceLock<Value> = OnceLock::new();
 
 /// The window's translations: the language pack's main translation file read through the index.
 pub fn init(nls: &Nls) {
@@ -23,10 +25,12 @@ pub fn init(nls: &Nls) {
     let Some(text) = main.and_then(|path| std::fs::read_to_string(path).ok()) else { return };
     let Ok(pack) = serde_json::from_str::<Value>(&text) else { return };
     let _ = TRANSLATIONS.set(translations_from(INDEX, &pack["contents"]));
+    let _ = CONTENTS.set(pack["contents"].clone());
 }
 
 /// English message to translation; the first module translating a message wins.
-// shortcut: a message two modules translate differently gets the first module's text; upstream knows the module.
+// shortcut: a message two modules translate differently gets the first module's text; surfaces whose strings carry
+// the reference's key use `localize_key`.
 fn translations_from(index: &str, contents: &Value) -> HashMap<String, String> {
     let mut translations = HashMap::new();
     for line in index.lines() {
@@ -60,6 +64,24 @@ fn unescape(literal: &str) -> String {
         }
     }
     text
+}
+
+/// `localize` of the call `key` (`module#key`) names: the pack's text for it, else `english`; with no key, the
+/// English message's text.
+pub fn localize_key<'a>(key: Option<&str>, english: &'a str) -> Cow<'a, str> {
+    match (key, CONTENTS.get()) {
+        (None, _) => localize(english),
+        (Some(key), Some(contents)) => keyed(contents, key, english),
+        (Some(_), None) => Cow::Borrowed(english),
+    }
+}
+
+fn keyed<'a>(contents: &Value, key: &str, english: &'a str) -> Cow<'a, str> {
+    let (module, key) = key.split_once('#').expect("a module#key");
+    match contents[module][key].as_str().filter(|translated| !translated.is_empty()) {
+        Some(translated) => Cow::Owned(translated.to_owned()),
+        None => Cow::Borrowed(english),
+    }
 }
 
 /// `localize`: the active language pack's text for an English workbench message.

@@ -4,6 +4,8 @@
 //! `workbench/editor_view/multi_diff_editor_view.rs`.
 
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use diff::{DiffOptions, LineRange};
@@ -33,6 +35,8 @@ pub struct MultiDiffInput {
     pub scroll_top: f32,
     /// The list's height as last laid out.
     pub view_height: Rc<Cell<f32>>,
+    /// The editor's width, diffs and file list, as last laid out.
+    pub body_width: Rc<Cell<f32>>,
     /// The source's context keys for every file's toolbar (`IResolvedMultiDiffSource.contextKeys`).
     pub context_keys: Vec<(String, Value)>,
     /// The active file and the 1-based modified line its editor's cursor is on (`activeDiffItem`).
@@ -42,7 +46,16 @@ pub struct MultiDiffInput {
     /// The active file's code editor with the focus is its original one (`_activeControl`), else its modified one.
     pub original_focused: bool,
     /// The file list's focused row, when it left the active file's (multiDiffEditorFileList.ts `setFocus`).
-    pub file_list_focus: Option<usize>,
+    pub file_list_focus: Option<FileListRow>,
+    /// The file list tree's collapsed folders, relative to its root.
+    pub collapsed_folders: HashSet<PathBuf>,
+}
+
+/// A row of the file list: a file by its index, or a tree folder by its path relative to the tree's root.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileListRow {
+    File(usize),
+    Folder(PathBuf),
 }
 
 /// `DocumentDiffItemViewModel`: one file's sides (a missing one is an added or deleted file), where Open File goes,
@@ -99,7 +112,7 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new() }
     }
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
@@ -145,6 +158,15 @@ impl MultiDiffInput {
         if self.cursor.is_none() {
             self.original_focused = false;
         }
+        self.hovered_header = None;
+        self.file_list_focus = None;
+    }
+
+    /// Puts the files in `order`, indexes into the current files, keeping the active file.
+    pub fn reorder(&mut self, order: &[usize]) {
+        let mut old: Vec<Option<FileDiff>> = std::mem::take(&mut self.files).into_iter().map(Some).collect();
+        self.files = order.iter().map(|&index| old[index].take().expect("each file once in the order")).collect();
+        self.cursor = self.cursor.map(|(file, line)| (order.iter().position(|&index| index == file).expect("every file is in the order"), line));
         self.hovered_header = None;
         self.file_list_focus = None;
     }

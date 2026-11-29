@@ -947,7 +947,10 @@ impl Workbench {
         }
         let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
-        if self.editors.active_diff().is_some() {
+        if self.quick_diff_editor_diff(editor).is_some() {
+            // The quick diff peek's embedded diff editor keeps the default `lineDecorationsWidth` (10), not '2ch'.
+            metrics.decorations_width = self.diff_side_decorations_width(editor, DECORATIONS_WIDTH - 16.);
+        } else if self.editors.active_diff().is_some() {
             metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
         } else if self.is_interactive_input(editor) || is_comment_input(editor) {
             // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
@@ -1041,7 +1044,8 @@ impl Workbench {
         let workbench = cx.entity();
         let laid_out = cx.entity();
         let view_line_count = editor.view_line_count();
-        let sticky_scroll_lines = self.sticky_scroll_lines();
+        // quickDiffWidget.ts `_fillBody`: `stickyScroll: { enabled: false }`.
+        let sticky_scroll_lines = if self.quick_diff_editor_diff(editor).is_some() { 0 } else { self.sticky_scroll_lines() };
         let top_whitespace = self.editors.viewport.top_whitespace;
         let stop_rendering_line_after = self.stop_rendering_line_after;
         let minimap_settings = self.minimap_settings();
@@ -1752,7 +1756,7 @@ impl Workbench {
             }
             let layout = editor.line_layout(segment.line);
             let (left, right) = layout.range(start, end);
-            let segment_left = segment.indent as f32 - layout.x(segment.start);
+            let segment_left = segment.indent as f32 - segment.start_x(&layout);
             Some(((segment_left + left) * char_width, (segment_left + right) * char_width + if line_break { char_width } else { 0. }))
         };
         let mut fold_starts = HashMap::new();
@@ -1769,7 +1773,7 @@ impl Workbench {
                 let text = &editor.document().lines[index];
                 let layout = editor.line_layout(index);
                 // The x of the segment's first char in the model line's x, which the line's decorations use.
-                let shift = (layout.x(segment.start) - segment.indent as f32) * char_width;
+                let shift = (segment.start_x(&layout) - segment.indent as f32) * char_width;
                 let collapsed = fold_starts.get(&index).copied().filter(|_| segment.first);
                 // lineNumbers.ts marks only the primary cursor's line active.
                 let number = div()
@@ -1995,7 +1999,7 @@ impl Workbench {
                 let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
                 let mut show_more = None;
                 match line_overflow(text, self.stop_rendering_line_after) {
-                    None => content = content.children(injected_text_view::line_text_pieces(expand_tabs(text, tab_size), runs.collect(), text, &layout, tab_size, char_width)),
+                    None => content = content.children(injected_text_view::line_text_pieces(runs.collect(), text, &layout, tab_size, char_width)),
                     Some((limit, byte, label)) => {
                         // viewLineRenderer.ts: the first `stopRenderingLineAfter` chars, then the .mtkoverflow "Show more" span.
                         let rendered = expand_tabs(&text[..byte], tab_size);
@@ -2060,7 +2064,7 @@ impl Workbench {
                 if let Some(target) = self.text_drag.as_ref().and_then(|drag| drag.target).or(self.drop_target()).filter(|target| target.line == index) {
                     content = content.child(self.drop_target_marker(layout.x(target.column) * char_width));
                 }
-                let segment_columns = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
+                let segment_columns = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
                 // The click handlers take the model text's visible column; the injected text's x is left out here.
                 let visible_at = move |workbench: &Workbench, x: gpui::Pixels| {
                     let x = ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
@@ -2329,7 +2333,7 @@ impl Workbench {
         let last_line = editor.view_line_count() - 1;
         let segment = editor.segment(view_line.min(last_line));
         let layout = editor.line_layout(segment.line);
-        let (start, end) = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
+        let (start, end) = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
         let column = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
         (segment.line, layout.model_visible(column), x >= 0. && view_line <= last_line)
     }

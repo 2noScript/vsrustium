@@ -569,6 +569,7 @@ pub struct Workbench {
     pub testing: testing_service::TestingService,
     testing_view: testing_view::TestingView,
     multi_diff_layout_logs: Vec<editor_view::multi_diff_editor_view::MultiDiffLayoutLog>,
+    multi_diff_sash: editor_view::multi_diff_editor_view::MultiDiffSash,
 }
 
 impl Render for Workbench {
@@ -901,6 +902,7 @@ impl Workbench {
             testing: Default::default(),
             testing_view: Default::default(),
             multi_diff_layout_logs: Vec::new(),
+            multi_diff_sash: Default::default(),
         };
         crate::main_thread_commands::register_commands_documentation(&mut workbench);
         workbench.editors.disposed.settings = Some(workbench.settings.clone());

@@ -26,6 +26,8 @@ pub struct InjectedText {
     pub position: Position,
     /// The drawn width in editor columns (fractional when the text uses another font size or has padding).
     pub columns: f32,
+    /// `InjectedTextOptions.content`: the injected chars, which the tab stops after them count (`_renderLine`).
+    pub content: String,
     pub owner: InjectionOwner,
     /// The owner's index of what it drew here.
     pub id: usize,
@@ -36,27 +38,40 @@ pub struct InjectedText {
 
 /// The x of every model column of one line, in editor columns from the line's start: `column_x`, the injected
 /// texts' widths added (`ModelLineProjectionData.translateToOutputPosition`).
-// shortcut: tab stops after an injected text ignore its width, where upstream counts its chars; a tab right after
-// an inlay hint draws up to one tab stop off. Count the injected chars in `visible_column` when that shows up.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineLayout {
     /// The x in columns of each char boundary without the injections (`column_x`), `len + 1` entries.
     text_x: Vec<f32>,
+    /// The visible column each char starts at, the injected chars before it counted (`_renderLine`'s `visibleColumn`).
+    visible: Vec<usize>,
     /// (char column, width) of each injection, by column.
     injections: Vec<(usize, f32)>,
 }
 
 impl LineLayout {
-    pub fn new(text: &str, tab_size: usize, injections: impl IntoIterator<Item = (usize, f32)>) -> Self {
+    /// `injections` are (char column, width, content) by column.
+    pub fn new<'a>(text: &str, tab_size: usize, injections: impl IntoIterator<Item = (usize, f32, &'a str)>) -> Self {
+        let injections: Vec<_> = injections.into_iter().collect();
         let mut text_x = Vec::with_capacity(text.len() + 1);
+        let mut visible_at = Vec::with_capacity(text.len());
         let (mut visible, mut x) = (0, 0.);
+        let mut pending = injections.iter().peekable();
         text_x.push(0.);
-        for c in text.chars() {
+        for (column, c) in text.chars().enumerate() {
+            while let Some((_, _, content)) = pending.next_if(|(at, ..)| *at == column) {
+                visible = content.chars().fold(visible, |visible, c| visible + char_columns(c, visible, tab_size));
+            }
+            visible_at.push(visible);
             x += char_advance(c, visible, tab_size);
             visible += char_columns(c, visible, tab_size);
             text_x.push(x);
         }
-        LineLayout { text_x, injections: injections.into_iter().collect() }
+        LineLayout { text_x, visible: visible_at, injections: injections.into_iter().map(|(column, width, _)| (column, width)).collect() }
+    }
+
+    /// The visible column char `column` starts at, the injected chars before it counted.
+    pub fn visible(&self, column: usize) -> usize {
+        self.visible[column]
     }
 
     fn len(&self) -> usize {
@@ -135,7 +150,7 @@ impl OpenEditor {
     /// The x of every column of model line `line`.
     pub fn line_layout(&self, line: usize) -> LineLayout {
         let document = self.document();
-        LineLayout::new(&document.lines[line], document.indentation.tab_size, self.injected_text_on(line).iter().map(|injection| (injection.position.column, injection.columns)))
+        LineLayout::new(&document.lines[line], document.indentation.tab_size, self.injected_text_on(line).iter().map(|injection| (injection.position.column, injection.columns, injection.content.as_str())))
     }
 
     /// `changeDecorations` of one owner's injected text: replaces what it injected before; the lines with
