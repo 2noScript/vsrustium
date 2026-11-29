@@ -58,7 +58,7 @@ impl OpenEditor {
 
     /// `onHiddenRangesChanges`: a selection end on a hidden line moves to its fold line through `setSelections`,
     /// so the word highlights follow and Cursor Undo can bring the cursor back.
-    fn adjust_selections_to_folds(&mut self) {
+    pub(super) fn adjust_selections_to_folds(&mut self) {
         let mut selections = self.selections.clone();
         if self.folding.adjust_selections(&self.document().lines, &mut selections) {
             self.set_selections(selections);
