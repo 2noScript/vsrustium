@@ -3,6 +3,9 @@
 
 use diff::{LineRange, LineRangeMapping};
 
+use crate::editor::folding::tracked;
+use crate::editor::{Position, TextModel};
+
 /// diffEditorViewModel.ts `RevealPreference`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RevealPreference {
@@ -166,9 +169,43 @@ pub fn flatten_symbols(symbols: &serde_json::Value, into: &mut Vec<OutlineSymbol
     }
 }
 
+/// `updateUnchangedRegions`: the last regions where their `unchanged` decorations (`AlwaysGrowsWhenTypingAtEdges`)
+/// went through the models' edits since the versions `seen`, their visible lines clipped, each overlapping the one
+/// before dropped (`filterWithPrevious`). The regions stay where they were when the edit log no longer reaches back.
+pub fn track(last: &[UnchangedRegion], seen: (u32, u32), original: &TextModel, modified: &TextModel) -> Vec<UnchangedRegion> {
+    let mut tracked = Vec::new();
+    let mut previous: Option<UnchangedRegion> = None;
+    for region in last {
+        let original_range = tracked_lines(region.original_range(), original, seen.0);
+        let modified_range = tracked_lines(region.modified_range(), modified, seen.1);
+        let length = original_range.end - original_range.start;
+        let visible_top = region.visible_top.min(length);
+        let visible_bottom = region.visible_bottom.min(length - visible_top);
+        let current = UnchangedRegion { original_line: original_range.start, modified_line: modified_range.start, line_count: length, visible_top, visible_bottom };
+        let keep = previous.is_none_or(|previous| current.modified_line >= previous.modified_line + previous.line_count && current.original_line >= previous.original_line + previous.line_count);
+        previous = Some(current);
+        if keep {
+            tracked.push(current);
+        }
+    }
+    tracked
+}
+
+/// `LineRange.fromRangeInclusive` of a `toInclusiveRange` decoration after the edits since `seen`.
+fn tracked_lines(range: LineRange, model: &TextModel, seen: u32) -> LineRange {
+    if !model.edits.first().is_some_and(|(version, ..)| *version <= seen) {
+        return range;
+    }
+    // The end column stands for `Number.MAX_SAFE_INTEGER` clamped to the line's end: past every edit on that line.
+    let (mut start, mut end) = (Position::new(range.start - 1, 0), Position::new(range.end - 2, u32::MAX as usize));
+    for &(_, edit_start, edit_end, new_end) in model.edits.iter().filter(|(version, ..)| *version >= seen) {
+        start = tracked(start, edit_start, edit_end, new_end, true);
+        end = tracked(end, edit_start, edit_end, new_end, false);
+    }
+    LineRange::new(start.line + 1, end.line + 2)
+}
+
 /// `updateUnchangedRegions`: the regions of a new diff, keeping the lines the last regions showed.
-/// shortcut: the last regions keep their line numbers where upstream tracks them through edits with decorations; an
-/// edit above a revealed region can collapse it again. Upgrade when models get tracked decorations.
 pub fn transfer(new: Vec<UnchangedRegion>, last: &[UnchangedRegion], original_count: usize, modified_count: usize) -> Vec<UnchangedRegion> {
     if last.is_empty() {
         return new;
@@ -263,6 +300,22 @@ mod tests {
         last[1].show_all();
         let new = UnchangedRegion::from_diffs(&[change((50, 51), (50, 51))], 100, 100, 3, 3);
         let kept = transfer(new, &last, 100, 100);
+        assert!(!kept[0].is_fully_revealed());
+        assert!(kept[1].is_fully_revealed());
+    }
+
+    #[test]
+    fn a_revealed_region_stays_revealed_after_a_line_inserted_above_it() {
+        let text: String = (1..=100).map(|line| format!("{line}\n")).collect();
+        let (original, mut modified) = (crate::editor::test_editor(text.trim_end(), "\n"), crate::editor::test_editor(text.trim_end(), "\n"));
+        let mut last = UnchangedRegion::from_diffs(&[change((50, 51), (50, 51))], 100, 100, 3, 3);
+        last[1].show_all();
+        let seen = (original.text_model().version_id, modified.text_model().version_id);
+        modified.type_text("0\n");
+        let new = UnchangedRegion::from_diffs(&[change((50, 51), (51, 52))], 100, 101, 3, 3);
+        let tracked = track(&last, seen, &original.text_model(), &modified.text_model());
+        assert_eq!((tracked[1].original_line, tracked[1].modified_line), (54, 55));
+        let kept = transfer(new, &tracked, 100, 101);
         assert!(!kept[0].is_fully_revealed());
         assert!(kept[1].is_fully_revealed());
     }

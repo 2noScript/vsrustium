@@ -1462,7 +1462,7 @@ pub(super) mod tests {
         assert_eq!((change.version_id, change.changes.len(), model.document().eol, model.is_dirty()), (2, 0, "\r\n", true));
     }
 
-    pub(in crate::editor) fn editor(text: &str, eol: &'static str) -> OpenEditor {
+    pub(crate) fn editor(text: &str, eol: &'static str) -> OpenEditor {
         let document = TextDocument {
             scheme: "file".into(),
             path: PathBuf::from("/w/a.ts"),

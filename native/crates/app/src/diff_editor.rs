@@ -115,7 +115,8 @@ impl DiffInput {
 
     /// `updateUnchangedRegions` when the diff or the line counts changed; without `hide_unchanged` (minimum and
     /// context line counts) no region, as the view model resets them when the option goes off.
-    pub fn update_unchanged(&mut self, original_count: usize, modified_count: usize, hide_unchanged: Option<(usize, usize)>) {
+    pub fn update_unchanged(&mut self, original: &crate::editor::TextModel, modified: &crate::editor::TextModel, hide_unchanged: Option<(usize, usize)>) {
+        let (original_count, modified_count) = (original.document.lines.len(), modified.document.lines.len());
         let Some((min_hidden, min_context)) = hide_unchanged else {
             self.unchanged.clear();
             self.unchanged_key = None;
@@ -127,7 +128,11 @@ impl DiffInput {
             return;
         }
         let new = UnchangedRegion::from_diffs(&computed.diff.changes, original_count, modified_count, min_hidden, min_context);
-        self.unchanged = unchanged_regions::transfer(new, &self.unchanged, original_count, modified_count);
+        let last = match self.unchanged_key {
+            Some((seen, ..)) => unchanged_regions::track(&self.unchanged, seen, original, modified),
+            None => Vec::new(),
+        };
+        self.unchanged = unchanged_regions::transfer(new, &last, original_count, modified_count);
         // hideUnchangedRegionsFeature.ts: one region covering the whole modified model (no change) shows nothing.
         if let [only] = self.unchanged[..]
             && only.modified_line == 1

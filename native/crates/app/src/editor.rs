@@ -32,6 +32,8 @@ mod comment;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;
+#[cfg(test)]
+pub(crate) use edit::tests::editor as test_editor;
 pub mod edit_stack;
 pub mod find;
 pub mod folding;
