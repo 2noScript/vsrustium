@@ -114,6 +114,7 @@ fn open_process_explorer(workbench: WeakEntity<Workbench>, storage: Arc<Mutex<St
         titlebar: Some(TitlebarOptions { title: Some("Process Explorer".into()), appears_transparent: false, traffic_light_position: None }),
         // `alwaysOnTop`: an NSPanel at the floating window level.
         kind: WindowKind::Floating,
+        app_id: crate::product::linux_desktop_name(),
         ..Default::default()
     };
     let opened = cx.open_window(options, |window, cx| {
