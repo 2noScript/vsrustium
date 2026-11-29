@@ -7,7 +7,7 @@
 //! (editorCommands.ts) and `_workbench.openScmMultiDiffEditor` (scmMultiDiffSourceResolver.ts).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, Context, Div, FontWeight, ScrollWheelEvent, Stateful, StyledText, Window, canvas, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use super::{EDITOR_FONT, EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::diff_editor::{Side, ZoneSide, diff_options};
-use crate::editor::{LINE_HEIGHT, OpenEditor, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
+use crate::editor::{EditReason, LINE_HEIGHT, OpenEditor, Position, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
@@ -69,6 +69,13 @@ impl std::ops::Deref for SideLines<'_> {
 }
 /// scmMultiDiffSourceResolver.ts `ScmMultiDiffSourceResolver.scheme`.
 const SCM_MULTI_DIFF_SOURCE: &str = "scm-multi-diff-source";
+
+/// An open layout debug log: the multi diff editor's model id, the log model's path and the state it last wrote.
+pub(in crate::workbench) struct MultiDiffLayoutLog {
+    multi_diff: u32,
+    log: PathBuf,
+    previous: Value,
+}
 
 impl Workbench {
     pub(in crate::workbench) fn register_multi_diff_editor_commands(&mut self) {
@@ -129,10 +136,24 @@ impl Workbench {
         self.multi_diff_file_list_enabled() && self.profile_storage.lock().unwrap().get(FILE_LIST_HIDDEN_KEY) != Some("true")
     }
 
-    /// actions.ts `OpenMultiDiffEditorLayoutDebugAction`: an `inmemory` jsonl model of the layout state, opened pinned.
-    // shortcut: one snapshot line, where upstream's model appends a line per layout change; until the layout is observable.
+    /// actions.ts `OpenMultiDiffEditorLayoutDebugAction`: an `inmemory` jsonl model in the side group whose first line
+    /// sets the layout state; multiDiffEditorLayoutDebug.ts then appends a JSON patch line per change of the state.
     fn open_multi_diff_layout_debug(&mut self, cx: &mut Context<Self>) {
-        let Some(input) = self.editors.active_multi_diff() else { return };
+        let Some(multi_diff) = self.editors.active_tab().map(|tab| tab.model_id).filter(|id| self.editors.multi_diffs.contains_key(id)) else { return };
+        let state = self.multi_diff_layout_state(multi_diff).expect("the active tab is a multi diff editor");
+        let id = self.editors.editors.len() + self.editors.models.len() + 1;
+        let path = PathBuf::from(format!("/multi-diff-editor-layout-{id}.jsonl"));
+        let line = json!({ "timestamp": now_millis(), "set": state });
+        let document = TextDocument::from_text("inmemory", &path, &format!("{line}\n"), "utf8".into(), Some("jsonl"), &self.languages, &self.settings.lock().unwrap());
+        self.activate_column(&json!(crate::workbench::webview_panels::SIDE_GROUP), Some(("inmemory", &path)));
+        self.editors.open(document, false);
+        self.multi_diff_layout_logs.push(MultiDiffLayoutLog { multi_diff, log: path, previous: state });
+        self.editors_changed(cx);
+    }
+
+    /// multiDiffEditorWidgetImpl.ts `layoutDebugState` of the multi diff editor `multi_diff`, while it is open.
+    fn multi_diff_layout_state(&self, multi_diff: u32) -> Option<Value> {
+        let input = self.editors.multi_diffs.get(&multi_diff)?;
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
         let mut offset = 0.;
@@ -144,12 +165,24 @@ impl Workbench {
             items.push(json!({ "label": label, "originalUri": uri(&file.original), "modifiedUri": uri(&file.modified), "collapsed": file.collapsed, "verticalState": { "contentHeight": height, "itemViewportOffset": offset - input.scroll_top } }));
             offset += height;
         }
-        let state = json!({ "scrollTop": input.scroll_top, "viewHeight": input.view_height.get(), "contentHeight": offset, "items": items });
-        let id = self.editors.editors.len() + self.editors.models.len() + 1;
-        let path = format!("/multi-diff-editor-layout-{id}.jsonl");
-        let document = TextDocument::from_text("inmemory", Path::new(&path), &format!("{state}\n"), "utf8".into(), Some("jsonl"), &self.languages, &self.settings.lock().unwrap());
-        self.editors.open(document, false);
-        self.editors_changed(cx);
+        Some(json!({ "scrollTop": input.scroll_top, "viewHeight": input.view_height.get(), "contentHeight": offset, "items": items }))
+    }
+
+    /// multiDiffEditorLayoutDebug.ts `createMultiDiffEditorLayoutDebugModel`'s autorun: each log whose multi diff editor
+    /// and model are open gets `{ timestamp, patch }` when the state changed.
+    pub(in crate::workbench) fn append_multi_diff_layout_logs(&mut self) {
+        for mut log in std::mem::take(&mut self.multi_diff_layout_logs) {
+            let Some(state) = self.multi_diff_layout_state(log.multi_diff) else { continue };
+            let Some(model) = self.editors.model_mut("inmemory", &log.log) else { continue };
+            let patch = json_patch(&log.previous, &state, "");
+            if !patch.is_empty() {
+                let end = Position::new(model.document().lines.len() - 1, model.document().lines.last().map_or(0, |line| line.chars().count()));
+                let line = json!({ "timestamp": now_millis(), "patch": patch });
+                drop(model.execute_edits(vec![(end, end, format!("{line}\n"), false)], None, EditReason::ApplyEdits));
+                log.previous = state;
+            }
+            self.multi_diff_layout_logs.push(log);
+        }
     }
 
     /// editorCommands.ts `_workbench.openMultiDiffEditor`: `{ multiDiffSourceUri?, title, resources?, reveal? }`.
@@ -1324,3 +1357,39 @@ fn rows_height(rows: &[Row], line_height: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis())
+}
+
+/// multiDiffEditorLayoutDebug.ts `createJsonPatch`: arrays of another length and values of another kind are replaced
+/// whole, objects and arrays of one length patched per key or index; `path` is the JSON pointer of the pair.
+fn json_patch(previous: &Value, next: &Value, path: &str) -> Vec<Value> {
+    if previous == next {
+        return Vec::new();
+    }
+    let pointer = |key: &str| format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+    match (previous, next) {
+        (Value::Array(previous), Value::Array(next)) if previous.len() == next.len() => {
+            let mut operations = Vec::new();
+            for (index, (previous, next)) in previous.iter().zip(next).enumerate() {
+                operations.extend(json_patch(previous, next, &pointer(&index.to_string())));
+            }
+            operations
+        }
+        (Value::Object(previous), Value::Object(next)) => {
+            let mut operations = Vec::new();
+            for key in previous.keys().filter(|key| !next.contains_key(*key)) {
+                operations.push(json!({ "op": "remove", "path": pointer(key) }));
+            }
+            for (key, value) in next {
+                match previous.get(key) {
+                    None => operations.push(json!({ "op": "add", "path": pointer(key), "value": value })),
+                    Some(previous) => operations.extend(json_patch(previous, value, &pointer(key))),
+                }
+            }
+            operations
+        }
+        _ => vec![json!({ "op": "replace", "path": path, "value": next })],
+    }
+}

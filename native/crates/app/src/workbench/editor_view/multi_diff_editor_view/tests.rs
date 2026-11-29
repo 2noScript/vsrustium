@@ -157,11 +157,21 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     assert_eq!(visible(&workbench, cx), json!(true));
     cx.run_until_parked();
 
-    // The layout debug state opens as a jsonl model.
+    // The layout debug state opens as a jsonl model in the side group, which then logs each change as a JSON patch.
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.openLayoutDebug", Vec::new(), window, cx)));
-    let line = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[0].clone());
-    let state: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(state["items"][0]["collapsed"], false);
+    let lines = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone());
+    let first: Value = serde_json::from_str(&lines(cx)[0]).unwrap();
+    assert_eq!(first["set"]["items"][0]["collapsed"], false);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 2);
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.multi_diffs.values_mut().next().unwrap().files[0].collapsed = true;
+        workbench.append_multi_diff_layout_logs();
+    });
+    let written = lines(cx);
+    let last: Value = serde_json::from_str(&written[written.len() - 2]).unwrap();
+    assert!(last["patch"].as_array().unwrap().contains(&json!({ "op": "replace", "path": "/items/0/collapsed", "value": true })), "{written:?}");
+    workbench.update(cx, |workbench, _| workbench.append_multi_diff_layout_logs());
+    assert_eq!(lines(cx).len(), written.len(), "an unchanged state appends nothing");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
