@@ -86,8 +86,9 @@ impl Workbench {
 
     /// `keybinding_commands` maps an item's command to the command whose keybinding it shows, as compositeBar.ts's
     /// pin toggles carry their view container's id.
-    pub(super) fn show_context_menu_with_keybindings(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_aligned(actions, keybinding_commands, context, anchor, Vec::new(), LayoutAnchorPosition::Before, window, cx);
+    #[allow(clippy::too_many_arguments, reason = "the menu, its keybindings, context, anchor and arguments")]
+    pub(super) fn show_context_menu_with_keybindings(&mut self, actions: Vec<MenuAction>, keybinding_commands: &HashMap<String, String>, context: &HashMap<String, Value>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_aligned(actions, keybinding_commands, context, anchor, args, LayoutAnchorPosition::Before, window, cx);
     }
 
     /// A toolbar's dropdown with `AnchorAlignment.RIGHT`: the menu's right edge at the button's.
