@@ -532,4 +532,46 @@ mod tests {
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoints.len()), 0, "the stop removes the breakpoint");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[gpui::test]
+    fn a_start_or_restart_saves_the_dirty_editors_unless_a_child_session_or_suppressed(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-save-before-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.js");
+        std::fs::write(&file, "").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.adapter_types.push("mock".into());
+            workbench.open_file(file.clone(), true, window, cx);
+        });
+        let mut start = |options: Value, typed: &str| {
+            cx.simulate_input(typed);
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.start_debugging(None, json!({ "type": "mock", "request": "launch", "name": "Mock" }), options, DebugTasks::PreLaunch, window, cx)));
+            for _ in 0..10 {
+                cx.run_until_parked();
+                for message in host.try_iter() {
+                    if let Some(reply) = message.reply {
+                        let _ = reply.send(Ok(Value::Null));
+                    }
+                }
+            }
+            std::fs::read_to_string(&file).unwrap()
+        };
+        assert_eq!(start(json!({ "parentSessionID": "parent" }), "a"), "", "a child session saves nothing");
+        assert_eq!(start(json!({ "suppressSaveBeforeStart": true }), "b"), "");
+        assert_eq!(start(json!({}), "c"), "abc");
+
+        cx.simulate_input("d");
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.sessions.push(Session::new("s".into(), 1, json!({ "name": "Mock", "type": "mock", "request": "launch" }), json!({}), None, json!({})));
+            drop(workbench.restart_session("s".into(), None, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "abcd", "saveBeforeRestart");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

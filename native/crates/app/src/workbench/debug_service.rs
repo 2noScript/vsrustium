@@ -1244,6 +1244,10 @@ fn evaluation_result(name: String, result: Result<Value, String>) -> Variable {
 async fn start_debugging_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, name_or_config: Value, options: Value, tasks: DebugTasks) -> Result<bool, String> {
     let activation = on_workbench(this, cx, |workbench, _, _| workbench.host.activate_by_event("onDebug"))?;
     let _ = activation.await;
+    // debugService.ts `startDebugging`: `saveBeforeStart` defaults to `!options.parentSession`; the host passes `suppressSaveBeforeStart`.
+    if options["suppressSaveBeforeStart"].as_bool().map_or(options["parentSessionID"].is_null(), |suppress| !suppress) {
+        save_all_before_debug_start(this, cx).await?;
+    }
     let launch = match &folder {
         Some(folder) => Some(on_workbench(this, cx, |workbench, _, _| workbench.folder_launch(folder))?),
         None => None,
@@ -1264,6 +1268,30 @@ async fn start_debugging_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindow
     };
     let launch_inputs = launch.map(|launch| launch.inputs).unwrap_or_default();
     create_session(this, cx, folder, config, options, launch_inputs, tasks).await
+}
+
+/// debugUtils.ts `saveAllBeforeDebugStart`: unless `debug.saveBeforeStart` (for the active editor's language) is
+/// `none`, the dirty editors save, with `allEditorsInActiveGroup` an untitled active editor too; then the settings reload.
+async fn save_all_before_debug_start(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    let mode = on_workbench(this, cx, |workbench, _, _| {
+        let language = workbench.editors.active().map(|editor| editor.document().language_id.clone());
+        let overrides = config::configuration::Overrides { resource: None, override_identifier: language.as_deref() };
+        workbench.settings.lock().unwrap().get_value(Some("debug.saveBeforeStart"), &overrides).unwrap_or(Value::Null)
+    })?;
+    if mode != "none" {
+        let saves = on_workbench(this, cx, |workbench, _, cx| workbench.save_all_editors(false, cx))?;
+        futures::future::join_all(saves).await;
+        if mode == "allEditorsInActiveGroup" {
+            let save = on_workbench(this, cx, |workbench, _, cx| {
+                let index = workbench.editors.active_index().filter(|index| workbench.editors.editors[*index].document().scheme == "untitled")?;
+                Some(workbench.save_editor(index, cx))
+            })?;
+            if let Some(save) = save {
+                let _ = save.await;
+            }
+        }
+    }
+    on_workbench(this, cx, |workbench, _, cx| workbench.reload_changed_settings_files(cx))
 }
 
 /// A compound: each named configuration of the same launch.json, a success only when all start.
@@ -1499,6 +1527,14 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
 }
 
 async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, session_id: &str, restart_data: Option<Value>) -> Result<(), String> {
+    // debugSession.ts `saveBeforeRestart`: `options.saveBeforeRestart ?? !options.parentSession`.
+    let save_before_restart = on_workbench(this, cx, |workbench, _, _| {
+        let session = workbench.debug.session(session_id)?;
+        Some(session.options["suppressSaveBeforeStart"].as_bool().map_or(session.parent.is_none(), |suppress| !suppress))
+    })?;
+    if save_before_restart == Some(true) {
+        save_all_before_debug_start(this, cx).await?;
+    }
     let tasks = if restart_data.is_some() { DebugTasks::None } else { DebugTasks::Restart };
     let found = on_workbench(this, cx, |workbench, _, _| {
         let session = workbench.debug.session(session_id)?;
