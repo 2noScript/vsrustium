@@ -229,7 +229,7 @@ impl Workbench {
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
         }
-        let title = self.side_bar_title("Testing").child(actions);
+        let title = self.side_bar_title(super::view_locations::TESTING_CONTAINER, "Testing").child(actions);
         let mut body = div().id("testing-tree").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
         if !has_tests {
             // testingExplorerView.ts `testingViewWelcome`, for a workspace without a test provider.

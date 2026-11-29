@@ -149,7 +149,9 @@ impl Workbench {
         let widget = widget_of(kind);
         let items = self.list_items(index, widget);
         let setting = &self.settings_editor.model.settings[index];
-        let show_add = match widget {
+        // settingsTree.ts passes `isReadOnly` under a policy to the array and include/exclude widgets, not to objects.
+        let read_only = widget != Widget::Object && self.settings_editor.inspections[index].has_policy_value;
+        let show_add = !read_only && match widget {
             Widget::List => lists::array_shows_add_button(setting, items.len()),
             Widget::Object => lists::object_shows_add_button(setting, &items),
             Widget::Exclude | Widget::Include => true,
@@ -173,7 +175,7 @@ impl Workbench {
         for (row, item) in items.iter().enumerate() {
             rows.push(match editing == Some(row) {
                 true => self.list_edit_row(index, widget, window, cx),
-                false => self.list_data_row(index, widget, row, item, list_focused, cx),
+                false => self.list_data_row(index, widget, row, item, list_focused, read_only, cx),
             });
         }
         let adding = editing == Some(items.len());
@@ -221,7 +223,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn list_data_row(&mut self, index: usize, widget: Widget, row: usize, item: &ListItem, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn list_data_row(&mut self, index: usize, widget: Widget, row: usize, item: &ListItem, list_focused: bool, read_only: bool, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.settings_editor.list;
         let selected = state.setting == Some(index) && state.selected == Some(row);
         let hovered = state.hovered == Some((index, row));
@@ -250,12 +252,15 @@ impl Workbench {
             }
         };
         let names = strings(widget);
-        let mut actions: Vec<AnyElement> = vec![self.list_action(index, row, "edit", names.edit, 4., cx)];
-        if widget == Widget::Object && item.resetable {
-            actions.push(self.list_action(index, row, "discard", "Reset Item", 2., cx));
-        }
-        if widget != Widget::Object || item.removable {
-            actions.push(self.list_action(index, row, "close", names.delete, 2., cx));
+        let mut actions: Vec<AnyElement> = Vec::new();
+        if !read_only {
+            actions.push(self.list_action(index, row, "edit", names.edit, 4., cx));
+            if widget == Widget::Object && item.resetable {
+                actions.push(self.list_action(index, row, "discard", "Reset Item", 2., cx));
+            }
+            if widget != Widget::Object || item.removable {
+                actions.push(self.list_action(index, row, "close", names.delete, 2., cx));
+            }
         }
         let title = row_title(widget, item);
         div()
@@ -277,7 +282,7 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                if event.click_count == 2 {
+                if event.click_count == 2 && !read_only {
                     workbench.start_list_edit(index, Some(row), window, cx);
                     return;
                 }
