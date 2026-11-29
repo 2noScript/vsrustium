@@ -1,12 +1,183 @@
 # Port roadmap
 
-Milestones from today to a shippable port, each with its scope, its done-when check and the ledger rows it moves. `port/ledger.md` stays the source of truth for status and evidence; this file only says in which milestone a row moves. Open work, now and later, is listed in `port/todo.md`. Every `todo`, `stub` and `ported` row of the ledger is named exactly once below (checked by the command at the end).
+Milestones from today to a shippable port, each with its scope, its done-when check and the ledger rows it moves. `port/ledger.md` stays the source of truth for status and evidence; this file only says in which milestone a row moves. Open work, now and later, is the "Open work" section below. Every `todo`, `stub` and `ported` row of the ledger is named exactly once below (checked by the command at the end).
 
 Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Code 1.147.0: UI, keyboard and mouse, the main-thread side the extension host calls, persistence, same look and behavior, upstream logic and tests ported, checked against the reference. Fewer complete features beat more partial ones; a `shortcut:` is only for a missing platform capability or a product decision.
 
 Mouse cursors are part of the look (Artur): every element gets the cursor the reference CSS gives it (`rg 'cursor:' src/vs --glob '*.css'`): `pointer` on clickable items (activity bar, tabs, list rows, status bar items with a command, buttons, links), `text` over editor text and input fields, the resize cursors on sashes, `default` elsewhere. GPUI: `.cursor_pointer()`, `.cursor_text()`, `.cursor_ew_resize()` and the like on the element, never a window-wide cursor.
 
 Ledger today: 364 verified, 75 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
+
+## Open work
+
+The one list of open work, now and later. An item leaves it in the commit that closes it: delete its table row.
+
+Classes from the gap audit: 1 stale (prove with a named test, drop the comment), 2 platform limit (Artur: accepted, one line in port/notes.md "Accepted platform differences"), 3 behavior gap vs 1.147.0 (port 1:1 with a fail-without-fix test), 4 removed by an existing decision (cite it). Size: S, M, L. A row whose items are open stays `ported` until they close.
+
+| section | open | owner |
+|---|---:|---|
+| [Decisions waiting on Artur](#decisions-waiting-on-artur) | 1 | Artur |
+| [Gap audit: editor](#gap-audit-editor) | 39 | branch `port-audit-editor` |
+| [Gap audit: views](#gap-audit-views) | 20 | branch `port-audit-views` |
+| [Gap audit: shell](#gap-audit-shell) | 31 | branch `port-audit-shell` |
+| [Gap audit: platform](#gap-audit-platform) | 13 | branch `port-audit-platform` |
+| [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
+| [Later](#later) | 8 | manager |
+
+### Decisions waiting on Artur
+
+| item | note |
+|---|---|
+| Merge gate additions | `/skill:retro` and a window-open check (count of app windows, not only "process alive") |
+
+### Gap audit: editor
+
+Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Scheduling differences" only with a measured same result and typing on a 50k-line TS file under 16 ms per edit; otherwise class 3.
+
+| where | gap | ledger row | class | size |
+|---|---|---|---|---|
+| define_keybinding.rs:182 | mark message in the editor hover | workbench/contrib/preferences | 3 | S |
+| inspect_tokens.rs:3 | semantic token rows | workbench/contrib/codeEditor | 3 | M |
+| accessibility.rs:74 | BreakpointTextProperty; ledger "breakpoints wait for milestone 16" | workbench/contrib/accessibilitySignals | 3 | M |
+| inline_progress.rs:2 | room via injected text | editor/contrib/inlineProgress | 3 | M |
+| clipboard.rs:298, word_wrap.rs:138 | wide chars as two columns, full-width advance | editor/common, editor/browser | 3 | L |
+| text_input.rs:194, :262 | IME candidate window placement and multi-line; caret in marked text | editor/browser | 3 | M |
+| injected_text.rs:4, :35 | cursor stops after injections (L); tab stops (S) | editor/contrib/inlayHints | 3 | L |
+| word_wrap.rs:121 | breaks inside injected text | editor/browser | 3 | M |
+| linked_editing.rs:20, semantic_tokens.rs:28, color_detector.rs:21 | LanguageFeatureDebounceService | linkedEditing, semanticTokens, colorPicker | 3 | M |
+| linked_editing.rs:274 | empty range 1px | editor/contrib/linkedEditing | 3 | S |
+| semantic_tokens.rs:87, :89, :136 | per-model tokens (M); reset on language change (S); setting vs theme split (S) | semanticTokens | 3 | M |
+| brackets.rs:423 | unclosed pair range | editor/contrib/bracketMatching | 3 | M |
+| smart_select.rs:188 | 50-char window | editor/contrib/smartSelect | 3 | S |
+| find/controller.rs:101 | model EOL in the seed string | editor/contrib/find | 3 | S |
+| edit.rs:795 | pushEOL on the undo stack | editor/common, platform/undoRedo | 3 | M |
+| unchanged_regions.rs:170 | regions tracked through edits | diff editor | 3 | M |
+| bulk_text_edits.rs:159 | delete soft-revert, move onto an open model | workbench/contrib/bulkEdit | 3 | M |
+| bulk_undo.rs:96 | reload other schemes | platform/undoRedo | 3 | S |
+| language_detection.rs:4 | all untitled models | workbench/contrib/languageDetection | 3 | M |
+| code_actions.rs:267, :888 | action widget focus (L); menu-contributed hover actions (S, AI entry class 4) | editor/contrib/codeAction | 3 | L |
+| suggest_controller.rs:803, :822 | additional edits position tracking (S); snippet items in `_executeCompletionItemProvider` (M) | editor/contrib/suggest | 3 | M |
+| text_input.rs:160 | local history source after undo/redo | workbench/contrib/localHistory | 3 | S |
+| content_hover_view.rs:449, content_hover.rs:481 | tooltip target (S); Tab stops inside parts (M) | editor/contrib/hover | 3 | M |
+| host_requests.rs:243, :360, :387, :566 | FS provider model read (L); computeMoreMinimalEdits (M); save answer after dialogs (M); cursorStyle/lineNumbers (M) | MainThreadDocuments, MainThreadTextEditors | 3 | L |
+| marker_navigation.rs:447, parameter_hints.rs | 6px scrollbars | gotoError, parameterHints | 3 | S |
+| inline_completions.rs:424 | semanticId | editor/contrib/inlineCompletions | 3 | S |
+| inspect_tokens.rs:192 | long lines | workbench/contrib/codeEditor | 3 | S |
+| standalone_color_picker.rs:4 | focus | editor/contrib/colorPicker | 3 | M |
+| editor_view.rs:933 | suppressMouseDown diagonal zones | workbench/contrib/multiDiffEditor | 3 | S |
+| text_decorations.rs:55, :65 | outline outside the box (S); inline content text (M) | editor/browser | 3 | M |
+| peek_view.rs:352, quick_diff_widget.rs:138, :524 | embedded editor | editor/contrib/peekView, workbench/contrib/scm | 3 | L |
+| multi_diff_editor_view.rs:94, :128, :167, :195, :618, :1077 | six gaps, M each | workbench/contrib/multiDiffEditor | 3 | L |
+| diff_editor_view.rs:129 | models keyed without the URI query | workbench/services/textmodelResolver | 3 | L |
+| merge_editor_view.rs:5, :118, :182, :250, :471, :1088 | L, M, S, S, M, M | workbench/contrib/mergeEditor | 3 | L |
+| notes.md:897 | sticky scroll Cmd+click cursor move | editor/contrib/stickyScroll | 3 | S |
+| diagnostics.rs:151, :318, find_widget.rs:680, editor_view.rs:1763, :1778 | dotted borders: rewrite the comments, notes entry | editor | 2 | S |
+| action_widget.rs:239, word_operations.rs:98, editor_placeholder.rs:49, minimap.rs:415, inlay_hints_accessibility.rs:2 | scale animation; ICU; line wrapper; no CPU glyph raster at scale 2/3; focused synthetic a11y node: rewrite, notes entry | editor | 2 | S |
+| word_wrap.rs:477 | measure first; class 3 if GPUI gives the offset | editor/browser | 2 | S |
+| syntax.rs:266, :301, :328; minimap.rs:87; minimap_view.rs:432; unicode_highlight.rs:63; indentation.rs:43; comment.rs:45; smart_select.rs:243 | incremental bracket tree, background tokenizer and the rest: scheduling evidence rule above | editor | scheduling | L |
+
+### Gap audit: views
+
+| where | gap | ledger row | class | size |
+|---|---|---|---|---|
+| debug restart | `workbench.action.debug.restart` (a `terminated` event with `restart`) starts a new session; debugService.ts `restartSession` relaunches the same session object, so its Debug Console output stays | contrib/debug | 3 | M |
+| Disassembly view | not ported | contrib/debug | 3 | L |
+| extensionHost launch type | not ported | contrib/debug | 3 | L |
+| debug hover, inline values | debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) | contrib/debug | 3 | L |
+| Testing view count badge | testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) | contrib/testing | 3 | M |
+| local_history_actions.rs:133 | extension FS provider resources | contrib/localHistory | 3 | M |
+| webview_views.rs:76, :204, workbench.rs:1545 | badge; other view containers and `when`; webview views in view_panes | contrib/webviewView | 3 | L |
+| Files m12, explorer.rs:664, files/operations.rs:111 | unreadable folder error in the tree, non-file workspace folders, Finder file paste, reorder folders by drag, revert dirty editors on move, screen reader compact check | contrib/files | 3 | M |
+| Files m12 | explorer errors as dialog, Add Folder error, readonly: likely class 1, prove | contrib/files | 1 | S |
+| sticky tab | shrink with badge | contrib/files | 3 | S |
+| backup_tracker.rs:168, :278 | orphaned backups (services/workingCopy); interactive window backup (contrib/interactive) | services/workingCopy, contrib/interactive | 3 | M |
+| output_actions.rs:296, output_view.rs:278 | open `output:` resource; "..." menu, S each | contrib/output | 3 | S |
+| comment_thread_widget.rs:5, :29, comments_view.rs:4, comment_navigation.rs:3 | several forms; body line height; thread menus, filter highlights and history, markdown body; focus and whole-line ranges | contrib/comments | 3 | M |
+| scm_view.rs:80, :492 | headers as view_panes panes; labels.ts shorten | contrib/scm | 3 | M |
+| notebook_outline.rs:95, folding.rs:122, dnd.rs:89, m17d | sticky rows; levels above 1; multi-range drag; stale cell toolbar actions, restored status bar items, unfocused cell hovers, breadcrumbs `...` | contrib/notebook | 3 | M |
+| extension/ipynb | "differences left" (notes m17 765/775/779/785): mostly class 1, prove; the rest class 3 | extension/ipynb | 1 | M |
+| media_preview.rs:101, :127, :156 | non-file resources; several previews per file; mediaCodecs.ts | contrib/mediaPreview | 3 | M |
+| terminal_view.rs:776, :890 | Ctrl+D exit exception; contributed profiles | contrib/terminal | 3 | M |
+| custom_editors.rs:142, :303, :480, :548 | ask between two defaults; replacement in the closed one's place; user associations; several panels per resource | contrib/customEditor | 3 | M |
+| problems_view.rs:5 | indent guides, focus (multi-select exists) | contrib/markers | 3 | S |
+
+Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays (NSView over Metal); explorer_find.rs:362 filterMatchBorder; logs_actions.rs:46 focus marker; files tooltip line wrapper, pin hover after Cmd+W, compact row folder. logs_actions.rs:56 main.log: one process, no main log; the Open Logs picker lists only logs that exist. Class 4: notebook "Add Cell Output to Chat" (AI).
+
+### Gap audit: shell
+
+| where | gap | ledger row | class | size |
+|---|---|---|---|---|
+| extension/theme-* | breadcrumb symbol, light bulb, language status: likely class 1, prove with pixel-check (host lane) | extension/theme-* | 1 | S |
+| platform/quickinput | anchored pickers for editor tabs, separator buttons (terminal run recent), item hovers; QuickWidget class 1; QuickTree class 4 (chat) | platform/quickinput | 3 | M |
+| contributes.menus | about 38 unmapped ids: debug/*, terminal/*, testing/*, scm/repository*, scm/artifact*, viewContainer/title, webview/context, extension/context, editor/title/run, modalEditor/editorTitle, notebook/cell/execute, notebook/kernelSource, mergeEditor/result/title, comments peek, issue/reporter; chat/*, agents/*, ports/*, statusBar/remoteIndicator class 4; touchBar class 2 | workbench/services/actions | 3 | L |
+| view_locations.rs:523 | extension containers take no added views, hidden state keyed by Explorer | workbench/services/views | 3 | M |
+| workspace_editing.rs:243, :379 | window reopens in place (L); (S) | workbench/services/workspaces | 3 | L |
+| opener.rs:268 | fromWorkspace | workbench/contrib/url | 3 | S |
+| side-by-side editor | editor type for custom editors and media, copied/reopened opens as primary, host sees primary only | workbench/services/preferences | 3 | M |
+| actions.rs:277, :287 | small | MainThreadEditorTabs | 3 | S |
+| command_line.rs:159, :197 | small | | 3 | S |
+| workspace_actions.rs:129 | small | | 3 | S |
+| relauncher.rs:49 | small | | 3 | S |
+| scroll_locking.rs:21 | small | | 3 | S |
+| quick_pick_pin.rs:72 | small | | 3 | S |
+| keyboard.rs:53, :173 | small | | 3 | S |
+| configuration.rs:19 | small | | 3 | S |
+| terminal_editor.rs:35 | small | | 3 | S |
+| inlay_hints.rs:21, :659 | small | | 3 | S |
+| code_lens.rs:67, :312 | small | | 3 | S |
+| settings_editor_view.rs:1346, :1381 | small | | 3 | S |
+| extension_editor.rs:544 | small | | 3 | S |
+| proxy_auth.rs:98 | small | | 3 | S |
+| problems_quick_fix.rs:4 | small | | 3 | S |
+| view_panes.rs:510 | small | | 3 | S |
+| editor_groups.rs:1051 | small | | 3 | S |
+| modal_editor_group.rs:25, keybindings_editor_view.rs:1009 | editor pane registry | | 3 | L |
+| references_peek.rs:67 | embedded editor preview | | 3 | L |
+| terminal_editor.rs:249 | panel terminal persistence | | 3 | L |
+| extension_editor.rs:485 | feature tables | | 3 | L |
+| proxy_auth.rs:48 | proxy login dialog | | 3 | L |
+| welcome_page.rs, walkthrough_part.rs | tests for bold/italic/code runs (422615446e4) and h4 uppercase (f65b6c41a04) go through the rendered path, fail without the call | welcomeGettingStarted, welcomeWalkthrough | 1 | S |
+| language_status.rs | hover 4 px wider; no background under the hovered item | languageStatus | 3 | S |
+
+Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs:928, search_editor_view.rs:436 (dotted borders); context_menu.rs:406, quick_input_view.rs:420 (transforms); middle_scroll.rs:77 (all-scroll cursor); dialog_view.rs:285; settings_editor_view.rs:1451; search_editor_view.rs:487 (screen reader alert); localization.rs:260. Class 4: editor_group_watermark.rs:69 (chat); workspace_trust_view.rs:53 (branding); release_notes.rs:5 (GitHub release feed).
+
+### Gap audit: platform
+
+| where | gap | ledger row | class | size |
+|---|---|---|---|---|
+| exthost/session.rs:755 | generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe | seam/rpc | 3 | L |
+| config/workspace.rs:101 | folders of non-file schemes, with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace | platform/workspace, MainThreadExtensionService | 3 | L |
+| exthost/settings_file_system.rs:3 | `vscode://defaultsettings` only through openTextDocument | MainThreadFileSystem | 3 | M |
+| config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
+| host_sync.rs:179 | notebook cells: only rendered ones | MainThreadTextEditors | 3 | M |
+| nls.rs:29 | per-module messages | workbench/services/localization | 3 | M |
+| theme.rs:151 | `.tmTheme` tokenColors | workbench/services/themes | 3 | M |
+| keybindings_editor.rs:213 | command args metadata | workbench/services/keybinding | 3 | M |
+| settings_editor.rs:935 | `@lang:` value | workbench/contrib/preferences | 3 | M |
+| webview.rs:398 | non-file resources | workbench/contrib/webview | 3 | M |
+| output.rs:265 | logger group and `when` | workbench/services/output | 3 | M |
+| snippets.rs:29 | SnippetBodyInsights | workbench/contrib/snippets | 3 | M |
+| output/filter.rs:100 | hidden areas: last, after the editor audit lands hidden areas; report if it never does | workbench/contrib/output | 3 | M |
+
+### Linux
+
+Gaps of the Linux build (roadmap milestone 23): a macOS feature the Linux build does not have yet. One row per gap, with the state the app shows instead.
+
+| where | gap | Linux shows now | size |
+|---|---|---|---|
+
+### Later
+
+| item | note |
+|---|---|
+| M20 completion check | once every row is `verified`, `removed` or `n/a` (api-tests and pixel-check already met) |
+| M21 uplift to 1.148.0 | postponed by Artur; plan `port/plans/uplift-1.147.0-to-1.148.0.md` |
+| M24 Windows build | after milestone 23 (roadmap); Authenticode certificate is Artur's decision |
+| Oniguruma warnings | the app logs "Invalid regular expression ... unmatched range specifier" for the css, html, less, scss, handlebars and jsx-tags grammars at start (release clean clone), not investigated |
+| Bun host size | dropped from 57 to 41 MiB between milestones 1 and 2, not investigated (`port/results/benchmark.md`) |
+| Wu memory | measured 99 MiB once and 154 to 156 MiB later, cause not investigated |
+| Bun native-watchdog | Bun runs without `@vscode/native-watchdog` (oven-sh/bun#18546): a host with a stuck event loop is not killed; recheck on each Bun upgrade |
+| files pass leftovers | no TypeScript suggest list after typing `x` in the ui-pair run (unchecked); Explorer not paired in the light and high contrast themes |
 
 ## Done
 
@@ -236,10 +407,6 @@ Made later: the integrated browser (`browserView`, `MainThreadBrowsers`) is `rem
 Open:
 
 1. Closed in the milestone 20 sweep: `workbench/services/sharedProcess` `workbench/services/utilityProcess` (Artur: not `n/a`) are documented 1:1 by what replaces each channel (port/notes.md milestone 20).
-
-## Open findings outside the milestones
-
-Moved to `port/todo.md`, the one list of open work.
 
 ## Coverage check
 
