@@ -1448,7 +1448,7 @@ impl Workbench {
             let href = hrefs[link].clone();
             let _ = weak.update(cx, |workbench, cx| workbench.open_setting_link(&href, window, cx));
         });
-        // `.monaco-list-row` line-height 1.4em. shortcut: GPUI text runs carry no font size, so code spans keep 13px
+        // `.monaco-list-row` line-height 1.4em. GPUI text runs carry no font size, so code spans keep 13px
         // where settingsEditor2.css sets 11px.
         div().line_height(gpui::relative(1.4)).opacity(0.9).child(text).into_any_element()
     }

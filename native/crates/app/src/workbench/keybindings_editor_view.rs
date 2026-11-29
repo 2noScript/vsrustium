@@ -1319,7 +1319,7 @@ impl Workbench {
             true => self.when_input(window, cx).into_any_element(),
             false => self.when_cell(entry, highlight, code_foreground).into_any_element(),
         };
-        let source = self.source_cell(entry, row_active, highlight);
+        let source = self.source_cell(entry, index, row_active, highlight, cx);
         div()
             .id(("keybinding-row", index))
             .h(px(height))
@@ -1413,15 +1413,24 @@ impl Workbench {
     }
 
     /// `SourceColumnRenderer`: User or System, or the contributing extension's name as a link.
-    fn source_cell(&self, entry: &Entry, row_active: bool, highlight: Rgba) -> Div {
+    fn source_cell(&self, entry: &Entry, index: usize, row_active: bool, highlight: Rgba, cx: &mut Context<Self>) -> Div {
         match &entry.row.source {
             Source::Contributed(extension) => {
                 let name = extension.display_name.clone().unwrap_or_else(|| extension.id.clone());
                 let link = if row_active { None } else { self.theme.color("textLink.foreground") };
-                // shortcut: the name does not open the extension: the port has no Extensions view; upgrade with milestone 13.
+                let id = extension.id.clone();
+                let label = highlighted(&name, entry.matches.extension_label.as_deref().unwrap_or_default(), highlight)
+                    .when_some(link, |name, link| name.text_color(link))
+                    .id(("keybinding-extension", index))
+                    .debug_selector(move || format!("keybinding-extension-{index}"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |workbench, _, window, cx| {
+                        let outcome = workbench.execute_command("extension.open", vec![json!(id)], window, cx);
+                        super::keyboard::report_failure(outcome, cx);
+                    }));
                 let mut cell = div().w_full().flex().overflow_hidden();
                 cell = if entry.matches.extension_id.is_some() { cell.flex_col().justify_center() } else { cell.items_center() };
-                cell.child(highlighted(&name, entry.matches.extension_label.as_deref().unwrap_or_default(), highlight).when_some(link, |name, link| name.text_color(link)))
+                cell.child(label)
                     .when(entry.matches.extension_id.is_some(), |cell| cell.child(highlighted(&extension.id, entry.matches.extension_id.as_deref().unwrap_or_default(), highlight)))
             }
             source => highlighted(source.label().unwrap_or_default(), entry.matches.source.as_deref().unwrap_or_default(), highlight),

@@ -74,7 +74,7 @@ impl Workbench {
     }
 
     /// middleScroll.css `.scroll-editor-on-middle-click-dot`: a 5px circle with a 1px border, centered on the press.
-    /// shortcut: GPUI has no `all-scroll` cursor, so the editor keeps its cursors during a session; add one to gpui.
+    /// GPUI has no `all-scroll` cursor, so the editor keeps its cursors during a session.
     pub(super) fn middle_scroll_dot(&self, editor_origin: Point<Pixels>) -> Option<Div> {
         let session = self.middle_scroll.as_ref()?;
         let center = session.origin - editor_origin;

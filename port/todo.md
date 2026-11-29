@@ -106,7 +106,6 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 
 ## Gap audit: shell
 
-- [ ] workbench/parts/activitybar: SCM, Debug, Extensions clicks and badges are class 1, add a named test and drop the clause S
 - [ ] extension/theme-*: breadcrumb symbol, light bulb, language status likely class 1, prove with pixel-check (host lane) S
 - [ ] platform/quickinput: QuickWidget class 1; QuickTree class 4 (chat); anchored pickers for editor tabs, separator buttons (terminal run recent), item hovers class 3 M
 - [ ] workbench/services/actions: about 38 unmapped `contributes.menus` ids (debug/*, terminal/*, testing/*, scm/repository*, scm/artifact*, viewContainer/title, webview/context, extension/context, editor/title/run, modalEditor/editorTitle, notebook/cell/execute, notebook/kernelSource, mergeEditor/result/title, comments peek, issue/reporter); chat/*, agents/*, ports/*, statusBar/remoteIndicator class 4; touchBar class 2 L
@@ -114,11 +113,10 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 - [ ] workbench/services/workspaces: workspace_editing.rs:243 window reopens in place L; :379 S
 - [ ] workbench/contrib/url: opener.rs:268 fromWorkspace S
 - [ ] workbench/services/preferences: side-by-side editor type for custom editors and media, copied/reopened opens as primary, host sees primary only M
-- [ ] Callers landed, port now: editor_menus.rs:209 submenus; preferences.rs:57, :84, :240; unsupported_settings.rs:116 (remote part class 4); welcome_page.rs:148, :608, :1389, :1405; references_peek.rs:243; keybindings_editor_view.rs:1421; url_handlers.rs:49; search_editor_view.rs:270; menubar.rs:193 (Check for Updates, Switch Window, Always on Top: port if GPUI sets window level, else class 2 naming the API) S each
+- [ ] Callers landed, port now: unsupported_settings.rs:116 (remote part class 4); welcome_page.rs:148, :1405; url_handlers.rs:49; search_editor_view.rs:270; menubar.rs:193 (Check for Updates, Switch Window, Always on Top: port if GPUI sets window level, else class 2 naming the API) S each
 - [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; walkthrough_part.rs:324; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; language_status.rs:525; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; welcome_page.rs:207, :1469; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
 - [ ] Large: modal_editor_group.rs:25 and keybindings_editor_view.rs:1009 editor pane registry; references_peek.rs:67 embedded editor preview; terminal_editor.rs:249 panel terminal persistence; extension_editor.rs:485 feature tables; proxy_auth.rs:48 proxy login dialog
 - [ ] Need hover.rs (after the item-focus session): hover.rs:720; language_status.rs:243, :294
-- [ ] preferences.rs:178 macOS default table only: cite the macOS-only scope if written, else port the other tables as data
 Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs:928, search_editor_view.rs:436 (dotted borders); context_menu.rs:406, quick_input_view.rs:420 (transforms); middle_scroll.rs:77 (all-scroll cursor); dialog_view.rs:285; settings_editor_view.rs:1451; search_editor_view.rs:487 (screen reader alert); localization.rs:260.
 Class 4: editor_group_watermark.rs:69 (chat); workspace_trust_view.rs:53 (branding); release_notes.rs:5 (GitHub release feed).
 
