@@ -456,6 +456,7 @@ impl Workbench {
         self.word_wrap_context(&mut context);
         self.action_widget_context(&mut context);
         self.problems_context(window, &mut context);
+        self.comments_filter_context(window, &mut context);
         self.view_containers_context(&mut context);
         self.refactor_preview_context(&mut context);
         self.modal_group_context(window, &mut context);

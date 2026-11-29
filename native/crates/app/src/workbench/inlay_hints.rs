@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
-use crate::editor::injected_text::{InjectedText, InjectionOwner};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
 use crate::languages::Languages;
 use crate::theme::Theme;
@@ -348,9 +348,12 @@ impl Workbench {
                 }
                 let parts = rendered_parts(&item.hint, &mut line_total.1, layout.maximum_length, fixed.get(&id).copied());
                 let chars: usize = parts.iter().map(|part| part.text.chars().count()).sum();
-                let columns = chars as f32 * layout.font_size / layout.editor_font_size + self.inlay_hint_padding_px(&item.hint, &layout) / (layout.editor_font_size * EDITOR_CHAR_EM);
+                let px_columns = |px: f32| px / (layout.editor_font_size * EDITOR_CHAR_EM);
+                let columns = chars as f32 * layout.font_size / layout.editor_font_size + px_columns(self.inlay_hint_padding_px(&item.hint, &layout));
+                let whitespace = |side: &str| if item.hint[side] == json!(true) { px_columns((layout.font_size / 3.).floor()) } else { 0. };
+                let wrap = WrapWidth::Hint { left: whitespace("paddingLeft"), right: whitespace("paddingRight") };
                 let content = parts.iter().map(|part| part.text.as_str()).collect();
-                injections.push(InjectedText { position: item.position, columns, content, owner: InjectionOwner::InlayHint, id, at_range_start: !item.after });
+                injections.push(InjectedText { position: item.position, columns, content, wrap, owner: InjectionOwner::InlayHint, id, at_range_start: !item.after });
                 rendered.insert(id, parts);
                 if injections.len() > MAX_DECORATORS {
                     break;

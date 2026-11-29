@@ -87,8 +87,20 @@ impl Workbench {
     /// inside the shown occurrences keeps them (`_run`).
     pub(super) fn refresh_document_highlights(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.run_document_highlights(window, cx);
+        self.share_highlights_with_model_editors();
         let shown = self.editors.active().is_some_and(|editor| !editor.highlights.is_empty());
         self.document_highlights.has_query = shown || self.document_highlights._request.is_some();
+    }
+
+    /// `renderDecorations`: every code editor of the queried model draws its occurrences, the quick diff peek's
+    /// embedded editor of the file among them.
+    fn share_highlights_with_model_editors(&mut self) {
+        let Some(active) = self.editors.active() else { return };
+        let highlights = active.highlights.clone();
+        let others: Vec<u32> = self.editors.code_editors().filter(|editor| editor.model_id != active.model_id && std::rc::Rc::ptr_eq(&editor.model, &active.model)).map(|editor| editor.model_id).collect();
+        for id in others {
+            self.editors.code_editor_mut(id).expect("listed above").highlights = highlights.clone();
+        }
     }
 
     fn run_document_highlights(&mut self, window: &Window, cx: &mut Context<Self>) {

@@ -103,12 +103,22 @@ pub fn plain_text(blocks: &[Block]) -> String {
 /// `renderMarkdown`'s parse with marked's GFM defaults; HTML without `supportHtml` renders nothing, as its
 /// `renderer.html` override.
 pub fn parse(markdown: &MarkdownString) -> Vec<Block> {
+    parse_blocks(markdown, false)
+}
+
+/// `parse` with each image as the text commentsTreeViewer.ts `getRenderedComment` puts in its place: "Image: {alt}",
+/// or "Image" without alt text.
+pub fn parse_labeling_images(markdown: &MarkdownString) -> Vec<Block> {
+    parse_blocks(markdown, true)
+}
+
+fn parse_blocks(markdown: &MarkdownString, label_images: bool) -> Vec<Block> {
     // preprocessMarkdownString: values that are too long would freeze the UI.
     let value = match markdown.value.char_indices().nth(100_000) {
         Some((end, _)) => format!("{}…", &markdown.value[..end]),
         None => markdown.value.to_owned(),
     };
-    let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), links: 0 };
+    let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), links: 0, image_alt: None, label_images };
     for event in Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH) {
         builder.event(event);
     }
@@ -141,6 +151,9 @@ struct Builder<'a, 'b> {
     stack: Vec<Container>,
     styles: Vec<Style>,
     links: usize,
+    /// The alt text of the image being parsed, while `label_images` replaces it.
+    image_alt: Option<String>,
+    label_images: bool,
 }
 
 impl Builder<'_, '_> {
@@ -175,6 +188,7 @@ impl Builder<'_, '_> {
             Tag::Strong => return self.styles.push(Style::Bold),
             Tag::Emphasis => return self.styles.push(Style::Italic),
             Tag::Strikethrough => return self.styles.push(Style::Strike),
+            Tag::Image { .. } if self.label_images => return self.image_alt = Some(String::new()),
             Tag::Link { dest_url, .. } => {
                 self.links += 1;
                 return self.styles.push(Style::Link(self.allowed_link(&dest_url), self.links));
@@ -187,6 +201,12 @@ impl Builder<'_, '_> {
     fn end(&mut self, tag: TagEnd) {
         match tag {
             TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => drop(self.styles.pop()),
+            TagEnd::Image => {
+                if let Some(alt) = self.image_alt.take() {
+                    let label = if alt.is_empty() { "Image".to_owned() } else { format!("Image: {alt}") };
+                    self.text(&label, false);
+                }
+            }
             TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) => {
                 let block = match self.stack.pop().expect("an open container") {
                     Container::Paragraph(inline) => Block::Paragraph(inline),
@@ -222,6 +242,9 @@ impl Builder<'_, '_> {
 
     /// Text of a tight list item has no paragraph around it, so it opens one.
     fn text(&mut self, text: &str, code: bool) {
+        if let Some(alt) = &mut self.image_alt {
+            return alt.push_str(text);
+        }
         if let Some(Container::Code { text: code_text, .. }) = self.stack.last_mut() {
             return code_text.push_str(text);
         }

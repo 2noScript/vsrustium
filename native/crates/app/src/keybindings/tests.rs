@@ -397,3 +397,14 @@ fn append_keybinding() {
     assert_eq!(with_context.append_keybinding("My Label", "myCommand", &context(&[("key1", json!(true))])), "My Label (⌘K)");
     assert_eq!(with_context.append_keybinding("My Label", "myCommand", &none), "My Label (⌘K)");
 }
+
+/// keybindingService.ts `_handleKeybinding`: a rejected rule is an error message of the extension, not a keybinding.
+#[test]
+fn invalid_contributed_keybindings_are_extension_messages() {
+    let description = json!({ "contributes": { "keybindings": [{ "key": "cmd+k" }, { "command": "a.run", "key": "cmd+a", "when": 1 }, { "command": "b.run", "key": "cmd+b" }] } });
+    let extension = exthost::scan::ScannedExtension { id: "test.invalid-keybindings".into(), location: "/x".into(), description };
+    let items = super::default_keybindings(std::slice::from_ref(&extension));
+    assert!(items.iter().any(|item| item.command == "b.run") && !items.iter().any(|item| item.command == "a.run"));
+    let messages: Vec<String> = crate::perf::messages(&extension.id).into_iter().map(|(_, message)| message).collect();
+    assert_eq!(messages, ["Invalid `contributes.keybindings`: property `command` is mandatory and must be of type `string`", "Invalid `contributes.keybindings`: property `when` can be omitted or must be of type `string`"]);
+}

@@ -23,7 +23,7 @@ use crate::menus::{MenuAction, MenuId, menu_actions};
 mod tests;
 
 /// `CommentThreadCollapsibleState.Expanded`.
-const EXPANDED: u64 = 1;
+pub(super) const EXPANDED: u64 = 1;
 /// review.css `.review-comment`: 8px above and below, the 22px author line and the body's 4px top padding.
 pub(super) const COMMENT_CHROME: f32 = 8. + 22. + 4. + 8.;
 /// shortcut: a body line is taken as the 18px the reference draws; measure it to size a wrapped body exactly.

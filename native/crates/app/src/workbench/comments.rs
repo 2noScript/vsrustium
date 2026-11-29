@@ -134,7 +134,7 @@ impl Workbench {
                 }
                 self.refresh_commenting_ranges(false, cx);
             }
-            "$revealCommentThread" => self.reveal_comment_thread(handle, arg(1).as_u64().unwrap_or_default(), window, cx),
+            "$revealCommentThread" => self.reveal_comment_thread(handle, arg(1).as_u64().unwrap_or_default(), arg(3)["focusReply"] == true, window, cx),
             "$hideCommentThread" => {
                 let thread_handle = arg(1).as_u64().unwrap_or_default();
                 if let Some(thread) = self.comment_controller_mut(handle).and_then(|controller| controller.threads.iter_mut().find(|thread| thread.handle == thread_handle)) {
@@ -158,14 +158,19 @@ impl Workbench {
         self.comments.controllers.iter().any(|controller| controller.has_commenting_ranges || !controller.threads.is_empty())
     }
 
-    /// `revealCommentThread` for a document thread: its file opens at the start of its range.
-    pub(super) fn reveal_comment_thread(&mut self, controller: u64, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// `revealCommentThread` for a document thread: its file opens at the start of its range and the thread's zone
+    /// expands (`makeVisible`); with `focus_reply` (`CommentWidgetFocus.Editor`) its reply editor opens focused.
+    pub(super) fn reveal_comment_thread(&mut self, controller: u64, thread: u64, focus_reply: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.comments.commenting_disabled = false;
-        let thread = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).and_then(|controller| controller.threads.iter().find(|candidate| candidate.handle == thread));
-        let Some(thread) = thread else { return };
-        let mut target = thread.range.clone().unwrap_or_else(|| serde_json::json!({ "startLineNumber": 1, "startColumn": 1 }));
-        target["resource"] = thread.resource.clone();
+        let Some(state) = self.comment_thread_mut(controller, thread) else { return };
+        state.set_collapse_state(super::comment_thread_widget::EXPANDED);
+        let mut target = state.range.clone().unwrap_or_else(|| serde_json::json!({ "startLineNumber": 1, "startColumn": 1 }));
+        target["resource"] = state.resource.clone();
         self.open_marker_related(&target, window, cx);
+        self.sync_comment_widgets();
+        if focus_reply {
+            self.expand_comment_reply(controller, thread, window, cx);
+        }
     }
 }
 
