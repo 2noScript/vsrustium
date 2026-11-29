@@ -32,7 +32,7 @@ const bar = (done: number, all: number) => {
 const inScope = (c: Record<string, number>) => c.verified + c.ported + c.stub + c.todo;
 
 const lines = [
-	`Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (${inScope(total) + total.removed + total['n/a']} rows). Verified means 1:1 with a named check; ported means written, with gaps listed in [port/todo.md](port/todo.md).`,
+	`Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (${inScope(total) + total.removed + total['n/a']} rows). Verified means 1:1 with a named check; ported means written, with gaps listed in [port/roadmap.md](port/roadmap.md#open-work).`,
 	'',
 	'```mermaid',
 	'pie showData',
