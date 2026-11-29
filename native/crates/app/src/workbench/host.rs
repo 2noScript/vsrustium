@@ -219,8 +219,9 @@ impl Workbench {
 /// comes to the front (the macOS default of `window.openWithoutArgumentsInNewWindow`), or an empty window opens with
 /// `on` or `--new-window`. With paths, windowsMainService.ts `open`: `--add` folders join the last active window,
 /// files open there (or in the first folder's window), folders and workspaces in new windows unless `--reuse-window`,
-/// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window.
-pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, cx: &mut App) {
+/// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
+/// `DOCK` context of Finder and the Dock, where files open in a new window too.
+pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, cx: &mut App) {
     let parsed = match crate::argv::parse_and_validate(&args[1..]) {
         Ok((parsed, _)) => parsed,
         Err(error) => return eprintln!("[windows] {error}"),
@@ -257,7 +258,12 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, cx: &mut App) {
         (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
         _ => !parsed.flag("wait"),
     };
-    let files_in_new_window = (new_window && !reuse_window) || (!reuse_window && setting("window.openFilesInNewWindow", cx).is_some_and(|value| value == "on"));
+    let files_in_new_window = match (new_window, reuse_window, setting("window.openFilesInNewWindow", cx)) {
+        (_, true, _) => false,
+        (true, _, _) => true,
+        (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
+        _ => from_dock,
+    };
     let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
         let reuse = index == 0 && !folder_in_new_window;
