@@ -15,6 +15,7 @@ use crate::theme::load_theme;
 use crate::workbench::Workbench;
 use crate::workbench::layout::Part;
 use crate::workbench::list_scroll::ListId;
+use crate::workbench::part_view::CachedPart;
 
 /// A folder of 200 files, expanded in the Explorer.
 fn explorer<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
@@ -43,6 +44,10 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn part_renders(workbench: &gpui::Entity<Workbench>, part: Part, cx: &mut VisualTestContext) -> usize {
+    view_renders(workbench, CachedPart::Grid(part), cx)
+}
+
+fn view_renders(workbench: &gpui::Entity<Workbench>, part: CachedPart, cx: &mut VisualTestContext) -> usize {
     workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(part).expect("the part draws").read(cx).renders)
 }
 
@@ -79,6 +84,35 @@ fn the_side_bar_draws_again_on_a_workbench_change_and_its_own_scroll_only(cx: &m
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).position().y), 50.);
     assert!(part_renders(&workbench, Part::SideBar, cx) > renders, "the scroll draws the side bar");
     assert_eq!(notified.get(), notifications, "the scroll leaves the workbench unnotified");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The panel and the status bar are cached: a scroll of the Explorer leaves them as drawn, a workbench change draws
+/// them again.
+#[gpui::test]
+fn the_panel_and_the_status_bar_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("panel", cx);
+    workbench.update(cx, |workbench, cx| workbench.set_part_hidden(Part::Panel, false, cx));
+    cx.run_until_parked();
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    cx.run_until_parked();
+
+    let (renders, status_bar) = (part_renders(&workbench, Part::Panel, cx), view_renders(&workbench, CachedPart::StatusBar, cx));
+    cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), modifiers: Modifiers::none(), ..Default::default() });
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).position().y), 50.);
+    assert_eq!(part_renders(&workbench, Part::Panel, cx), renders, "the Explorer's scroll reuses the panel");
+    assert_eq!(view_renders(&workbench, CachedPart::StatusBar, cx), status_bar, "the Explorer's scroll reuses the status bar");
+
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(part_renders(&workbench, Part::Panel, cx) > renders, "a workbench change draws the panel");
+    assert!(view_renders(&workbench, CachedPart::StatusBar, cx) > status_bar, "a workbench change draws the status bar");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

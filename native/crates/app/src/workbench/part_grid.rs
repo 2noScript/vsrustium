@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::layout::{Alignment, Arrangement, Grid, Part, PartSizes, Position, Sash, card_margins};
+use super::part_view::CachedPart;
 use crate::commands::Outcome;
 use crate::split_view::SashState;
 
@@ -515,9 +516,9 @@ impl Workbench {
             let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
             let content = match part {
                 Part::ActivityBar => self.activity_bar(window, cx).into_any_element(),
-                Part::SideBar => self.part_view(Part::SideBar, cx),
-                Part::Editor => self.part_view(Part::Editor, cx),
-                Part::Panel => self.panel_part(window, cx).into_any_element(),
+                Part::SideBar => self.part_view(CachedPart::Grid(Part::SideBar), cx),
+                Part::Editor => self.part_view(CachedPart::Grid(Part::Editor), cx),
+                Part::Panel => self.part_view(CachedPart::Grid(Part::Panel), cx),
                 Part::AuxiliaryBar => self.auxiliary_bar_part(window, cx).into_any_element(),
             };
             let [x, y, w, h] = rect;
