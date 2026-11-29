@@ -129,7 +129,6 @@ Class 3:
 - [ ] exthost/session.rs:755 generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe (seam/rpc) L
 - [ ] main_thread_errors: workspace trust and virtual workspace messages for a disabled dependency (MainThreadExtensionService) S
 - [ ] exthost/request.rs `http.proxyStrictSSL` not applied: needs an NSURLSession delegate accepting the server trust (platform/request) S
-- [ ] exthost/main_thread_files.rs:29 provider call timeout, upstream waits (MainThreadFileSystem) S
 - [ ] config/workspace.rs:101 folders of non-file schemes (platform/workspace) L
 - [ ] exthost/settings_file_system.rs:3 `vscode://defaultsettings` only through openTextDocument (MainThreadFileSystem) M
 - [ ] exthost/zip.rs:37 zip64 VSIX refused (platform/extensionManagement) S
@@ -138,7 +137,7 @@ Class 3:
 - [ ] config/json_schema.rs:13 schema registries of installed extensions (platform/jsonschemas) L
 - [ ] host_sync.rs:179 notebook cells: only rendered ones (MainThreadTextEditors) M
 - [ ] nls.rs:29 per-module messages (workbench/services/localization) M
-- [ ] theme.rs:151 `.tmTheme` tokenColors M; file_icons.rs:245 parent folder keys S (workbench/services/themes)
+- [ ] theme.rs:151 `.tmTheme` tokenColors M (workbench/services/themes)
 - [ ] cli.rs:167 stdin terminal encoding (platform/environment) S
 - [ ] keybindings_editor.rs:213 command args metadata (workbench/services/keybinding) M
 - [ ] settings_editor.rs:935 `@lang:` value M (workbench/contrib/preferences)

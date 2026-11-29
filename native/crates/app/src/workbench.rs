@@ -1627,8 +1627,7 @@ impl Workbench {
             };
             let file_icon = self.file_icons.as_ref().and_then(|icons| match is_dir {
                 true => {
-                    let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
-                    let folder = FolderIcon { name: &name, is_root: tree.is_root(&path), expanded: row.expanded };
+                    let folder = FolderIcon { path: &path, is_root: tree.is_root(&path), expanded: row.expanded };
                     icons.folder_icon(folder, self.theme.kind, 13., label_line, foreground)
                 }
                 false => icons.file_icon(&icon_path, self.languages.language_of(&icon_path, ""), self.theme.kind, 13., label_line, foreground),
