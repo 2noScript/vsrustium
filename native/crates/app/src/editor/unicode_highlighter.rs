@@ -105,7 +105,7 @@ fn is_allowed_invisible_character(c: char) -> bool {
 }
 
 /// strings.ts `isBasicASCII` for one char.
-fn is_basic_ascii(c: char) -> bool {
+pub(super) fn is_basic_ascii(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\x20'..='\x7E')
 }
 
