@@ -7,7 +7,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 ## Now
 
 Session e868a7f6 (worktree `gaps-workbench`, branch `port-gaps-workbench`), row `platform/hover` and `workbench/services/layout`:
-- [ ] Editor tab close action and the editor actions toolbar as tab stops; other title bar toolbars (`platform/hover`)
+- [ ] An editor window's title bar toolbars (compact mode, always on top, editor actions) as tab stops (`platform/hover`)
 
 ## Decisions waiting on Artur
 

@@ -432,7 +432,7 @@ impl Workbench {
 
     /// The diff editor's `navigation` actions of the editor title with their menu orders: previous and next change,
     /// swap sides, whitespace and collapse unchanged regions.
-    pub(in crate::workbench) fn diff_title_actions(&self, cx: &mut Context<Self>) -> Vec<(f64, gpui::AnyElement)> {
+    pub(in crate::workbench) fn diff_title_actions(&self, cx: &mut Context<Self>) -> Vec<(f64, gpui::Stateful<Div>)> {
         let Some(input) = self.editors.active_diff() else { return Vec::new() };
         let has_changes = input.diff.as_ref().is_some_and(|diff| !diff.diff.changes.is_empty());
         let mut actions = vec![
@@ -465,8 +465,7 @@ impl Workbench {
                             drop(workbench.execute_command(command, Vec::new(), window, cx));
                         }))
                     })
-                    .child(self.hover_target(gpui::SharedString::from(format!("diff-title-{command}")), HoverContent::Action { title, command }, HoverOptions::mouse()))
-                    .into_any_element();
+                    .child(self.hover_target(gpui::SharedString::from(format!("diff-title-{command}")), HoverContent::Action { title, command }, HoverOptions::mouse()));
                 (order, element)
             })
             .collect()
