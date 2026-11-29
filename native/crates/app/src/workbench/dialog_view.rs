@@ -343,7 +343,8 @@ impl Workbench {
             .line_height(px(16.))
             .bg(self.color(background))
             .text_color(self.color(foreground))
-            .when_some(self.theme.color("button.border"), |button, border| button.border_1().border_color(border))
+            .border_1()
+            .border_color(self.theme.color("button.border").unwrap_or(gpui::transparent_black().into()))
             .hover(move |button| button.bg(hover_color))
             .whitespace_nowrap()
             .child(button.label.clone());

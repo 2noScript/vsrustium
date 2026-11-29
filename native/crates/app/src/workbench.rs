@@ -1959,8 +1959,9 @@ impl Workbench {
             .items_center()
             .justify_between()
             .px(px(4.))
-            .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.border_b_1().border_color(border))
-            // The h2 keeps its 32px line under the HC border-bottom, so it is laid out from the top, not centered.
+            // compositePart.ts `updateStyles` adds the border-bottom inside the border-box title, under a fixed-height
+            // label and actions (part.css), so nothing in the title moves when a theme defines it.
+            .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(border)))
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
             .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
     }
