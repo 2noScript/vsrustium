@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Context, FocusHandle, FontWeight, MouseButton, PathPromptOptions, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, FocusHandle, FontWeight, MouseButton, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 use storage::profiles::{Options, Profile};
 
@@ -16,6 +16,7 @@ use super::icon_select_box::IconTarget;
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::keybindings_editor_view::ModalHeader;
 use crate::commands::Outcome;
+use crate::file_dialog::FileDialog;
 use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
 use crate::menus::MenuAction;
@@ -532,9 +533,10 @@ impl Workbench {
     /// FileUserDataProfileContentHandler: the template saved to a picked `.code-profile` file.
     fn save_profile_template(&mut self, template: Value, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let file_name = format!("{}.{PROFILE_EXTENSION}", name.replace('/', "-"));
-        let picked = cx.prompt_for_new_path(&self.default_file_path(), Some(&file_name));
+        let filters = vec![("Profile".to_owned(), vec![PROFILE_EXTENSION.to_owned()])];
+        let picked = self.show_save_dialog(FileDialog { title: Some("Save Profile".into()), filters, default_path: Some(self.default_file_path().join(file_name)), ..FileDialog::default() }, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            let Ok(Ok(Some(path))) = picked.await else { return };
+            let Ok(Some(path)) = picked.await else { return };
             let written = std::fs::write(&path, template.to_string());
             let _ = workbench.update(cx, |workbench, cx| {
                 match written {
@@ -602,9 +604,10 @@ impl Workbench {
 
     /// `getProfileUriFromFileSystem`: "Select Profile Template File", then the new profile form with its contents.
     fn import_profile_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select Profile Template File".into()) });
+        let filters = vec![("Profile".to_owned(), vec![PROFILE_EXTENSION.to_owned()])];
+        let picked = self.show_open_dialog(FileDialog { title: Some("Select Profile Template File".into()), filters, files: true, ..FileDialog::default() }, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Ok(paths) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let template = std::fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|content| profile_template::parse_template(&content));
             let _ = workbench.update_in(cx, |workbench, window, cx| match template {
@@ -1023,9 +1026,9 @@ impl Workbench {
 
     /// "Add Folder": the picked folders open in the profile (`setProfileForWorkspace`).
     fn add_profile_folder(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some("Add Folder".into()) });
+        let picked = self.show_open_dialog(FileDialog { title: Some("Select Folders To Add".into()), button_label: Some("Add Folder".into()), folders: true, multiple: true, ..FileDialog::default() }, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Ok(paths) = picked.await else { return };
             let _ = workbench.update(cx, |workbench, cx| {
                 if workbench.user_data_profiles.state.is_none() {
                     return;
