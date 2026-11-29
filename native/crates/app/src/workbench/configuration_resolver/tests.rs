@@ -46,6 +46,7 @@ fn string_arguments_resolve_against_the_active_file_and_its_folder(cx: &mut Test
         assert_eq!(resolved["filesToInclude"], format!("{}/src,src", folder.display()));
         assert_eq!(resolved["filesToExclude"], "project 2");
         assert_eq!(resolved["isRegexp"], true);
+        assert_eq!(workbench.resolve_variables(&json!("${selectedText}"), None), Ok(json!("answer")));
 
         let error = workbench.resolve_string_arguments(json!({ "query": "${workspaceFolder:missing}" })).unwrap_err();
         assert_eq!(error.message, "Variable workspaceFolder can not be resolved. No such folder 'missing'.");

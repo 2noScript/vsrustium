@@ -103,6 +103,27 @@ fn extension_channels_show_their_file_in_the_output_view(cx: &mut TestAppContext
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// mainThreadOutputService.ts `_showChannelQuietly`: a hidden Output view with `workbench.view.showQuietly` stays
+/// hidden and a status bar entry offers the channel.
+#[gpui::test]
+fn a_quiet_reveal_offers_the_channel_in_the_status_bar(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx);
+    let file = dir.join("1-hello.log");
+    std::fs::write(&file, "one\n").unwrap();
+    workbench.update(cx, |workbench, _| {
+        workbench.settings.lock().unwrap().update_value("workbench.view.showQuietly", Some(&json!({ "workbench.panel.output": true })), config::service::Target::User, None, &[]).unwrap();
+    });
+    let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
+    request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, true]));
+    assert_eq!(shown_text(&workbench, cx), None);
+    let entry = workbench.read_with(cx, |workbench, _| {
+        let entry = workbench.status_entries.iter().find(|entry| entry.entry_id == "status.view.showQuietly")?;
+        Some((entry.text.clone(), entry.tooltip.clone(), entry.command.clone(), entry.align_left))
+    });
+    assert_eq!(entry, Some(("$(output)".into(), Some("Show hello Output Channel".into()), Some(json!(format!("workbench.action.output.show.{}", id.as_str().unwrap()))), false)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// outputLinkProvider.ts: paths under a workspace folder in the Output view are links, also in appended text.
 #[gpui::test]
 fn output_paths_in_the_workspace_are_links(cx: &mut TestAppContext) {

@@ -7,31 +7,31 @@ Not a fork of VS Code's TypeScript: this repository holds the port only. Upstrea
 ## Coverage
 
 <!-- coverage:start -->
-Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). Verified means 1:1 with a named check; ported means written, with gaps listed in [port/todo.md](port/todo.md).
+Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). Verified means 1:1 with a named check; ported means written, with gaps listed in [port/roadmap.md](port/roadmap.md#open-work).
 
 ```mermaid
 pie showData
-    "verified" : 359
-    "ported" : 80
+    "verified" : 366
+    "ported" : 73
     "removed" : 126
     "n/a" : 28
 ```
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| workbench contribution | 40 | 32 | 30 | 3 | `███████████░░░░░░░░░ 56%` |
-| src/vs/platform | 61 | 8 | 30 | 13 | `██████████████████░░ 88%` |
+| workbench contribution | 44 | 28 | 30 | 3 | `████████████░░░░░░░░ 61%` |
+| src/vs/platform | 62 | 7 | 30 | 13 | `██████████████████░░ 90%` |
 | built-in extension | 89 | 0 | 6 | 0 | `████████████████████ 100%` |
 | MainThread* shape (Rust side) | 54 | 5 | 30 | 0 | `██████████████████░░ 92%` |
-| workbench service | 53 | 13 | 23 | 7 | `████████████████░░░░ 80%` |
-| src/vs/editor/contrib | 39 | 18 | 2 | 1 | `██████████████░░░░░░ 68%` |
+| workbench service | 54 | 12 | 23 | 7 | `████████████████░░░░ 82%` |
+| src/vs/editor/contrib | 40 | 17 | 2 | 1 | `██████████████░░░░░░ 70%` |
 | workbench part | 11 | 1 | 2 | 0 | `██████████████████░░ 92%` |
 | extension host seam | 6 | 1 | 0 | 0 | `█████████████████░░░ 86%` |
 | cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **359** | **80** | **126** | **28** | `████████████████░░░░ 82%` |
+| **all** | **366** | **73** | **126** | **28** | `█████████████████░░░ 83%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
@@ -71,11 +71,10 @@ cd native && cargo run --release -p app -- <folder>
 | `native/crates/exthost` | the extension host seam: framing, RPC and handshake with VS Code's host |
 | `native/crates/{config,diff,files,search,storage,textmate,pixeldiff}` | configuration, diff, file system, search, storage, TextMate grammars, pixel comparison |
 | `port/ledger.md` | one row per unit of VS Code 1.147.0 with its status and the check behind it |
-| `port/roadmap.md` | milestones and their done-when checks |
-| `port/todo.md` | the open work |
+| `port/roadmap.md` | the open work, then the milestones and their done-when checks |
 | `port/notes.md` | design notes and accepted platform differences |
 | `port/tools` | build, packaging and the checks against the reference: api-tests, pixel-check, ui-pair, settings-check |
 
 ## License
 
-[MIT](LICENSE.txt), as VS Code. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
+[MIT](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose notice it keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.

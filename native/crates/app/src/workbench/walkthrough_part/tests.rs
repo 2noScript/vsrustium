@@ -326,3 +326,13 @@ fn command_links_render_as_text() {
     let links: Vec<_> = inline.spans.iter().filter_map(|span| span.link.clone()).collect();
     assert_eq!(links, ["https://code.visualstudio.com/docs"]);
 }
+
+/// walkThroughPart.css: an h4 shows uppercase, its bold run where it was.
+#[test]
+fn an_h4_is_uppercase() {
+    let blocks = parse("#### Tips **and** tricks");
+    let Block::Heading(4, inline) = &blocks[0] else { panic!("an h4: {blocks:?}") };
+    let upper = uppercase(inline);
+    assert_eq!(upper.text, "TIPS AND TRICKS");
+    assert_eq!(upper.spans, inline.spans);
+}

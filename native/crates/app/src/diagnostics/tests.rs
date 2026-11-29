@@ -15,6 +15,13 @@ fn write(root: &Path, relative: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// Node's `os.cpus()[0].speed` on Apple silicon, measured on an M1 Max: 2400.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn apple_silicon_reports_libuvs_fallback_cpu_speed() {
+    assert_eq!(machine().cpu_speed, 2400);
+}
+
 #[test]
 fn workspace_stats_count_types_and_config_files_outside_node_modules_and_git() {
     let root = temp_folder("stats");

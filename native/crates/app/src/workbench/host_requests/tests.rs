@@ -173,3 +173,26 @@ fn full_syntax_highlighting_tokenizes_with_the_theme(cx: &mut TestAppContext) {
     assert_eq!(result["colorMap"][0], "");
     assert_eq!(ask("ab", "no-such-language", cx)["tokens"], json!([{ "length": 2, "foreground": 0, "fontStyle": 0 }]));
 }
+
+#[gpui::test]
+fn workspace_encodings_read_files_encoding_of_the_resource_language(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-encoding-language-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "[plaintext]": { "files.encoding": "iso88591", "files.autoGuessEncoding": true } }"#).unwrap();
+    std::fs::write(dir.join("server.log"), "log").unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let ask = |method: &str, path: &Path, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.resolve_text_file_encoding(method, &file_uri(path), &Value::Null, &Value::Null));
+    let text = dir.join("notes.txt");
+    assert_eq!(ask("$resolveDecoding", &text, cx), json!({ "preferredEncoding": "iso88591", "guessEncoding": true, "candidateGuessEncodings": [] }));
+    assert_eq!(ask("$resolveEncoding", &text, cx), json!({ "encoding": "iso88591", "addBOM": false }));
+    let log = dir.join("server.log");
+    assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "utf8", "no language matches the path");
+    assert_eq!(open(&workbench, vec![file_uri(&log)], cx), Ok(Value::Null));
+    assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "iso88591", "the open model is plaintext");
+    std::fs::remove_dir_all(dir).unwrap();
+}
