@@ -777,6 +777,25 @@ impl Workbench {
         }
         let context = self.scm_context(provider, None, None, window);
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
+        // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
+        let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
+        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != primary);
+        if !secondary.is_empty() {
+            let more = self.icon("toolbar-more", 22., 16., foreground);
+            let args = vec![Self::provider_arg(provider)];
+            let more = more.id(gpui::SharedString::from(format!("scm-repository-more-{menu:?}-{handle}"))).debug_selector(move || format!("scm-repository-more-{menu:?}-{handle}"));
+            toolbar = toolbar.child(
+                more.rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        workbench.show_context_menu_actions(secondary.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                    }))
+                    .child(self.hover_target(gpui::SharedString::from(format!("scm-repository-more-hover-{menu:?}-{handle}")), HoverContent::Text("More Actions...".into()), HoverOptions::action_item())),
+            );
+        }
         let count = provider.count();
         let show_count = match self.setting("scm.providerCountBadge").as_str() {
             Some("visible") => true,

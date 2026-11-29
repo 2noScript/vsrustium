@@ -160,6 +160,42 @@ fn the_repositories_view_shows_on_focus_with_nested_repositories(cx: &mut TestAp
     });
 }
 
+/// abstractTree.ts and modernUI padding.css: the Repositories rows sit 4px in from the pane, a selected nested
+/// repository's parent draws its indent guide, and scmRepositoryRenderer.ts `connectPrimaryMenu` puts the menu's
+/// actions outside `inline` behind the row's "...".
+#[gpui::test]
+fn the_repositories_rows_draw_inset_guides_and_more_actions(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-guides", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut child = register(1, "/w/zeta/sub", false);
+        child[1] = json!(0);
+        for args in [register(0, "/w/zeta", false), child] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &args, window, cx));
+        }
+        let entry = Entry::Command { id: "git.fetch".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::ScmSourceControlInline, entry, title: "Fetch".into(), group: "1_more".into(), order: 0., when: None });
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", vec![], window, cx));
+        workbench.click_scm_tree_row("repo:1", Default::default());
+    });
+    cx.run_until_parked();
+    let body = cx.debug_bounds("scm-repositories").expect("the Repositories view draws");
+    let guide = cx.debug_bounds("tree-guide").expect("the selected child's parent draws its guide");
+    assert_eq!(f32::from(guide.origin.x - body.origin.x), 4. + 16.);
+    let more = cx.debug_bounds("scm-repository-more-ScmSourceControlInline-1").expect("the row draws its \"...\"");
+    assert_eq!(f32::from(body.origin.x + body.size.width - (more.origin.x + more.size.width)), 4. + 12.);
+    cx.simulate_mouse_down(more.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the \"...\" opens");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { id, .. }] if id == "git.fetch"), "{:?}", menu.levels[0].actions);
+        assert_eq!(menu.args, [json!({ "$mid": 5, "handle": 1 })]);
+    });
+}
+
 /// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
 /// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
 #[gpui::test]

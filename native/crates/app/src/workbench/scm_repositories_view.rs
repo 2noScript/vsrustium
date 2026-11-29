@@ -9,7 +9,7 @@ use gpui::{App, Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseB
 use serde_json::json;
 
 use super::Workbench;
-use super::scm_view::{INDENT, ROW_HEIGHT, TWISTIE};
+use super::scm_view::{ROW_HEIGHT, TWISTIE};
 use super::view_panes::{PaneContainer, SCM_REPOSITORIES_VIEW, ViewPane};
 use crate::commands::Outcome;
 use crate::menus::MenuId;
@@ -245,14 +245,26 @@ impl Workbench {
         let more = self.more_actions_button("scm-repositories-title-more", SCM_REPOSITORIES_VIEW, MenuId::ScmSourceControlTitle, context, Vec::new(), foreground, cx);
         let actions = div().flex().items_center().gap(px(2.)).child(inline).child(self.action_bar_item(SCM_REPOSITORIES_VIEW, "more", more, cx));
         let focused = self.scm.repositories.focus.is_focused(window);
+        let tree = self.scm_repository_tree();
+        let depths = tree.iter().map(|row| match row {
+            RepositoryRow::Repository { depth, .. } | RepositoryRow::ArtifactFolder { depth, .. } | RepositoryRow::Artifact { depth, .. } => depth + 1,
+            RepositoryRow::ArtifactGroup { .. } => 2,
+        });
+        let focus = self.scm_tree_focus();
+        let active: Vec<usize> = tree.iter().enumerate().filter(|(_, row)| self.scm_tree_row_selected(&row.id()) || focus.as_deref() == Some(&row.id())).map(|(index, _)| index).collect();
+        let group = SharedString::from("scm-repositories");
+        let guides = self.tree_guides_in_group(group.clone(), depths.collect(), &active);
+        let inset = self.pane_row_inset();
         let mut rows = Vec::new();
-        for row in self.scm_repository_tree() {
-            rows.push(match row {
-                RepositoryRow::Repository { provider, depth, expandable } => self.scm_repositories_row(provider, depth, expandable, focused, window, cx).into_any_element(),
-                row => self.scm_artifact_row(row, focused, window, cx).into_any_element(),
-            });
+        for (index, row) in tree.into_iter().enumerate() {
+            let row = match row {
+                RepositoryRow::Repository { provider, depth, expandable } => self.scm_repositories_row(provider, depth, expandable, focused, window, cx),
+                row => self.scm_artifact_row(row, focused, window, cx),
+            };
+            // modernUI padding.css: the rows sit `pane_row_inset` in from the pane's edges, the guides from the row.
+            rows.push(div().relative().mx(px(inset)).child(row).children(guides.row(index, 0.)));
         }
-        let body = div().id("scm-repositories").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scm.repositories.scroll).track_focus(&self.scm.repositories.focus).children(rows).into_any_element();
+        let body = div().id("scm-repositories").debug_selector(|| "scm-repositories".into()).group(group).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scm.repositories.scroll).track_focus(&self.scm.repositories.focus).children(rows).into_any_element();
         ViewPane { id: SCM_REPOSITORIES_VIEW, title: "Repositories".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions: focused, body }
     }
 
@@ -413,7 +425,7 @@ impl Workbench {
             .relative()
             .h(px(ROW_HEIGHT))
             // abstractTree.ts: `DefaultIndent` (8) + (depth - 1) * indent, its depth counting from 1.
-            .pl(px((depth + 1) as f32 * INDENT))
+            .pl(px(8. + depth as f32 * self.tree_indent()))
             .pr(px(12.))
             .flex()
             .items_center()
@@ -511,7 +523,7 @@ impl Workbench {
             .relative()
             .h(px(ROW_HEIGHT))
             // abstractTree.ts: `DefaultIndent` (8) + (depth - 1) * indent, its depth counting from 1.
-            .pl(px((depth + 1) as f32 * INDENT))
+            .pl(px(8. + depth as f32 * self.tree_indent()))
             .pr(px(12.))
             .flex()
             .items_center()
