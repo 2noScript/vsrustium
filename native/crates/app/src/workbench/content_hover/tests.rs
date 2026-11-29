@@ -216,6 +216,25 @@ fn the_verbosity_actions_ask_the_provider_for_a_more_verbose_hover(cx: &mut Test
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// markdownHoverParticipant.ts `_renderHoverExpansionAction`: each action's hover delegate targets
+/// `.verbosity-actions-inner`, the column of both actions with its 5px paddings, not the action itself.
+#[gpui::test]
+fn the_verbosity_action_hovers_target_their_column(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "verbosity-target");
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
+    cx.run_until_parked();
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    answer_hovers(&messages, json!({ "id": 0, "contents": [{ "value": "short" }], "range": range, "canIncreaseVerbosity": true }), cx);
+    let plus = cx.debug_bounds("content-hover-verbosity-0-1").expect("+ draws");
+    let minus = cx.debug_bounds("content-hover-verbosity-0--1").expect("- draws");
+    let column = Bounds::from_corners(point(plus.left() - gpui::px(5.), plus.top()), point(plus.right() + gpui::px(5.), minus.bottom()));
+    for command in ["editor.action.increaseHoverVerbosityLevel", "editor.action.decreaseHoverVerbosityLevel"] {
+        let target = workbench.read_with(cx, |workbench, _| workbench.painted_hover_bounds(&gpui::ElementId::from(command)));
+        assert_eq!(target, Some(column), "{command}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `open` with a hover provider for every document.
 fn open_with_provider<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let (workbench, cx, dir, messages) = open(cx, name);

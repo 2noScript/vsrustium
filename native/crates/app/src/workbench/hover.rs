@@ -211,11 +211,18 @@ impl Hovers {
 impl Workbench {
     /// `setupManagedHover`: an overlay over its parent that shows the hover while the pointer rests on the parent.
     pub(super) fn hover_target(&self, id: impl Into<ElementId>, content: HoverContent, options: HoverOptions) -> impl IntoElement {
+        self.hover_target_placed_at(id, content, options, None)
+    }
+
+    /// `hover_target` whose hover places against the bounds `placed_at` holds, a delegate's `target` override, over
+    /// its parent's.
+    fn hover_target_placed_at(&self, id: impl Into<ElementId>, content: HoverContent, options: HoverOptions, placed_at: Option<Rc<Cell<Option<Bounds<Pixels>>>>>) -> impl IntoElement {
         let id = id.into();
         let painted = self.hovers.painted.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
+                let bounds = placed_at.as_ref().and_then(|placed_at| placed_at.get()).unwrap_or(bounds);
                 let target = HoverTarget { id: id.clone(), content: content.clone(), options, bounds, mouse_x: None };
                 painted.borrow_mut().insert(id.clone(), target.clone());
                 let pressed = hitbox.clone();
@@ -247,6 +254,11 @@ impl Workbench {
     /// An action view item's hover: its title, and its keybinding when it has one.
     pub(super) fn action_hover(&self, title: &'static str, command: &'static str, options: HoverOptions) -> impl IntoElement {
         self.hover_target(command, HoverContent::Action { title, command }, options)
+    }
+
+    /// `action_hover` placed against the bounds `placed_at` holds.
+    pub(super) fn action_hover_placed_at(&self, title: &'static str, command: &'static str, options: HoverOptions, placed_at: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+        self.hover_target_placed_at(command, HoverContent::Action { title, command }, options, Some(placed_at))
     }
 
     fn hover_mouse_moved(&mut self, target: &HoverTarget, hovered: bool, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,6 +1,8 @@
 //! contentHoverWidget.ts and the participants' `renderHoverParts`: the hover box above or below its anchor, the
 //! marker, markdown and unicode rows, their copy buttons, the status bar, and the `hoverHighlight` decoration.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -439,15 +441,16 @@ impl Workbench {
     /// `.verbosity-actions` column, its + and - at the bottom of the row's visible part (`handleScroll`).
     fn with_verbosity_actions(&self, row: Div, source: Option<&ProviderHover>, index: usize, cx: &mut Context<Self>) -> Div {
         let Some(source) = source.filter(|source| source.supports(1) || source.supports(-1)) else { return row };
-        let mut icons = div().absolute().left(px(5.)).flex().flex_col();
+        // `.verbosity-actions-inner`, the target its actions' hovers place against.
+        let column_bounds = Rc::new(Cell::new(None));
+        let record_column = column_bounds.clone();
+        let mut icons = div().absolute().left_0().px(px(5.)).flex().flex_col().child(canvas(move |bounds, _, _| record_column.set(Some(bounds)), |_, _, _, _| ()).absolute().inset_0());
         for (delta, icon, title, command) in [
             (1, "hover-increase-verbosity", "Increase Hover Verbosity", "editor.action.increaseHoverVerbosityLevel"),
             (-1, "hover-decrease-verbosity", "Decrease Hover Verbosity", "editor.action.decreaseHoverVerbosityLevel"),
         ] {
             let enabled = source.supports(delta);
             let color = if enabled { self.color("textLink.foreground") } else { self.foreground_or("editorHoverWidget.foreground") };
-            // shortcut: the tooltip targets the icon, not the whole column with HoverPosition.LEFT; port the target
-            // override if the 5px offset matters.
             let action = div()
                 .id(SharedString::from(format!("content-hover-verbosity-{index}-{delta}")))
                 .debug_selector(move || format!("content-hover-verbosity-{index}-{delta}"))
@@ -455,7 +458,7 @@ impl Workbench {
                 .cursor_pointer()
                 .when(!enabled, |action| action.opacity(0.6))
                 .child(self.icon(icon, 11., 11., color))
-                .child(self.action_hover(title, command, HoverOptions::left()))
+                .child(self.action_hover_placed_at(title, command, HoverOptions::left(), column_bounds.clone()))
                 .when(enabled, |action| {
                     action.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
