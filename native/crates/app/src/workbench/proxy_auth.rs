@@ -121,12 +121,67 @@ fn configured_proxy_credentials(proxy_setting: &str, env: &dyn Fn(&str) -> Optio
     })
 }
 
-/// @vscode/proxy-agent `readMacCaCertificates`: every certificate `security find-certificate -a -p` prints, once.
-// shortcut: upstream's default (`http.systemCertificatesNode`) asks Node's `tls.getCACertificates('system')` and drops
-// expired certificates; the keychain dump also holds non-root and expired certificates, harmless as extra CAs.
+/// @vscode/proxy-agent `loadSystemCertificates` without `http.systemCertificatesNode`, the only case the extension
+/// host asks the window (proxyResolver.ts `loadAdditionalCertificates`): `readMacCaCertificates`, then
+/// `filterExpiredCertificates`.
 fn read_mac_ca_certificates() -> Vec<String> {
     let Ok(output) = std::process::Command::new("/usr/bin/security").args(["find-certificate", "-a", "-p"]).output() else { return Vec::new() };
-    split_pem_certificates(&String::from_utf8_lossy(&output.stdout))
+    unexpired_certificates(&String::from_utf8_lossy(&output.stdout), chrono::Utc::now().naive_utc())
+}
+
+fn unexpired_certificates(dump: &str, now: chrono::NaiveDateTime) -> Vec<String> {
+    split_pem_certificates(dump).into_iter().filter(|pem| is_unexpired(pem, now)).collect()
+}
+
+/// `filterExpiredCertificates`: a certificate that does not parse is dropped; one whose `validTo` does not parse as a
+/// date is kept.
+fn is_unexpired(pem: &str, now: chrono::NaiveDateTime) -> bool {
+    let body: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
+    let Ok(der) = base64::engine::general_purpose::STANDARD.decode(body.trim()) else { return false };
+    let Some((tag, not_after)) = certificate_not_after(&der) else { return false };
+    let text = String::from_utf8_lossy(not_after);
+    let text = match tag {
+        // UTCTime: years 50 to 99 are 19xx (RFC 5280 4.1.2.5.1).
+        0x17 if text.len() >= 2 => format!("{}{text}", if text[..2] >= *"50" { "19" } else { "20" }),
+        _ => text.into_owned(),
+    };
+    chrono::NaiveDateTime::parse_from_str(&text, "%Y%m%d%H%M%SZ").map_or(true, |valid_to| valid_to > now)
+}
+
+/// The `notAfter` time of a DER certificate, with its tag: Certificate > TBSCertificate > [version], serialNumber,
+/// signature, issuer, validity.
+fn certificate_not_after(der: &[u8]) -> Option<(u8, &[u8])> {
+    let (_, certificate, _) = der_element(der)?;
+    let (_, mut tbs, _) = der_element(certificate)?;
+    let (tag, _, rest) = der_element(tbs)?;
+    if tag == 0xA0 {
+        tbs = rest;
+    }
+    for _ in 0..3 {
+        tbs = der_element(tbs)?.2;
+    }
+    let (_, validity, _) = der_element(tbs)?;
+    let (_, _, after_not_before) = der_element(validity)?;
+    let (tag, not_after, _) = der_element(after_not_before)?;
+    Some((tag, not_after))
+}
+
+/// One DER element: its tag, its content and the bytes after it.
+fn der_element(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = bytes.split_first()?;
+    let (&first, mut rest) = rest.split_first()?;
+    let length = if first < 0x80 {
+        first as usize
+    } else {
+        let count = (first & 0x7F) as usize;
+        if count == 0 || count > 4 || rest.len() < count {
+            return None;
+        }
+        let length = rest[..count].iter().fold(0usize, |length, byte| length << 8 | *byte as usize);
+        rest = &rest[count..];
+        length
+    };
+    (rest.len() >= length).then(|| (tag, &rest[..length], &rest[length..]))
 }
 
 /// `stdout.split(/(?=-----BEGIN CERTIFICATE-----)/g)` without empty parts, duplicates dropped in first-seen order.
@@ -186,5 +241,27 @@ mod tests {
         let b = "-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----\n";
         assert_eq!(split_pem_certificates(&format!("{a}{b}{a}")), [a, b]);
         assert!(split_pem_certificates("").is_empty());
+    }
+
+    /// A self-signed certificate valid from 2020-01-01 to 2021-01-01.
+    const EXPIRED_2021: &str = "-----BEGIN CERTIFICATE-----
+MIIBbDCCARKgAwIBAgIUcivtsfK+ZFst+LUbPMc3fAmF+bwwCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRRXhwaXJlZCBUZXN0IFJvb3QwHhcNMjAwMTAxMDAwMDAwWhcN
+MjEwMTAxMDAwMDAwWjAcMRowGAYDVQQDDBFFeHBpcmVkIFRlc3QgUm9vdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABAPPngxW8ukvVWAh2udx6E2IsabdIzc3qb9m
+UhJNyR8yzKUNFva8y7NilKtedkjG3PAMxszfQJCw8lWwr+3bRdSjMjAwMB0GA1Ud
+DgQWBBTRnToPdHw+TZMim3ObaMJxJoQ4DzAPBgNVHRMBAf8EBTADAQH/MAoGCCqG
+SM49BAMCA0gAMEUCIQChCi8NOMOiM1hEv97D8vnjtc9K/jplWN8XuCJRG6yeMQIg
+XacgzMwmcNxJhVsTlz3QCWMOuqFE8HWdmF2uwKaxnW4=
+-----END CERTIFICATE-----
+";
+
+    #[test]
+    fn expired_and_unparsable_certificates_are_dropped() {
+        let at = |date: &str| chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S").unwrap();
+        let broken = "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n";
+        let dump = format!("{EXPIRED_2021}{broken}");
+        assert_eq!(unexpired_certificates(&dump, at("2020-12-31 23:59:59")), [EXPIRED_2021]);
+        assert!(unexpired_certificates(&dump, at("2021-01-01 00:00:00")).is_empty());
     }
 }
