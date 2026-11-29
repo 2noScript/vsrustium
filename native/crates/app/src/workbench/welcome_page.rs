@@ -17,6 +17,7 @@ use search::ripgrep::Cancellation;
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::layout::Part;
 use super::markdown_document::Sanitizer;
 use super::opener::{OpenOptions, Target};
 use super::search_view::SideBarView;
@@ -59,7 +60,7 @@ pub struct WelcomePage {
     settings: Vec<(String, Value)>,
     contexts: Vec<(String, bool)>,
     extension_ids: Vec<String>,
-    visible_view: Option<&'static str>,
+    visible_views: Vec<&'static str>,
     focus: Option<FocusHandle>,
     /// The editor area the page laid out in last, for gettingStarted.ts `layout` (the `*-constrained` classes).
     size: Rc<Cell<Size<Pixels>>>,
@@ -220,15 +221,13 @@ impl Workbench {
             }
             *held = holds;
         }
-        let view = match self.side_bar_view {
-            _ if !self.side_bar_visible() => None,
-            SideBarView::Contributed(id) => self.container_views(id).first().copied(),
-            view => side_bar_view_id(view),
-        };
-        if view != self.welcome.visible_view {
-            self.welcome.visible_view = view;
-            events.extend(view.map(|view| format!("onView:{view}")));
+        let views = self.shown_view_ids();
+        for view in &views {
+            if !self.welcome.visible_views.contains(view) {
+                events.push(format!("onView:{view}"));
+            }
         }
+        self.welcome.visible_views = views;
         let mut progressed = Vec::new();
         for event in events {
             progressed.extend(self.walkthroughs_mut().progress_by_event(&event));
@@ -1465,8 +1464,26 @@ fn now_millis() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |elapsed| elapsed.as_millis() as f64)
 }
 
-/// The first view of a side bar container, for `onView:` events.
-// shortcut: only the side bar's shown container counts, not panel or auxiliary bar views; port with view visibility events (milestone 11).
+impl Workbench {
+    /// The first view of the container each of the side bar, panel and auxiliary bar shows, for `onView:` events.
+    fn shown_view_ids(&self) -> Vec<&'static str> {
+        let side_bar = match self.side_bar_view {
+            _ if !self.side_bar_visible() => None,
+            SideBarView::Contributed(id) => self.container_views(id).first().copied(),
+            view => side_bar_view_id(view),
+        };
+        let mut views: Vec<_> = side_bar.into_iter().collect();
+        for part in [Part::Panel, Part::AuxiliaryBar] {
+            if !self.is_part_visible(part) {
+                continue;
+            }
+            let Some(active) = self.active_container_in(part) else { continue };
+            views.extend(self.part_tabs(part).into_iter().find(|tab| tab.id == active).map(|tab| tab.view));
+        }
+        views
+    }
+}
+
 fn side_bar_view_id(view: SideBarView) -> Option<&'static str> {
     match view {
         SideBarView::Explorer => Some("workbench.explorer.fileView"),
@@ -1758,5 +1775,25 @@ mod tests {
         let featured = workbench.read_with(cx, |workbench, _| workbench.walkthroughs().walkthroughs.iter().map(|walkthrough| (walkthrough.id.clone(), walkthrough.is_featured)).collect::<HashMap<_, _>>());
         assert_eq!(featured["pub.ext#docs"], true);
         assert_eq!(featured["pub.ext#other"], false);
+    }
+
+    /// gettingStartedService.ts `onDidChangeViewVisibility`: a panel view showing completes its `onView:` step.
+    #[gpui::test]
+    fn a_panel_view_showing_completes_its_on_view_step(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let step = json!({ "id": "problems", "title": "Problems", "description": "", "completionEvents": ["onView:workbench.panel.markers.view"], "media": { "image": "x.png", "altText": "x" } });
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#problems")));
+        workbench.update(cx, |workbench, cx| workbench.open_panel_view(super::super::problems_view::MARKERS_CONTAINER_ID, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#problems")));
     }
 }
