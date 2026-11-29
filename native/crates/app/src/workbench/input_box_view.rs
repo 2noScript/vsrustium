@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
@@ -92,15 +92,38 @@ pub struct InputView {
     selecting: bool,
     caret_moved: Instant,
     blink: Option<Task<()>>,
-    /// The shaped text, its window x, and the scroll that keeps the caret visible.
+    /// The shaped text, its window position, and the scroll that keeps the caret visible.
     text: Rc<RefCell<InputText>>,
 }
 
 #[derive(Default)]
 struct InputText {
-    line: Option<ShapedLine>,
+    /// Each line of the value (the find widget's textarea holds several) with its char offset into the value.
+    lines: Vec<(usize, ShapedLine)>,
     left: f32,
+    /// The window y of the first line's top, and the distance between lines.
+    top: f32,
+    line_height: f32,
     scroll: f32,
+    scroll_y: f32,
+}
+
+impl InputText {
+    /// The line holding the char at `index`, and the index's byte offset in it.
+    fn line_of(&self, index: usize) -> Option<(usize, &ShapedLine, usize)> {
+        let row = self.lines.iter().rposition(|(start, _)| *start <= index)?;
+        let (start, line) = &self.lines[row];
+        let byte = line.text.char_indices().nth(index - start).map_or(line.text.len(), |(byte, _)| byte);
+        Some((row, line, byte))
+    }
+
+    /// The char offset closest to a window point.
+    fn index_at(&self, x: f32, y: f32) -> usize {
+        let row = ((y - self.top) / self.line_height).floor().max(0.) as usize;
+        let Some((start, line)) = self.lines.get(row.min(self.lines.len().saturating_sub(1))) else { return 0 };
+        let byte = line.closest_index_for_x(px(x - self.left + self.scroll));
+        start + line.text[..byte.min(line.text.len())].chars().count()
+    }
 }
 
 impl Default for InputView {
@@ -121,8 +144,7 @@ impl InputView {
     /// The x of the char at `index` of `value` from the input's left edge, as last painted.
     pub fn x_of_char(&self, value: &str, index: usize) -> f32 {
         let text = self.text.borrow();
-        let Some(line) = &text.line else { return 0. };
-        let byte = value.char_indices().nth(index).map_or(value.len(), |(byte, _)| byte);
+        let Some((_, line, byte)) = text.line_of(index.min(value.chars().count())) else { return 0. };
         f32::from(line.x_for_index(byte)) - text.scroll
     }
 }
@@ -138,7 +160,7 @@ impl Workbench {
     /// The font size of the input's value as last painted.
     #[cfg(test)]
     pub(super) fn input_font_size(&self, id: InputId) -> Option<gpui::Pixels> {
-        self.input_view(id).text.borrow().line.as_ref().map(|line| line.font_size)
+        self.input_view(id).text.borrow().lines.first().map(|(_, line)| line.font_size)
     }
 
     pub(super) fn input_view(&self, id: InputId) -> &InputView {
@@ -453,7 +475,8 @@ impl Workbench {
             "redo" => input.undo(true),
             "editor.action.selectAll" => input.select_all(),
             "editor.action.clipboardCutAction" => input.insert(None, ""),
-            // A single-line input drops the line breaks of what is pasted.
+            // The find widget's textareas keep the line breaks of what is pasted, a single-line input drops them.
+            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
             "editor.action.clipboardPasteAction" => input.insert(None, &pasted.replace(['\r', '\n'], "")),
             _ => {}
         }))
@@ -463,6 +486,12 @@ impl Workbench {
     fn input_key_down(&mut self, id: InputId, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
+        // findWidget.ts `_onFindInputKeyDown`: Ctrl+Enter no keybinding took inserts a line break.
+        if matches!(id, InputId::Find | InputId::Replace) && keystroke.key == "enter" && modifiers == (Modifiers { control: true, ..Modifiers::default() }) {
+            cx.stop_propagation();
+            self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            return;
+        }
         if modifiers.control || self.input_view(id).marked.is_some() {
             return;
         }
@@ -520,8 +549,14 @@ impl Workbench {
         let edit: Box<dyn FnOnce(&mut InputBox)> = match keystroke.key.as_str() {
             "left" => Box::new(move |input| input.move_caret(motion(true), extend)),
             "right" => Box::new(move |input| input.move_caret(motion(false), extend)),
-            "home" | "up" if keystroke.key == "home" || line => Box::new(move |input| input.move_caret(Motion::Home, extend)),
-            "end" | "down" if keystroke.key == "end" || line => Box::new(move |input| input.move_caret(Motion::End, extend)),
+            "home" => Box::new(move |input| input.move_caret(Motion::Home, extend)),
+            "end" => Box::new(move |input| input.move_caret(Motion::End, extend)),
+            "up" if line => Box::new(move |input| input.move_caret(Motion::ValueStart, extend)),
+            "down" if line => Box::new(move |input| input.move_caret(Motion::ValueEnd, extend)),
+            "up" | "down" if self.input_box(id).is_some_and(|input| input.value.contains('\n')) => {
+                let Some(target) = self.input_vertical_target(id, keystroke.key == "down") else { return };
+                Box::new(move |input| input.selection = if extend { (input.selection.0, target) } else { (target, target) })
+            }
             "backspace" => Box::new(move |input| input.delete(motion(true))),
             "delete" => Box::new(move |input| input.delete(motion(false))),
             // Tab moves the focus between the widget's controls; the input is the only one the port draws focusable.
@@ -535,7 +570,7 @@ impl Workbench {
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input_focus(id).clone(), cx);
-        let index = self.input_index_at(id, f32::from(event.position.x));
+        let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
         self.input_view_mut(id).selecting = true;
         let extend = event.modifiers.shift;
         let clicks = event.click_count;
@@ -551,16 +586,24 @@ impl Workbench {
         if !self.input_view(id).selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let index = self.input_index_at(id, f32::from(event.position.x));
+        let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
         self.edit_input_box(id, window, cx, |input| input.selection.1 = index);
     }
 
-    /// The char offset of the value closest to a window x.
-    fn input_index_at(&self, id: InputId, x: f32) -> usize {
+    /// Up and Down in a textarea: the caret goes to the closest x on the line above or below, past the first or
+    /// last line to the value's start or end.
+    fn input_vertical_target(&self, id: InputId, down: bool) -> Option<usize> {
+        let input = self.input_box(id)?;
         let text = self.input_view(id).text.borrow();
-        let Some(line) = text.line.as_ref() else { return 0 };
-        let byte = line.closest_index_for_x(px(x - text.left + text.scroll));
-        line.text[..byte.min(line.text.len())].chars().count()
+        let (row, line, byte) = text.line_of(input.selection.1)?;
+        let x = f32::from(line.x_for_index(byte)) + text.left - text.scroll;
+        let target = match (down, row) {
+            (false, 0) => return Some(0),
+            (true, row) if row + 1 == text.lines.len() => return Some(input.len()),
+            (true, row) => row + 1,
+            (false, row) => row - 1,
+        };
+        Some(text.index_at(x, text.top + (target as f32 + 0.5) * text.line_height))
     }
 
     /// The input handler's view of the value: UTF-16 offsets.
@@ -674,21 +717,34 @@ impl Workbench {
                             }
                             let _ = line.paint(point(bounds.origin.x, origin_y), line_height, gpui::TextAlign::Left, None, window, cx);
                         }
-                        let mut runs = Vec::new();
                         let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
-                        match &marked {
-                            Some(marked) if !marked.is_empty() => {
-                                runs.push(plain(marked.start));
-                                let underline = UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false };
-                                runs.push(TextRun { underline: Some(underline), ..plain(marked.len()) });
-                                runs.push(plain(display.len() - marked.end));
+                        // The find widget's textarea: lines 19px apart below its 2px padding, scrolled to the caret.
+                        let multiline = display.contains('\n');
+                        let (line_height, content_top) = if multiline { (px(19.), bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
+                        let mut lines = Vec::new();
+                        let (mut byte_start, mut char_start) = (0, 0);
+                        for line_text in display.split('\n') {
+                            let byte_end = byte_start + line_text.len();
+                            let mut runs = Vec::new();
+                            match marked.as_ref().map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end)) {
+                                Some(marked) if !marked.is_empty() => {
+                                    runs.push(plain(marked.start - byte_start));
+                                    let underline = UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false };
+                                    runs.push(TextRun { underline: Some(underline), ..plain(marked.len()) });
+                                    runs.push(plain(byte_end - marked.end));
+                                }
+                                _ => runs.push(plain(line_text.len())),
                             }
-                            _ => runs.push(plain(display.len())),
+                            runs.retain(|run| run.len > 0);
+                            let line = window.text_system().shape_line(line_text.to_string().into(), font_size, &runs, None);
+                            lines.push((byte_start, char_start, line));
+                            byte_start = byte_end + 1;
+                            char_start += line_text.chars().count() + 1;
                         }
-                        runs.retain(|run| run.len > 0);
-                        let line = window.text_system().shape_line(display.clone().into(), font_size, &runs, None);
-                        let caret_x = f32::from(line.x_for_index(caret));
+                        let caret_row = lines.iter().rposition(|(start, _, _)| *start <= caret).unwrap_or(0);
+                        let caret_x = f32::from(lines[caret_row].2.x_for_index(caret - lines[caret_row].0));
                         let width = f32::from(bounds.size.width);
+                        let content_width = lines.iter().map(|(_, _, line)| f32::from(line.width())).fold(0., f32::max);
                         let mut text = layout.borrow_mut();
                         let mut scroll = text.scroll;
                         if caret_x - scroll > width - 1. {
@@ -697,19 +753,36 @@ impl Workbench {
                         if caret_x < scroll {
                             scroll = caret_x;
                         }
-                        scroll = scroll.min((f32::from(line.width()) - width + 1.).max(0.)).max(0.);
+                        scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
                         let left = f32::from(bounds.origin.x) - scroll;
-                        if !selection.is_empty() {
-                            let start = f32::from(line.x_for_index(selection.start));
-                            let end = f32::from(line.x_for_index(selection.end));
-                            window.paint_quad(fill(gpui::Bounds::new(point(px(left + start), origin_y), size(px(end - start), line_height)), selection_color));
+                        let mut scroll_y = 0.;
+                        if multiline {
+                            let (height, pitch) = (f32::from(bounds.size.height), f32::from(line_height));
+                            // Chromium reveals the caret's glyph box, centered in its line, not the line with the padding.
+                            let caret_line = &lines[caret_row].2;
+                            let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
+                            let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
+                            scroll_y = text.scroll_y.max(caret_top + glyph_height - height).min(caret_top);
+                            scroll_y = scroll_y.min(lines.len() as f32 * pitch + 4. - height).max(0.);
                         }
-                        let _ = line.paint(point(px(left), origin_y), line_height, gpui::TextAlign::Left, None, window, cx);
+                        let top = f32::from(content_top) - scroll_y;
+                        for (row, (start, _, line)) in lines.iter().enumerate() {
+                            let row_top = px(top + row as f32 * f32::from(line_height));
+                            let end = start + line.text.len();
+                            if !selection.is_empty() && selection.start <= end && selection.end > *start {
+                                let from = f32::from(line.x_for_index(selection.start.max(*start) - start));
+                                let to = f32::from(line.x_for_index(selection.end.min(end) - start));
+                                window.paint_quad(fill(gpui::Bounds::new(point(px(left + from), row_top), size(px(to - from), line_height)), selection_color));
+                            }
+                            let _ = line.paint(point(px(left), row_top), line_height, gpui::TextAlign::Left, None, window, cx);
+                        }
                         if caret_on && selection.is_empty() {
-                            let (caret_y, caret_height) = if full_height_caret { (bounds.origin.y, bounds.size.height) } else { (origin_y, line_height) };
+                            let caret_top = px(top + caret_row as f32 * f32::from(line_height));
+                            let (caret_y, caret_height) = if full_height_caret && !multiline { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
-                        *text = InputText { line: Some(line), left: f32::from(bounds.origin.x), scroll };
+                        let lines = lines.into_iter().map(|(_, char_start, line)| (char_start, line)).collect();
+                        *text = InputText { lines, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y };
                         drop(text);
                         window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                     },

@@ -77,8 +77,9 @@ impl Workbench {
 
     /// window.ts: a folder inside the installation folder of the packaged app may be overwritten by an update.
     fn app_root_banner(&self) -> Option<BannerItem> {
-        // appRoot = VSRustium.app/Contents/Resources/app; run from the checkout the app is not built.
-        let install_location = self.app_root.ancestors().nth(3).filter(|_| self.app_root.ends_with("Contents/Resources/app"))?;
+        // The folder holding BUNDLED_APP (VSRustium.app on macOS); run from the checkout the app is not built.
+        let depth = std::path::Path::new(crate::product::BUNDLED_APP).components().count();
+        let install_location = self.app_root.ancestors().nth(depth).filter(|_| crate::product::is_bundled(&self.app_root))?;
         if self.extension_development || !self.workspace()?.folders.iter().any(|folder| folder.path.starts_with(install_location)) {
             return None;
         }

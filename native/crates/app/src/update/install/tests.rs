@@ -9,7 +9,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// An ad-hoc signed bundle around a copy of /usr/bin/true.
+/// An ad-hoc signed bundle around a copy of /usr/bin/true. The tests with codesign, ditto or chflags run on macOS only:
+/// the Linux install is the M23 Linux row of update/install.rs.
+#[cfg(target_os = "macos")]
 fn bundle(dir: &Path, id: &str) -> PathBuf {
     let app = dir.join("VSRustium.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
@@ -22,10 +24,12 @@ fn bundle(dir: &Path, id: &str) -> PathBuf {
     app
 }
 
+#[cfg(target_os = "macos")]
 fn zip(source: &Path, zip: &Path) {
     assert!(Command::new("ditto").args(["-c", "-k", "--keepParent"]).arg(source).arg(zip).status().unwrap().success());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_zip_with_another_hash_is_refused_before_it_is_extracted() {
     let dir = scratch("hash");
@@ -36,6 +40,7 @@ fn a_zip_with_another_hash_is_refused_before_it_is_extracted() {
     assert!(!dir.join("extracted").exists());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_zip_without_exactly_one_app_is_refused() {
     let dir = scratch("contents");
@@ -51,6 +56,7 @@ fn a_zip_without_exactly_one_app_is_refused() {
     assert!(error.to_string().contains("is not signed"), "{error:#}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn an_ad_hoc_signed_app_verifies_no_update() {
     let dir = scratch("adhoc");
@@ -101,6 +107,7 @@ fn replace_moves_the_update_in_and_the_old_app_aside() {
     assert!(!new.exists());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_failed_move_in_puts_the_installed_app_back() {
     let dir = scratch("rollback");

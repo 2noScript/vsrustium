@@ -340,6 +340,18 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.newWithProfile", |workbench, args, window, cx| {
+            // `{ profileName, location? }` creates the named profile from `availableProfiles` (no contributed ones).
+            if let Some(name) = args.first().and_then(|args| args.get("profileName")) {
+                let Some(profile) = workbench.terminal_profiles().into_iter().find(|profile| *name == profile.name) else {
+                    return Outcome::error(format!("Could not find terminal profile \"{}\"", name.as_str().unwrap_or_default()));
+                };
+                if args[0]["location"] == "editor" {
+                    workbench.create_terminal_editor(Some(profile), super::terminal_editor::EditorTarget::Active, window, cx);
+                } else {
+                    workbench.create_terminal(Some(profile), false, window, cx);
+                }
+                return Outcome::done();
+            }
             workbench.show_terminal_profiles(false, super::terminal_editor::profile_location_is_editor(&args), window, cx);
             Outcome::done()
         });
@@ -882,10 +894,9 @@ impl Workbench {
         let Some(instance) = self.terminal_view.instance(id) else { return };
         // node-pty reports exit code 0 for a process a signal ended.
         let message = instance.exit_message(code.unwrap_or(0));
-        let failed_during_launch = instance.failed_during_launch();
+        let alert = instance.shows_exit_alert(self.setting("terminal.integrated.showExitAlert") == true);
         if let Some(message) = message {
-            // shortcut: the Ctrl+D exception (`lastInputEvent !== '\x04'`) is not tracked; xterm's last input is not kept.
-            if failed_during_launch || self.setting("terminal.integrated.showExitAlert") == true {
+            if alert {
                 self.notify_error(message);
             } else {
                 eprintln!("[terminal] {message}");
