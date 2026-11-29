@@ -57,7 +57,8 @@ Status: `open`, `in progress`, `waiting on Artur`, `later` (postponed), `done`, 
 | M23 Linux | app/src/workbench/shell_command.rs:65 | open | [linux S] `code` CLI install to `~/.local/bin`. Linux shows now: the macOS osascript install. |  |
 | M23 Linux | app/src/update/install.rs:51 | open | [linux M] updates as a download link (no in-place install). Linux shows now: the macOS ditto and codesign install. |  |
 | M23 Linux | app/src/diagnostics.rs:308 | open | [linux S] machine info from `/proc` (CPU model, memory, release). Linux shows now: sysctl fails, fields empty. |  |
-| M23 Linux | app/src/workbench/menubar.rs:173 | open | [linux M] menu bar in the custom title bar. Linux shows now: not checked yet (step 3 run). |  |
+| M23 Linux | app/src/workbench/menubar.rs:173 | open | [linux M] menu bar in the custom title bar. Linux shows now: no menu bar; gpui_linux `set_menus` keeps the menus and draws none. |  |
+| M23 Linux | port/tools/build-exthost:1 | open | [linux M] Linux builds of the host's native modules (@vscode/spdlog, kerberos). Linux shows now: the dev run loads upstream's macOS builds, spdlog fails to load (`invalid ELF header`) and the host's file logs are missing. |  |
 | Later | Oniguruma warnings | later | The app logs "Invalid regular expression ... unmatched range specifier" for the css, html, less, scss, handlebars and jsx-tags grammars at start (release clean clone), not investigated. |  |
 | Later | Bun host size | later | Dropped from 57 to 41 MiB between milestones 1 and 2, not investigated (`port/results/benchmark.md`). |  |
 | Later | Wu memory | later | Measured 99 MiB once and 154 to 156 MiB later, cause not investigated. |  |
