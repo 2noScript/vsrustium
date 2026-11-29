@@ -72,7 +72,7 @@ impl Workbench {
             if tasks.len() == 1 && is_no_op {
                 return Ok(Value::Null);
             }
-            elements.push(SingleModelEditStackElement::new(model.undo_key(), scheme, path.clone(), model.alternative_version_id(), model.selections.clone()));
+            elements.push(SingleModelEditStackElement::new(model.undo_key(), scheme, path.clone(), model.alternative_version_id(), model.document().eol, model.selections.clone()));
         }
         let Some(first) = elements.first() else { return Ok(Value::Null) };
         let first_key = first.key.clone();
@@ -83,7 +83,6 @@ impl Workbench {
         let undo_redo = self.editors.undo_redo.clone();
         undo_redo.borrow_mut().push(label.unwrap_or("Workspace Edit").to_owned(), element.resources(), undo_group, 0, false, element);
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        let mut eols = Vec::new();
         for (scheme, ref path, replaces, eol) in tasks {
             let in_active_editor = self.editors.active().is_some_and(|editor| editor.document().is(scheme, path));
             let model = self.editors.model_mut(scheme, path).expect("resolved above");
@@ -121,12 +120,10 @@ impl Workbench {
             if let Some(change) = change {
                 self.send_model_edit(scheme, path, &change, cx);
             }
-            eols.extend(eol.map(|sequence| (scheme, path.clone(), sequence)));
-        }
-        // `push_eol` ends the model's element, so the EOL changes come after every model's edits joined it.
-        for (scheme, path, sequence) in eols {
-            if let Some(change) = self.editors.model_mut(scheme, &path).expect("resolved above").push_eol(sequence) {
-                self.send_model_edit(scheme, &path, &change, cx);
+            if let Some(sequence) = eol
+                && let Some(change) = self.editors.model_mut(scheme, path).expect("resolved above").push_eol(sequence)
+            {
+                self.send_model_edit(scheme, path, &change, cx);
             }
         }
         if let Some(element) = undo_redo.borrow_mut().last_element_mut(&first_key) {

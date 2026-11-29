@@ -689,17 +689,17 @@ impl Workbench {
     pub(super) fn update_model(&mut self, scheme: &str, path: &Path, text: &str, clean: bool, cx: &mut Context<Self>) -> bool {
         let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
         let (lines, eol) = crate::editor::split_lines(text);
+        let new_eol = eol.unwrap_or(model.document().eol);
+        let edit = compute_edits(&model.document().lines, &lines, new_eol);
+        let differs = edit.is_some() || new_eol != model.document().eol;
+        if differs {
+            model.push_undo_stop();
+        }
         let eol_change = eol.and_then(|eol| model.push_eol(if eol == "\r\n" { 1 } else { 0 }));
-        let edit = compute_edits(&model.document().lines, &lines, model.document().eol);
-        let change = match edit {
-            Some(edit) => {
-                model.push_undo_stop();
-                let change = model.execute_edits(vec![(edit.start, edit.end, edit.text, true)], None, EditReason::Unknown("updateModel"));
-                model.push_undo_stop();
-                change
-            }
-            None => None,
-        };
+        let change = edit.and_then(|edit| model.execute_edits(vec![(edit.start, edit.end, edit.text, true)], None, EditReason::Unknown("updateModel")));
+        if differs {
+            model.push_undo_stop();
+        }
         if clean {
             model.mark_saved();
         }
