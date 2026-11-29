@@ -680,6 +680,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 })
                 .detach();
                 perf::mark("code/didStartWorkbench");
+                workbench.restored_at = Some(std::time::Instant::now());
                 workbench
             })
         })?
