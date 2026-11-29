@@ -11,7 +11,8 @@ process.chdir(join(import.meta.dir, '../..'));
 const build = 'out-exthost/build';
 rmSync('out-exthost', { recursive: true, force: true });
 mkdirSync(build, { recursive: true });
-await $`cp -cR ${join(vscodeSrc, 'src')} ${build}/src`;
+// `cp -c` clones on APFS; GNU cp has no -c.
+await $`cp ${process.platform === 'darwin' ? '-cR' : '-R'} ${join(vscodeSrc, 'src')} ${build}/src`;
 for (const patch of [...new Glob('port/patches/src-*.patch').scanSync()].sort()) {
 	await $`patch -s -p1 -d ${build} -i ${resolve(patch)}`;
 }
