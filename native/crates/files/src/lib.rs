@@ -257,7 +257,7 @@ fn as_file_type(file_type: u32) -> u32 {
 }
 
 /// `FileService.resolve` without children: a missing file becomes `FILE_NOT_FOUND`.
-fn resolve(fs: &mut impl FileSystem, resource: &Resource) -> Result<Stat> {
+pub fn resolve(fs: &mut impl FileSystem, resource: &Resource) -> Result<Stat> {
     with_provider(fs, resource)?;
     fs.stat(resource).map_err(|error| match provider_code(&error) {
         FILE_NOT_FOUND => operation_error(Operation::FileNotFound, format!("Unable to resolve nonexistent file '{}'", resource.for_error())),

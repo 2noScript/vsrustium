@@ -80,3 +80,37 @@ fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx
     let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src/a.ts"), false)).unwrap();
     assert_eq!(file.letter.as_deref(), Some("M"), "hints and infos do not decorate");
 }
+
+/// explorerViewer.ts `getChildren` and explorerDecorationsProvider.ts: a missing single folder shows a file item of its
+/// own resource, a missing root of a multi-root workspace stays a folder; both carry the "!" decoration.
+#[gpui::test]
+fn a_workspace_root_that_fails_to_resolve_is_decorated_with_its_error(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("vsrustium-root-error-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("present")).unwrap();
+    let file = dir.join("two.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "present" }, { "path": "missing" }] }"#).unwrap();
+    let missing = dir.join("missing");
+    let expected = (Some("!".to_owned()), Some("list.invalidItemForeground".to_owned()), Some(format!("Unable to resolve workspace folder (Unable to resolve nonexistent file '{}')", missing.display())));
+    let decoration = |workbench: &Workbench, path: &Path, is_dir| workbench.file_decoration(path, is_dir).map(|decoration| (decoration.letter, decoration.color, decoration.tooltip));
+
+    for workspace in [Workspace::folder(missing.clone()), Workspace::from_file(file.clone())] {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let app_root = app_root.clone();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.read_with(cx, |workbench, _| {
+            let rows = workbench.folder.as_ref().unwrap().rows();
+            let missing_row = rows.iter().find(|row| row.path == missing).expect("a row for the missing root");
+            assert_eq!(decoration(workbench, &missing, missing_row.is_dir), Some(expected.clone()));
+            assert_eq!(workbench.theme.color("list.invalidItemForeground"), Some(gpui::rgb(0xB89500)));
+            if rows.len() == 1 {
+                assert!(!missing_row.is_dir, "the single folder's placeholder is a file item");
+            } else {
+                assert!(missing_row.is_dir);
+                assert_eq!(decoration(workbench, &dir.join("present"), true), None);
+            }
+        });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
