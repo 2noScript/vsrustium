@@ -693,9 +693,8 @@ impl Workbench {
         let count = files.iter().map(|&file| self.search.result.files[file].matches.len()).sum();
         let label_line = if self.theme.kind.is_high_contrast() { 20. } else { 22. };
         let RowKey::Folder(path) = key else { unreachable!("a folder row has a folder key") };
-        let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
         let is_root = self.folder.as_ref().is_some_and(|tree| tree.is_root(path));
-        let folder = FolderIcon { name: &name, is_root, expanded: !collapsed };
+        let folder = FolderIcon { path, is_root, expanded: !collapsed };
         let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(folder, self.theme.kind, 13., label_line, foreground));
         let mut actions = Vec::new();
         if self.search.replace_active {

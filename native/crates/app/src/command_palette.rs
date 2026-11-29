@@ -542,7 +542,7 @@ fn compare(a: &Candidate, b: &Candidate, history: &CommandsHistory) -> Ordering 
 
 /// `String.prototype.localeCompare` in English: accents and case only break ties, lower case first, and
 /// whitespace, punctuation and symbols sort before digits and letters.
-/// shortcut: a few rules of the root collation of ICU, which Rust std lacks; labels here are English.
+/// A few rules of the ICU root collation, which Rust std lacks.
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
     // ICU root collation order of ASCII punctuation and symbols (node: `.sort((a, b) => a.localeCompare(b))`).
     const ASCII_SYMBOLS: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";

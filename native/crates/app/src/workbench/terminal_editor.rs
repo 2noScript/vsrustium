@@ -190,11 +190,13 @@ impl Workbench {
     }
 
     /// terminalMenus.ts `EditorTitle` navigation: New Terminal (order 0) with terminalEditor.ts's profile dropdown.
-    pub(super) fn terminal_editor_title_action(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn terminal_editor_title_action(&self, bar: Option<&'static str>, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         self.active_terminal_editor()?;
         let foreground = self.color("icon.foreground");
         let new = self.search_action("add", "workbench.action.createTerminalEditorSameGroup", true, cx);
         let chevron = self.terminal_profile_chevron(foreground, vec![json!({ "location": { "viewColumn": -1 } })], cx);
+        // dropdownWithPrimaryActionViewItem.ts: Right and Left move between the primary action and its dropdown.
+        let (new, chevron) = (self.title_action(bar, "terminal-new", new, cx), self.title_action(bar, "terminal-profile", chevron, cx));
         // The fixed width of terminal_view.rs's panel title pair: taffy sizes a row with a negative-margin child to 0.
         Some(div().w(px(35.)).flex_none().flex().items_center().child(new).child(chevron).into_any_element())
     }

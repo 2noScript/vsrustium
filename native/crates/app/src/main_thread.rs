@@ -201,7 +201,7 @@ impl WorkbenchMainThread {
     fn provide_text_content(&self, session: &mut Session, uri: &Value) -> Result<String, String> {
         for handle in self.content_providers.handles(uri["scheme"].as_str().unwrap_or_default()) {
             let args = vec![Arg::Json(handle), Arg::Json(uri.clone())];
-            match session.request("ExtHostDocumentContentProviders", "$provideTextDocumentContent", args, PROVIDER_TIMEOUT) {
+            match session.request("ExtHostDocumentContentProviders", "$provideTextDocumentContent", args, None) {
                 Ok(CallResult::Ok(Reply::Json(Value::String(text)))) => return Ok(text),
                 Ok(CallResult::Ok(_)) => {}
                 Ok(CallResult::Err(error)) => return Err(error.and_then(|error| error["message"].as_str().map(String::from)).unwrap_or_default()),
@@ -236,9 +236,6 @@ impl WorkbenchMainThread {
     }
 }
 
-
-/// The time `$provideTextDocumentContent` gets, as main_thread_files.rs gives a file system provider.
-const PROVIDER_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Workbench calls whose host method ends with a `CancellationToken` (extHost.protocol.ts): rpcProtocol.ts sends
 /// them as requests with cancellation, so the host passes a token instead of `undefined`.

@@ -88,3 +88,14 @@ pub fn activations() -> Vec<Vec<String>> {
     let normal = activations.iter().filter(|activation| !activation.startup).map(row);
     eager.chain(normal).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ext_host_marks_are_listed_as_local_ext_host() {
+        super::set_ext_host_marks(&serde_json::json!([{ "name": "code/extHost/willConnectToRenderer", "startTime": 12.5 }]));
+        let marks = super::performance_marks();
+        let (_, ext_host) = marks.iter().find(|(source, _)| *source == "localExtHost").unwrap();
+        assert_eq!(ext_host, &vec![("code/extHost/willConnectToRenderer".to_owned(), 12.5)]);
+    }
+}

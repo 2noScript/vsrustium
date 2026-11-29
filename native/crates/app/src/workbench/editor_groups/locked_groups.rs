@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui::{AnyElement, Context, Div, div, prelude::*, px};
+use gpui::{Context, Div, Stateful, div, prelude::*, px};
 use serde_json::json;
 
 use super::super::Workbench;
@@ -78,7 +78,7 @@ impl Workbench {
 
     /// editor.contribution.ts: Unlock Group (`Codicon.lock`, toggled) in a locked group's title, Lock Group
     /// (`Codicon.unlock`) in an editor window's, left of where Close sits.
-    pub(in crate::workbench) fn lock_group_action(&self, group: u32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::workbench) fn lock_group_action(&self, group: u32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let in_editor_window = self.part_of_group(group).is_some_and(|part| part != super::MAIN_PART);
         match self.editors.locked.contains(&group) {
             true => Some(self.group_action("lock", "Unlock Group", "workbench.action.unlockEditorGroup", true, cx)),
@@ -101,7 +101,7 @@ impl Workbench {
         Some(div().absolute().top_0().left_0().right_0().h(px(35.)).flex().items_center().justify_end().children(actions.map(|action| div().mr(px(4.)).child(action))))
     }
 
-    fn group_action(&self, icon: &str, title: &'static str, command: &'static str, toggled: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn group_action(&self, icon: &str, title: &'static str, command: &'static str, toggled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
         self.icon(icon, 22., 16., self.color("icon.foreground"))
             .id(command)
@@ -111,6 +111,5 @@ impl Workbench {
             .when(!toggled, |button| button.hover(|button| button.bg(self.color("toolbar.hoverBackground"))))
             .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
             .child(self.action_hover(title, command, HoverOptions::instant()))
-            .into_any_element()
     }
 }

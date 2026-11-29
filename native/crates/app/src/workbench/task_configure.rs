@@ -225,7 +225,7 @@ impl Workbench {
     }
 
     /// `openConfig`: the task's tasks.json at the task's entry.
-    fn open_task_entry(&mut self, task: &Task, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_task_entry(&mut self, task: &Task, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.task_file(task) else { return };
         let (Some(index), _) = customizable_task(task, file.config.as_ref()) else { return };
         let element = file.config.expect("an index comes from the file")["tasks"][index].clone();
@@ -294,7 +294,7 @@ fn has_parse_errors(file: &Path) -> bool {
 }
 
 /// A task an extension provided, not a tasks.json task (`ContributedTask.is`).
-fn is_contributed(task: &Task) -> bool {
+pub(super) fn is_contributed(task: &Task) -> bool {
     task.source["label"] != "Workspace" && !task.is_user()
 }
 
