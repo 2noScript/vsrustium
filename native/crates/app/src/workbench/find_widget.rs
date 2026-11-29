@@ -708,7 +708,7 @@ impl Workbench {
     pub(super) fn find_line_decorations(&self, editor: &OpenEditor, index: usize, char_width: f32, scroll_left: f32) -> (Vec<Div>, Vec<Div>, Vec<(Range<usize>, HighlightStyle)>) {
         let (mut whole_lines, mut boxes, mut text_colors) = (Vec::new(), Vec::new(), Vec::new());
         let high_contrast = self.theme.kind.is_high_contrast();
-        // shortcut: GPUI has no dotted border; high contrast dotted borders are dashed.
+        // Accepted platform difference: GPUI has no dotted border; high contrast dotted borders are dashed.
         let bordered = |mut decoration: Div, background: Option<Rgba>, border: Option<Rgba>, width: f32| {
             if let Some(background) = background {
                 decoration = decoration.bg(background);

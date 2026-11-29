@@ -1909,7 +1909,7 @@ impl Workbench {
                     if let Some(background) = colors.selection_highlight {
                         highlight = highlight.bg(background);
                     }
-                    // shortcut: GPUI has no dotted border, so the high contrast selection highlight is dashed.
+                    // Accepted platform difference: GPUI has no dotted border, so the high contrast selection highlight is dashed.
                     if let Some(border) = colors.selection_highlight_border {
                         highlight = highlight.border_1().border_dashed().border_color(border);
                     }
@@ -1924,7 +1924,7 @@ impl Workbench {
                     if let Some(background) = word_background {
                         highlight = highlight.bg(background);
                     }
-                    // shortcut: GPUI has no dotted border, so the high contrast word highlight is dashed.
+                    // Accepted platform difference: GPUI has no dotted border, so the high contrast word highlight is dashed.
                     if let Some(border) = word_border {
                         highlight = highlight.border_1().border_dashed().border_color(border);
                     }

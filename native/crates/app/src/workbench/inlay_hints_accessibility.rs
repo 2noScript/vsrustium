@@ -1,6 +1,6 @@
 //! inlayHintsAccessibilty.ts: Read Line with Inlay Hints announces the cursor line with its hints in place, and
-//! Escape stops the reading. shortcut: the line goes to the live region instead of a focused aria element, and its
-//! hints are read as last resolved; upgrade when the port gets focusable synthetic accessibility nodes.
+//! Escape stops the reading. Accepted platform difference: the line goes to the live region instead of a focused aria
+//! element (GPUI has no focusable synthetic accessibility nodes), and its hints are read as last resolved.
 
 use serde_json::{Value, json};
 

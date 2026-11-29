@@ -260,7 +260,7 @@ impl Workbench {
 
     /// The widget at its anchor, below it when it fits in the window, else above; with the block that closes it on a
     /// press anywhere else.
-    // shortcut: the menu opens without the frosted glass scale animation (GPUI has no element transforms).
+    // Accepted platform difference: the menu opens without the frosted glass scale animation (GPUI has no element transforms).
     pub(super) fn action_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.action_widget.shown.as_ref()?;
         let focus = self.action_widget.focus.get_or_insert_with(|| cx.focus_handle()).clone();
