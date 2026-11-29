@@ -14,6 +14,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::extensions_view::VIEWLET_ID as EXTENSIONS_CONTAINER;
 use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
 use super::view_locations::{EXPLORER_CONTAINER, SCM_CONTAINER, SEARCH_CONTAINER, SEARCH_VIEW};
 use super::view_visibility::container_storage_id;
@@ -22,7 +23,7 @@ use crate::split_view::{SashState, SplitView, View};
 /// `--vscode-workbench-paneHeaderHeight` of the modern layout.
 pub const HEADER_SIZE: f32 = 28.;
 /// paneview.ts: a vertical pane's default `minimumBodySize`.
-const MINIMUM_BODY_SIZE: f32 = 120.;
+pub(super) const MINIMUM_BODY_SIZE: f32 = 120.;
 /// viewPaneContainer.ts `layout`: the modern layout's gap below the last pane, `FLOATING_PANEL_MARGIN` and the
 /// part's 1px border; compact density has no margin.
 const BOTTOM_GAP: f32 = 5.;
@@ -44,6 +45,8 @@ pub(super) enum PaneContainer {
     Scm,
     Search,
     Debug,
+    /// extensionsViewlet.ts `ExtensionsViewPaneContainer`: the panes under its search box.
+    Extensions,
     /// A container generated for moved views (view_locations.rs), by its id.
     Generated(&'static str),
 }
@@ -56,6 +59,7 @@ impl PaneContainer {
             PaneContainer::Scm => "scm",
             PaneContainer::Search => "search",
             PaneContainer::Debug => "debug",
+            PaneContainer::Extensions => EXTENSIONS_CONTAINER,
             PaneContainer::Generated(id) => id,
         }
     }
@@ -66,6 +70,7 @@ impl PaneContainer {
             PaneContainer::Scm => SCM_CONTAINER,
             PaneContainer::Search => SEARCH_CONTAINER,
             PaneContainer::Debug => DEBUG_CONTAINER,
+            PaneContainer::Extensions => EXTENSIONS_CONTAINER,
             PaneContainer::Generated(id) => id,
         }
     }
@@ -88,7 +93,10 @@ pub struct PaneView {
 /// The descriptors' `weight`, 20 where they set none.
 fn view_weight(id: &str) -> f32 {
     match id {
-        VARIABLES_VIEW | SCM_CHANGES_VIEW | SCM_HISTORY_VIEW => 40.,
+        // extensionsViewlet.ts `registerViews`.
+        "workbench.views.extensions.installed" => 100.,
+        "workbench.views.extensions.popular" => 60.,
+        VARIABLES_VIEW | SCM_CHANGES_VIEW | SCM_HISTORY_VIEW | "extensions.recommendedList" => 40.,
         OUTLINE_VIEW | TIMELINE_VIEW | CALL_STACK_VIEW => 30.,
         WATCH_VIEW => 10.,
         LOADED_SCRIPTS_VIEW => 5.,
@@ -317,7 +325,7 @@ impl Workbench {
         }
     }
 
-    fn panes_laid_out(&self, container: PaneContainer) -> bool {
+    pub(super) fn panes_laid_out(&self, container: PaneContainer) -> bool {
         matches!(container, PaneContainer::Explorer | PaneContainer::Scm) || self.generated_panes.contains_key(container.container_id())
     }
 
@@ -371,6 +379,7 @@ impl Workbench {
         let mut debug = self.debug_views();
         debug.extend(self.shown_views_of("debug").into_iter().map(|id| (id, true)));
         self.layout_container(PaneContainer::Debug, height, debug, cx);
+        self.layout_extensions_panes(height, cx);
     }
 
     /// The container's own views still in it, then the views moved into it.
@@ -702,6 +711,7 @@ impl Workbench {
     #[allow(clippy::too_many_arguments)]
     fn pane_header(&self, container: PaneContainer, index: usize, id: &'static str, title: &str, description: Option<String>, actions: Option<AnyElement>, show_actions: bool, expanded: bool, count: usize, window: &Window, cx: &mut Context<Self>) -> Div {
         let title = crate::nls::localize_in(id, title);
+        let has_actions = expanded && actions.is_some();
         let focus = &self.panes(container).focus[id];
         let focused = focus.is_focused(window);
         // paneview.css: the actions show on `.pane:focus-within` and with `workbench.view.alwaysShowHeaderActions`.
@@ -763,6 +773,8 @@ impl Workbench {
                     let bar = div().flex_none().ml_auto().mr(px(4.)).invisible().when(show_actions || self.pane_hovered(container, id, window), |actions| actions.visible()).child(actions);
                     self.action_bar(id, false, Default::default(), bar, cx)
                 }))
+                // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
+                .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
                 .when(id == FILE_VIEW, |header| header.child(self.explorer_title_actions(window, cx)))
                 .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {

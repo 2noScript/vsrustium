@@ -51,3 +51,29 @@ fn reads_gallery_dates() {
     assert_eq!(iso_millis("2024-03-01T12:30:15.5Z"), Some(1_709_296_215_500.));
     assert_eq!(iso_millis("not a date"), None);
 }
+
+/// extensionsViewlet.ts `ExtensionsViewPaneContainer`: the views are panes; an empty `OutdatedExtensionsView`
+/// collapses to its header (`setExpanded(count > 0)`), and a header click stores the expansion in the container's state.
+#[gpui::test]
+fn the_views_are_panes_and_an_empty_outdated_view_collapses(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        // An empty window starts without the side bar.
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![serde_json::json!("@updates")], window, cx)));
+    cx.run_until_parked();
+    let outdated = cx.debug_bounds("pane-header-workbench.views.extensions.searchOutdated").expect("Available Updates is a pane");
+    let recent = cx.debug_bounds("pane-header-workbench.views.extensions.searchRecentlyUpdated").expect("Recently Updated is a pane");
+    assert_eq!(recent.top() - outdated.top(), gpui::px(28.), "the empty Available Updates view is its header");
+    cx.simulate_click(outdated.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let state = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("workbench.view.extensions.state").map(str::to_owned));
+    let state: serde_json::Value = serde_json::from_str(&state.expect("the click stores the views' state")).unwrap();
+    assert_eq!(state["workbench.views.extensions.searchOutdated"]["collapsed"], serde_json::json!(false));
+}

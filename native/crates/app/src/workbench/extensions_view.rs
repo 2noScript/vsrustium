@@ -17,6 +17,7 @@ use super::Workbench;
 use super::extension_bisect::BisectState;
 use super::input_box_view::InputView;
 use super::search_view::SideBarView;
+use super::view_panes::{MINIMUM_BODY_SIZE, PaneContainer};
 use crate::commands::Outcome;
 use crate::extension_recommendations as recommendations;
 use crate::extension_enablement::{Enablement, EnablementInput, EnablementState, Identifier};
@@ -30,6 +31,8 @@ pub const VIEWLET_ID: &str = "workbench.view.extensions";
 const UPDATES_CHECK_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 /// The gallery pager's page size (`queryGallery` `pageSize`).
 const PAGE_SIZE: usize = 50;
+/// extensionsViewlet.ts `layout`: the search box's 20px and its 21px margin.
+pub(super) const SEARCH_HEADER_HEIGHT: f32 = 41.;
 
 /// One view of the container: its id, its title and the query it shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -179,6 +182,11 @@ pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool) -> V
     views
 }
 
+/// extensionsViewlet.ts `registerViews`: the views made with `flexibleHeight`.
+fn is_flexible_view(id: &str) -> bool {
+    matches!(id, "workbench.views.extensions.installed" | "extensions.recommendedList")
+}
+
 /// extensionsViewlet.ts `otherCategoriesQuery`: every category but themes and programming languages, and none.
 const BUILTIN_FEATURES_QUERY: &str = "@builtin category:none category:\"ai\" category:\"azure\" category:\"chat\" category:\"data science\" category:\"debuggers\" category:\"extension packs\" category:\"education\" category:\"formatters\" category:\"keymaps\" category:\"language packs\" category:\"linters\" category:\"machine learning\" category:\"notebooks\" category:\"scm providers\" category:\"snippets\" category:\"testing\" category:\"visualization\" category:\"other\"";
 
@@ -192,7 +200,8 @@ pub struct Pane {
     pub loading: bool,
     /// The message of an empty or failed result (`IMessage`).
     pub message: Option<(Severity, String)>,
-    pub expanded: bool,
+    /// A `setExpanded` waiting for the view's pane to be laid out.
+    expand: Option<bool>,
     pub scroll: UniformListScrollHandle,
     /// The gallery results behind `extensions`, merged again with the installed ones on each change.
     gallery: Option<Vec<GalleryExtension>>,
@@ -226,8 +235,6 @@ pub struct ExtensionsViewlet {
     /// The focused and the selected row: pane index and row.
     pub focused: Option<(usize, usize)>,
     pub selected: Option<(usize, usize)>,
-    /// The expansion the user gave a view by its id.
-    pub expansion: HashMap<&'static str, bool>,
     pub(super) search_task: Option<Task<()>>,
     pub(super) update_check: Option<Task<()>>,
 }
@@ -253,7 +260,6 @@ impl ExtensionsViewlet {
             icons: HashMap::new(),
             focused: None,
             selected: None,
-            expansion: HashMap::new(),
             search_task: None,
             update_check: None,
         }
@@ -662,7 +668,7 @@ impl Workbench {
                 total: 0,
                 loading: false,
                 message: None,
-                expanded: true,
+                expand: None,
                 scroll: UniformListScrollHandle::new(),
                 gallery: None,
                 pages_loaded: 0,
@@ -694,25 +700,62 @@ impl Workbench {
             pane.total = extensions.len();
             pane.extensions = extensions;
             pane.message = pane.extensions.is_empty().then(|| (Severity::Info, "No extensions found.".to_owned()));
-            let expanded = self.pane_expanded(index);
-            self.extensions_viewlet.panes[index].expanded = expanded;
-            return;
+            return self.extensions_pane_updated(index, true, cx);
         }
         self.load_gallery_page(index, 1, window, cx);
     }
 
-    /// Whether a view starts expanded: the user's choice, else collapsed for an empty recommended view of the
-    /// default views without installed extensions (`DefaultRecommendedExtensionsView`) and for empty
-    /// `OutdatedExtensionsView` and `WorkspaceRecommendedExtensionsView`.
-    fn pane_expanded(&self, index: usize) -> bool {
-        let pane = &self.extensions_viewlet.panes[index];
-        if let Some(expanded) = self.extensions_viewlet.expansion.get(pane.descriptor.id) {
-            return *expanded;
+    /// `updateBody` after a view's model changes, `shown` after its `show`: `updateSize` stores the count of a
+    /// `flexibleHeight` view, `OutdatedExtensionsView` expands while it lists any, and on `show`
+    /// `WorkspaceRecommendedExtensionsView` and, without installed extensions, `DefaultRecommendedExtensionsView` do.
+    fn extensions_pane_updated(&mut self, index: usize, shown: bool, cx: &mut Context<Self>) {
+        let has_installed = self.extensions_viewlet.has_installed();
+        let pane = &mut self.extensions_viewlet.panes[index];
+        let count = pane.extensions.len();
+        if is_flexible_view(pane.descriptor.id) {
+            self.profile_storage.lock().unwrap().set(&format!("{}.size", pane.descriptor.id), count.to_string());
         }
-        match pane.descriptor.kind {
-            ViewKind::DefaultRecommended if !self.extensions_viewlet.has_installed() => !pane.extensions.is_empty(),
-            ViewKind::Outdated | ViewKind::WorkspaceRecommended => !pane.extensions.is_empty(),
-            _ => true,
+        let expands = match pane.descriptor.kind {
+            ViewKind::Outdated => true,
+            ViewKind::WorkspaceRecommended => shown,
+            ViewKind::DefaultRecommended => shown && !has_installed,
+            _ => false,
+        };
+        if expands {
+            pane.expand = Some(count > 0);
+        }
+        self.update_extensions_panes(cx);
+    }
+
+    /// extensionsViewlet.ts `layout`: the views as panes under the search header.
+    pub(super) fn layout_extensions_panes(&mut self, height: f32, cx: &mut Context<Self>) {
+        let views: Vec<_> = self.extensions_viewlet.panes.iter().map(|pane| (pane.descriptor.id, false)).collect();
+        if views.is_empty() {
+            return;
+        }
+        self.layout_panes(PaneContainer::Extensions, height - SEARCH_HEADER_HEIGHT, views, false, cx);
+        self.update_extensions_panes(cx);
+    }
+
+    /// The laid out panes take their views' waiting `setExpanded` and `maximumBodySize`: a `flexibleHeight` view's
+    /// body is 0 while its stored count is, as `updateSize` and the constructor set it.
+    fn update_extensions_panes(&mut self, cx: &mut Context<Self>) {
+        if !self.panes_laid_out(PaneContainer::Extensions) {
+            return;
+        }
+        let Some(view) = self.panes(PaneContainer::Extensions).view.as_ref() else { return };
+        let ids = view.ids().to_vec();
+        for (index, id) in ids.into_iter().enumerate() {
+            let Some(pane) = self.extensions_viewlet.panes.iter_mut().find(|pane| pane.descriptor.id == id) else { continue };
+            let expand = pane.expand.take();
+            let stored = self.profile_storage.lock().unwrap().get(&format!("{id}.size")).and_then(|size| size.parse::<f64>().ok()).unwrap_or(0.);
+            let maximum = if is_flexible_view(id) && stored == 0. { 0. } else { f32::INFINITY };
+            // numbers.ts `clamp` lets the maximum win over the minimum; the pane view's `f32::clamp` needs minimum <= maximum.
+            let view = self.panes_mut(PaneContainer::Extensions).view.as_mut().expect("checked above");
+            view.set_body_limits(index, MINIMUM_BODY_SIZE.min(maximum), maximum);
+            if let Some(expanded) = expand {
+                self.set_pane_expanded(PaneContainer::Extensions, index, expanded, cx);
+            }
         }
     }
 
@@ -762,10 +805,8 @@ impl Workbench {
                     Ok((found, _)) => found.iter().map(|gallery| workbench.gallery_extension(gallery, &local)).collect(),
                     Err(_) => Vec::new(),
                 };
-                let expanded = workbench.pane_expanded(index);
                 let pane = &mut workbench.extensions_viewlet.panes[index];
                 pane.loading = false;
-                pane.expanded = expanded;
                 match result {
                     Ok((found, total)) => {
                         pane.total = total;
@@ -780,6 +821,7 @@ impl Workbench {
                         pane.message = Some((Severity::Warning, "Unable to search the Marketplace when offline, please check your network connection.".into()));
                     }
                 }
+                workbench.extensions_pane_updated(index, page == 1, cx);
                 cx.notify();
             });
         })
@@ -836,11 +878,8 @@ impl Workbench {
         let query = self.extensions_viewlet.panes[index].query.clone();
         let ids = self.recommendations_for(&query);
         if ids.is_empty() {
-            let expanded = self.pane_expanded(index);
-            let pane = &mut self.extensions_viewlet.panes[index];
-            pane.expanded = expanded;
-            pane.message = Some((Severity::Info, "No extensions found.".into()));
-            return;
+            self.extensions_viewlet.panes[index].message = Some((Severity::Info, "No extensions found.".into()));
+            return self.extensions_pane_updated(index, true, cx);
         }
         let pane = &mut self.extensions_viewlet.panes[index];
         pane.loading = true;
@@ -873,8 +912,7 @@ impl Workbench {
                 pane.gallery = Some(found);
                 pane.extensions = merged;
                 pane.message = pane.extensions.is_empty().then(|| (Severity::Info, "No extensions found.".to_owned()));
-                let expanded = workbench.pane_expanded(index);
-                workbench.extensions_viewlet.panes[index].expanded = expanded;
+                workbench.extensions_pane_updated(index, true, cx);
                 cx.notify();
             });
         })
@@ -901,6 +939,7 @@ impl Workbench {
             pane.total = pane.total.max(extensions.len());
             pane.message = extensions.is_empty().then(|| (Severity::Info, "No extensions found.".to_owned()));
             pane.extensions = extensions;
+            self.extensions_pane_updated(index, false, cx);
         }
         self.refresh_extension_editors();
         cx.notify();
