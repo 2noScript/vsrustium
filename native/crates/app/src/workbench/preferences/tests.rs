@@ -169,7 +169,37 @@ fn export_default_keybindings_writes_the_core_then_the_built_in_extension_rules(
 fn workspace_settings_need_a_folder(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = workbench(cx, "workspace");
     run(&workbench, cx, "workbench.action.openWorkspaceSettingsFile", vec![]);
-    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_none()));
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.editors.active().is_none());
+        let messages: Vec<_> = workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect();
+        assert_eq!(messages, ["Open a folder or workspace first to create workspace or folder settings."]);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn open_to_side_opens_the_settings_file_in_a_side_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = workbench(cx, "to-side");
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
+    run(&workbench, cx, "workbench.action.openSettingsJson", vec![]);
+    run(&workbench, cx, "workbench.action.openSettingsJson", vec![json!({ "openToSide": true })]);
+    workbench.read_with(cx, |workbench, _| {
+        let groups = workbench.groups_in_grid_order();
+        assert_eq!(groups.len(), 2, "SIDE_GROUP adds a group beside the active one");
+        assert_eq!(workbench.editors.id, groups[1]);
+        assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("User/settings.json"));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn revealing_a_setting_for_edit_triggers_suggestions(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = workbench(cx, "suggest");
+    let triggered = workbench.update_in(cx, |workbench, window, cx| {
+        _ = workbench.execute_command("workbench.action.openSettingsJson", vec![json!({ "revealSetting": { "key": "editor.tabSize", "edit": true } })], window, cx);
+        workbench.suggest.session.as_ref().map(|session| session.options.auto)
+    });
+    assert_eq!(triggered, Some(false), "SuggestController.triggerSuggest after the edit");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

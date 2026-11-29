@@ -17,6 +17,7 @@ use super::Workbench;
 use super::host_requests::uri_parts;
 use crate::commands::Outcome;
 use crate::default_settings::{default_settings_content, raw_default_settings};
+use crate::notifications::{Notification, Severity};
 use crate::editor::{EditReason, Position, Selection, TextDocument, VerticalReveal};
 use crate::keybindings::{self, Item as KeybindingItem};
 use crate::keybindings_editor;
@@ -53,12 +54,12 @@ impl Workbench {
     }
 }
 
-/// `sanitizeOpenSettingsArgs`: the query and the setting to reveal (`revealSetting.key`, `.edit`).
-// shortcut: `openToSide` opens in the active group; editor groups are milestone 11.
+/// `sanitizeOpenSettingsArgs`: the query, the setting to reveal (`revealSetting.key`, `.edit`) and `openToSide`.
 #[derive(Default)]
 struct OpenSettingsOptions {
     query: Option<String>,
     reveal_setting: Option<(String, bool)>,
+    open_to_side: bool,
 }
 
 impl OpenSettingsOptions {
@@ -68,6 +69,7 @@ impl OpenSettingsOptions {
         OpenSettingsOptions {
             query: args["query"].as_str().map(str::to_string),
             reveal_setting: reveal["key"].as_str().map(|key| (key.to_string(), reveal["edit"].as_bool().unwrap_or(false))),
+            open_to_side: args["openToSide"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -81,8 +83,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.openWorkspaceSettingsFile", |workbench, args, window, cx| {
             if workbench.settings.lock().unwrap().workspace.is_none() {
-                // shortcut: logged, since the port has no notification toasts.
-                eprintln!("Open a folder or workspace first to create workspace or folder settings.");
+                workbench.notify(Notification::new(Severity::Info, "Open a folder or workspace first to create workspace or folder settings."));
                 return Outcome::done();
             }
             workbench.open_settings_json(Target::Workspace, None, OpenSettingsOptions::sanitize(&args), window, cx)
@@ -175,7 +176,7 @@ impl Workbench {
     }
 
     /// keybindingsExport.contribution.ts `exportDefaultKeybindingsAndQuit`: writes `doc.keybindings.osx.json` into
-    /// `folder`. shortcut: the Windows and Linux files are not written; the port has only the macOS default table.
+    /// `folder`; the Windows and Linux files are not written, the port is macOS only (notes.md "--export-default-keybindings").
     pub fn export_default_keybindings(&self, folder: &Path) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(folder)?;
         let path = folder.join("doc.keybindings.osx.json");
@@ -224,6 +225,10 @@ impl Workbench {
             Target::Workspace | Target::WorkspaceFolder => "file",
             _ => files::user_data::SCHEME,
         };
+        // `getEditorGroupFromOptions`: the modal group comes first, else SIDE_GROUP for `openToSide`.
+        if options.open_to_side && !self.uses_modal_group() {
+            self.activate_column(&json!(super::webview_panels::SIDE_GROUP), Some((scheme, &path)));
+        }
         self.open_preferences_file(scheme, path, window, cx);
         // `doOpenSplitJSON`: the default settings of the target beside the file, read-only (`SplitSettingsEditorInput`).
         if self.setting("workbench.settings.useSplitJSON") == json!(true) || self.setting("workbench.settings.openDefaultSettings") == json!(true) {
@@ -236,8 +241,7 @@ impl Workbench {
     }
 
     /// `revealSetting` in the active settings editor: the key, or with `edit` its value, added with its default when
-    /// missing (`getPositionToReveal`).
-    // shortcut: `triggerSuggest` after an edit is left out; suggestions are milestone 13.
+    /// missing (`getPositionToReveal`); an edit triggers suggestions there.
     fn reveal_setting(&mut self, key: &str, edit: bool, cx: &mut Context<Self>) {
         let settings = self.settings.lock().unwrap();
         let schema = settings.registry.property(key).map(|property| property.schema.clone());
@@ -304,6 +308,9 @@ impl Workbench {
         editor.reveal_range(position, position, VerticalReveal::NearTop, viewport);
         self.host.send_selection(editor, "api");
         self.editor_scrolled(cx);
+        if edit {
+            self.trigger_suggest(super::suggest_controller::TriggerOptions::new(false), cx);
+        }
     }
 
     fn set_active_position(&mut self, position: Position) {

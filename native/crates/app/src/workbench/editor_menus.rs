@@ -206,8 +206,6 @@ impl Workbench {
 
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each
     /// writing its setting; all but Minimap are disabled while the minimap is off. Focus comes back to the editor.
-    // shortcut: the context menu widget draws no submenus, so Vertical size, Slider and Side list their choices as
-    // "Label: Choice" groups between separators; upgrade when the widget opens `MenuAction::Submenu`.
     pub(super) fn show_scrollbar_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.minimap_settings();
         // diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in both sides.
@@ -235,10 +233,8 @@ impl Workbench {
                 actions.push(MenuAction::Command { id: String::new(), title: label.into(), enabled: false, checked: false, alt: None });
                 continue;
             }
-            actions.push(MenuAction::Separator);
-            for (title, value) in options {
-                actions.push(self.setting_action(&format!("{label}: {title}"), key, json!(value), true, current == *value));
-            }
+            let choices = options.iter().map(|(title, value)| self.setting_action(title, key, json!(value), true, current == *value)).collect();
+            actions.push(MenuAction::Submenu { title: label.into(), actions: choices, checked: false });
         }
         window.focus(&self.editor_focus, cx);
         let context = self.key_context(window);
