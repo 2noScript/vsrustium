@@ -30,6 +30,12 @@ pub fn load(root: &Path, bundled: bool) {
     for (key, value) in OVERLAY.as_object().expect("port/product.json is a JSON object").iter().filter(|_| !bundled) {
         product[key] = value.clone();
     }
+    // bootstrap-meta.ts: run with VSCODE_DEV, `<root>/product.overrides.json` overrides product.json's keys.
+    if std::env::var_os("VSCODE_DEV").is_some() {
+        for (key, value) in read("product.overrides.json").as_ref().and_then(Value::as_object).into_iter().flatten() {
+            product[key] = value.clone();
+        }
+    }
     if product["version"].is_null() {
         if let Some(version) = read("package.json").map(|package| package["version"].clone()) {
             product["version"] = version;
