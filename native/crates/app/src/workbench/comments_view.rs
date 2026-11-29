@@ -1,14 +1,15 @@
 //! The Comments panel: commentsView.ts and commentsTreeViewer.ts. Each resource with comments, then each thread
 //! with its first comment (icon, author, time, the text's first line, `[Ln n]`) and, with replies, a second line
 //! naming the count and the last author. The title has the filter box with its Show Resolved, Show Unresolved and
-//! Sort By menu, and Collapse All. shortcut: no thread menus, no filter highlights or history.
+//! Sort By menu, and Collapse All. A thread row has `commentsView/commentThread/context`'s inline actions and context
+//! menu with Reply. shortcut: no filter highlights or history.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, Task, Window, div, prelude::*, px};
+use gpui::{Bounds, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -23,7 +24,8 @@ use crate::filters::matches_fuzzy;
 use crate::input_box::InputBox;
 use crate::markdown::{Block, MarkdownString, parse, plain_text};
 use crate::markers_filter::matches_fuzzy2;
-use crate::menus::MenuAction;
+use crate::contextkey::Expr;
+use crate::menus::{Entry, MenuAction, MenuId, MenuItem, menu_group_actions};
 
 /// mainThreadComments.ts `COMMENTS_VIEW_ID`.
 pub(super) const COMMENTS_VIEW_ID: &str = "workbench.panel.comments";
@@ -162,6 +164,13 @@ impl Workbench {
         });
         self.commands.register("workbench.actions.workbench.panel.comments.focusFilter", |workbench, _, window, cx| {
             window.focus(&workbench.comments.view.filter_focus, cx);
+            Outcome::done()
+        });
+        self.commands.register("comments.reply", |workbench, args, window, cx| {
+            let handle = |key: &str| args.first().and_then(|thread| thread[key].as_u64());
+            if let (Some(controller), Some(thread)) = (handle("commentControlHandle"), handle("commentThreadHandle")) {
+                workbench.reveal_comment_thread(controller, thread, true, window, cx);
+            }
             Outcome::done()
         });
         self.commands.register("comments.collapse", |workbench, _, _, cx| {
@@ -330,7 +339,7 @@ impl Workbench {
             "up" => index.map_or(0, |index| index.saturating_sub(1)),
             "enter" | "space" => {
                 match self.comments.view.selected.clone() {
-                    Some(Row::Thread(controller, thread)) => self.reveal_comment_thread(controller, thread, window, cx),
+                    Some(Row::Thread(controller, thread)) => self.reveal_comment_thread(controller, thread, false, window, cx),
                     Some(Row::Resource(uri)) => self.toggle_comments_resource(uri, cx),
                     None => {}
                 }
@@ -379,7 +388,7 @@ impl Workbench {
             rows.push((self.comments_resource_row(resource, collapsed, focused, cx), 1, selected == Some(&Row::Resource(resource.uri.clone()))));
             if !collapsed {
                 for (controller, thread) in &resource.threads {
-                    rows.push((self.comment_thread_row(*controller, thread, focused, cx), 2, selected == Some(&Row::Thread(*controller, thread.handle))));
+                    rows.push((self.comment_thread_row(*controller, thread, focused, window, cx), 2, selected == Some(&Row::Thread(*controller, thread.handle))));
                 }
             }
         }
@@ -452,8 +461,14 @@ impl Workbench {
     }
 
     /// `CommentNodeRenderer.renderElement`; a click selects the thread and reveals it in its file.
-    fn comment_thread_row(&self, controller: u64, thread: &Thread, tree_focused: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn comment_thread_row(&self, controller: u64, thread: &Thread, tree_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let foreground = self.foreground_or("foreground");
+        let thread_handle = thread.handle;
+        let row_id = gpui::SharedString::from(format!("comments-thread-{controller}-{thread_handle}"));
+        let selected = self.comments.view.selected == Some(Row::Thread(controller, thread_handle));
+        // panel.css: the row's inline actions show on hover and on the selected or focused row.
+        let context = self.comments_view_thread_context(controller, thread, window);
+        let actions = self.inline_actions(MenuId::CommentsViewThreadActions, None, &context, vec![marshalled_thread(controller, thread_handle)], foreground, cx).flex_none().invisible().when(selected, |actions| actions.visible()).group_hover(row_id.clone(), |actions| actions.visible());
         let first = &thread.comments[0];
         // `getIcon`: a draft comment, then an unresolved thread, else the plain comment icon.
         let draft = thread.comments.iter().any(|comment| comment["state"] == 1);
@@ -479,7 +494,8 @@ impl Workbench {
             .children(timestamp(first, now).map(|time| div().flex_none().pr(px(5.)).text_size(px(11.7)).opacity(0.8).child(time)))
             .child(div().flex_none().pr(px(5.)).opacity(0.8).child("\u{b7}"))
             .child(self.comment_preview(&format!("comments-preview-{controller}-{}", thread.handle), &first["body"], cx))
-            .children(range.map(|range| div().flex_none().pr(px(5.)).opacity(0.8).child(range)));
+            .children(range.map(|range| div().flex_none().pr(px(5.)).opacity(0.8).child(range)))
+            .child(actions);
         let replies = (thread.comments.len() > 1).then(|| {
             let last = &thread.comments[thread.comments.len() - 1];
             let count = match thread.comments.len() {
@@ -498,17 +514,51 @@ impl Workbench {
                 .child(div().flex_none().pr(px(5.)).opacity(0.8).child("\u{b7}"))
                 .children(timestamp(last, now).map(|time| div().text_size(px(11.7)).opacity(0.8).child(time)))
         });
-        let thread_handle = thread.handle;
-        let selected = self.comments.view.selected == Some(Row::Thread(controller, thread_handle));
-        let row = div().id(gpui::SharedString::from(format!("comments-thread-{controller}-{thread_handle}"))).flex_none().mx(px(self.pane_row_inset())).rounded(px(4.)).pl(px(38.)).cursor_pointer();
+        let row = div().id(row_id.clone()).group(row_id).flex_none().mx(px(self.pane_row_inset())).rounded(px(4.)).pl(px(38.)).cursor_pointer();
         self.list_row_selection(row, selected, selected, tree_focused)
             .child(first_line)
             .children(replies)
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 workbench.comments.view.selected = Some(Row::Thread(controller, thread_handle));
-                workbench.reveal_comment_thread(controller, thread_handle, window, cx);
+                workbench.reveal_comment_thread(controller, thread_handle, false, window, cx);
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_comments_thread_menu(controller, thread_handle, Bounds::new(event.position, Default::default()), window, cx)))
             .into_any_element()
+    }
+
+    /// `CommentsMenus.getActions`: the view's context overlaid with the thread's controller, resource scheme, context
+    /// value and `canReply`.
+    fn comments_view_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> HashMap<String, Value> {
+        let mut context = self.key_context(window);
+        let owner = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).map(|owner| owner.id.clone());
+        context.insert("commentController".into(), json!(owner));
+        context.insert("resourceScheme".into(), thread.resource["scheme"].clone());
+        context.insert("commentThread".into(), json!(thread.context_value));
+        context.insert("canReply".into(), thread.can_reply.clone());
+        context
+    }
+
+    /// `MenuId.CommentsViewThreadActions`: the `commentsView/commentThread/context` contributions and the built-in
+    /// Reply (comments.contribution.ts), which has no group, so only the context menu shows it.
+    fn comments_view_thread_menus(&self) -> Vec<MenuItem> {
+        let mut items: Vec<MenuItem> = self.menus.iter().filter(|item| item.menu == MenuId::CommentsViewThreadActions).cloned().collect();
+        let reply = Entry::Command { id: "comments.reply".into(), precondition: Expr::deserialize("canReply == true"), toggled: None, alt: None };
+        items.push(MenuItem { menu: MenuId::CommentsViewThreadActions, entry: reply, title: "Reply".into(), group: String::new(), order: 100., when: None });
+        items
+    }
+
+    /// `commentsOnContextMenu`: focuses the thread's row and shows the menu but its inline group.
+    pub(super) fn comments_thread_menu_actions(&self, controller: u64, thread: u64, window: &Window) -> (Vec<MenuAction>, HashMap<String, Value>) {
+        let Some(state) = self.comment_thread(controller, thread) else { return (Vec::new(), HashMap::new()) };
+        let context = self.comments_view_thread_context(controller, state, window);
+        (menu_group_actions(&self.comments_view_thread_menus(), MenuId::CommentsViewThreadActions, &context, |group| group != "inline"), context)
+    }
+
+    fn show_comments_thread_menu(&mut self, controller: u64, thread: u64, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.comments.view.selected = Some(Row::Thread(controller, thread));
+        window.focus(&self.comments.view.tree_focus.clone(), cx);
+        let (actions, context) = self.comments_thread_menu_actions(controller, thread, window);
+        self.show_context_menu_actions(actions, &context, anchor, vec![marshalled_thread(controller, thread)], window, cx);
     }
 
     /// `renderElement`'s comment preview: a string body as it is; a markdown body rendered (`getRenderedComment`), its
@@ -532,6 +582,11 @@ impl Workbench {
 }
 
 /// `getRenderedComment` then `renderElement`: a markdown body's blocks without its leading rules, cut to the first.
+/// `MarshalledCommentThread` (`MarshalledId.CommentThread`, 7), the context of the row's actions.
+fn marshalled_thread(controller: u64, thread: u64) -> Value {
+    json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread })
+}
+
 fn preview_blocks(body: &Value) -> Vec<Block> {
     let mut blocks = parse(&MarkdownString::from_value(body));
     while blocks.len() > 1 && blocks[0] == Block::Rule {
@@ -598,6 +653,29 @@ mod tests {
         let preview = |value: &str| plain_text(&preview_blocks(&json!({ "value": value })));
         assert_eq!(preview("---\n\n# **Bold** title\n\nmore"), "Bold title");
         assert_eq!(preview("Some `code` and [a link](https://example.com)\n\n- item"), "Some code and a link");
+    }
+
+    /// commentsTreeViewer.ts `commentsOnContextMenu`: a thread's menu has the built-in Reply, enabled while the thread
+    /// can reply; it opens the thread's file with the zone expanded and the reply editor open.
+    #[gpui::test]
+    fn the_thread_menu_replies_to_the_thread(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comments-reply", "one\ntwo\n");
+        let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+        let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+        let menu = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.comments_thread_menu_actions(1, 7, window).0);
+        let reply = |enabled| vec![MenuAction::Command { id: "comments.reply".into(), title: "Reply".into(), enabled, checked: false, alt: None }];
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.handle_comments_request("$registerCommentController", &[json!(1), json!("review"), json!("Review"), json!("test.ext")], window, cx));
+            drop(workbench.handle_comments_request("$createCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), range, json!([comment]), json!({ "value": "test.ext" }), json!(false)], window, cx));
+            drop(workbench.handle_comments_request("$updateCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), json!({ "canReply": false })], window, cx));
+        });
+        assert_eq!(menu(cx), reply(false));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request("$updateCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), json!({ "canReply": true })], window, cx)));
+        assert_eq!(menu(cx), reply(true));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("comments.reply", vec![marshalled_thread(1, 7)], window, cx)));
+        let state = workbench.read_with(cx, |workbench, _| (workbench.comments.controllers[0].threads[0].collapse_state, workbench.comments.reply.as_ref().map(|reply| reply.thread)));
+        assert_eq!(state, (1, Some(7)));
     }
 
     /// commentsTreeViewer.ts `Filter`: the resolved state first, then the text on bodies and authors, `!` negating
