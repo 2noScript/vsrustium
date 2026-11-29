@@ -178,7 +178,7 @@ fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
         cx.update(|cx| open_request_window(crate::WindowRequest { workspace: Some(config::workspace::Workspace::open(dir.join(folder))), ..Default::default() }, cx));
     }
     let top = dir.join("PROJECT/top.txt").to_string_lossy().into_owned();
-    cx.update(|cx| super::start_open_window(vec![String::new(), top], "/".into(), false, cx));
+    cx.update(|cx| super::start_open_window(vec![String::new(), top], "/".into(), false, false, cx));
     cx.update(|cx| crate::workbench::url_handler::open_system_urls(vec![format!("file://{}", dir.join("project/sub/deep.txt").display())], cx));
     cx.run_until_parked();
     let opened: Vec<(Option<PathBuf>, Option<String>)> = cx.update(|cx| {
