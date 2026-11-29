@@ -441,6 +441,8 @@ pub struct Workbench {
     status_bar_focus: FocusHandle,
     /// contentHoverWidget.ts: the hover's container is focusable (`tabIndex = 0`) inside the editor's DOM node.
     content_hover_focus: FocusHandle,
+    /// standaloneColorPickerWidget.ts: the standalone color picker's body is focusable (`tabIndex = 0`) inside the editor's DOM node.
+    standalone_color_picker_focus: FocusHandle,
     /// hoverWidget.ts: the workbench hover's container is focusable (`tabIndex = 0`).
     workbench_hover_focus: FocusHandle,
     /// `editor.tabFocusMode` when Toggle Tab Key Moves Focus last ran, and the mode it set.
@@ -597,6 +599,7 @@ impl Render for Workbench {
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
         self.follow_content_hover_editor(window, cx);
+        self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
         self.follow_rename_editor_state(window, cx);
         self.folding_model_changed(cx);
@@ -798,6 +801,7 @@ impl Workbench {
             banner: banner::Banner::new(cx),
             status_bar_focus: cx.focus_handle(),
             content_hover_focus: cx.focus_handle(),
+            standalone_color_picker_focus: cx.focus_handle(),
             workbench_hover_focus: cx.focus_handle(),
             tab_focus_toggle: None,
             overtype: false,
