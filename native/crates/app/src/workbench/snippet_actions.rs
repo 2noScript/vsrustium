@@ -610,7 +610,7 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-snippet-actions-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("code-gpui-snippet-actions-{}-{}", std::process::id(), crate::test_name()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("User/snippets")).unwrap();
         std::fs::write(dir.join("a.txt"), "word").unwrap();

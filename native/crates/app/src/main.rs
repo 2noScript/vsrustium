@@ -874,6 +874,13 @@ fn default_settings() -> Arc<Mutex<Settings>> {
     Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)))
 }
 
+/// The running test's name, for a temporary folder of its own: tests run in parallel threads named after them, and
+/// one that removes or rewrites a folder another test has open breaks it.
+#[cfg(test)]
+fn test_name() -> String {
+    std::thread::current().name().unwrap_or("main").replace("::", "-")
+}
+
 #[test]
 fn icon_theme_follows_workbench_icon_theme() {
     let extensions = scan_builtin_extensions(&PathBuf::from(env!("VSCODE_SRC")).join("extensions")).unwrap();
