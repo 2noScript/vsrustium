@@ -52,7 +52,7 @@ impl Workbench {
         self.folding_providers = Default::default();
         self.scm.model = Default::default();
         self.webview_views = Default::default();
-        self.url_handlers = Default::default();
+        self.urls.handlers.clear();
         self.urls.openers.clear();
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());

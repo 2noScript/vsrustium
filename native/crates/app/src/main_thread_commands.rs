@@ -108,8 +108,7 @@ impl Workbench {
                 self.unregister_uri_handler(arg(0).as_u64().unwrap_or_default());
                 Outcome::done()
             }
-            // shortcut: milestones 12 (url_handler.rs) and 17 (url_handlers.rs) both ported MainThreadUrls; the rest goes to 17's until one module remains.
-            ("MainThreadUrls", method) => self.handle_urls_request(method, &request.args),
+            ("MainThreadUrls", "$createAppUri") => Outcome::Ready(Ok(exthost::session::app_uri(&arg(0)))),
             ("MainThreadUriOpeners", "$registerUriOpener") => self.register_uri_opener(&request.args),
             ("MainThreadUriOpeners", "$unregisterUriOpener") => {
                 self.urls.openers.retain(|opener| Some(opener.id.as_str()) != arg(0).as_str());

@@ -529,7 +529,7 @@ impl Workbench {
         let (scheme, rest) = link.split_once(':').unwrap_or_default();
         match scheme {
             "http" | "https" | "mailto" => cx.open_url(link),
-            URL_PROTOCOL => self.open_app_uri(link, window, cx),
+            URL_PROTOCOL => self.open_protocol_url(link, window, cx),
             "command" => {
                 let command = rest.split_once('?').map_or(rest, |(command, _)| command);
                 let allowed = enable_command_uris == true || enable_command_uris.as_array().is_some_and(|ids| ids.iter().any(|id| id == command));

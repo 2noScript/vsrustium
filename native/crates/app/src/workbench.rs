@@ -244,7 +244,6 @@ mod scm_tree;
 mod scm_view;
 mod tree_view;
 mod file_decorations;
-mod url_handlers;
 mod webview_views;
 mod media_preview;
 mod editor_insets;
@@ -467,7 +466,6 @@ pub struct Workbench {
     pub(crate) github_clients: crate::main_thread_github::GitHubClients,
     /// `contributes.commands` icons, for the view toolbars.
     pub command_icons: HashMap<String, crate::menus::CommandIcon>,
-    url_handlers: url_handlers::UrlHandlers,
     webview_views: webview_views::WebviewViews,
     pub extensions_viewlet: extensions_view::ExtensionsViewlet,
     pub extension_editors: Vec<extension_editor::ExtensionEditor>,
@@ -800,7 +798,6 @@ impl Workbench {
             quick_diffs: Default::default(),
             github_clients: Default::default(),
             command_icons: HashMap::new(),
-            url_handlers: Default::default(),
             webview_views: Default::default(),
             extensions_viewlet: extensions_view::ExtensionsViewlet::new(cx),
             extension_editors: Vec::new(),
