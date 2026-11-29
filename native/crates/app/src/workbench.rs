@@ -651,8 +651,7 @@ impl Render for Workbench {
         self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
-        // The title and the status bar's editor items follow the main part's active editor (windowTitle.ts and
-        // editorStatus.ts are scoped to the window's part).
+        // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
         let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let grid = div()
@@ -663,7 +662,7 @@ impl Render for Workbench {
             .h(viewport.height)
             .flex()
             .flex_col()
-            .child(self.with_group(main_group, |workbench| workbench.title_bar(f32::from(viewport.width), window, None, cx)))
+            .child(self.part_view(part_view::CachedPart::TitleBar, cx))
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, window, cx))
             .children(status_bar);
@@ -1286,6 +1285,16 @@ impl Workbench {
 
     /// The window's title bar; an editor window's has its compact mode and always on top toggles in place of the
     /// layout controls, and its border. A compact one has no command center and shows the editor actions.
+    /// NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
+    fn title_bar_height(&self, compact: bool) -> f32 {
+        let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
+        match (command_center_visible, is_tahoe_or_newer()) {
+            (true, _) => 35.,
+            (false, true) => 32.,
+            (false, false) => 28.,
+        }
+    }
+
     fn title_bar(&self, viewport_width: f32, window: &Window, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
         let active = window.is_window_active();
         let auxiliary = editor_window.is_some();
@@ -1365,12 +1374,7 @@ impl Workbench {
                     workbench.show_title_bar_context_menu(MenuId::TitleBarTitleContext, event.position, window, cx);
                 }
             }));
-        // NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
-        let height = match (command_center_visible, is_tahoe_or_newer()) {
-            (true, _) => 35.,
-            (false, true) => 32.,
-            (false, false) => 28.,
-        };
+        let height = self.title_bar_height(compact);
         // titlebarpart.css: the items center in the bar above its 1px border, 1.5px higher in a 32px bar than in a 35px one;
         // the plain window title is a 22px line, 0.5px higher than the 24px command center's middle.
         let lift = (35. - height) / 2.;
@@ -1924,7 +1928,7 @@ impl Workbench {
         // listView.ts renders only the rows in the viewport, which the window's height bounds; padding stands for the rest.
         let first = ((-f32::from(self.explorer.scroll.offset().y) / 22.) as usize).min(tree_rows.len());
         let last = (first + (f32::from(window.viewport_size().height) / 22.) as usize + 2).min(tree_rows.len());
-        let (above, below) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.));
+        let (above, below, height) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.), px(tree_rows.len() as f32 * 22.));
         let rows: Vec<_> = tree_rows.into_iter().enumerate().skip(first).take(last - first).map(|row| render_row(row, false)).collect();
         let sticky_elements = sticky_rows.into_iter().map(|row| render_row(row, true).into_any_element()).collect();
         let sticky_container = self.tree_sticky_container(list_scroll::ListId::Explorer, &sticky, sticky_elements, cx);
@@ -1950,7 +1954,12 @@ impl Workbench {
                     // abstractTree.ts `AbstractFindController.open`: `paddingTop: 30` while the find widget shows.
                     .when(self.explorer.find.is_open(), |tree| tree.pt(px(30.)))
                     // `horizontalScrolling`: unwrapped rows as wide as the widest rendered one, at least the view.
-                    .child(div().flex_none().flex().flex_col().pt(above).pb(below).when(horizontal, |rows| rows.self_start().min_w_full().whitespace_nowrap()).children(rows))
+                    // listView.ts: rows are absolutely placed 22px boxes, so the tree's layout never measures them; with
+                    // `horizontalScrolling` they stay in flow, the list as wide as the widest rendered row.
+                    .child(match horizontal {
+                        true => div().flex_none().flex().flex_col().pt(above).pb(below).self_start().min_w_full().whitespace_nowrap().children(rows),
+                        false => div().flex_none().relative().h(height).children(rows.into_iter().zip(first..).map(|(row, index)| div().absolute().top(px(index as f32 * 22.)).left_0().right_0().h(px(22.)).flex().flex_col().child(row))),
+                    })
                     .child(self.explorer_empty_area(cx)),
                 ).child(self.list_scroll_layer(list_scroll::ListId::Explorer, cx)).children(sticky_container).children(self.high_contrast_list_outline(tree_focused, tree.focused.is_some())).children(self.explorer_find_widget(window, cx)).into_any_element() }
     }
