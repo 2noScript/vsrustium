@@ -77,7 +77,6 @@ Ledger wording:
 - [ ] Testing view count badge: testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) is not ported (contrib/testing) M
 - [ ] local_history_actions.rs:133 extension FS provider resources (contrib/localHistory) M
 - [ ] webview_views.rs:76 badge; :204 other view containers and `when`; workbench.rs:1545 webview views in view_panes (contrib/webviewView) L
-- [ ] explorer_actions.rs:322 explorerResourceReadonly from readonly.rs (contrib/files) S
 - [ ] Files m12: unreadable folder error in tree (also explorer.rs:664), non-file workspace folders, Finder file paste, reorder folders by drag, revert dirty editors on move (also files/operations.rs:111), screen reader compact check (contrib/files) M
 - [ ] Files m12: explorer errors as dialog, Add Folder error, readonly: likely class 1, prove
 - [ ] Sticky tab shrink with badge (contrib/files; editor tabs belong to the item-focus session)
