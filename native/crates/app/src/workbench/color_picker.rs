@@ -156,7 +156,7 @@ impl Workbench {
         if !matches!(activated_on.as_str().unwrap_or("clickAndHover"), "click" | "clickAndHover") {
             return;
         }
-        self.show_content_hover_at(start, super::content_hover::HoverSource::Click, cx);
+        self.show_content_hover_at(start, super::content_hover::HoverSource::Click, false, cx);
     }
 
     /// `_isValidRequest`: a mouse hover with `hover` or `clickAndHover`, a click with `click` or `clickAndHover`,

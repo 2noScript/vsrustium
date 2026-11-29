@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use super::panel::PanelView;
+use super::testing_filter::TestingFilter;
 use crate::editor::OpenEditor;
 use crate::menus::{MenuAction, MenuId, menu_group_actions};
 use crate::testing::{ExpandState, GROUP_DEBUG, GROUP_RUN, ResultState};
@@ -19,7 +20,6 @@ pub const TEST_RESULTS_VIEW_ID: &str = "workbench.panel.testResults";
 const ROW_HEIGHT: f32 = 22.;
 
 /// The view state of the explorer and the results editor.
-#[derive(Default)]
 pub struct TestingView {
     /// Rows the user collapsed; others below the roots start collapsed until expanded (`expanded`).
     pub collapsed: HashSet<String>,
@@ -29,6 +29,20 @@ pub struct TestingView {
     pub selected_test: Option<String>,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    pub filter: TestingFilter,
+}
+
+impl TestingView {
+    pub fn new(cx: &mut gpui::App) -> Self {
+        TestingView {
+            collapsed: HashSet::new(),
+            expanded: HashSet::new(),
+            selected_result: None,
+            selected_test: None,
+            continuous_dropdown_bounds: Default::default(),
+            filter: TestingFilter::new(cx),
+        }
+    }
 }
 
 /// testingStates icons (icons.ts `testingStatesToIcons`) and their colors (theme.ts `testStatesToIconColors`).
@@ -72,6 +86,7 @@ impl Workbench {
         });
         self.register_testing_continuous_commands();
         self.register_test_item_commands();
+        self.register_testing_filter_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
             self.commands.register(id, move |workbench, _, window, cx| {
@@ -237,23 +252,14 @@ impl Workbench {
             body = body.child(div().px(px(20.)).child(self.testing_button("Install Additional Test Extensions...", "testing.searchForTestExtension", cx)));
         } else {
             let mut rows = Vec::new();
-            let roots = self.testing.collection.roots.clone();
-            // index.ts: a single root shows its children at the top level.
-            match roots.as_slice() {
-                [only] => {
-                    for child in self.testing.collection.children_of(only) {
-                        self.test_rows(child, 0, &mut rows, window, cx);
-                    }
-                }
-                _ => {
-                    for root in &roots {
-                        self.test_rows(root, 0, &mut rows, window, cx);
-                    }
-                }
+            let visible = self.testing_filtered_tests().map(|(visible, _)| visible);
+            for id in self.testing_top_level() {
+                self.test_rows(&id, 0, visible.as_ref(), &mut rows, window, cx);
             }
             body = body.children(rows);
         }
-        self.side_bar_frame().text_color(foreground).child(title).child(body)
+        let filter = has_tests.then(|| self.testing_filter_box(window, cx));
+        self.side_bar_frame().text_color(foreground).child(title).children(filter).child(body)
     }
 
     fn testing_button(&self, label: &str, command: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -274,7 +280,11 @@ impl Workbench {
             }))
     }
 
-    fn test_rows(&self, id: &str, depth: usize, rows: &mut Vec<gpui::AnyElement>, window: &Window, cx: &mut Context<Self>) {
+    /// The rows of the test and its expanded descendants that the filter leaves `visible` (all of them without one).
+    fn test_rows(&self, id: &str, depth: usize, visible: Option<&HashSet<String>>, rows: &mut Vec<gpui::AnyElement>, window: &Window, cx: &mut Context<Self>) {
+        if visible.is_some_and(|visible| !visible.contains(id)) {
+            return;
+        }
         let Some(item) = self.testing.collection.items.get(id) else { return };
         let children = self.testing.collection.children_of(id);
         let expandable = item.expand != ExpandState::NotExpandable || !children.is_empty();
@@ -316,6 +326,10 @@ impl Workbench {
         if let Some(description) = item.item["description"].as_str() {
             row = row.child(div().ml(px(6.)).text_size(px(12.)).opacity(0.7).whitespace_nowrap().child(description.to_owned()));
         }
+        // testing.css `.test-is-hidden`: dimmed, with `testing-hidden` beside it unless the row is hovered.
+        if self.testing.excluded.iter().any(|excluded| excluded == id) {
+            row = row.opacity(0.8).child(self.icon("eye-closed", 16., 16., twistie_color).ml_auto().mr(px(9.)).group_hover("testing-row", |icon| icon.invisible()));
+        }
         row = row.child(actions).on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
             workbench.show_test_item_menu(&menu_id, gpui::Bounds::new(event.position, Default::default()), window, cx);
         }));
@@ -348,7 +362,7 @@ impl Workbench {
         rows.push(row.into_any_element());
         if expanded {
             for child in children {
-                self.test_rows(child, depth + 1, rows, window, cx);
+                self.test_rows(child, depth + 1, visible, rows, window, cx);
             }
         }
     }

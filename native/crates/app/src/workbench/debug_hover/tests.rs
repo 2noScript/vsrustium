@@ -1,0 +1,240 @@
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+
+use exthost::session::ForwardedRequest;
+use gpui::{TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::debug::session::StackFrame;
+use crate::host_sync::{HostMessage, HostSync};
+use crate::languages::Languages;
+use crate::workbench::debug_service::DebugFocus;
+
+/// debugUtils.test.ts `getExactExpressionStartAndEnd`.
+#[test]
+fn the_exact_expression_is_the_dotted_path_up_to_the_hovered_word() {
+    let cases: [(&str, usize, usize, (usize, usize)); 17] = [
+        ("foo", 1, 2, (1, 3)),
+        ("!foo", 2, 3, (2, 4)),
+        ("foo", 1, 3, (1, 3)),
+        ("foo", 1, 4, (1, 3)),
+        ("this.name = \"John\"", 1, 10, (1, 9)),
+        ("this.name = \"John\"", 6, 10, (1, 9)),
+        ("this->address = \"Main street\"", 6, 10, (1, 13)),
+        ("var t = a.b.c.d.name", 16, 20, (9, 20)),
+        ("MyClass::StaticProp", 10, 20, (1, 19)),
+        ("largeNumber = myVar?.prop", 21, 25, (15, 25)),
+        ("var t = a.b.c.d.name", 11, 12, (9, 11)),
+        ("var t = a.b;c.d.name", 16, 20, (13, 20)),
+        ("var t = a.b.c-d.name", 16, 20, (15, 20)),
+        ("var aøñéå文 = a.b.c-d.name", 5, 5, (5, 10)),
+        ("aøñéå文.aøñéå文.aøñéå文", 9, 9, (1, 13)),
+        ("[...bar]", 5, 7, (5, 7)),
+        ("...variable", 5, 5, (4, 11)),
+    ];
+    for (line, start, end, expected) in cases {
+        assert_eq!(exact_expression_start_and_end(line, start, end), expected, "{line} {start} {end}");
+    }
+}
+
+#[test]
+fn the_safe_triangle_spans_from_the_mouse_to_the_widget() {
+    let widget = Bounds { origin: point(100., 0.), size: Size { width: 100., height: 50. } };
+    let origin = point(50., 100.);
+    assert!(in_safe_triangle(origin, widget, point(90., 50.)), "between the mouse and the widget");
+    assert!(!in_safe_triangle(origin, widget, point(20., 40.)), "beside the way to the widget");
+}
+
+fn workbench<'a>(cx: &'a mut TestAppContext, file: &Path, capabilities: Value) -> (gpui::Entity<Workbench>, Receiver<HostMessage>, &'a mut VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let javascript = exthost::scan::scan_extension(&app_root.join("extensions/javascript"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (sender, host) = std::sync::mpsc::channel();
+    let file = file.to_path_buf();
+    let user = file.parent().unwrap().join("User");
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[javascript]), Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None))), HostSync::new(sender), cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+        session.capabilities = capabilities;
+        session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+        let frame = StackFrame { id: 9, name: "f".into(), source: json!({ "path": file.to_string_lossy() }), line: 2, column: 3, end_line: 2, end_column: 3, ..Default::default() };
+        session.thread_mut(1).unwrap().frames = vec![frame];
+        workbench.debug.sessions.push(session);
+        workbench.set_debug_focus(DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) }, false, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    host.try_iter().for_each(drop);
+    (workbench, host, cx)
+}
+
+/// The adapter requests sent so far, each answered by its command's body; the rest stay unanswered.
+fn respond(workbench: &gpui::Entity<Workbench>, host: &Receiver<HostMessage>, bodies: &[(&str, Value)], cx: &mut VisualTestContext) -> Vec<Value> {
+    let requests: Vec<Value> = host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).collect();
+    for request in &requests {
+        let Some((_, body)) = bodies.iter().find(|(command, _)| request["command"] == *command) else { continue };
+        let response = json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": true, "command": request["command"], "body": body });
+        let accept = ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), response] };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept, window, cx)));
+        cx.run_until_parked();
+    }
+    requests
+}
+
+fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Option<(Anchor, String, i64)> {
+    workbench.read_with(cx, |workbench, _| workbench.debug_hover.shown.as_ref().map(|shown| (shown.range, shown.value.value.clone(), shown.value.variables_reference)))
+}
+
+fn temp_file(name: &str, text: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("vsrustium-debug-hover-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.js");
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+/// ShowDebugHoverAction at the cursor on `b` of `obj.b.c`: the `hover` evaluation of `obj.b` in the focused frame,
+/// its value with the children of the result, and the editor hover off until the debug hover hides.
+#[gpui::test]
+fn show_debug_hover_evaluates_the_expression_at_the_cursor(cx: &mut TestAppContext) {
+    let file = temp_file("evaluate", "function f(obj) {\n  return obj.b.c;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 14))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    let requests = respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
+    let evaluate = requests.iter().find(|request| request["command"] == "evaluate").expect("an evaluate request");
+    assert_eq!(evaluate["arguments"]["expression"], "obj.b");
+    assert_eq!(evaluate["arguments"]["context"], "hover");
+    assert_eq!(evaluate["arguments"]["frameId"], 9);
+    assert_eq!((evaluate["arguments"]["line"].clone(), evaluate["arguments"]["column"].clone()), (json!(2), json!(10)));
+    let (range, value, reference) = shown(&workbench, cx).expect("the debug hover shows");
+    assert_eq!((range.line, range.start, range.end, value.as_str(), reference), (1, 9, 14, "Object", 7));
+    let requests = respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "c", "value": "3" }] }))], cx);
+    assert!(requests.iter().any(|request| request["command"] == "variables" && request["arguments"]["variablesReference"] == 7), "{requests:?}");
+    let editor_hover = workbench.read_with(cx, |workbench, _| workbench.hover_settings(workbench.editors.active().unwrap()).enabled);
+    assert_eq!(editor_hover, "off");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.debug_hover_key_down(window, cx));
+    assert!(shown(&workbench, cx).is_none());
+    let editor_hover = workbench.read_with(cx, |workbench, _| workbench.hover_settings(workbench.editors.active().unwrap()).enabled);
+    assert_eq!(editor_hover, "on");
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// Without `supportsEvaluateForHovers` the dotted names are looked up in the frame's cheap scopes; a name the
+/// scopes do not have leaves the editor hover to show.
+#[gpui::test]
+fn without_hover_evaluation_the_value_comes_from_the_scopes(cx: &mut TestAppContext) {
+    let file = temp_file("scopes", "function f(obj) {\n  return obj.b + missing;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({}));
+    let show = |column: usize, workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, column))]);
+            drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+    };
+    show(14, &workbench, cx);
+    respond(&workbench, &host, &[("scopes", json!({ "scopes": [{ "name": "Local", "variablesReference": 4 }, { "name": "Global", "variablesReference": 5, "expensive": true }] }))], cx);
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "obj", "value": "Object", "variablesReference": 6 }] }))], cx);
+    let requests = respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "b", "value": "2" }] }))], cx);
+    assert_eq!(requests.iter().map(|request| request["arguments"]["variablesReference"].clone()).collect::<Vec<_>>(), [json!(6)], "the expensive scope is skipped");
+    assert_eq!(shown(&workbench, cx).map(|(range, value, _)| (range.start, range.end, value)), Some((9, 14, "2".to_owned())));
+
+    show(20, &workbench, cx);
+    respond(&workbench, &host, &[("scopes", json!({ "scopes": [{ "name": "Local", "variablesReference": 4 }] }))], cx);
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "obj", "value": "Object", "variablesReference": 6 }] }))], cx);
+    assert!(shown(&workbench, cx).is_none());
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.debug_hover.lockout), "the editor hover takes over");
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// An `EvaluatableExpressionProvider` decides the range; without an expression its text is the range's.
+#[gpui::test]
+fn a_provider_range_without_an_expression_evaluates_the_range_text(cx: &mut TestAppContext) {
+    let file = temp_file("provider", "function f(obj) {\n  return obj.b.c;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.language_features.register(REGISTER, vec![json!(3), json!("*")]);
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 14))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    let range = json!({ "startLineNumber": 2, "startColumn": 10, "endLineNumber": 2, "endColumn": 17 });
+    let mut provided = 0;
+    for mut message in host.try_iter().collect::<Vec<_>>() {
+        if message.method == "$provideEvaluatableExpression" {
+            provided += 1;
+            assert_eq!(message.args[2], json!({ "lineNumber": 2, "column": 15 }));
+            drop(message.reply.take().unwrap().send(Ok(json!({ "range": range }))));
+        }
+    }
+    assert_eq!(provided, 1);
+    cx.run_until_parked();
+    let requests = respond(&workbench, &host, &[("evaluate", json!({ "result": "3", "variablesReference": 0 }))], cx);
+    assert_eq!(requests.iter().map(|request| request["arguments"]["expression"].clone()).collect::<Vec<_>>(), [json!("obj.b.c")]);
+    assert_eq!(shown(&workbench, cx).map(|(range, value, _)| (range.start, range.end, value)), Some((9, 16, "3".to_owned())));
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// debugHover.ts `layoutTree` in a 600px editor: the rows plus the 10px scrollbar, at most 55% of the editor, and at
+/// most the hovered line's top less the 22px page padding unless the line is under the tree's top.
+#[test]
+fn the_tree_height_keeps_an_above_hover_off_the_hovered_line() {
+    assert_eq!(tree_height(600., 3, 400.), 64.);
+    assert_eq!(tree_height(600., 100, 400.), 330.);
+    assert_eq!(tree_height(600., 100, 200.), 178.);
+    assert_eq!(tree_height(600., 100, 19.), 330.);
+}
+
+/// The focused tree takes the list keys: Down focuses the first row, Right expands it and then enters it, Left goes
+/// back and collapses, a typed name focuses its row, End and Home jump, Enter selects, and Escape clears the
+/// selection before it hides the hover.
+#[gpui::test]
+fn the_focused_tree_moves_with_the_list_keys(cx: &mut TestAppContext) {
+    let file = temp_file("keys", "function f(obj) {\n  return obj;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 10))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
+    let children = json!({ "variables": [{ "name": "alpha", "value": "Object", "variablesReference": 8 }, { "name": "beta", "value": "2" }, { "name": "gamma", "value": "3" }] });
+    respond(&workbench, &host, &[("variables", children)], cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_hover_focus, cx));
+    let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.debug_hover.focused.clone(), workbench.debug_hover.expanded.len(), workbench.debug_hover.selected.clone()));
+    let some = |key: &str| Some(key.to_owned());
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.parent().unwrap().join("keybindings.json")));
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(state(cx), (some("hover/alpha"), 0, None));
+    cx.simulate_keystrokes("right");
+    assert_eq!(state(cx), (some("hover/alpha"), 1, None));
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "x", "value": "1" }] }))], cx);
+    cx.simulate_keystrokes("right");
+    assert_eq!(state(cx), (some("hover/alpha/x"), 1, None));
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), (some("hover/alpha"), 1, None));
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), (some("hover/alpha"), 0, None));
+    cx.simulate_keystrokes("g");
+    assert_eq!(state(cx), (some("hover/gamma"), 0, None));
+    cx.simulate_keystrokes("home");
+    assert_eq!(state(cx), (some("hover/alpha"), 0, None));
+    cx.simulate_keystrokes("end enter");
+    assert_eq!(state(cx), (some("hover/gamma"), 0, some("hover/gamma")));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx).2, None);
+    assert!(shown(&workbench, cx).is_some(), "the first Escape only clears the selection");
+    cx.simulate_keystrokes("escape");
+    assert!(shown(&workbench, cx).is_none());
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}

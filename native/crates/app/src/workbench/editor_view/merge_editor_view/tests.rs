@@ -13,6 +13,11 @@ use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
 fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, Receiver<HostMessage>, &'a mut VisualTestContext) {
+    workbench_with_folder(name, false, cx)
+}
+
+/// `workbench_in`, with the files' folder open as the workspace when `folder` is set.
+fn workbench_with_folder<'a>(name: &str, folder: bool, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, Receiver<HostMessage>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -25,7 +30,8 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
     std::fs::write(dir.join("result.txt"), "one\n<<<<<<< HEAD\nTWO current\n=======\nTWO incoming\n>>>>>>> theirs\nthree").unwrap();
     let (sender, receiver) = channel();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    let workspace = folder.then(|| config::workspace::Workspace::folder(dir.clone()));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, HostSync::new(sender), cx));
     (dir, workbench, receiver, cx)
 }
 
@@ -95,7 +101,11 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     assert_eq!((&context["isMergeEditor"], &context["mergeEditorLayout"], &context["mergeEditorShowBase"]), (&json!(true), &json!("columns"), &json!(true)));
 
     // Complete Merge without unhandled conflicts saves the result and closes the editor.
-    run(&workbench, cx, "mergeEditor.acceptMerge", Vec::new());
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("mergeEditor.acceptMerge", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let crate::commands::Outcome::Pending(mut receiver) = outcome else { panic!("Complete Merge waits for the save") };
+    // git's `git.acceptMerge` stages the result only on `successful`.
+    assert_eq!(receiver.try_recv().unwrap(), Some(Ok(json!({ "successful": true }))));
     assert_eq!(std::fs::read_to_string(dir.join("result.txt")).unwrap(), "one\nTWO current\nthree");
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()));
 }
@@ -195,6 +205,10 @@ fn the_cursor_keys_move_and_select_in_a_focused_input(cx: &mut TestAppContext) {
         (editor.model_id, editor.selection().anchor, editor.selection().head, workbench.active_merge_range(), workbench.active_editor_readonly().is_some())
     });
     assert_eq!(state, (input1, Position::new(3, 0), Position::new(3, 1), Some(1), true));
+    // viewCursors.ts `_getCursorBlinking`: a read-only editor's cursor stays solid.
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.cursor_blink.borrow().hidden), "the input's cursor does not blink");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -236,6 +250,134 @@ fn the_result_and_the_inputs_scroll_together(cx: &mut TestAppContext) {
     });
     // Input 2 has a 10 line spacer where input 1 has its inserted lines: the inputs keep one scroll top.
     assert_eq!(first_lines(cx), [210, 200, 200], "the inputs scroll together, the result to input 2's line");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// codeEditorView.ts `checkboxesVisible`: `mergeEditor.showCheckboxes` defaults to false, the 24px gutter stays empty.
+#[gpui::test]
+fn the_accept_checkboxes_show_only_with_show_checkboxes(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-checkboxes", cx);
+    open_with_keybindings(&workbench, &dir, cx);
+    assert_eq!(cx.debug_bounds("merge-input1-gutter").unwrap().size.width, gpui::px(24.));
+    assert!(cx.debug_bounds("merge-checkbox1-0").is_none(), "no checkbox by default");
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "mergeEditor.showCheckboxes": true }"#).unwrap();
+    workbench.update(cx, |workbench, cx| {
+        drop(workbench.settings.lock().unwrap().reload_changed_files());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("merge-checkbox1-0").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// blockDecorations.ts `render`: a range's `merge-editor-block` starts at the top of the zones above its first line,
+/// so it takes in the action row, and ends below its last line.
+#[gpui::test]
+fn a_ranges_block_takes_in_its_action_row(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-block", cx);
+    open_with_keybindings(&workbench, &dir, cx);
+    for side in ["merge-input1-action", "merge-result-action"] {
+        let row = cx.debug_bounds(format!("{side}-row-0").leak()).unwrap();
+        let block = cx.debug_bounds(format!("{side}-block-0").leak()).unwrap();
+        assert_eq!(block.top(), row.top(), "{side}: the block starts at its action row");
+        assert!(block.bottom() > row.bottom(), "{side}: the block takes in the range's lines");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// resultCodeEditorView.ts: the description is the result's workspace-relative path; mergeEditor.css
+/// `.code-view.result > .header > .description`: a long one shrinks, the counter keeps its place.
+#[gpui::test]
+fn a_long_result_path_is_cut_before_the_conflict_counter(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_with_folder("merge-long-path", true, cx);
+    let long = dir.join("a".repeat(200));
+    std::fs::create_dir_all(&long).unwrap();
+    std::fs::copy(dir.join("result.txt"), long.join("result.txt")).unwrap();
+    let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&long.join("result.txt")) });
+    run(&workbench, cx, "_open.mergeEditor", vec![args]);
+    cx.run_until_parked();
+    let width = cx.update(|window, _| window.viewport_size().width);
+    let path = cx.debug_bounds("merge-result-path").unwrap();
+    let counter = cx.debug_bounds("merge-counter").unwrap();
+    assert!(path.right() <= counter.left(), "the path {path:?} ends before the counter {counter:?}");
+    assert!(counter.right() <= width, "the counter {counter:?} stays in the window {width:?}");
+    let shown = workbench.read_with(cx, |workbench, _| workbench.merge_result_path(workbench.merge_result().unwrap()));
+    assert_eq!(shown, format!("{}/result.txt", "a".repeat(200)), "the path is relative to the folder");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// breadcrumbsControl.ts: the merge editor's input resource is the result, its breadcrumbs show the result's path.
+#[gpui::test]
+fn the_merge_editor_shows_the_results_breadcrumbs(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-breadcrumbs", cx);
+    open_with_keybindings(&workbench, &dir, cx);
+    assert!(cx.debug_bounds("breadcrumb-item-0").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// extensions/git/package.json `editor/content`: Complete Merge is git's floating button over the result, shown only
+/// while git lists the result in `git.mergeChanges`.
+#[gpui::test]
+fn complete_merge_is_gits_floating_button_over_a_conflicted_result(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-complete", cx);
+    open_with_keybindings(&workbench, &dir, cx);
+    let git = exthost::scan::ScannedExtension {
+        id: "vscode.git".into(),
+        location: dir.clone(),
+        description: json!({ "enabledApiProposals": ["contribEditorContentMenu"], "contributes": {
+            "commands": [{ "command": "git.acceptMerge", "title": "Complete Merge" }],
+            "menus": { "editor/content": [{ "command": "git.acceptMerge", "when": "isMergeResultEditor && mergeEditorBaseUri =~ /^(git|file):/ && mergeEditorResultUri in git.mergeChanges" }] }
+        } }),
+    };
+    workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[git])));
+    let actions = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| workbench.floating_menu_actions(workbench.merge_result().unwrap(), window).into_iter().map(|action| action.command).collect::<Vec<_>>())
+    };
+    assert!(actions(cx).is_empty(), "no Complete Merge outside a git merge");
+    assert!(cx.debug_bounds("merge-complete").is_none(), "the result title has no Complete Merge of its own");
+    // git passes `Uri[]`, which reach the workbench marshalled.
+    let mut result = workbench.read_with(cx, |workbench, _| workbench.merge_result().unwrap().document().uri());
+    result["$mid"] = json!(1);
+    run(&workbench, cx, "_setContext", vec![json!("git.mergeChanges"), json!([result])]);
+    assert_eq!(actions(cx), ["git.acceptMerge"]);
+    assert!(cx.debug_bounds("floating-menu").is_some(), "the button draws over the focused result");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// resultCodeEditorView.ts and baseCodeEditorView.ts `decorations`: the result marks its base-to-result diff of the
+/// conflicting range; base marks what the last focused input changes and names it in "Comparing with".
+#[gpui::test]
+fn the_result_and_base_mark_their_diffs(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-result-diff", cx);
+    open_with_keybindings(&workbench, &dir, cx);
+    let marked = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let merge = workbench.editors.active_merge().unwrap();
+            let result = workbench.merge_result().unwrap();
+            let base = workbench.editors.model(&merge.base.scheme, &merge.base.path).unwrap();
+            let result_lines: Vec<usize> = (0..7).filter(|&index| !workbench.merge_line_decorations(result, index, 7., 0.).is_empty()).collect();
+            let base_lines: Vec<usize> = (0..3).filter(|&index| !workbench.merge_base_decorations(base, index, 7.).is_empty()).collect();
+            (result_lines, base_lines)
+        })
+    };
+    assert_eq!(marked(cx), (vec![], vec![]), "the result starts as base, base compares with no input");
+    run(&workbench, cx, "merge.goToNextUnhandledConflict", Vec::new());
+    run(&workbench, cx, "merge.toggleActiveConflictInput1", Vec::new());
+    workbench.update(cx, |workbench, cx| workbench.update_merge_editor(cx));
+    assert_eq!(marked(cx).0, vec![1], "the accepted line of the conflict differs from base");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let input1 = workbench.editors.active_merge().unwrap().input_editors[0].as_ref().unwrap().model_id;
+        workbench.focus_code_editor(input1, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(marked(cx).1, vec![1], "base marks the line input 1 changes");
+    // mergeEditor.ts `getControl` is the result's editor; textFileEditorTracker.ts sees the dirty result as opened.
+    let (control, result) = workbench.read_with(cx, |workbench, _| (workbench.active_text_editor_control().unwrap().model_id, workbench.merge_result().unwrap().model_id));
+    assert_eq!(control, result, "the breadcrumbs and the status bar follow the result while input 1 has the focus");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1000));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 1, "the dirty result opens no tab of its own");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

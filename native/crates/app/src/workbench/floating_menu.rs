@@ -36,6 +36,7 @@ impl Workbench {
         let context = self.key_context(window);
         let mut widget = div()
             .id("floating-menu")
+            .debug_selector(|| "floating-menu".into())
             .absolute()
             .right(px(2. * VERTICAL_SCROLLBAR_WIDTH + minimap_width))
             .top(px(height - widget_height - 2. * HORIZONTAL_SCROLLBAR_HEIGHT))

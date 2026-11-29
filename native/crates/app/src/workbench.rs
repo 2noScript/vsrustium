@@ -36,6 +36,7 @@ pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
 mod testing_continuous;
+mod testing_filter;
 mod testing_item_menu;
 pub(crate) mod testing_service;
 mod testing_view;
@@ -208,6 +209,7 @@ mod color_picker;
 mod standalone_color_picker;
 mod inlay_hints;
 mod debug_inline_values;
+mod debug_hover;
 mod rename;
 mod links;
 mod selection_ranges;
@@ -409,6 +411,7 @@ pub struct Workbench {
     code_lenses: code_lens::CodeLenses,
     inlay_hints: inlay_hints::InlayHints,
     debug_inline_values: debug_inline_values::DebugInlineValues,
+    debug_hover: debug_hover::DebugHover,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -444,6 +447,7 @@ pub struct Workbench {
     status_bar_focus: FocusHandle,
     /// contentHoverWidget.ts: the hover's container is focusable (`tabIndex = 0`) inside the editor's DOM node.
     content_hover_focus: FocusHandle,
+    debug_hover_focus: FocusHandle,
     /// standaloneColorPickerWidget.ts: the standalone color picker's body is focusable (`tabIndex = 0`) inside the editor's DOM node.
     standalone_color_picker_focus: FocusHandle,
     /// hoverWidget.ts: the workbench hover's container is focusable (`tabIndex = 0`).
@@ -608,6 +612,7 @@ impl Render for Workbench {
         self.send_notebook_visible_ranges();
         self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
+        self.follow_debug_hover_editor(window, cx);
         self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
         self.follow_rename_editor_state(window, cx);
@@ -784,6 +789,7 @@ impl Workbench {
             code_lenses: Default::default(),
             inlay_hints: Default::default(),
             debug_inline_values: Default::default(),
+            debug_hover: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),
@@ -811,6 +817,7 @@ impl Workbench {
             banner: banner::Banner::new(cx),
             status_bar_focus: cx.focus_handle(),
             content_hover_focus: cx.focus_handle(),
+            debug_hover_focus: cx.focus_handle(),
             standalone_color_picker_focus: cx.focus_handle(),
             workbench_hover_focus: cx.focus_handle(),
             tab_focus_toggle: None,
@@ -901,7 +908,7 @@ impl Workbench {
             refactor_preview: Default::default(),
             breakpoint_widget: None,
             testing: Default::default(),
-            testing_view: Default::default(),
+            testing_view: testing_view::TestingView::new(cx),
             multi_diff_layout_logs: Vec::new(),
             multi_diff_sash: Default::default(),
         };
@@ -971,6 +978,7 @@ impl Workbench {
         workbench.register_side_by_side_commands();
         workbench.register_editor_message_commands();
         workbench.register_content_hover_commands();
+        workbench.register_debug_hover_commands();
         workbench.register_hover_commands();
         workbench.register_suggest();
         workbench.register_settings_suggest_commands();

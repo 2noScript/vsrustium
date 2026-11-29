@@ -252,6 +252,12 @@ impl Workbench {
         }
         if self.editor_focus.is_focused(window) {
             self.content_hover_key_down(&resolution, cx);
+            self.debug_hover_key_down(window, cx);
+        }
+        if keystroke.key == "escape" && self.debug_hover_focus.contains_focused(window, cx) {
+            self.debug_hover_escape(window, cx);
+            cx.stop_propagation();
+            return;
         }
         // contentHoverWidgetWrapper.ts: the widget's own keydown listener hides it on Escape.
         if keystroke.key == "escape" && self.content_hover_focused(window) {
@@ -459,6 +465,7 @@ impl Workbench {
         self.action_widget_context(&mut context);
         self.problems_context(window, &mut context);
         self.comments_filter_context(window, &mut context);
+        self.testing_filter_context(window, &mut context);
         self.view_containers_context(&mut context);
         self.refactor_preview_context(&mut context);
         self.modal_group_context(window, &mut context);
@@ -523,6 +530,7 @@ impl Workbench {
             self.goto_symbol_context(&mut context);
             self.references_peek_context(window, &mut context);
             self.hierarchy_peek_context(editor, window, &mut context);
+            self.debug_hover_context(window, &mut context);
             context.insert("editorHoverVisible".into(), json!(self.content_hover_visible()));
             context.insert("editorHoverFocused".into(), json!(self.content_hover_focused(window)));
             self.suggest_context(&mut context);
@@ -659,14 +667,16 @@ impl Workbench {
             workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info_json(), window, cx);
             Outcome::done()
         });
-        self.commands.register("_setContext", |workbench, args, _, _| {
+        self.commands.register("_setContext", |workbench, args, _, cx| {
             let mut args = args.into_iter();
             let key = match args.next() {
                 Some(Value::String(key)) => key,
                 Some(key) => key.to_string(),
                 None => return Outcome::error("setContext needs a key"),
             };
-            workbench.context_keys.insert(key, args.next().unwrap_or(Value::Null));
+            workbench.context_keys.insert(key, stringify_uris(args.next().unwrap_or(Value::Null)));
+            // contextKeyService.ts fires `onDidChangeContext`: menus with `when` clauses update.
+            cx.notify();
             Outcome::done()
         });
         // contextKeyService.ts `getContextKeyInfo`: the reference's RawContextKey.all() (port/tools/ref-commands).
@@ -679,6 +689,16 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
+    }
+}
+
+/// contextKeyService.ts `stringifyURIs`: a context value's URIs become their `toString()`, which `in` compares.
+fn stringify_uris(value: Value) -> Value {
+    match value {
+        Value::Object(uri) if uri.get("$mid") == Some(&json!(1)) => Value::String(crate::debug::uri_string(&Value::Object(uri))),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, value)| (key, stringify_uris(value))).collect()),
+        Value::Array(items) => Value::Array(items.into_iter().map(stringify_uris).collect()),
+        other => other,
     }
 }
 
