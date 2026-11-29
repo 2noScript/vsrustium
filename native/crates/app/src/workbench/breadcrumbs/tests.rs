@@ -45,3 +45,123 @@ fn the_keyboard_focuses_moves_through_and_reveals_the_breadcrumbs(cx: &mut TestA
     cx.simulate_keystrokes("cmd-shift-; escape");
     assert_eq!(state(cx), (None, false, true, Position::new(0, 6)), "Escape focuses the editor");
 }
+
+/// breadcrumbsControl.ts `focusAndSelect` and breadcrumbsPicker.ts `BreadcrumbsOutlinePicker`: Shift+Cmd+. shows the
+/// outline picker of the last item with its symbol focused and its parents expanded; Up and Down move the focus,
+/// Left collapses, Enter reveals the symbol and closes the picker.
+#[gpui::test]
+fn focus_and_select_shows_the_outline_picker(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "breadcrumbs-outline-picker", "class A {\n  run() {}\n  stop() {}\n}\nclass B {}\n");
+    workbench.update(cx, |workbench, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
+        workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]);
+        workbench.language_providers_changed(crate::workbench::document_symbols::REGISTER, cx);
+    });
+    let range = |start: usize, end: usize| json!({ "startLineNumber": start, "startColumn": 1, "endLineNumber": end, "endColumn": 20 });
+    let selection = |line: usize, column: usize| json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column + 1 });
+    answer(&receiver, "$provideDocumentSymbols", json!([
+        { "name": "A", "detail": "", "kind": 4, "range": range(1, 4), "selectionRange": selection(1, 7), "children": [
+            { "name": "run", "detail": "", "kind": 5, "range": range(2, 2), "selectionRange": selection(2, 3), "children": [] },
+            { "name": "stop", "detail": "", "kind": 5, "range": range(3, 3), "selectionRange": selection(3, 3), "children": [] },
+        ] },
+        { "name": "B", "detail": "", "kind": 4, "range": range(5, 5), "selectionRange": selection(5, 7), "children": [] },
+    ]), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.refresh_outline_pane(cx);
+        workbench.reveal_outline_symbol("root/provider_0/A/run", false, window, cx);
+    });
+    cx.run_until_parked();
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let picker = workbench.breadcrumbs.picker.as_ref().map(|picker| {
+                let rows: Vec<String> = workbench.breadcrumbs_picker_rows(picker).into_iter().map(|row| row.key).collect();
+                (picker.item, rows, picker.focused.clone(), picker.focus.is_focused(window))
+            });
+            (picker, workbench.key_context(window)["breadcrumbsActive"] == json!(true), workbench.editors.active().unwrap().selection().head)
+        })
+    };
+    let ids = |names: &[&str]| names.iter().map(|name| format!("root/provider_0/{name}")).collect::<Vec<_>>();
+
+    cx.simulate_keystrokes("cmd-shift-.");
+    let (picker, active, _) = state(cx);
+    assert_eq!(picker, Some((2, ids(&["A", "A/run", "A/stop", "B"]), Some(ids(&["A/run"])[0].clone()), true)), "run's picker, A expanded");
+    assert!(active, "a showing picker keeps breadcrumbsActive");
+
+    cx.simulate_keystrokes("alt-left");
+    assert_eq!(state(cx).0.map(|(item, _, focused, _)| (item, focused)), Some((1, Some(ids(&["A"])[0].clone()))), "focusPreviousWithPicker shows A's picker");
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(state(cx).0.map(|(item, _, focused, _)| (item, focused)), Some((2, Some(ids(&["A/run"])[0].clone()))), "and focusNextWithPicker run's again");
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(state(cx).0.unwrap().2, Some(ids(&["A/stop"])[0].clone()));
+    cx.simulate_keystrokes("up up left");
+    assert_eq!(state(cx).0.unwrap().1, ids(&["A", "B"]), "Left collapses A");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(state(cx), (None, false, Position::new(4, 6)), "Enter reveals B and closes the picker");
+}
+
+/// breadcrumbsPicker.ts `BreadcrumbsFilePicker`: a click on the file item lists its folder, folders first, with the
+/// file focused; Escape closes it, and Enter on another file opens it in the group.
+#[gpui::test]
+fn a_click_shows_the_file_picker(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx, "breadcrumbs-file-picker", "text\n");
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
+    cx.run_until_parked();
+    let file_item = cx.debug_bounds("breadcrumb-item-0").expect("the file item is drawn").center();
+    cx.simulate_click(file_item, gpui::Modifiers::none());
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            workbench.breadcrumbs.picker.as_ref().map(|picker| {
+                let rows: Vec<String> = workbench.breadcrumbs_picker_rows(picker).into_iter().map(|row| row.key).collect();
+                (rows, picker.focused.clone(), picker.focus.is_focused(window))
+            })
+        })
+    };
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    assert_eq!(rows(cx), Some((vec![path("sub"), path("a.txt"), path("b.txt")], Some(path("a.txt")), true)), ".git is a files.exclude default");
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(rows(cx), None, "Escape closes the picker");
+    let focused = workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window));
+    assert!(focused, "and gives the editor the focus back");
+
+    cx.simulate_click(file_item, gpui::Modifiers::none());
+    cx.simulate_keystrokes("down enter");
+    let (picker, path) = workbench.update(cx, |workbench, _| (workbench.breadcrumbs.picker.is_some(), workbench.editors.active().unwrap().document().path.clone()));
+    assert_eq!((picker, path), (false, dir.join("b.txt")), "Enter opens b.txt and closes the picker");
+
+    cx.simulate_click(file_item, gpui::Modifiers::none());
+    cx.simulate_keystrokes("up cmd-enter");
+    workbench.read_with(cx, |workbench, _| {
+        let groups = workbench.groups_in_grid_order();
+        assert_eq!((groups.len(), workbench.editors.id), (2, groups[1]), "revealFocusedFromTreeAside opens to the side");
+        assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("a.txt"));
+        assert!(workbench.breadcrumbs.picker.is_none());
+    });
+}
+
+/// breadcrumbsControl.ts `toggleToOn` turns the breadcrumbs on and selects the last item; with
+/// `breadcrumbs.useQuickPick` a selection opens Quick Open, `@` for a symbol, instead of a picker.
+#[gpui::test]
+fn toggle_to_on_and_use_quick_pick(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx, "breadcrumbs-toggle-to-on", "text\n");
+    workbench.update(cx, |workbench, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
+        // useQuickPick has no schema (breadcrumbs.ts `BreadcrumbsConfig`), so only settings.json sets it.
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "breadcrumbs.enabled": false, "breadcrumbs.useQuickPick": true }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-shift-.");
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.setting("breadcrumbs.enabled"), json!(true), "toggleToOn turns the breadcrumbs on");
+        assert!(workbench.breadcrumbs.picker.is_none(), "useQuickPick shows no picker");
+        let value = workbench.quick_inputs.current().map(|input| input.input_box.value.clone());
+        assert_eq!(value, Some(String::new()), "the file item opens Quick Open");
+    });
+}

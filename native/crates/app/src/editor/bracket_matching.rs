@@ -18,15 +18,15 @@ impl OpenEditor {
             let position = selection.start();
             let (line, offset) = byte_position(lines, position);
             let target = match brackets.match_bracket(line, offset) {
-                Some([open, close]) if contains(open, line, offset) && !contains(close, line, offset) => Some(close),
-                Some([open, close]) if contains(close, line, offset) => Some(open),
+                Some([open, close]) if contains(&open, line, offset) && !contains(&close, line, offset) => Some(close),
+                Some([open, close]) if contains(&close, line, offset) => Some(open),
                 Some(_) => None,
                 None => match brackets.enclosing_brackets(line, offset) {
                     Some([_, close]) => Some(close),
                     None => brackets.next_bracket(line, offset),
                 },
             };
-            selections.push(Selection::caret(target.map_or(position, |bracket| start(lines, bracket))));
+            selections.push(Selection::caret(target.map_or(position, |bracket| start(lines, &bracket))));
         }
         drop(document);
         self.set_selections(selections);
@@ -44,16 +44,16 @@ impl OpenEditor {
             let (line, offset) = byte_position(lines, position);
             let pair = brackets.match_bracket(line, offset).or_else(|| brackets.enclosing_brackets(line, offset)).or_else(|| {
                 let (next_line, next) = brackets.next_bracket(line, offset)?;
-                brackets.match_bracket(*next_line, next.start)
+                brackets.match_bracket(next_line, next.start)
             });
             let Some(mut pair) = pair else { continue };
             pair.sort_by_key(|(line, range)| (*line, range.start));
             let [open, close] = pair;
             let (mut from, mut to) = match select_brackets {
-                true => (start(lines, open), end(lines, close)),
-                false => (end(lines, open), start(lines, close)),
+                true => (start(lines, &open), end(lines, &close)),
+                false => (end(lines, &open), start(lines, &close)),
             };
-            if contains(close, line, offset) {
+            if contains(&close, line, offset) {
                 (from, to) = (to, from);
             }
             selections.push(Selection { anchor: from, head: to });
@@ -73,7 +73,7 @@ impl OpenEditor {
             let lines = &document.lines;
             let (line, offset) = byte_position(lines, position);
             let Some([open, close]) = brackets.match_bracket(line, offset).or_else(|| brackets.enclosing_brackets(line, offset)) else { continue };
-            let edits = [open, close].map(|bracket| (start(lines, bracket), end(lines, bracket), String::new(), false)).into();
+            let edits = [open, close].map(|bracket| (start(lines, &bracket), end(lines, &bracket), String::new(), false)).into();
             drop(document);
             self.push_undo_stop();
             changes.extend(self.execute_edits(edits, None, EditReason::Unknown("editor.action.removeBrackets")));

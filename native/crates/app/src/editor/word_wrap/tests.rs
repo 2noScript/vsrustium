@@ -420,7 +420,7 @@ fn bracket_pair_guides_skip_the_view_lines_past_a_wrap() {
     let style = textmate::Style { font_style: 0, foreground: 1, background: 2 };
     let span = |line: &String| Span { end: line.len(), language: "test", token_type: textmate::StandardTokenType::Other, balanced_brackets: true, style };
     let spans: Vec<_> = lines.iter().map(|line| (line.as_str(), vec![span(line)])).collect();
-    let pairs = DocumentBrackets::new(&spans, &languages).pairs;
+    let pairs = DocumentBrackets::new(&spans, &languages).pairs_in_lines(0..4);
     let options = BracketGuideOptions { include_inactive: true, highlight_active: false, horizontal: HorizontalGuides::Enabled };
     let guides = bracket_guides(&pairs, &lines, 4, 0..4, None, &options);
     // "{aaa |bbbb |cccc", "x", "aa}a |bbbb |cccc", "(aaa |bbbb |ccc)".

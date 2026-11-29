@@ -1125,7 +1125,8 @@ impl Workbench {
             .rounded(px(4.))
             .bg(self.color(background))
             .text_color(self.color(foreground))
-            .when_some(self.theme.color(if primary { "button.border" } else { "button.secondaryBorder" }), |button, border| button.border_1().border_color(border))
+            .border_1()
+            .border_color(self.theme.color(if primary { "button.border" } else { "button.secondaryBorder" }).unwrap_or(gpui::transparent_black().into()))
             .when(!enabled, |button| button.opacity(0.4))
             .when(enabled, |button| {
                 button

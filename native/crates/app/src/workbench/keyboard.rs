@@ -214,7 +214,7 @@ impl Workbench {
             return;
         }
         // The menu's own key handlers run before the window's keybindings.
-        if self.context_menu_key(keystroke, window, cx) || self.custom_dialog_key(keystroke, window, cx) || self.accessible_view_key(keystroke, window, cx) || self.icon_select_box_key(keystroke, window, cx) || self.update_tooltip_key(keystroke, window, cx) {
+        if self.context_menu_key(keystroke, window, cx) || self.custom_dialog_key(keystroke, window, cx) || self.accessible_view_key(keystroke, window, cx) || self.icon_select_box_key(keystroke, window, cx) || self.update_tooltip_key(keystroke, window, cx) || self.breadcrumbs_picker_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -500,7 +500,7 @@ impl Workbench {
             let breadcrumbs_possible = self.breadcrumbs_possible(editor);
             context.insert("breadcrumbsPossible".into(), json!(breadcrumbs_possible));
             context.insert("breadcrumbsVisible".into(), json!(self.breadcrumbs_visible(editor)));
-            context.insert("breadcrumbsActive".into(), json!(self.breadcrumbs.focus.is_focused(window)));
+            context.insert("breadcrumbsActive".into(), json!(self.breadcrumbs_active(window)));
             context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && !self.breadcrumb_symbols(editor).is_empty()));
             let pane = match editor.document().scheme.as_str() {
                 _ if self.playground_active() => "workbench.editor.walkThroughPart",
@@ -604,8 +604,8 @@ impl Workbench {
         }
         self.open_editors_context(window, &mut context);
         self.outline_context(window, &mut context);
-        // After the side bar's keys, whose list is not focused: the notebook's cell list is a list (notebookCellList.ts).
-        if self.notebook_views.list_focus.is_focused(window) {
+        // After the side bar's keys, whose list is not focused: the notebook's cell list (notebookCellList.ts) and the breadcrumbs picker are lists.
+        if self.notebook_views.list_focus.is_focused(window) || self.breadcrumbs.picker.as_ref().is_some_and(|picker| picker.focus.is_focused(window)) {
             context.insert("listFocus".into(), json!(true));
         }
         self.scm_key_context(window, &mut context);

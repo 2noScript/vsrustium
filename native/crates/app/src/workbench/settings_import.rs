@@ -157,7 +157,7 @@ fn import_sources() -> Vec<Source> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use gpui::TestAppContext;
@@ -199,6 +199,18 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A gallery on localhost that answers every query with `redhat.vscode-yaml` and `beta.vscode-yaml`, of the
+    /// untrusted publishers "Red Hat" and "Beta".
+    pub(in crate::workbench) fn two_publisher_gallery() -> String {
+        let yaml: Value = serde_json::from_str(include_str!("../../../exthost/src/gallery/vscode-yaml-latest.json")).unwrap();
+        let mut other = yaml.clone();
+        other["publisher"]["publisherName"] = "beta".into();
+        other["publisher"]["displayName"] = "Beta".into();
+        other["extensionId"] = "00000000-0000-0000-0000-000000000002".into();
+        let body = serde_json::json!({ "results": [{ "extensions": [yaml, other], "resultMetadata": [{ "metadataType": "ResultCount", "metadataItems": [{ "name": "TotalCount", "count": 2 }] }] }] });
+        serve_gallery(body.to_string())
+    }
+
     /// A gallery on localhost that answers every request with `body`.
     fn serve_gallery(body: String) -> String {
         use std::io::{Read, Write};
@@ -218,13 +230,7 @@ mod tests {
     /// trust once, in one dialog that names both.
     #[gpui::test]
     fn imported_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
-        let yaml: Value = serde_json::from_str(include_str!("../../../exthost/src/gallery/vscode-yaml-latest.json")).unwrap();
-        let mut other = yaml.clone();
-        other["publisher"]["publisherName"] = "beta".into();
-        other["publisher"]["displayName"] = "Beta".into();
-        other["extensionId"] = "00000000-0000-0000-0000-000000000002".into();
-        let body = serde_json::json!({ "results": [{ "extensions": [yaml, other], "resultMetadata": [{ "metadataType": "ResultCount", "metadataItems": [{ "name": "TotalCount", "count": 2 }] }] }] });
-        let gallery_url = serve_gallery(body.to_string());
+        let gallery_url = two_publisher_gallery();
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
