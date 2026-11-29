@@ -90,11 +90,19 @@ impl Pty {
         unsafe { libc::kill(self.pid, signal) };
     }
 
-    /// childProcessMonitor.ts `hasChildProcesses`, as a process group other than the shell's in the foreground.
-    /// shortcut: a background job (`cmd &`) does not count, upgrade to a child process walk when that matters.
+    /// childProcessMonitor.ts `hasChildProcesses` (`ignoreProcessNames` is empty): the shell has a child process,
+    /// in the foreground or a background job.
+    #[cfg(target_os = "macos")]
     pub fn has_child_processes(&self) -> bool {
-        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
-        group > 0 && group != self.pid
+        let mut children = [0 as libc::pid_t; 16];
+        let size = std::mem::size_of_val(&children) as i32;
+        unsafe { libc::proc_listchildpids(self.pid, children.as_mut_ptr().cast(), size) > 0 }
+    }
+
+    /// childProcessMonitor.ts `hasChildProcesses`: the shell has a child process, in the foreground or a background job.
+    #[cfg(target_os = "linux")]
+    pub fn has_child_processes(&self) -> bool {
+        std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", self.pid)).is_ok_and(|children| !children.trim().is_empty())
     }
 
     /// node-pty `process` (pty.cc `pty_getproc` on Linux): the first argument of the foreground process group leader.
