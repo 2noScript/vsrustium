@@ -200,7 +200,7 @@ impl Workbench {
             if self.panel_view_visible(id) && focused == part {
                 return self.close_panel_view(id, cx);
             }
-            self.show_panel_container(id, cx);
+            self.show_view_container(id, cx);
         } else {
             self.side_bar_view = SideBarView::Contributed(id);
             self.set_part_hidden(Part::SideBar, false, cx);
@@ -246,7 +246,7 @@ impl Workbench {
                     self.side_bar_view = SideBarView::Contributed(container);
                     self.set_part_hidden(Part::SideBar, false, cx);
                 } else {
-                    self.show_panel_container(container, cx);
+                    self.show_view_container(container, cx);
                 }
                 self.expand_pane(PaneContainer::Contributed(container), id, cx);
             }
@@ -313,7 +313,7 @@ impl Workbench {
         let mut items = Vec::new();
         let unpinned = self.unpinned_containers();
         for container in &self.tree_views.containers {
-            if container.location != Part::SideBar || self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
+            if self.container_location(container.id) != Part::SideBar || self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
                 continue;
             }
             let id = container.id;

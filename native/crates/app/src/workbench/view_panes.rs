@@ -362,8 +362,10 @@ impl Workbench {
         let explorer: Vec<_> = built_in.map(|id| (id, id != first && id != OPEN_EDITORS_VIEW)).chain(self.shown_tree_views().into_iter().map(|id| (id, true))).collect();
         self.layout_container(PaneContainer::Explorer, height, explorer, cx);
         self.limit_open_editors_pane();
-        if let Some(container) = self.side_bar_container().filter(|container| super::view_locations::is_generated_container(container)) {
-            self.layout_container(PaneContainer::Generated(container), height, Vec::new(), cx);
+        if let Some(container) = self.side_bar_container().filter(|container| matches!(super::view_locations::pane_container(container), PaneContainer::Generated(_))) {
+            // A panel container moved to the side bar draws its own views as the views moved into it.
+            let own = self.views_in(container).into_iter().filter(|view| view.default_container == container && self.movable_view_shown(view)).map(|view| (view.id, false)).collect();
+            self.layout_container(PaneContainer::Generated(container), height, own, cx);
         }
         let mut scm = Vec::new();
         // scm.contribution.ts: Repositories shows while `scm.providerCount` is not 0.
@@ -399,6 +401,10 @@ impl Workbench {
     /// The container's own views still in it, then the views moved into it.
     fn layout_container(&mut self, container: PaneContainer, height: f32, own: Vec<(&'static str, bool)>, cx: &mut Context<Self>) {
         let id = container.container_id();
+        // A container moved to a panel is laid out there (panel.rs `panel_container_content`).
+        if self.container_location(id) != super::layout::Part::SideBar {
+            return;
+        }
         let mut views: Vec<_> = own.into_iter().filter(|(view, _)| self.stays_in(view, id)).collect();
         views.extend(self.moved_views_in(id));
         self.layout_panes(container, height, views, false, cx);

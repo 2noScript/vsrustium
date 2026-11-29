@@ -166,10 +166,14 @@ impl Workbench {
     /// The containers views can be in: the side bar's, the panel's and the generated ones.
     fn container_ids(&self) -> Vec<&'static str> {
         let mut ids = self.side_bar_container_ids();
-        ids.extend(self.panel.views.iter().map(|view| view.id));
-        ids.extend(self.contributed_panel_containers());
+        ids.extend(self.panel_container_ids());
         ids.extend(self.generated_containers());
         ids
+    }
+
+    /// The panel's built-in containers and the extensions' `viewsContainers.panel`: the panel is their default location.
+    fn panel_container_ids(&self) -> Vec<&'static str> {
+        self.panel.views.iter().map(|view| view.id).chain(self.contributed_panel_containers()).collect()
     }
 
     fn generated_containers(&self) -> Vec<&'static str> {
@@ -186,15 +190,40 @@ impl Workbench {
         ids
     }
 
-    /// `getViewContainerLocation`.
+    /// `getViewContainerLocation`: the stored location, else the default one.
     pub(super) fn container_location(&self, container: &str) -> Part {
-        if self.side_bar_container_ids().contains(&container) {
-            return Part::SideBar;
+        match self.view_customizations()["viewContainerLocations"][container].as_u64() {
+            Some(code) => location_of_code(code),
+            None if is_generated_container(container) => Part::SideBar,
+            None => self.default_container_location(container),
         }
+    }
+
+    /// `getDefaultViewContainerLocation`: a generated container's is where it was made.
+    pub(super) fn default_container_location(&self, container: &str) -> Part {
         if is_generated_container(container) {
-            return self.view_customizations()["viewContainerLocations"][container].as_u64().map_or(Part::SideBar, location_of_code);
+            return self.container_location(container);
         }
-        self.view_container_part(container)
+        match self.panel_container_ids().contains(&container) {
+            true => Part::Panel,
+            false => Part::SideBar,
+        }
+    }
+
+    /// The containers in `part` in its composite bar's order: those it is the default location of, those moved in,
+    /// then the generated ones.
+    pub(super) fn containers_in(&self, part: Part) -> Vec<&'static str> {
+        let (own, moved_in) = match part {
+            Part::SideBar => (self.side_bar_container_ids(), self.panel_container_ids()),
+            _ => (self.panel_container_ids(), self.side_bar_container_ids()),
+        };
+        own.into_iter().chain(moved_in).chain(self.generated_containers()).filter(|id| self.container_location(id) == part).collect()
+    }
+
+    /// Whether Move To and a composite drop move the container. shortcut: the Extensions and Testing containers draw
+    /// views the port does not move (ledger gap of workbench/services/views); upgrade with movable views of their own.
+    pub(super) fn can_move_container(&self, container: &str) -> bool {
+        container != super::extensions_view::VIEWLET_ID && container != TESTING_CONTAINER
     }
 
     /// The movable views in the container, in the movable views' order.
@@ -209,9 +238,12 @@ impl Workbench {
         [EXPLORER_CONTAINER, SEARCH_CONTAINER, SCM_CONTAINER].contains(&container) && !self.views_in(container).iter().any(|view| self.movable_view_shown(view))
     }
 
-    /// The generated containers in the part that hold a view.
+    /// The containers in `part` that hold a view and draw as the views moved into them: the generated ones and the
+    /// built-in ones moved from the side bar to a panel or back. An extension's moved container draws as its own.
     pub(super) fn generated_containers_in(&self, part: Part) -> Vec<&'static str> {
-        self.generated_containers().into_iter().filter(|id| self.container_location(id) == part && !self.views_in(id).is_empty()).collect()
+        let moved = |id: &str| (self.default_container_location(id) == Part::SideBar) != (part == Part::SideBar);
+        let drawn_as_moved = |id: &'static str| is_generated_container(id) || (moved(id) && !matches!(pane_container(id), PaneContainer::Contributed(_)));
+        self.containers_in(part).into_iter().filter(|id| drawn_as_moved(id) && !self.views_in(id).is_empty()).collect()
     }
 
     /// viewContainerModel.ts `updateContainerInfo`: a generated container takes its first view's name and icon.
@@ -288,6 +320,15 @@ impl Workbench {
         }
     }
 
+    /// A side bar whose container moved to a panel shows the first container left in it, as paneCompositePart.ts
+    /// opens the default one when the active one is removed.
+    pub(super) fn leave_moved_side_bar_container(&mut self) {
+        if self.side_bar_container().is_none_or(|container| self.container_location(container) == Part::SideBar) {
+            return;
+        }
+        self.side_bar_view = self.containers_in(Part::SideBar).first().map_or(SideBarView::Extensions, |container| side_bar_view_of(container));
+    }
+
     /// `viewsService.isViewVisible` of a movable view: its container shows and the view's pane is expanded.
     pub(super) fn is_view_visible(&self, id: &str) -> bool {
         let Some(view) = self.movable_view(id) else { return false };
@@ -322,7 +363,7 @@ impl Workbench {
                 self.expand_pane(pane_container(container), view, cx);
             }
             _ => {
-                self.show_panel_container(container, cx);
+                self.show_view_container(container, cx);
                 if self.generated_panes.contains_key(container) {
                     self.expand_pane(PaneContainer::Generated(container), view, cx);
                 }
@@ -390,8 +431,9 @@ impl Workbench {
     pub(super) fn prepare_moved_view_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut panes = Vec::new();
         if let Some(container) = self.side_bar_container() {
+            let draws_moved_views = matches!(pane_container(container), PaneContainer::Generated(_));
             for view in self.views_in(container) {
-                if view.default_container != container {
+                if view.default_container != container || draws_moved_views {
                     panes.push(self.movable_view_pane(view.id, window, cx));
                 }
             }
@@ -469,12 +511,8 @@ impl Workbench {
     pub(super) fn containers_by_location(&self) -> Vec<(Part, &'static str, String)> {
         let mut containers = Vec::new();
         for part in [Part::SideBar, Part::Panel, Part::AuxiliaryBar] {
-            let mut ids: Vec<&'static str> = match part {
-                Part::SideBar => self.side_bar_container_ids(),
-                _ => self.panel.views.iter().map(|view| view.id).chain(self.contributed_panel_containers()).filter(|id| self.view_container_part(id) == part).collect(),
-            };
-            ids.extend(self.generated_containers_in(part));
-            for id in ids {
+            let generated = self.generated_containers_in(part);
+            for id in self.containers_in(part).into_iter().filter(|id| !is_generated_container(id) || generated.contains(id)) {
                 containers.push((part, id, self.container_title(id)));
             }
         }
@@ -644,14 +682,17 @@ pub(super) fn pane_container(container: &'static str) -> PaneContainer {
     }
 }
 
-fn side_bar_view_of(container: &'static str) -> SideBarView {
+pub(super) fn side_bar_view_of(container: &'static str) -> SideBarView {
     match container {
         EXPLORER_CONTAINER => SideBarView::Explorer,
         SEARCH_CONTAINER => SideBarView::Search,
         SCM_CONTAINER => SideBarView::Scm,
         DEBUG_CONTAINER => SideBarView::Debug,
         TESTING_CONTAINER => SideBarView::Testing,
-        other if is_generated_container(other) => SideBarView::Generated(other),
-        other => SideBarView::Contributed(other),
+        super::extensions_view::VIEWLET_ID => SideBarView::Extensions,
+        other => match pane_container(other) {
+            PaneContainer::Contributed(id) => SideBarView::Contributed(id),
+            _ => SideBarView::Generated(other),
+        },
     }
 }

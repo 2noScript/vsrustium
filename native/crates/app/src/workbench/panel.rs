@@ -184,29 +184,24 @@ impl Workbench {
         });
     }
 
-    /// `getViewContainerLocation`: the panel, unless `views.customizations` moved the container to the secondary side bar.
-    pub(super) fn view_container_part(&self, id: &str) -> Part {
-        match self.view_customizations()["viewContainerLocations"][id].as_u64() {
-            Some(2) => Part::AuxiliaryBar,
-            _ => Part::Panel,
-        }
-    }
-
-    /// `moveViewContainerToLocation` and `openPaneComposite(id, true)` of a container dropped on `part`. Only moved
+    /// `moveViewContainerToLocation` and `openViewContainer(id, true)` of a container moved to `part`. Only moved
     /// containers keep an entry (`saveViewCustomizations` skips the default location).
     pub(super) fn move_view_container(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_move_container(id) {
+            return;
+        }
+        let at_default = part == self.default_container_location(id) && !is_generated_container(id);
         let mut customizations = self.view_customizations();
-        let generated = is_generated_container(id);
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
-        match part {
-            Part::AuxiliaryBar => drop(locations.insert(id.to_owned(), json!(location_code(part)))),
-            _ if generated => drop(locations.insert(id.to_owned(), json!(location_code(part)))),
-            _ => drop(locations.remove(id)),
+        match at_default {
+            true => drop(locations.remove(id)),
+            false => drop(locations.insert(id.to_owned(), json!(location_code(part)))),
         }
         self.save_view_customizations(&customizations);
+        self.leave_moved_side_bar_container();
         match self.panel.views.iter().find(|view| view.id == id) {
             Some(view) => (view.open)(self, window, cx),
-            None => self.show_panel_container(id, cx),
+            None => self.show_view_container(id, cx),
         }
     }
 
@@ -217,7 +212,7 @@ impl Workbench {
             self.open_moved_view(view, cx);
             return;
         }
-        self.show_panel_container(id, cx);
+        self.show_view_container(id, cx);
     }
 
     /// The view of a built-in panel container when it is no longer in it.
@@ -227,8 +222,14 @@ impl Workbench {
         moved.then_some(view.view_id)
     }
 
-    pub(super) fn show_panel_container(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    /// `openViewContainer`: shows the container in its part, the side bar or a panel that keeps it as its last active one.
+    pub(super) fn show_view_container(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let part = self.container_location(id);
+        if part == Part::SideBar {
+            self.side_bar_view = super::view_locations::side_bar_view_of(id);
+            self.set_part_hidden(Part::SideBar, false, cx);
+            return self.editors_changed(cx);
+        }
         let key = match part {
             Part::AuxiliaryBar => {
                 self.panel.auxiliary_active = Some(id);
@@ -250,7 +251,7 @@ impl Workbench {
     fn show_panel(&mut self, cx: &mut Context<Self>) {
         self.set_part_hidden(Part::Panel, false, cx);
         if let Some(id) = self.active_container_in(Part::Panel) {
-            self.show_panel_container(id, cx);
+            self.show_view_container(id, cx);
         }
     }
 
@@ -259,7 +260,7 @@ impl Workbench {
         if let Some(view) = self.moved_panel_view(id) {
             return self.is_view_visible(view);
         }
-        let part = self.view_container_part(id);
+        let part = self.container_location(id);
         self.is_part_visible(part) && self.active_container_in(part) == Some(id)
     }
 
@@ -298,7 +299,7 @@ impl Workbench {
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
         for tab in moving {
             // Only moved containers keep an entry (`saveViewCustomizations` skips the default location).
-            match destination == Part::Panel && !is_generated_container(tab.id) {
+            match destination == self.default_container_location(tab.id) && !is_generated_container(tab.id) {
                 true => drop(locations.remove(tab.id)),
                 false => drop(locations.insert(tab.id.to_owned(), json!(location_code(destination)))),
             }
@@ -308,7 +309,7 @@ impl Workbench {
         self.set_part_hidden(source, true, cx);
         self.set_part_hidden(destination, false, cx);
         match active.filter(|_| destination_was_empty) {
-            Some(id) => self.show_panel_container(id, cx),
+            Some(id) => self.show_view_container(id, cx),
             None => self.editors_changed(cx),
         }
     }
@@ -328,20 +329,20 @@ impl Workbench {
     fn part_containers(&self, part: Part) -> Vec<CompositeTab> {
         let mut tabs = Vec::new();
         for view in &self.panel.views {
-            if self.view_container_part(view.id) == part && self.moved_panel_view(view.id).is_none() {
+            if self.container_location(view.id) == part && self.moved_panel_view(view.id).is_none() {
                 tabs.push(CompositeTab { id: view.id, title: view.title, view: view.view_id });
             }
         }
         // viewsExtensionPoint.ts: an extension's panel containers order after the built-in ones and `hideIfEmpty`.
-        for id in self.contributed_panel_containers() {
-            if self.view_container_part(id) == part && let Some(view) = self.views_in(id).into_iter().find(|view| self.view_when_holds(view)) {
+        for id in self.tree_views.containers.iter().map(|container| container.id).collect::<Vec<_>>() {
+            if self.container_location(id) == part && let Some(view) = self.views_in(id).into_iter().find(|view| self.view_when_holds(view)) {
                 let title = self.tree_views.containers.iter().find(|container| container.id == id).expect("a contributed container").title.as_str();
                 tabs.push(CompositeTab { id, title: super::tree_view::static_id(title), view: view.id });
             }
         }
         for id in self.generated_containers_in(part) {
             let view = self.generated_container_view(id).expect("a container with a view");
-            tabs.push(CompositeTab { id, title: view.name, view: view.id });
+            tabs.push(CompositeTab { id, title: super::tree_view::static_id(&self.container_title(id)), view: view.id });
         }
         tabs
     }
@@ -600,7 +601,7 @@ impl Workbench {
             }))
             .on_click(cx.listener(move |workbench, _, window, cx| match workbench.panel.views.iter().find(|view| view.id == id) {
                 Some(view) => (view.open)(workbench, window, cx),
-                None => workbench.show_panel_container(id, cx),
+                None => workbench.show_view_container(id, cx),
             }))
     }
 
@@ -680,7 +681,7 @@ impl Workbench {
     /// The size of the panel container's view: the part's content, or its pane's share of it when the view lies
     /// among other views of a panel container.
     fn filter_view_size(&self, container: &str) -> gpui::Size<Pixels> {
-        let mut size = self.composite_bar(self.view_container_part(container)).content_bounds.get().size;
+        let mut size = self.composite_bar(self.container_location(container)).content_bounds.get().size;
         let Some(view) = self.panel.views.iter().find(|view| view.id == container).map(|view| view.view_id) else { return size };
         let Some(holder) = self.movable_view(view).map(|movable| self.view_container(&movable)) else { return size };
         if self.views_in(holder).iter().filter(|view| self.movable_view_shown(view)).count() < 2 {
@@ -700,14 +701,14 @@ impl Workbench {
     /// tabs leave.
     pub(super) fn panel_filter_width(&self, container: &str, focused: bool) -> f32 {
         match focused {
-            true => self.composite_bar(self.view_container_part(container)).filter_room.get().clamp(FILTER_MIN_WIDTH, 400.),
+            true => self.composite_bar(self.container_location(container)).filter_room.get().clamp(FILTER_MIN_WIDTH, 400.),
             false => FILTER_MAX_WIDTH,
         }
     }
 
     /// Measures a view's filter box in the title for the tab layout.
     pub(super) fn panel_filter_tracker(&self, container: &str) -> impl IntoElement {
-        super::output_view::bounds_tracker(self.composite_bar(self.view_container_part(container)).filter_bounds.clone())
+        super::output_view::bounds_tracker(self.composite_bar(self.container_location(container)).filter_bounds.clone())
     }
 
     /// compositeBarActions.ts `CompositeOverflowActivityActionViewItem`: the "..." item listing the tabs that do not fit.

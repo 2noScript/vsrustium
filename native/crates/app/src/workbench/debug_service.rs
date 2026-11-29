@@ -1362,10 +1362,9 @@ impl Workbench {
         }
     }
 
-    /// Opens the Run and Debug view in the side bar.
+    /// Opens the Run and Debug view where its container is.
     pub(crate) fn show_debug_view(&mut self, cx: &mut Context<Self>) {
-        self.side_bar_view = super::search_view::SideBarView::Debug;
-        self.set_part_hidden(super::layout::Part::SideBar, false, cx);
+        self.show_view_container(super::debug_view::DEBUG_CONTAINER, cx);
     }
 }
 

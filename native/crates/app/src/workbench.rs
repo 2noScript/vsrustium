@@ -1131,6 +1131,7 @@ impl Workbench {
         self.load_command_history();
         self.load_quick_input_view_state();
         self.load_notification_filters();
+        self.leave_moved_side_bar_container();
     }
 
     /// The opened folders, which quick pick items show their resource paths relative to.
@@ -1540,7 +1541,7 @@ impl Workbench {
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
         let inactive = self.color("activityBar.inactiveForeground");
         let unpinned = self.unpinned_containers();
-        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command));
+        let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
         let items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let icon = if active { self.active_view_icon(icon) } else { self.icon(icon, 36., 24., inactive) };
@@ -1666,8 +1667,7 @@ impl Workbench {
             return self.contributed_side_bar(id, window, cx);
         }
         if let SideBarView::Generated(id) = self.side_bar_view {
-            let title = self.generated_container_view(id).map_or("", |view| view.name);
-            return self.view_pane_container(view_panes::PaneContainer::Generated(id), title, Vec::new(), window, cx).child(div().h(px(5.)).flex_none());
+            return self.view_pane_container(view_panes::PaneContainer::Generated(id), &self.container_title(id), Vec::new(), window, cx).child(div().h(px(5.)).flex_none());
         }
         if self.side_bar_view == SideBarView::Scm {
             return self.scm_side_bar(window, cx);

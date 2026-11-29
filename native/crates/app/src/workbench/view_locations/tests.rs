@@ -105,7 +105,7 @@ fn panel_views_move_to_the_secondary_side_bar_and_back(cx: &mut TestAppContext) 
     assert!(in_panel.contains(&MARKERS_CONTAINER_ID));
     cx.update(|window, cx| {
         workbench.update(cx, |workbench, cx| {
-            workbench.show_panel_container(MARKERS_CONTAINER_ID, cx);
+            workbench.show_view_container(MARKERS_CONTAINER_ID, cx);
             drop(workbench.execute_command("workbench.action.movePanelToSecondarySideBar", Vec::new(), window, cx));
         })
     });
@@ -259,4 +259,29 @@ fn a_header_dropped_on_another_container_takes_the_drop_position(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(explorer_panes(&workbench, cx), [crate::workbench::view_panes::EMPTY_VIEW, TIMELINE_VIEW, OUTLINE_VIEW, MARKERS_VIEW_ID]);
     assert!(workbench.read_with(cx, |workbench, _| workbench.generated_containers().is_empty() && !workbench.generated_panes.contains_key(container)));
+}
+
+#[gpui::test]
+fn a_container_moves_between_the_side_bar_and_the_panel_and_keeps_its_location_on_restart(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, window_cx) = open(profile.clone(), cx);
+    workbench.update_in(window_cx, |workbench, window, cx| {
+        workbench.move_view_container(EXPLORER_CONTAINER, Part::Panel, window, cx);
+        workbench.move_view_container(crate::workbench::output_view::OUTPUT_VIEW_ID, Part::SideBar, window, cx);
+    });
+    window_cx.run_until_parked();
+    assert_eq!(stored(&profile)["viewContainerLocations"], json!({ EXPLORER_CONTAINER: 1, "workbench.panel.output": 0 }));
+    workbench.read_with(window_cx, |workbench, _| {
+        assert!(workbench.part_tabs(Part::Panel).iter().any(|tab| tab.id == EXPLORER_CONTAINER));
+        assert!(!workbench.part_tabs(Part::Panel).iter().any(|tab| tab.id == crate::workbench::output_view::OUTPUT_VIEW_ID));
+        assert_eq!(workbench.side_bar_view, SideBarView::Generated(crate::workbench::output_view::OUTPUT_VIEW_ID));
+    });
+
+    let (restarted, window_cx) = open(profile.clone(), cx);
+    restarted.read_with(window_cx, |workbench, _| {
+        assert_eq!(workbench.container_location(EXPLORER_CONTAINER), Part::Panel);
+        assert_eq!(workbench.containers_in(Part::SideBar).last(), Some(&crate::workbench::output_view::OUTPUT_VIEW_ID));
+    });
+    restarted.update_in(window_cx, |workbench, window, cx| workbench.move_view_container(EXPLORER_CONTAINER, Part::SideBar, window, cx));
+    assert_eq!(stored(&profile)["viewContainerLocations"], json!({ "workbench.panel.output": 0 }));
 }

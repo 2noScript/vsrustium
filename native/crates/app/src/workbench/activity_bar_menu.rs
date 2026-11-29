@@ -22,17 +22,17 @@ const TOGGLE_PINNED_PREFIX: &str = "workbench.action.activityBar.togglePinned.";
 impl Workbench {
     /// The containers the activity bar can show (`visibleItems`), pinned or not, in its order: id and title.
     pub(super) fn activity_bar_containers(&self) -> Vec<(&'static str, &'static str)> {
-        let mut containers: Vec<_> = VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command)).map(|(_, _, title, command, _)| (command, title)).collect();
-        if self.testing_container_shown() {
+        let mut containers: Vec<_> = VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && self.container_location(command) == super::layout::Part::SideBar).map(|(_, _, title, command, _)| (command, title)).collect();
+        if self.testing_container_shown() && self.container_location(super::view_locations::TESTING_CONTAINER) == super::layout::Part::SideBar {
             containers.push(("workbench.view.testing", "Testing"));
         }
         for container in &self.tree_views.containers {
-            if container.location == super::layout::Part::SideBar && !self.shown_views_of(&container.key).is_empty() {
+            if self.container_location(container.id) == super::layout::Part::SideBar && !self.shown_views_of(&container.key).is_empty() {
                 containers.push((container.id, super::tree_view::static_id(&container.title)));
             }
         }
         for id in self.generated_containers_in(super::layout::Part::SideBar) {
-            containers.push((id, self.generated_container_view(id).expect("a container with a view").name));
+            containers.push((id, super::tree_view::static_id(&self.container_title(id))));
         }
         containers
     }

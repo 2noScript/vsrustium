@@ -113,7 +113,7 @@ impl ScmView {
 impl Workbench {
     pub(in crate::workbench) fn register_scm_commands(&mut self) {
         self.commands.register("workbench.view.scm", |workbench, _, window, cx| {
-            workbench.side_bar_view = super::search_view::SideBarView::Scm;
+            workbench.show_view_container(super::view_locations::SCM_CONTAINER, cx);
             workbench.focus_scm_input(window, cx);
             cx.notify();
             Outcome::done()
