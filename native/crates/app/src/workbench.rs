@@ -264,7 +264,7 @@ mod workspace_trust_editor;
 mod workspace_trust_view;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -429,6 +429,8 @@ pub struct Workbench {
     /// localHistoryCommands.ts `itemSelectedForCompare`: the timeline item of Select for Compare.
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
+    /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
+    pub(crate) file_system_providers: HashSet<String>,
     pub editor_focus: FocusHandle,
     /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
     merge_input_focus: [FocusHandle; 2],
@@ -788,6 +790,7 @@ impl Workbench {
             local_history_labels: HashMap::new(),
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
+            file_system_providers: HashSet::new(),
             editor_focus: cx.focus_handle(),
             merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
             multi_diff_file_list_focus: cx.focus_handle(),
