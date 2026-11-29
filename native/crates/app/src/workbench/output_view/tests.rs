@@ -55,8 +55,14 @@ fn request(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, prox
 fn shown_text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Option<(String, String)> {
     workbench.read_with(cx, |workbench, _| {
         let editor = workbench.output_editor().filter(|editor| workbench.output_view_visible() && editor.document().scheme == OUTPUT_SCHEME)?;
-        Some((editor.document().path.to_string_lossy().into_owned(), editor.document().lines.join("\n")))
+        let document = editor.document();
+        let shown: Vec<&str> = document.lines.iter().enumerate().filter(|(line, _)| !editor.folding.is_hidden(*line)).map(|(_, text)| text.as_str()).collect();
+        Some((editor.document().path.to_string_lossy().into_owned(), shown.join("\n")))
     })
+}
+
+fn model_text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> String {
+    workbench.read_with(cx, |workbench, _| workbench.output_editor().unwrap().document().lines.join("\n"))
 }
 
 fn visible_channels(receiver: &Receiver<HostMessage>) -> Vec<Value> {
@@ -216,7 +222,8 @@ fn context_key(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, 
     workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get(key).cloned().unwrap_or(Value::Null))
 }
 
-/// outputView.ts `FilterController`: the filter text and the level toggles hide whole log entries.
+/// outputView.ts `FilterController`: the filter text and the level toggles hide whole log entries as hidden areas;
+/// the model keeps every line.
 #[gpui::test]
 fn filters_hide_log_entries(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
@@ -239,6 +246,7 @@ fn filters_hide_log_entries(cx: &mut TestAppContext) {
     std::fs::write(&file, format!("{log}2025-01-01 10:00:00.003 [info] more\n")).unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!(["exthost", 1]));
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "2025-01-01 10:00:00.000 [info] started\n2025-01-01 10:00:00.003 [info] more\n", "appends are filtered too");
+    assert_eq!(model_text(&workbench, cx), format!("{log}2025-01-01 10:00:00.003 [info] more\n"));
 
     run(&workbench, cx, "workbench.actions.workbench.panel.output.clearFilterText");
     cx.executor().advance_clock(std::time::Duration::from_millis(300));

@@ -96,23 +96,6 @@ impl Filters {
         category != "," && self.categories.contains(&format!(",{category},"))
     }
 
-    /// The text the Output view shows: `text` without the lines the filters hide.
-    // shortcut: hidden lines leave the view's model instead of becoming hidden areas (`setHiddenAreas`); the port's
-    // view model hides folded regions only. Upgrade when the editor gets hidden areas.
-    pub fn shown_text(&self, text: &str, channel: &str) -> String {
-        let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-        let hidden = self.hidden_lines(&lines, &parse_log_entries(&lines), channel);
-        if hidden.is_empty() {
-            return text.to_owned();
-        }
-        let mut shown = vec![true; lines.len()];
-        for range in hidden {
-            shown[range].fill(false);
-        }
-        let lines: Vec<&str> = lines.iter().zip(shown).filter(|(_, shown)| *shown).map(|(line, _)| line.as_str()).collect();
-        lines.join("\n")
-    }
-
     /// `OutputViewPane.checkMoreFilters`: the filter button shows as checked.
     pub fn more_filters(&self, channel: Option<&str>) -> bool {
         let hidden_category = channel.is_some_and(|channel| self.categories.contains(&format!(",{channel}:")));
