@@ -19,7 +19,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
 | [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
-| [Gap audit: shell](#gap-audit-shell) | 28 | branch `port-audit-shell` |
+| [Gap audit: shell](#gap-audit-shell) | 27 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
 | [Linux](#linux) | 18 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
@@ -112,7 +112,6 @@ Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays
 | contributes.menus | about 38 unmapped ids: debug/*, terminal/*, testing/*, scm/repository*, scm/artifact*, viewContainer/title, webview/context, extension/context, editor/title/run, modalEditor/editorTitle, notebook/cell/execute, notebook/kernelSource, mergeEditor/result/title, comments peek, issue/reporter; chat/*, agents/*, ports/*, statusBar/remoteIndicator class 4; touchBar class 2 | workbench/services/actions | 3 | L |
 | view_locations.rs:523 | extension containers take no added views, hidden state keyed by Explorer | workbench/services/views | 3 | M |
 | workspace_editing.rs:243, :379 | window reopens in place (L); (S) | workbench/services/workspaces | 3 | L |
-| opener.rs:268 | fromWorkspace | workbench/contrib/url | 3 | S |
 | side-by-side editor | editor type for custom editors and media, copied/reopened opens as primary, host sees primary only | workbench/services/preferences | 3 | M |
 | workspace_actions.rs:129 | small | | 3 | S |
 | relauncher.rs:49 | small | | 3 | S |

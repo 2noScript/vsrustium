@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use super::Workbench;
 use super::custom_editors::{CustomEditor, CustomEditors};
 use super::media_preview::MediaPreview;
+use super::opener::{ContributedOpeners, OpenOptions, Target};
 use super::webview_views::WEBVIEW_VIEW_SCHEME;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, TextDocument};
@@ -522,26 +523,19 @@ impl Workbench {
         }
     }
 
-    /// mainThreadWebviews.ts `onDidClickLink`: `isSupportedLink`, then the opener service.
+    /// mainThreadWebviews.ts `onDidClickLink`: `isSupportedLink`, then the opener service as a workspace link.
     pub(super) fn open_webview_link(&mut self, link: &str, enable_command_uris: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let (scheme, rest) = link.split_once(':').unwrap_or_default();
-        match scheme {
-            "http" | "https" | "mailto" => cx.open_url(link),
-            URL_PROTOCOL => self.open_protocol_url(link, window, cx),
-            "command" => {
-                let command = rest.split_once('?').map_or(rest, |(command, _)| command);
-                let allowed = enable_command_uris == true || enable_command_uris.as_array().is_some_and(|ids| ids.iter().any(|id| id == command));
-                if allowed {
-                    let args = rest.split_once('?').and_then(|(_, query)| serde_json::from_str::<Value>(&percent_decode(query)).ok());
-                    let args = match args {
-                        Some(Value::Array(args)) => args,
-                        Some(arg) => vec![arg],
-                        None => Vec::new(),
-                    };
-                    drop(self.execute_command(command, args, window, cx));
-                }
-            }
-            _ => {}
+        let command = rest.split_once('?').map_or(rest, |(command, _)| command);
+        let allow_commands = enable_command_uris == true || enable_command_uris.as_array().is_some_and(|ids| ids.iter().any(|id| id == command));
+        let supported = match scheme {
+            "http" | "https" | "mailto" | URL_PROTOCOL => true,
+            "command" => allow_commands,
+            _ => false,
+        };
+        if supported {
+            let options = OpenOptions { allow_commands, from_workspace: true, contributed_openers: ContributedOpeners::Any, ..OpenOptions::default() };
+            drop(self.open_link(Target::Text(link.into()), options, window, cx));
         }
     }
 
@@ -808,26 +802,6 @@ fn webview_origin(view_type: &str, extension_id: &str) -> String {
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
 }
 
-pub(super) fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let hex = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match (bytes[index], hex) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                index += 3;
-            }
-            (byte, _) => {
-                out.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// A `did-keydown` from the host page as the keystroke GPUI would have seen: index.html forwards the keys its
 /// frame does not handle, which upstream go to the workbench's keybinding service.
 pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
@@ -968,6 +942,30 @@ mod tests {
         assert_eq!(webview_origin("t", "e"), webview_origin("t", "e"));
         assert_ne!(webview_origin("t", "e"), webview_origin("u", "e"));
         assert_eq!(webview_origin("t", "e").len(), 36);
-        assert_eq!(percent_decode("%5B%22a%22%5D"), "[\"a\"]");
+    }
+
+    // mainThreadWebviews.ts `onDidClickLink` opens with `fromWorkspace`: an allowed command link of an untrusted
+    // workspace asks for trust before it runs.
+    #[gpui::test]
+    fn a_webview_command_link_asks_for_workspace_trust(cx: &mut gpui::TestAppContext) {
+        use std::sync::{Arc, Mutex};
+
+        use crate::workspace_trust::{Startup, WorkspaceTrust};
+
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            let mut storage = storage::Storage::in_memory();
+            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+            workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
+            workbench
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_webview_link("command:workbench.action.togglePanel", &json!(true), window, cx));
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "the trust request shows");
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
     }
 }
