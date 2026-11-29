@@ -52,6 +52,17 @@ pub(super) struct Suggest {
     /// suggestMemory.ts `SuggestMemoryService._strategy` and `_persistSoon`.
     memory: Option<Memory>,
     persist_memory: Option<Task<()>>,
+    /// The accepted items whose additional edits wait for `resolveCompletionItem`, with `typeListener`'s state.
+    pending_additional_edits: Vec<PendingAdditionalEdits>,
+    next_pending_id: u64,
+}
+
+struct PendingAdditionalEdits {
+    id: u64,
+    model_id: u32,
+    did_type: bool,
+    /// Without `InsertFlags.NoAfterUndoStop` in the accept's own flags.
+    undo_stop_after: bool,
 }
 
 /// The model, its version and the cursor the quick suggest started at, and the wait's 750 ms timeout.
@@ -335,9 +346,25 @@ impl Workbench {
         self.trigger_suggest(options, cx);
     }
 
+    /// The `typeListener` of `_insertSuggestion`'s async branch: the first typing after the accept starts a new undo
+    /// element, the additional edits then get their own.
+    fn pending_additional_edits_will_type(&mut self) {
+        let Some(editor) = self.editors.active_mut() else { return };
+        for pending in &mut self.suggest.pending_additional_edits {
+            if pending.did_type || pending.model_id != editor.model_id {
+                continue;
+            }
+            pending.did_type = true;
+            if pending.undo_stop_after {
+                editor.push_undo_stop();
+            }
+        }
+    }
+
     /// The `onWillType` listener of `CommitCharacterController`: a commit character of the focused item accepts it
     /// before the character is typed.
     pub(super) fn suggest_will_type(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_additional_edits_will_type();
         let Some(last) = text.chars().last() else { return };
         let Some(editor) = self.editors.active() else { return };
         if self.suggest.commit_characters.contains(&last) && self.suggest.session.is_some() && !self.suggest_widget_frozen() && self.suggest_setting(editor, "editor.acceptSuggestionOnCommitCharacter") != Value::Bool(false) {
@@ -376,7 +403,11 @@ impl Workbench {
                 Some(Call::Ready(ProviderAnswer { provider: TAB_COMPLETION_PROVIDER, supports_resolve: false, result }))
             }
             None if options.provider_filter.is_empty() || options.provider_filter.contains(&SNIPPET_PROVIDER) => {
-                let result = self.snippet_suggestions(options.trigger_character.as_deref());
+                let document = self.editors.active().expect("checked above").document();
+                let (scheme, path) = (document.scheme.clone(), document.path.clone());
+                drop(document);
+                let head = Position::new(context.line, context.column);
+                let result = self.snippet_suggestions(&scheme, &path, head, options.trigger_character.as_deref());
                 Some(Call::Ready(ProviderAnswer { provider: SNIPPET_PROVIDER, supports_resolve: false, result }))
             }
             None => None,
@@ -735,6 +766,8 @@ impl Workbench {
         let head = editor.selection().head;
         let mut change = None;
         let sync_edits = item.additional_text_edits.as_array().cloned();
+        let resolve_async = sync_edits.is_none() && !item.resolved;
+        let version_before_insert = editor.text_model().version_id;
         if let Some(edits) = &sync_edits {
             let column_delta = head.column as isize - item.position.column as isize;
             let edits: Vec<_> = edits
@@ -776,10 +809,10 @@ impl Workbench {
         }
         self.cancel_suggest(false, cx);
         let snippets: Vec<(Position, Position, &str, bool)> = ranges.into_iter().map(|(start, end)| (start, end, template.as_str(), keep_whitespace)).collect();
-        let insert = SnippetInsert { snippets: &snippets, clipboard: clipboard.as_deref(), undo_stop_before: false, undo_stop_after: !flags.no_after_undo_stop, reason: "suggest" };
+        let insert = SnippetInsert { snippets: &snippets, clipboard: clipboard.as_deref(), undo_stop_before: false, undo_stop_after: !flags.no_after_undo_stop && !resolve_async, reason: "suggest" };
         self.insert_snippets(insert, cx);
-        if sync_edits.is_none() && !item.resolved {
-            self.resolve_additional_edits(item.clone(), model_id, cx);
+        if resolve_async {
+            self.resolve_additional_edits(item.clone(), model_id, version_before_insert, !flags.no_after_undo_stop, cx);
         }
         if let Some(command) = &item.command {
             let id = command["id"].as_str().unwrap_or_default().to_owned();
@@ -794,27 +827,42 @@ impl Workbench {
     }
 
     /// The async branch of `_insertSuggestion`: an unresolved item's additional edits apply once it resolves, unless
-    /// an edit before them happened meanwhile.
-    fn resolve_additional_edits(&mut self, item: CompletionItem, model_id: u32, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        let version = editor.text_model().version_id;
+    /// one starts after the earliest change made since `version` (the insert included).
+    fn resolve_additional_edits(&mut self, item: CompletionItem, model_id: u32, version: u32, undo_stop_after: bool, cx: &mut Context<Self>) {
+        let id = self.suggest.next_pending_id;
+        self.suggest.next_pending_id += 1;
+        self.suggest.pending_additional_edits.push(PendingAdditionalEdits { id, model_id, did_type: false, undo_stop_after });
         let resolve = self.host.call_cancellable("ExtHostLanguageFeatures", "$resolveCompletionItem", vec![json!(item.provider), item.id.clone()]);
         cx.spawn(async move |workbench, cx| {
-            let Ok(Ok(resolved)) = resolve.await else { return };
+            let resolved = resolve.await;
             let _ = workbench.update(cx, |workbench, cx| {
+                let pending = &mut workbench.suggest.pending_additional_edits;
+                let Some(index) = pending.iter().position(|pending| pending.id == id) else { return };
+                let PendingAdditionalEdits { did_type, undo_stop_after, .. } = pending.remove(index);
+                let Ok(Ok(resolved)) = resolved else { return };
                 let Some(edits) = resolved["l"].as_array().filter(|edits| !edits.is_empty()) else { return };
                 let Some(editor) = workbench.editors.active_mut().filter(|editor| editor.model_id == model_id) else { return };
-                // shortcut: any edit since the insert drops the edits, where upstream keeps them when the edits were
-                // after the earliest changed position; track change positions when an extension needs it.
-                if editor.text_model().version_id != version + 1 {
-                    return;
-                }
-                let edits = edits.iter().map(|edit| {
+                let edits: Vec<_> = edits.iter().map(|edit| {
                     let (start, end) = range(editor, &edit["range"]);
                     (start, end, edit["text"].as_str().unwrap_or_default().to_owned(), true)
-                });
-                let change = editor.execute_edits(edits.collect(), None, EditReason::Unknown("suggestController.additionalTextEdits.async"));
-                editor.push_undo_stop();
+                }).collect();
+                // `onDidChangeContent` keeps the earliest end of a changed range; a log that no longer reaches back is a flush.
+                let model = editor.text_model();
+                if model.edits.first().is_none_or(|(first, ..)| *first > version) {
+                    return;
+                }
+                let earliest = model.edits.iter().filter(|(edit_version, ..)| *edit_version >= version).map(|&(_, _, end, _)| end).min();
+                drop(model);
+                if earliest.is_some_and(|earliest| edits.iter().any(|(start, ..)| earliest < *start)) {
+                    return;
+                }
+                if did_type {
+                    editor.push_undo_stop();
+                }
+                let change = editor.execute_edits(edits, None, EditReason::Unknown("suggestController.additionalTextEdits.async"));
+                if did_type || undo_stop_after {
+                    editor.push_undo_stop();
+                }
                 workbench.editor_edited(change, true, "suggest", cx);
             });
         })
@@ -823,23 +871,25 @@ impl Workbench {
 
     /// suggest.ts `_executeCompletionItemProvider`: every provider's items at a position of a model, resolved up to
     /// `maxItemsToResolve`, as a `CompletionList`.
-    // shortcut: without the snippet support's items, which need the model active; add them when an API test needs it.
     fn execute_completion_item_provider(&mut self, args: &[Value], cx: &mut Context<Self>) -> Outcome {
         let uri = args.first().cloned().unwrap_or_default();
-        let Some(editor) = uri_parts(&uri).ok().and_then(|(scheme, path)| self.editors.model(scheme, &path)) else {
+        let Some((scheme, path)) = uri_parts(&uri).ok().filter(|(scheme, path)| self.editors.model(scheme, path).is_some()) else {
             return Outcome::Ready(Err(crate::commands::error_value("model not found")));
         };
+        let (scheme, path) = (scheme.to_owned(), path.to_path_buf());
         let position = args.get(1).cloned().unwrap_or_default();
         let trigger_character = args.get(2).and_then(Value::as_str).map(String::from);
         let max_resolve = args.get(3).and_then(Value::as_u64).unwrap_or(0) as usize;
+        let position_range = json!({ "startLineNumber": position["lineNumber"], "startColumn": position["column"], "endLineNumber": position["lineNumber"], "endColumn": position["column"] });
+        let model_position = range(self.editors.model(&scheme, &path).expect("checked above"), &position_range).0;
+        let snippets = self.snippet_suggestions(&scheme, &path, model_position, trigger_character.as_deref());
+        let editor = self.editors.model(&scheme, &path).expect("checked above");
         let document_uri = editor.document().uri();
         let candidate = Candidate { uri: &document_uri, language: &editor.document().language_id };
         let context = match &trigger_character {
             Some(character) => json!({ "triggerKind": TRIGGER_CHARACTER, "triggerCharacter": character }),
             None => json!({ "triggerKind": INVOKE }),
         };
-        let position_range = json!({ "startLineNumber": position["lineNumber"], "startColumn": position["column"], "endLineNumber": position["lineNumber"], "endColumn": position["column"] });
-        let model_position = range(editor, &position_range).0;
         let mut groups = Vec::new();
         for group in self.language_features.ordered_groups("$registerCompletionsProvider", &candidate) {
             let mut calls = Vec::new();
@@ -859,7 +909,8 @@ impl Workbench {
         let (sender, receiver) = oneshot::channel();
         let host_call = |workbench: &gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp, method: &'static str, args: Vec<Value>| workbench.update(cx, |workbench, _| workbench.host.call_cancellable("ExtHostLanguageFeatures", method, args)).ok();
         cx.spawn(async move |workbench, cx| {
-                let mut suggestions = Vec::new();
+                // (handle, supports resolve, item DTO, the list's default ranges)
+                let mut items: Vec<(u64, bool, Value, Value)> = Vec::new();
                 let mut incomplete = false;
                 let mut releases = Vec::new();
                 for group in groups {
@@ -872,19 +923,26 @@ impl Workbench {
                         }
                         for dto in result["b"].as_array().into_iter().flatten() {
                             added = true;
-                            let mut dto = dto.clone();
-                            if supports_resolve && suggestions.len() < max_resolve
-                                && let Some(call) = host_call(&workbench, cx, "$resolveCompletionItem", vec![json!(handle), dto["x"].clone()])
-                                && let Ok(Ok(resolved)) = call.await
-                            {
-                                merge_dto(&mut dto, &resolved);
-                            }
-                            suggestions.push(completion_item_value(&dto, &result["a"]));
+                            items.push((handle, supports_resolve, dto.clone(), result["a"].clone()));
                         }
                     }
                     if added {
                         break;
                     }
+                }
+                for dto in snippets["b"].as_array().into_iter().flatten() {
+                    items.push((SNIPPET_PROVIDER, false, dto.clone(), Value::Null));
+                }
+                items.sort_by_cached_key(|(_, _, dto, _)| provided_sort_key(dto));
+                let mut suggestions = Vec::new();
+                for (index, (handle, supports_resolve, mut dto, default_ranges)) in items.into_iter().enumerate() {
+                    if supports_resolve && index < max_resolve
+                        && let Some(call) = host_call(&workbench, cx, "$resolveCompletionItem", vec![json!(handle), dto["x"].clone()])
+                        && let Ok(Ok(resolved)) = call.await
+                    {
+                        merge_dto(&mut dto, &resolved);
+                    }
+                    suggestions.push(completion_item_value(&dto, &default_ranges));
                 }
                 for (handle, id) in releases {
                     drop(host_call(&workbench, cx, "$releaseCompletionItems", vec![json!(handle), json!(id)]));
@@ -913,6 +971,15 @@ pub(super) struct InsertFlags {
 
 fn memory_key(memory: &Memory) -> String {
     format!("suggest/memories/{}", memory.name())
+}
+
+/// `compare_provided` with `SnippetSortOrder.Bottom` over item DTOs: snippets last, then sort text (the label
+/// without one), label and kind.
+fn provided_sort_key(dto: &Value) -> (bool, String, String, u64) {
+    let label = dto["a"].as_str().or_else(|| dto["a"]["label"].as_str()).unwrap_or_default().to_owned();
+    let sort_text = dto["e"].as_str().filter(|text| !text.is_empty()).unwrap_or(&label).to_lowercase();
+    let kind = dto["b"].as_u64().unwrap_or(crate::suggest::KIND_PROPERTY);
+    (kind == crate::suggest::KIND_SNIPPET, sort_text, label, kind)
 }
 
 fn snippet_sort(value: &Value) -> SnippetSort {
