@@ -147,6 +147,9 @@ for (const [name, path] of copyDependencies(vscodeSrc, guessPackages)) {
 	const license = readFileSync(join(path, 'LICENSE'), 'utf8').trim();
 	notices += `\n\n---------------------------------------------------------\n\n${name} ${manifest.version}\n${manifest.homepage ?? manifest.repository?.url ?? ''}\n\n${license}\n\n---------------------------------------------------------\n`;
 }
+// The files crate embeds iconv-lite's cp950 table (files/src/cp950.json).
+const cp950License = readFileSync(join(root, 'native/crates/files/src/cp950.LICENSE'), 'utf8').trim();
+notices += `\n\n---------------------------------------------------------\n\niconv-lite 0.7.2 (cp950 table)\nhttps://github.com/pillarjs/iconv-lite\n\n${cp950License}\n\n---------------------------------------------------------\n`;
 writeFileSync(join(app, 'ThirdPartyNotices.txt'), notices);
 cpSync(join(vscodeSrc, 'LICENSE.txt'), join(app, 'LICENSE.txt'));
 
