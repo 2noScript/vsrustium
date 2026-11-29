@@ -566,16 +566,25 @@ impl Workbench {
     }
 
     /// `workbench.editorAssociations` as glob and editor id, the longest glob first.
-    // shortcut: reads the merged value where upstream reads the user's; workspace associations come with settings scopes.
     fn editor_associations(&self) -> Vec<(String, String)> {
         self.associations(ASSOCIATIONS_SETTING)
     }
 
+    /// editorResolverService.ts `getAllUserAssociationsForSetting`: the workspace's globs, then the default's and
+    /// the user's for the globs the workspace leaves out; the longest glob first, equal lengths in that order.
     fn associations(&self, setting: &str) -> Vec<(String, String)> {
-        let mut associations: Vec<(String, String)> = match self.setting(setting) {
-            Value::Object(object) => object.into_iter().filter_map(|(pattern, view_type)| Some((pattern, view_type.as_str()?.to_owned()))).collect(),
-            _ => Vec::new(),
+        let inspected = self.settings.lock().unwrap().configuration.inspect(setting, &config::configuration::Overrides::default());
+        let object = |value: Option<Value>| match value {
+            Some(Value::Object(object)) => object,
+            _ => serde_json::Map::new(),
         };
+        let mut raw = object(inspected.workspace.value);
+        let mut default_and_user = object(inspected.default_value);
+        default_and_user.extend(object(inspected.user_local.value));
+        for (pattern, view_type) in default_and_user {
+            raw.entry(pattern).or_insert(view_type);
+        }
+        let mut associations: Vec<(String, String)> = raw.into_iter().filter_map(|(pattern, view_type)| Some((pattern, view_type.as_str()?.to_owned()))).collect();
         associations.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.len()));
         associations
     }

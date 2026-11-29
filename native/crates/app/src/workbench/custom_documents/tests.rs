@@ -215,6 +215,20 @@ fn working_copy_uri_is_the_view_type_and_the_utf16_base64_of_the_resource() {
     assert_eq!(uri.query, r#"{"$mid":1,"path":"/a b.bin","scheme":"file"}"#);
 }
 
+/// editorResolverService.ts `mergeEditorAssociationSettings`: of two globs of one length that match, the
+/// workspace's comes before the user's.
+#[gpui::test]
+fn a_workspace_association_wins_over_a_user_one_of_the_same_length(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.editorAssociations": { "a.bi?": "test.other" } }"#).unwrap();
+    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    std::fs::write(dir.join("folder/.vscode/settings.json"), r#"{ "workbench.editorAssociations": { "*.bin": "test.edit" } }"#).unwrap();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editor = workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder/a.bin")));
+    assert_eq!(editor.as_deref(), Some(VIEW_TYPE));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// editorResolverService.ts `doHandleConflictingDefaults`: two default editors for a.bin and no association warn once;
 /// closing the warning keeps the first and stores the editors for `*.bin`, so the next open does not ask.
 #[gpui::test]
