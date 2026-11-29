@@ -19,13 +19,24 @@ fn the_nearest_thread_starts_after_the_cursor_or_before_it_in_reverse() {
 
 #[test]
 fn the_nearest_commenting_range_skips_the_one_holding_the_cursor_and_its_neighbors() {
-    let ranges = [(0, 1), (2, 3), (6, 7), (9, 9)];
-    assert_eq!(nearest_commenting_range(&ranges, 0, false), Some((6, 7)));
-    assert_eq!(nearest_commenting_range(&ranges, 4, false), Some((6, 7)));
-    assert_eq!(nearest_commenting_range(&ranges, 9, false), Some((0, 1)));
-    assert_eq!(nearest_commenting_range(&ranges, 7, true), Some((2, 3)));
-    assert_eq!(nearest_commenting_range(&ranges, 0, true), Some((9, 9)));
+    let lines = |start: usize, end: usize| (Position::new(start, 0), Position::new(end, 0));
+    let ranges = [lines(0, 1), lines(2, 3), lines(6, 7), lines(9, 9)];
+    assert_eq!(nearest_commenting_range(&ranges, 0, false), Some(lines(6, 7)));
+    assert_eq!(nearest_commenting_range(&ranges, 4, false), Some(lines(6, 7)));
+    assert_eq!(nearest_commenting_range(&ranges, 9, false), Some(lines(0, 1)));
+    assert_eq!(nearest_commenting_range(&ranges, 7, true), Some(lines(2, 3)));
+    assert_eq!(nearest_commenting_range(&ranges, 0, true), Some(lines(9, 9)));
     assert_eq!(nearest_commenting_range(&[], 0, false), None);
+}
+
+/// A range away from the cursor is reached at the provider's columns; the one holding it at column 1.
+#[test]
+fn a_commenting_range_is_reached_at_its_columns_unless_it_holds_the_cursor() {
+    let ranges = [(Position::new(2, 4), Position::new(4, 9))];
+    assert_eq!(nearest_commenting_position(&ranges, 0, false), Some(Position::new(2, 4)));
+    assert_eq!(nearest_commenting_position(&ranges, 0, true), Some(Position::new(4, 9)));
+    assert_eq!(nearest_commenting_position(&ranges, 3, false), Some(Position::new(2, 0)));
+    assert_eq!(nearest_commenting_position(&ranges, 3, true), Some(Position::new(4, 0)));
 }
 
 /// Dismiss Comment in a reply collapses its thread and selects the thread's range; Expand All opens it again.

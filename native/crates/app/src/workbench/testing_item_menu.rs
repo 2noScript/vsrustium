@@ -70,7 +70,7 @@ impl Workbench {
     }
 
     /// testExplorerActions.ts's `MenuId.TestItem` registrations, then the `testing/item/context` contributions.
-    fn test_item_menus(&self) -> Vec<MenuItem> {
+    pub(super) fn test_item_menus(&self) -> Vec<MenuItem> {
         let mut items = Vec::new();
         let mut add = |id: &str, title: &str, group: &str, order: f64, when: &str, precondition: Option<&str>, toggled: Option<Toggled>| {
             let entry = Entry::Command { id: id.to_owned(), precondition: precondition.and_then(Expr::deserialize), toggled, alt: None };
@@ -93,7 +93,7 @@ impl Workbench {
 
     /// `getActionableElementActions`'s overlay over the workbench's keys, with testProfileService.ts's global
     /// `testing.hasNonDefaultProfile`.
-    fn test_item_context(&self, id: &str, window: &Window) -> HashMap<String, Value> {
+    pub(super) fn test_item_context(&self, id: &str, window: &Window) -> HashMap<String, Value> {
         let mut context = self.key_context(window);
         let testing = &self.testing;
         let Some(test) = testing.collection.items.get(id) else { return context };
@@ -140,7 +140,7 @@ impl Workbench {
     }
 
     /// `TestItemTreeElement.toJSON`, which the host revives as the `TestItem`.
-    fn test_item_arg(&self, id: &str) -> Value {
+    pub(super) fn test_item_arg(&self, id: &str) -> Value {
         let Some(mut ancestor) = parent_id(id) else { return json!({ "controllerId": id }) };
         let mut chain = vec![id];
         while let Some(next) = parent_id(ancestor) {

@@ -908,6 +908,10 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons.insert("workbench.action.localHistory.restoreViaEditor".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.revertLocalChanges".to_string(), CommandIcon::Codicon("discard".into()));
+    // testing icons.ts: a test row's inline actions.
+    for (id, icon) in [("testing.run", "run"), ("testing.debug", "debug-alt-small"), ("testing.coverage", "run-coverage")] {
+        icons.insert(id.to_string(), CommandIcon::Codicon(icon.into()));
+    }
     // notebookIcons.ts: the cell toolbar's buttons.
     let notebook_icons = [
         ("notebook.section.runCells", "play"),
