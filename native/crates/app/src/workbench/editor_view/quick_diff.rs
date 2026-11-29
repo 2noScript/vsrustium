@@ -545,6 +545,10 @@ impl Workbench {
     /// quickDiffDecorator.ts `onDidChange`: the changes of visible quick diffs, without the non-primary ones touching
     /// a primary change, each with whether it is drawn as primary (`primary` or `contributed`).
     fn quick_diff_decorations(&self, editor: &OpenEditor) -> Vec<(QuickDiffChange, bool)> {
+        // quickDiffDecorator.ts `QuickDiffWorkbenchController` decorates `visibleTextEditorControls`, which holds no peek's embedded editor.
+        if self.editors.peek_editors.iter().any(|peek| peek.editor.model_id == editor.model_id) {
+            return Vec::new();
+        }
         let Some(entry) = self.quick_diff_entry(editor) else { return Vec::new() };
         let primary = entry.quick_diffs.iter().position(|quick_diff| quick_diff.kind == QuickDiffKind::Primary);
         let mut decorations = Vec::new();

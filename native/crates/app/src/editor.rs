@@ -2,7 +2,7 @@
 //! holds them (textModel.ts), and what the editor derives from them for drawing (indentation,
 //! indent guides, word highlights).
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -580,12 +580,23 @@ fn overflowing_char_count(count: usize) -> String {
     }
 }
 
-/// The drawn column of char `column`: tabs expanded to the next tab stop, a bidi format character 8 wide.
+/// The visible column of char `column` (`visibleColumn` of `_renderLine`): tabs expanded to the next tab stop.
 pub fn visible_column(line: &str, column: usize, tab_size: usize) -> usize {
     line.chars().take(column).fold(0, |visible, c| visible + char_columns(c, visible, tab_size))
 }
 
-/// `CursorColumns.visibleColumnFromColumn`: tabs expanded, every other char one column, for cursor moves and Col.
+/// The x of char `column` in typical half-width columns: `visible_column` with full-width chars at the font's
+/// full-width advance.
+pub fn column_x(line: &str, column: usize, tab_size: usize) -> f32 {
+    let (mut visible, mut x) = (0, 0.);
+    for c in line.chars().take(column) {
+        x += char_advance(c, visible, tab_size);
+        visible += char_columns(c, visible, tab_size);
+    }
+    x
+}
+
+/// `CursorColumns.toStatusbarColumn`: tabs expanded, every other char one column, for Col.
 pub fn logical_visible_column(line: &str, column: usize, tab_size: usize) -> usize {
     line.chars().take(column).fold(0, |visible, c| if c == '\t' { visible + tab_size - visible % tab_size } else { visible + 1 })
 }
@@ -595,24 +606,47 @@ pub fn is_bidi_format_character(c: char) -> bool {
     matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C)
 }
 
-/// The columns char `c` takes when drawn at visible column `visible` (`producedCharacters` of `_renderLine`).
+/// The visible columns char `c` takes at visible column `visible` (`charWidth` of `_renderLine`): a full-width
+/// char two, a char past U+FFFF two (upstream counts its two UTF-16 units).
 pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
     match c {
         '\t' => tab_size - visible % tab_size,
         c if is_bidi_format_character(c) => 8,
+        c if minimap::is_full_width_character(c as u32) || (c as u32) > 0xFFFF => 2,
         _ => 1,
     }
 }
 
-/// The char index nearest to visible column `target`, for a click on the text.
+/// The drawn width of char `c` in typical half-width columns: a full-width char is as wide as the font draws
+/// it (`typicalFullwidthCharacterWidth`), the rest their `char_columns`.
+pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
+    if minimap::is_full_width_character(c as u32) { full_width_columns() } else { char_columns(c, visible, tab_size) as f32 }
+}
+
+thread_local! {
+    /// `typicalFullwidthCharacterWidth / typicalHalfwidthCharacterWidth` of the editor font, as the UI thread measured
+    /// it; two cells before. The editor font is fixed (`EDITOR_FONT`), so one value serves every editor.
+    static FULL_WIDTH_COLUMNS: Cell<f32> = const { Cell::new(2.) };
+}
+
+pub fn full_width_columns() -> f32 {
+    FULL_WIDTH_COLUMNS.get()
+}
+
+pub fn set_full_width_columns(columns: f32) {
+    FULL_WIDTH_COLUMNS.set(columns);
+}
+
+/// The char index nearest to x `target` in columns, for a click on the text.
 pub fn column_at_visible(line: &str, target: f32, tab_size: usize) -> usize {
-    let mut visible = 0;
+    let (mut visible, mut x) = (0, 0.);
     for (index, c) in line.chars().enumerate() {
-        let width = char_columns(c, visible, tab_size);
-        if target < visible as f32 + width as f32 / 2. {
+        let width = char_advance(c, visible, tab_size);
+        if target < x + width / 2. {
             return index;
         }
-        visible += width;
+        x += width;
+        visible += char_columns(c, visible, tab_size);
     }
     line.chars().count()
 }
@@ -648,7 +682,7 @@ pub fn expand_tabs(line: &str, tab_size: usize) -> String {
             visible += 8;
         } else {
             out.push(c);
-            visible += 1;
+            visible += char_columns(c, visible, tab_size);
         }
     }
     out
@@ -751,7 +785,7 @@ pub struct OpenEditor {
     /// in the settings' form; upstream keeps them on the group's code editor, here on the editor of one model.
     pub cursor_style_override: Option<&'static str>,
     pub line_numbers_override: Option<&'static str>,
-    /// The references peek's preview (referencesWidget.ts `_preview`): `scrollBeyondLastLine` false, no minimap.
+    /// A peek widget's embedded editor (`PeekEditor`): `scrollBeyondLastLine` false, no minimap.
     /// The number is the `$model` id of its current model, a new one per model it shows (`TextEditorSnapshot.id`).
     pub peek_preview: Option<u32>,
 }
@@ -845,6 +879,21 @@ pub const PANEL_GROUP: u32 = u32::MAX;
 /// The modal editor part's one group (modalEditorPart.ts), outside the grid like the panel's.
 pub const MODAL_GROUP: u32 = u32::MAX - 1;
 
+/// A peek widget's embedded code editor: referencesWidget.ts `_preview`, callHierarchyPeek.ts and typeHierarchyPeek.ts
+/// `_editor`, quickDiffWidget.ts `diffEditor`'s modified editor.
+pub struct PeekEditor {
+    pub owner: PeekOwner,
+    pub editor: OpenEditor,
+    /// Its size when it last revealed a range, for the visible ranges the host gets with it.
+    pub viewport: Viewport,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeekOwner {
+    References,
+    Hierarchy,
+    QuickDiff,
+}
 /// The editor part's groups. The active group's editors and state are the fields below; the other groups wait
 /// in `other_groups`. Text models are shared by the editors of their resource in every group, so `models`,
 /// `diffs`, the disposed models and the view states are the part's.
@@ -892,13 +941,10 @@ pub struct EditorGroup {
     /// The others draw as `embedded_code_editor`s without the focus.
     pub stacked_editors: HashMap<u32, crate::diff_editor::Side>,
     /// A code editor drawn in a view zone of a tab's own with the focus, as (tab, its model id): a comment's reply or
-    /// edit editor (simpleCommentEditor.ts) or `peek_editor`; the code editor while its tab is active.
+    /// edit editor (simpleCommentEditor.ts) or a peek editor; the code editor while its tab is active.
     pub zone_editor: Option<(u32, u32)>,
-    /// The references peek's preview (referencesWidget.ts `_preview`), an embedded code editor of the revealed
-    /// reference's model.
-    pub peek_editor: Option<OpenEditor>,
-    /// The preview's size when it last revealed a reference, for the visible ranges the host gets with it.
-    pub peek_viewport: Viewport,
+    /// The peek widgets' embedded code editors, one per widget kind.
+    pub peek_editors: Vec<PeekEditor>,
     /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
     /// `active` answers with it.
     pub drawn: Option<u32>,
@@ -970,6 +1016,10 @@ impl EditorGroup {
         if let Some(id) = self.drawn.or(self.focused_zone_editor()) {
             return self.code_editor_mut(id);
         }
+        self.pane_editor_mut()
+    }
+
+    pub fn pane_editor_mut(&mut self) -> Option<&mut OpenEditor> {
         let id = *self.recent.first()?;
         if self.multi_diffs.get(&id).is_some_and(|input| input.focused_editor().is_some()) {
             return self.multi_diffs.get_mut(&id).and_then(MultiDiffInput::focused_editor_mut);
@@ -1067,24 +1117,46 @@ impl EditorGroup {
         input.modified_editor = self.side_editor(&input.modified);
     }
 
-    /// referencesWidget.ts `_preview.setModel`: the peek's preview shows the open model `scheme`/`path`, else
+    /// referencesWidget.ts `_preview.setModel`: `owner`'s peek editor shows the open model `scheme`/`path`, else
     /// `missing()` (`_previewNotAvailableMessage`), a model of its own; its code editor keeps its id.
-    pub fn show_in_peek_editor(&mut self, scheme: &str, path: &Path, missing: impl FnOnce() -> TextDocument) {
-        let model_id = match &self.peek_editor {
-            Some(editor) => editor.model_id,
+    pub fn show_in_peek_editor(&mut self, owner: PeekOwner, scheme: &str, path: &Path, missing: impl FnOnce() -> TextDocument) -> &mut PeekEditor {
+        let shown = self.peek_editors.iter().position(|peek| peek.owner == owner);
+        let model_id = match shown {
+            Some(index) => self.peek_editors[index].editor.model_id,
             None => {
                 self.next_model_id += 1;
                 self.next_model_id
             }
         };
+        let same_model = |open: &OpenEditor| shown.is_some_and(|index| Rc::ptr_eq(&self.peek_editors[index].editor.model, &open.model));
         let mut editor = match self.model(scheme, path) {
-            Some(open) if self.peek_editor.as_ref().is_some_and(|editor| Rc::ptr_eq(&editor.model, &open.model)) => return,
+            Some(open) if same_model(open) => return &mut self.peek_editors[shown.expect("same model")],
             Some(open) => OpenEditor::of_model(open.model.clone(), false, model_id),
             None => OpenEditor::new(missing(), false, model_id, self.undo_redo.clone()),
         };
+        // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set in a peek is not.
+        editor.highlights.clear();
         self.next_model_id += 1;
         editor.peek_preview = Some(self.next_model_id);
-        self.peek_editor = Some(editor);
+        match shown {
+            Some(index) => {
+                self.peek_editors[index].editor = editor;
+                &mut self.peek_editors[index]
+            }
+            None => {
+                self.peek_editors.push(PeekEditor { owner, editor, viewport: Viewport::default() });
+                self.peek_editors.last_mut().expect("just pushed")
+            }
+        }
+    }
+
+    pub fn peek_editor(&self, owner: PeekOwner) -> Option<&OpenEditor> {
+        self.peek_editors.iter().find(|peek| peek.owner == owner).map(|peek| &peek.editor)
+    }
+
+    pub fn remove_peek_editor(&mut self, owner: PeekOwner) -> Option<OpenEditor> {
+        let index = self.peek_editors.iter().position(|peek| peek.owner == owner)?;
+        Some(self.peek_editors.remove(index).editor)
     }
 
     pub fn side_editor(&mut self, side: &crate::diff_editor::Side) -> Option<OpenEditor> {
@@ -1107,13 +1179,13 @@ impl EditorGroup {
     pub fn code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
         let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
         let file_editors = self.multi_diffs.values().flat_map(MultiDiffInput::editors);
-        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors).chain(&self.peek_editor)
+        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors).chain(self.peek_editors.iter().map(|peek| &peek.editor))
     }
 
     pub fn code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
         let side_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
-        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).chain(file_editors).chain(&mut self.peek_editor).find(|editor| editor.model_id == model_id)
+        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).chain(file_editors).chain(self.peek_editors.iter_mut().map(|peek| &mut peek.editor)).find(|editor| editor.model_id == model_id)
     }
 
     /// The active multi diff editor's file and side whose code editor is `model_id`.
@@ -1222,7 +1294,7 @@ impl EditorGroup {
     fn keep_or_dispose(&mut self, model: OpenEditor) {
         self.save_view_state(&model);
         // A diff's side editors hold the model too, but the model stays in `models` for `model` to find.
-        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors)).chain(&self.peek_editor);
+        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors)).chain(self.peek_editors.iter().map(|peek| &peek.editor));
         let diff_editors = side_editors.filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
         if Rc::strong_count(&model.model) - diff_editors > 1 {
             return;
@@ -1461,14 +1533,14 @@ impl EditorGroup {
         }
     }
 
-    /// textModelResolverService.ts `destroyReferencedObject`: a diff, multi diff or merge editor's side, the references
-    /// peek's preview or an unexpired host reference holds a model, and a dirty one waits for `canDispose`.
+    /// textModelResolverService.ts `destroyReferencedObject`: a diff, multi diff or merge editor's side, a peek widget's
+    /// editor or an unexpired host reference holds a model, and a dirty one waits for `canDispose`.
     fn is_referenced(&self, model: &OpenEditor, now: Instant) -> bool {
         let shows = |side: &crate::diff_editor::Side| model.document().is(&side.scheme, &side.path);
         let shown_in_diff = self.diffs.values().any(|diff| shows(&diff.original) || shows(&diff.modified))
             || self.multi_diffs.values().any(|input| input.shows(model))
             || self.merges.values().any(|merge| [&merge.base, &merge.input1.side, &merge.input2.side, &merge.result].into_iter().any(shows))
-            || self.peek_editor.as_ref().is_some_and(|editor| Rc::ptr_eq(&editor.model, &model.model));
+            || self.peek_editors.iter().any(|peek| Rc::ptr_eq(&peek.editor.model, &model.model));
         model.is_dirty() || shown_in_diff || model.text_model().host_reference.is_some_and(|opened| now.duration_since(opened) < HOST_REFERENCE_AGE)
     }
 
@@ -1841,6 +1913,27 @@ mod tests {
         assert_eq!(column_at_visible("\ta", 1.9, 4), 0);
         assert_eq!(column_at_visible("\ta", 2.1, 4), 1);
         assert_eq!(column_at_visible("\ta", 9., 4), 2);
+    }
+
+    /// viewLineRenderer.ts `_renderLine`: a full-width char takes two visible columns for the tab stops and is drawn
+    /// at the font's full-width advance.
+    #[test]
+    fn full_width_chars_take_two_columns_and_their_advance() {
+        assert_eq!(expand_tabs("猫\ta", 4), "猫  a");
+        assert_eq!(visible_column("猫\ta", 2, 4), 4);
+        let full_width = 1.5;
+        set_full_width_columns(full_width);
+        assert_eq!(column_x("猫\ta", 2, 4), full_width + 2.);
+        assert_eq!(column_at_visible("猫a", full_width + 0.1, 4), 1);
+        assert_eq!(injected_text::LineLayout::new("猫a", 4, []).x(1), full_width);
+    }
+
+    /// cursorMoveOperations.ts keeps `CursorColumns` visible columns, where a full-width char counts two.
+    #[test]
+    fn moving_down_keeps_the_visible_column_over_full_width_chars() {
+        let text = lines("abc\n猫a");
+        assert_eq!(cursor::vertical(&text, &[], Position::new(0, 2), 0, true, 4).0, Position::new(1, 1));
+        assert_eq!(cursor::visible_column_from_column("猫a", 1, 4), 2);
     }
 
     #[test]

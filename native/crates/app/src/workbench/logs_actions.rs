@@ -210,8 +210,8 @@ impl Workbench {
     /// logs, then the others. Upstream lists the others only after extension logs, so without one the pick is empty.
     fn open_log_file(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(channel) = id.and_then(|id| self.output.channel(id)).filter(|channel| channel.log) {
-            let file = channel.file.clone();
-            self.open_file(file, true, window, cx);
+            let id = channel.id.clone();
+            self.open_output_resource(&id, window, cx);
             return;
         }
         let (mut extension_logs, mut logs): (Vec<&OutputChannel>, Vec<&OutputChannel>) = self.output.channels.iter().filter(|channel| channel.log).partition(|channel| channel.extension_id.is_some());

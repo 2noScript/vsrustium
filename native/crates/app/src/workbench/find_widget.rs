@@ -19,7 +19,7 @@ use crate::commands::Outcome;
 use crate::editor::find::controller::{AutoFindInSelection, FindController, FindOptions, FocusAction, QueryOptions, SeedFromSelection};
 use crate::editor::find::multicursor::{self, MultiCursorContext, SelectionHighlightOptions, SelectionHighlightQuery};
 use crate::editor::find::state::{MATCHES_LIMIT, NewFindState};
-use crate::editor::{ContentChanged, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, Viewport, expand_tabs, visible_column, word_operations};
+use crate::editor::{ContentChanged, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, Viewport, expand_tabs, column_x, word_operations};
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
@@ -697,7 +697,7 @@ impl Workbench {
             return false;
         }
         let tab_size = editor.document().indentation.tab_size;
-        let left = |position: Position| visible_column(&editor.document().lines[position.line], position.column, tab_size) as f32 * self.editors.viewport.char_width - editor.scroll.left;
+        let left = |position: Position| column_x(&editor.document().lines[position.line], position.column, tab_size) * self.editors.viewport.char_width - editor.scroll.left;
         let widget_left = self.find.widget_left.get();
         end.line > start.line || left(start) > widget_left || left(end) > widget_left
     }
@@ -708,7 +708,7 @@ impl Workbench {
     pub(super) fn find_line_decorations(&self, editor: &OpenEditor, index: usize, char_width: f32, scroll_left: f32) -> (Vec<Div>, Vec<Div>, Vec<(Range<usize>, HighlightStyle)>) {
         let (mut whole_lines, mut boxes, mut text_colors) = (Vec::new(), Vec::new(), Vec::new());
         let high_contrast = self.theme.kind.is_high_contrast();
-        // shortcut: GPUI has no dotted border; high contrast dotted borders are dashed.
+        // Accepted platform difference: GPUI has no dotted border; high contrast dotted borders are dashed.
         let bordered = |mut decoration: Div, background: Option<Rgba>, border: Option<Rgba>, width: f32| {
             if let Some(background) = background {
                 decoration = decoration.bg(background);

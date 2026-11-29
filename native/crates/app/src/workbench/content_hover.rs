@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, not_ambiguous_in_locales};
-use crate::editor::{OpenEditor, Position, utf16_column, visible_column};
+use crate::editor::{OpenEditor, Position, utf16_column, column_x};
 use crate::language_features::Candidate;
 use crate::markers::{ERROR, INFO, Marker, WARNING};
 
@@ -1053,7 +1053,7 @@ pub(super) fn anchor_at(editor: &OpenEditor, line: usize, visible: f32) -> Optio
     let text = document.lines.get(line)?;
     let tab_size = editor.document().indentation.tab_size;
     let count = text.chars().count();
-    let width = visible_column(text, count, tab_size) as f32;
+    let width = column_x(text, count, tab_size);
     let empty = |column| Anchor { model_id: editor.model_id, line, start: column, end: column };
     if visible >= width {
         return (visible - width < 0.5).then(|| empty(count));

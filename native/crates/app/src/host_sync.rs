@@ -193,8 +193,8 @@ impl HostSync {
             delta.insert("addedEditors".into(), Value::Array(added_editors));
         }
         // `_getActiveEditorFromCodeEditor`: a focused comment editor is a simple widget, the pane's editor stays active.
-        let peek_listed = visible.iter().any(|(_, editor, _)| editor.peek_preview.is_some());
-        let active_id = group.active().filter(|editor| self.is_text(editor)).filter(|editor| editor.peek_preview.is_none() || peek_listed).or_else(|| group.pane_editor().filter(|editor| self.is_text(editor))).map(snapshot_id);
+        let peek_listed = |editor: &OpenEditor| visible.iter().any(|(_, listed, _)| listed.model_id == editor.model_id);
+        let active_id = group.active().filter(|editor| self.is_text(editor)).filter(|editor| editor.peek_preview.is_none() || peek_listed(editor)).or_else(|| group.pane_editor().filter(|editor| self.is_text(editor))).map(snapshot_id);
         if active_id != self.active_editor || delta.contains_key("removedEditors") || delta.contains_key("addedEditors") {
             delta.insert("newActiveEditor".into(), json!(active_id));
         }
@@ -428,8 +428,11 @@ impl HostSync {
         visible.extend(panel.map(|(editor, viewport)| (None, editor, viewport)));
         // An embedded editor is a text editor without a column (`_findEditorPosition`); the preview's "no preview available"
         // model is no model of the model service (referencesWidget.ts `_previewNotAvailableMessage`), so no text editor.
-        let peek = group.peek_editor.as_ref().filter(|peek| group.all_editors().any(|editor| self.is_document(editor) && std::rc::Rc::ptr_eq(&editor.model, &peek.model)));
-        visible.extend(peek.map(|peek| (None, peek, group.peek_viewport)));
+        for peek in &group.peek_editors {
+            if group.all_editors().any(|editor| self.is_document(editor) && std::rc::Rc::ptr_eq(&editor.model, &peek.editor.model)) {
+                visible.push((None, &peek.editor, peek.viewport));
+            }
+        }
         visible
     }
 

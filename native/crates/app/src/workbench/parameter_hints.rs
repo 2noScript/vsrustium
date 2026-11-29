@@ -14,7 +14,7 @@ use super::Workbench;
 use super::editor_message::horizontal_in_page;
 use super::markdown_view::MarkdownStyle;
 use crate::commands::Outcome;
-use crate::editor::{LINE_HEIGHT, OpenEditor, utf16_column, visible_column};
+use crate::editor::{LINE_HEIGHT, OpenEditor, utf16_column, column_x};
 use crate::language_features::Candidate;
 use crate::markdown::{MarkdownString, parse};
 
@@ -318,7 +318,7 @@ impl Workbench {
         let signature = &signatures[active_signature];
         let head = editor.selection().head;
         let text = &editor.document().lines[head.line];
-        let left = visible_column(text, head.column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left + content_left;
+        let left = column_x(text, head.column, editor.document().indentation.tab_size) * char_width - editor.scroll.left + content_left;
         let anchor_top = editor.line_top(editor.view_line(head.line), self.editors.viewport) - editor.scroll.top;
         let editor_bounds = self.text_area_bounds.get();
         let window_size = window.viewport_size().map(f32::from);
@@ -349,7 +349,7 @@ impl Workbench {
                     .child(label[end..].to_string())
             }
         };
-        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None };
+        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None };
         let language = &editor.document().language_id;
         let mut docs = Vec::new();
         if let Some(documentation) = active_parameter.map(|parameter| &parameter["documentation"]).filter(|documentation| has_text(documentation)) {

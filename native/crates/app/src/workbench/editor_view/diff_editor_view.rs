@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use diff::LineRange;
+use diff::{LineRange, LinesDiff};
 use gpui::{Context, Div, PathBuilder, Rgba, ScrollWheelEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
@@ -16,7 +16,7 @@ use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
 use crate::diff_editor::{ComputedDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
-use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, visible_column};
+use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, column_x};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{selection_range, uri_parts};
 
@@ -615,7 +615,7 @@ impl Workbench {
             }
             let zones_below: f32 = zones.iter().filter(|zone| zone.after_line == index + 1).map(|zone| zone.height).sum();
             if top + line_height + zones_below >= scroll_top {
-                rows.push(self.original_line_number(input, original, index, metrics).absolute().top(px(top - scroll_top)).left_0().right_0());
+                rows.push(self.original_line_number(input.diff.as_ref().map(|computed| &computed.diff), original, index, metrics).absolute().top(px(top - scroll_top)).left_0().right_0());
                 let mut zone_top = top + line_height;
                 for zone in zones.iter().filter(|zone| zone.after_line == index + 1) {
                     rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
@@ -638,8 +638,8 @@ impl Workbench {
     }
 
     /// One line number of the inline original editor, over the `gutter-delete` margin of a removed line.
-    fn original_line_number(&self, input: &DiffInput, original: &OpenEditor, index: usize, metrics: EditorMetrics) -> Div {
-        let removed = diff_change(input.diff.as_ref(), ZoneSide::Original, index).is_some();
+    pub(super) fn original_line_number(&self, diff: Option<&LinesDiff>, original: &OpenEditor, index: usize, metrics: EditorMetrics) -> Div {
+        let removed = diff_change(diff, ZoneSide::Original, index).is_some();
         // lineNumbers.ts: the original editor's own cursor line is `active-line-number`, focused or not.
         let number_color = if original.selection().head.line == index { "editorLineNumber.activeForeground" } else { "editorLineNumber.foreground" };
         div()
@@ -657,13 +657,20 @@ impl Workbench {
                 let color = self.theme.color("diffEditor.diagonalFill");
                 div().h(px(height)).relative().children(color.map(|color| diagonal_fill(color).absolute().top_0().bottom_0().right_0().left(px(content_left))))
             }
-            ZoneContent::Deleted { original, change } => self.deleted_lines(*original, *change, line_height, content_left),
+            ZoneContent::Deleted { original: lines, change } => {
+                let Some(input) = self.editors.active_diff() else { return div() };
+                let (Some(original), Some(computed)) = (self.editors.model(&input.original.scheme, &input.original.path), input.diff.as_ref()) else { return div() };
+                self.deleted_lines(original, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), line_height, content_left)
+            }
         }
     }
 
     /// A view zone of a diff side's code editor: a diff zone's view, an unchanged region's placeholder, else empty
     /// whitespace.
     pub(super) fn view_zone_body(&self, editor: &OpenEditor, id: u32, height: f32, content_left: f32, cx: &mut Context<Self>) -> Div {
+        if let Some(deleted) = self.quick_diff_deleted_zone(editor, id, content_left) {
+            return deleted.flex_none();
+        }
         let Some((input, side)) = self.diff_side_of(editor) else {
             return div().flex_none().h(px(height));
         };
@@ -699,10 +706,7 @@ impl Workbench {
     }
 
     /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
-    fn deleted_lines(&self, lines: LineRange, change: usize, line_height: f32, content_left: f32) -> Div {
-        let Some(input) = self.editors.active_diff() else { return div() };
-        let (Some(original), Some(computed)) = (self.editors.model(&input.original.scheme, &input.original.path), input.diff.as_ref()) else { return div() };
-        let change = &computed.diff.changes[change];
+    pub(super) fn deleted_lines(&self, original: &OpenEditor, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, line_height: f32, content_left: f32) -> Div {
         let tab_size = original.document().indentation.tab_size;
         let char_width = self.editors.viewport.char_width;
         let mut block = div().h(px(lines.len() as f32 * line_height)).relative();
@@ -725,7 +729,7 @@ impl Workbench {
                     .right_0()
                     .h(px(line_height))
                     .children(self.margin_background(ZoneSide::Original, content_left))
-                    .when(self.diff_render_indicators(), |line| line.child(div().absolute().top_0().left(px(sign_left)).child(self.diff_sign(ZoneSide::Original, metrics))))
+                    .when(indicators, |line| line.child(div().absolute().top_0().left(px(sign_left)).child(self.diff_sign(ZoneSide::Original, metrics))))
                     .child(content),
             );
         }
@@ -757,7 +761,8 @@ impl Workbench {
             return Vec::new();
         }
         let mut margin: Vec<Div> = self.margin_background(side, metrics.content_left()).into_iter().collect();
-        if self.diff_render_indicators() {
+        // quickDiffWidget.ts `_fillBody`: `renderIndicators: false`.
+        if self.diff_render_indicators() && self.quick_diff_editor_diff(editor).is_none() {
             margin.push(div().absolute().top_0().left(px(metrics.glyph_margin_width() + metrics.line_numbers_width)).child(self.diff_sign(side, metrics)));
         }
         margin
@@ -772,14 +777,18 @@ impl Workbench {
         input.original_editor.as_ref().filter(|original| original.model_id == editor.model_id).map(|_| (input, ZoneSide::Original))
     }
 
-    /// The diff, unchanged regions and side `editor` shows: of the active diff, or of its file in the multi diff editor.
-    fn diff_lines_of(&self, editor: &OpenEditor) -> Option<(Option<&ComputedDiff>, &[UnchangedRegion], ZoneSide)> {
+    /// The diff, unchanged regions and side `editor` shows: of the active diff, of its file in the multi diff editor,
+    /// or of the quick diff peek's embedded editor.
+    fn diff_lines_of(&self, editor: &OpenEditor) -> Option<(Option<&LinesDiff>, &[UnchangedRegion], ZoneSide)> {
         if let Some((input, side)) = self.diff_side_of(editor) {
-            return Some((input.diff.as_ref(), &input.unchanged, side));
+            return Some((input.diff.as_ref().map(|computed| &computed.diff), &input.unchanged, side));
+        }
+        if let Some(diff) = self.quick_diff_editor_diff(editor) {
+            return Some((Some(diff), &[], ZoneSide::Modified));
         }
         let (index, side) = self.editors.multi_diff_side(editor.model_id)?;
         let file = &self.editors.active_multi_diff()?.files[index];
-        Some((file.diff.as_ref(), &file.unchanged, side))
+        Some((file.diff.as_ref().map(|computed| &computed.diff), &file.unchanged, side))
     }
 
     pub(super) fn diff_render_indicators(&self) -> bool {
@@ -960,8 +969,8 @@ fn other_diff_side(original: Option<&OpenEditor>, modified: Option<&OpenEditor>,
 }
 
 /// The change 0-based line `index` of `side` is in.
-fn diff_change(diff: Option<&ComputedDiff>, side: ZoneSide, index: usize) -> Option<&diff::LineRangeMapping> {
-    let changes = &diff?.diff.changes;
+fn diff_change(diff: Option<&LinesDiff>, side: ZoneSide, index: usize) -> Option<&diff::LineRangeMapping> {
+    let changes = &diff?.changes;
     changes.iter().find(|change| if side == ZoneSide::Modified { change.modified.contains(index + 1) } else { change.original.contains(index + 1) })
 }
 
@@ -982,7 +991,7 @@ pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_
     if !fill_line_break && line_length == 0 {
         return Vec::new();
     }
-    let x = |column: usize| visible_column(text, column.min(line_length), tab_size) as f32 * char_width;
+    let x = |column: usize| column_x(text, column.min(line_length), tab_size) * char_width;
     let mut ranges = Vec::new();
     for inner in change.inner_changes.iter().flatten() {
         let range = if side == ZoneSide::Modified { inner.modified } else { inner.original };

@@ -1,11 +1,11 @@
 //! peekView.ts and zoneWidget.ts: the frame every peek draws over its view zone (the arrow, the head, the body
 //! split into a preview and a tree), its two sashes, and the drawn preview of a file.
 
-use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, PathBuilder, Stateful, StyledText, Task, Window, canvas, div, point, prelude::*, px};
+use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, PathBuilder, Stateful, Task, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use crate::editor::{OpenEditor, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, char_column, expand_tabs, visible_column};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, column_x};
 
 /// zoneWidget.ts: the arrow is a third of a line high; peekView.ts: the head is 1.2 lines.
 pub(super) const ARROW_HEIGHT: f32 = 6.;
@@ -124,7 +124,7 @@ impl Workbench {
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + visible_column(line, arrow_column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left;
+        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -340,82 +340,30 @@ impl Workbench {
         }
     }
 
-    /// `revealRangeInCenter` of `line` without scrolling past the last line.
-    pub(super) fn peek_preview_scroll(&self, line: usize, line_count: usize, body_height: f32) -> f32 {
-        let line_height = self.editors.viewport.line_height;
-        let max = (line_count as f32 * line_height - body_height).max(0.);
-        (line as f32 * line_height + line_height / 2. - body_height / 2.).clamp(0., max)
+    /// `owner`'s embedded editor in the peek's `peekViewEditor` colors.
+    pub(super) fn peek_editor_view(&self, owner: PeekOwner, id: &'static str, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let view = div().id(id).w(px(width)).h(px(height)).flex_none().flex().overflow_hidden().relative().bg(self.color("peekViewEditor.background"));
+        let Some(editor) = self.editors.peek_editor(owner) else { return view };
+        let gutter_width = self.editor_metrics(editor, window).content_left();
+        let gutter = div().absolute().top_0().left_0().h_full().w(px(gutter_width)).bg(self.color("peekViewEditorGutter.background"));
+        view.child(gutter).child(self.embedded_code_editor(editor, window, cx))
     }
 
-    /// The preview's lines with their syntax colors, the line numbers in the gutter, `marks` (0-based line and
-    /// column ranges) drawn as matches and `cursor_line` outlined.
-    // shortcut: drawn lines, not an embedded editor; it scrolls with the wheel but cannot be edited or focused and has
-    // no indent guides, folding or scrollbars. A second editor view replaces it once the editor groups row lands.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn peek_preview_lines(&self, id: &'static str, document: Option<&TextDocument>, marks: &[(usize, usize, usize, usize)], cursor_line: usize, scroll: f32, width: f32, height: f32, char_width: f32, window: &Window) -> Stateful<Div> {
-        let background = self.color("peekViewEditor.background");
-        let preview = div().id(id).w(px(width)).h(px(height)).flex_none().overflow_hidden().relative().bg(background);
-        let Some(document) = document else { return preview };
-        let line_height = self.editors.viewport.line_height;
-        let lines = &document.lines;
-        let tab_size = document.indentation.tab_size;
-        // EmbeddedCodeEditorWidget: the preview takes its parent editor's options, `lineNumbers` among them.
-        let line_numbers = self.editors.active().map_or(super::editor_view::LineNumbers::On, |editor| self.line_numbers(editor));
-        let content_left = self.preview_content_left(lines.len(), line_numbers, window);
-        let first = (scroll / line_height).floor() as usize;
-        let last = (((scroll + height) / line_height).ceil() as usize).min(lines.len());
-        let match_background = self.theme.color("peekViewEditor.matchHighlightBackground");
-        let match_border = self.theme.color("peekViewEditor.matchHighlightBorder");
-        let line_border = self.color("editor.lineHighlightBorder");
-        let mut rows = Vec::new();
-        for index in first..last {
-            let text = &lines[index];
-            let mut content = div().absolute().top_0().h_full().left(px(content_left)).right_0();
-            for &(start_line, start, end_line, end) in marks.iter().filter(|range| range.0 <= index && index <= range.2) {
-                let from = if start_line == index { char_column(text, start) } else { 0 };
-                let to = if end_line == index { char_column(text, end) } else { text.chars().count() };
-                let left = visible_column(text, from, tab_size) as f32 * char_width;
-                let right = visible_column(text, to, tab_size) as f32 * char_width;
-                content = content.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .h_full()
-                        .left(px(left))
-                        .w(px(right - left))
-                        .when_some(match_background, |mark, color| mark.bg(color))
-                        .when_some(match_border, |mark, color| mark.border_2().border_color(color)),
-                );
-            }
-            let highlights = document.tokens.highlights(&self.theme, &self.languages, lines, index, tab_size);
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
-            let number_color = self.color(if index == cursor_line { "editorLineNumber.activeForeground" } else { "editorLineNumber.foreground" });
-            let number = div().absolute().top_0().left_0().w(px(content_left - 26. + line_height)).flex().justify_end().text_color(number_color).child((index + 1).to_string());
-            rows.push(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(index as f32 * line_height - scroll))
-                    .h(px(line_height))
-                    .when(index == cursor_line, |row| row.child(div().absolute().top_0().bottom_0().left(px(content_left)).right_0().border_2().border_color(line_border)))
-                    .when(line_numbers != super::editor_view::LineNumbers::Off, |row| row.child(number))
-                    .child(content),
-            );
+    /// The embedded editor's `hasTextFocus`.
+    pub(super) fn peek_editor_focused(&self, owner: PeekOwner, window: &Window) -> bool {
+        let Some(peek) = self.editors.peek_editor(owner) else { return false };
+        self.editor_focus.is_focused(window) && self.editors.active().is_some_and(|editor| editor.model_id == peek.model_id)
+    }
+
+    /// The embedded editor goes with its widget (`dispose`).
+    pub(super) fn drop_peek_editor(&mut self, owner: PeekOwner) {
+        let Some(editor) = self.editors.remove_peek_editor(owner) else { return };
+        if self.editors.zone_editor.is_some_and(|(_, id)| id == editor.model_id) {
+            self.editors.zone_editor = None;
         }
-        preview
-            .font_family(super::editor_view::EDITOR_FONT)
-            .text_size(px(super::editor_view::EDITOR_FONT_SIZE * self.editor_zoom.multiplier()))
-            .line_height(px(line_height))
-            .text_color(self.color("editor.foreground"))
-            .child(div().absolute().top_0().left_0().h_full().w(px(content_left - 26. + line_height + 26.)).bg(self.color("peekViewEditorGutter.background")))
-            .children(rows)
-    }
-
-    /// The embedded editor's gutter takes the editor's options: the glyph margin, the line numbers and the folding.
-    fn preview_content_left(&self, line_count: usize, line_numbers: super::editor_view::LineNumbers, window: &Window) -> f32 {
-        let metrics = super::editor_view::EditorMetrics::measure(window, line_count, line_numbers, self.editor_zoom.multiplier());
-        metrics.content_left()
+        self.drop_code_editor(editor.model_id);
+        self.find_editor_changed();
+        self.send_host_changes();
     }
 }
 

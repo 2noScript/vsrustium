@@ -134,10 +134,10 @@ impl Workbench {
             ("MainThreadTextEditors", "$getDiffInformation") => self.editor_line_changes(arg(0).as_str().unwrap_or_default()),
             ("MainThreadTextEditors", method) => {
                 let id = arg(0).as_str().unwrap_or_default();
-                // A group's active editor or the references peek's preview, the text editors the host knows.
+                // A group's active editor or a peek widget's editor, the text editors the host knows.
                 let groups = self.groups_in_grid_order();
                 let group = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id));
-                let peek = self.editors.peek_editor.as_ref().filter(|editor| snapshot_id(editor) == id).map(|editor| editor.model_id);
+                let peek = self.editors.peek_editors.iter().map(|peek| &peek.editor).find(|editor| snapshot_id(editor) == id).map(|editor| editor.model_id);
                 let run = |workbench: &mut Self| match method {
                     "$trySetSelections" => workbench.set_host_selections(arg(1), cx),
                     "$tryRevealRange" => workbench.reveal_host_range(arg(1), arg(2), cx),

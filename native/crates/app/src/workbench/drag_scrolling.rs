@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::{Context, Modifiers, Pixels, Point};
 
 use super::Workbench;
-use crate::editor::{HORIZONTAL_SCROLLBAR_HEIGHT, Position, VERTICAL_SCROLLBAR_WIDTH, visible_column};
+use crate::editor::{HORIZONTAL_SCROLLBAR_HEIGHT, Position, VERTICAL_SCROLLBAR_WIDTH, column_x};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Outside {
@@ -131,7 +131,7 @@ impl Workbench {
     fn line_end_visible(&self, position: Position) -> f32 {
         let editor = self.editors.active().expect("a drag scrolling runs on an open editor");
         let document = editor.document();
-        visible_column(&document.lines[position.line], position.column, document.indentation.tab_size) as f32
+        column_x(&document.lines[position.line], position.column, document.indentation.tab_size)
     }
 }
 

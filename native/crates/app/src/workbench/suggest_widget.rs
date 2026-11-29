@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::editor_message::horizontal_in_page;
 use super::suggest_controller::InsertFlags;
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, visible_column};
+use crate::editor::{LINE_HEIGHT, OpenEditor, Position, column_x};
 use crate::filters::create_matches;
 use crate::keybindings;
 use crate::menus::{MenuAction, MenuId, menu_group_actions};
@@ -362,7 +362,7 @@ impl Workbench {
             return None;
         }
         let text = editor.document().lines.get(position.line)?.clone();
-        let left = visible_column(&text, position.column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left + content_left;
+        let left = column_x(&text, position.column, editor.document().indentation.tab_size) * char_width - editor.scroll.left + content_left;
         let line_top = editor.line_top(editor.view_line(position.line), self.editors.viewport) - editor.scroll.top;
         let editor_bounds = self.text_area_bounds.get();
         let window_size = window.viewport_size().map(f32::from);
@@ -565,7 +565,7 @@ impl Workbench {
         let docs = match &item.documentation {
             Value::String(text) => Some(div().px(px(5.)).py(px(4.)).when(detail.is_none(), |docs| docs.mr(px(24.))).whitespace_normal().child(text.clone())),
             Value::Object(_) => {
-                let style = super::markdown_view::MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None };
+                let style = super::markdown_view::MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None, code_foreground: None };
                 let blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(&item.documentation));
                 Some(div().px(px(5.)).py(px(4.)).child(self.markdown_blocks("suggest-details", &blocks, style, &editor.document().language_id, cx)))
             }

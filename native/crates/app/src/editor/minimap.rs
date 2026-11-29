@@ -412,8 +412,8 @@ pub struct CharRenderer {
 
 impl CharRenderer {
     /// `MinimapCharRendererFactory.create`: the prebaked tables (minimapPreBaked.ts) for scales 1 and 2.
-    // shortcut: larger scales (`editor.minimap.scale` 2 and 3) stretch the scale 2 table, where upstream draws the
-    // editor font in bold at 16px and downsamples it (`createSampleData`); upgrade when GPUI rasterizes glyphs to CPU.
+    // Accepted platform difference: larger scales (`editor.minimap.scale` 2 and 3) stretch the scale 2 table, where upstream
+    // draws the editor font in bold at 16px and downsamples it (`createSampleData`): GPUI has no CPU glyph raster.
     pub fn create(scale: usize) -> Self {
         let decode = |hex: &str| (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("prebaked hex")).collect::<Vec<u8>>();
         match scale {

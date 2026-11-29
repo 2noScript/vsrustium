@@ -65,7 +65,7 @@ fn the_preview_is_an_editor_of_the_reference_model_that_takes_the_focus(cx: &mut
     answer(&receiver, "$provideDefinition", json!([link(&dir, 2, 5, 8), link(&dir, 3, 1, 4)]), cx);
     workbench.update(cx, |workbench, cx| workbench.reveal_peek_reference(1, cx));
     workbench.read_with(cx, |workbench, _| {
-        let preview = workbench.editors.peek_editor.as_ref().unwrap();
+        let preview = workbench.editors.peek_editor(crate::editor::PeekOwner::References).unwrap();
         assert!(std::rc::Rc::ptr_eq(&preview.model, &workbench.editors.pane_editor().unwrap().model));
         assert_eq!(preview.selection().head, Position::new(2, 0));
         let decorated: Vec<_> = preview.text_decorations.iter().map(|decoration| (decoration.start, decoration.end)).collect();
@@ -87,7 +87,7 @@ fn the_preview_is_an_editor_of_the_reference_model_that_takes_the_focus(cx: &mut
         assert!(workbench.editors.active().unwrap().peek_preview.is_none());
     });
     run(&workbench, cx, "closeReferenceSearch");
-    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.peek_editor.is_none()));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.peek_editor(crate::editor::PeekOwner::References).is_none()));
 }
 
 /// mainThreadDocumentsAndEditors.ts `_updateState`: the preview is a text editor of the host without a view column
@@ -101,7 +101,7 @@ fn the_preview_is_a_text_editor_of_the_host(cx: &mut TestAppContext) {
         receiver.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| message.args[0].clone()).collect()
     };
     let (preview, pane) = workbench.read_with(cx, |workbench, _| {
-        (crate::host_sync::snapshot_id(workbench.editors.peek_editor.as_ref().unwrap()), crate::host_sync::snapshot_id(workbench.editors.pane_editor().unwrap()))
+        (crate::host_sync::snapshot_id(workbench.editors.peek_editor(crate::editor::PeekOwner::References).unwrap()), crate::host_sync::snapshot_id(workbench.editors.pane_editor().unwrap()))
     });
     assert_ne!(preview, pane);
     let added = deltas(&receiver);
@@ -113,7 +113,7 @@ fn the_preview_is_a_text_editor_of_the_host(cx: &mut TestAppContext) {
     assert!(deltas(&receiver).iter().any(|delta| delta["newActiveEditor"] == json!(preview)));
     let selection = json!([{ "selectionStartLineNumber": 1, "selectionStartColumn": 2, "positionLineNumber": 1, "positionColumn": 2 }]);
     workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", "$trySetSelections", &[json!(preview), selection], window, cx)).unwrap();
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.peek_editor.as_ref().unwrap().selection().head, Position::new(0, 1)));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.peek_editor(crate::editor::PeekOwner::References).unwrap().selection().head, Position::new(0, 1)));
 
     run(&workbench, cx, "closeReferenceSearch");
     let closed = deltas(&receiver);

@@ -17,7 +17,7 @@ use super::action_widget::Anchor;
 use super::editor_message::MessagePart;
 use crate::action_list::{Item, ItemKind};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, Position, Selection, char_column, utf16_column, visible_column};
+use crate::editor::{OpenEditor, Position, Selection, char_column, utf16_column, column_x};
 use crate::language_features::Candidate;
 use crate::markers::{Marker, ReadOptions};
 
@@ -681,7 +681,7 @@ impl Workbench {
         let lightbulb = self.code_actions.lightbulb.as_ref().filter(|lightbulb| lightbulb.model_id == editor.model_id)?;
         let column = lightbulb.column?;
         let text = &editor.document().lines[lightbulb.line];
-        let left = visible_column(text, column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left + content_left;
+        let left = column_x(text, column, editor.document().indentation.tab_size) * char_width - editor.scroll.left + content_left;
         let top = editor.line_top(editor.view_line(lightbulb.line), self.editors.viewport) - editor.scroll.top;
         let line_height = self.editors.viewport.line_height;
         let icon = self.icon(lightbulb.icon, 16., 16., self.color(lightbulb.color));

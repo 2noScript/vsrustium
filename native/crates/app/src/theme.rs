@@ -1157,6 +1157,7 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "errorForeground" => (Hex("#F48771"), Hex("#A1260D"), Hex("#F48771")),
         "list.errorForeground" => (Hex("#F88070"), Hex("#B01011"), None),
         "list.invalidItemForeground" => (Hex("#B89500"), Hex("#B89500"), Hex("#B89500")),
+        "list.dropBetweenBackground" => (Key("icon.foreground"), Key("icon.foreground"), None),
         "inputValidation.infoBackground" => (Hex("#063B49"), Hex("#D6ECF2"), Hex("#000000")),
         "inputValidation.infoBorder" => (Hex("#007acc"), Hex("#007acc"), Key("contrastBorder")),
         "inputValidation.warningBackground" => (Hex("#352A05"), Hex("#F6F5D2"), Hex("#000000")),

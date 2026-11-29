@@ -43,7 +43,7 @@ use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
     HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, LINE_HEIGHT, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
-    expand_tabs, line_overflow, show_more_width, visible_column,
+    expand_tabs, line_overflow, show_more_width, column_x,
 };
 use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
@@ -121,7 +121,6 @@ impl Workbench {
                 // searchEditor.ts draws its query widget where a text editor has its breadcrumbs.
                 SEARCH_EDITOR_SCHEME if editor.document().open_error.is_some() => part,
                 SEARCH_EDITOR_SCHEME => part.child(self.search_editor_query(window, cx)),
-                crate::output::OUTPUT_SCHEME => part.child(self.output_title_actions(window, cx)),
                 _ if self.editors.active_multi_diff().is_some() => part.child(self.multi_diff_editor_body(window, cx)),
                 // The single tab draws them in its title; a compact part has none.
                 _ if !breadcrumbs || show_tabs == "single" || self.drawing_compact_part() => part,
@@ -948,7 +947,10 @@ impl Workbench {
         }
         let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
-        if self.editors.active_diff().is_some() {
+        if self.quick_diff_editor_diff(editor).is_some() {
+            // The quick diff peek's embedded diff editor keeps the default `lineDecorationsWidth` (10), not '2ch'.
+            metrics.decorations_width = self.diff_side_decorations_width(editor, DECORATIONS_WIDTH - 16.);
+        } else if self.editors.active_diff().is_some() {
             metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
         } else if self.is_interactive_input(editor) || is_comment_input(editor) {
             // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
@@ -987,8 +989,8 @@ impl Workbench {
         let overrides = config::configuration::Overrides { resource: Some(&editor.document().path), override_identifier: Some(&editor.document().language_id) };
         let setting = self.settings.lock().unwrap().get_value(Some("editor.lineNumbers"), &overrides);
         match editor.line_numbers_override.or_else(|| setting.as_ref().and_then(|value| value.as_str())) {
-            // outputView.ts `OutputEditor.getConfigurationOverrides`: output editors hide line numbers.
-            _ if editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
+            // outputView.ts `OutputEditor.getConfigurationOverrides`: the Output view's editor hides line numbers.
+            _ if self.editors.id == crate::editor::PANEL_GROUP && editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
             _ if self.zen_mode_hides_line_numbers() => LineNumbers::Off,
             // simpleEditorOptions.ts: an interactive window's or REPL editor's input has none.
             _ if self.is_interactive_input(editor) || is_comment_input(editor) => LineNumbers::Off,
@@ -1042,7 +1044,8 @@ impl Workbench {
         let workbench = cx.entity();
         let laid_out = cx.entity();
         let view_line_count = editor.view_line_count();
-        let sticky_scroll_lines = self.sticky_scroll_lines();
+        // quickDiffWidget.ts `_fillBody`: `stickyScroll: { enabled: false }`.
+        let sticky_scroll_lines = if self.quick_diff_editor_diff(editor).is_some() { 0 } else { self.sticky_scroll_lines() };
         let top_whitespace = self.editors.viewport.top_whitespace;
         let stop_rendering_line_after = self.stop_rendering_line_after;
         let minimap_settings = self.minimap_settings();
@@ -1440,7 +1443,7 @@ impl Workbench {
             let width = match line_overflow(text, self.stop_rendering_line_after) {
                 _ if editor.wraps() => editor.wrapped_line_width(view_line).unwrap_or_default() * viewport.char_width,
                 None => editor.line_layout(editor.model_line(view_line)).width() * viewport.char_width,
-                Some((limit, _, label)) => visible_column(text, limit, tab_size) as f32 * viewport.char_width + show_more_width(&label, viewport.char_width),
+                Some((limit, _, label)) => column_x(text, limit, tab_size) * viewport.char_width + show_more_width(&label, viewport.char_width),
             };
             drop(document);
             editor.saw_line_width(width);
@@ -1913,7 +1916,7 @@ impl Workbench {
                     if let Some(background) = colors.selection_highlight {
                         highlight = highlight.bg(background);
                     }
-                    // shortcut: GPUI has no dotted border, so the high contrast selection highlight is dashed.
+                    // Accepted platform difference: GPUI has no dotted border, so the high contrast selection highlight is dashed.
                     if let Some(border) = colors.selection_highlight_border {
                         highlight = highlight.border_1().border_dashed().border_color(border);
                     }
@@ -1928,7 +1931,7 @@ impl Workbench {
                     if let Some(background) = word_background {
                         highlight = highlight.bg(background);
                     }
-                    // shortcut: GPUI has no dotted border, so the high contrast word highlight is dashed.
+                    // Accepted platform difference: GPUI has no dotted border, so the high contrast word highlight is dashed.
                     if let Some(border) = word_border {
                         highlight = highlight.border_1().border_dashed().border_color(border);
                     }
@@ -2312,7 +2315,7 @@ impl Workbench {
         let Some((limit, _, label)) = line_overflow(text, self.stop_rendering_line_after) else { return };
         let tab_size = editor.document().indentation.tab_size;
         // The "Show more" span is text too; a press right of it is empty content.
-        let span_end = visible_column(text, limit, tab_size) as f32 + show_more_width(&label, char_width) / char_width;
+        let span_end = column_x(text, limit, tab_size) + show_more_width(&label, char_width) / char_width;
         if column_at_visible(text, visible, tab_size) + 1 >= limit && visible < span_end {
             self.stop_rendering_line_after = None;
             cx.notify();
@@ -2395,7 +2398,7 @@ impl Workbench {
         let tab_size = document.indentation.tab_size;
         let column = match line_overflow(text, self.stop_rendering_line_after) {
             // The reference puts a press on the "Show more" span before the last drawn char.
-            Some((limit, _, _)) if visible >= visible_column(text, limit, tab_size) as f32 => limit - 1,
+            Some((limit, _, _)) if visible >= column_x(text, limit, tab_size) => limit - 1,
             _ => column_at_visible(text, visible, tab_size),
         };
         Position::new(line, column)
@@ -2932,6 +2935,11 @@ impl EditorMetrics {
         let font_id = text_system.resolve_font(&font(EDITOR_FONT));
         let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).expect("Menlo has ASCII glyphs").width);
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
+        // fontMeasurements.ts measures U+FF4D, which the editor font lacks: shaping picks the fallback font.
+        let full_width = "\u{ff4d}";
+        let run = gpui::TextRun { len: full_width.len(), font: font(EDITOR_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let full_width_advance = f32::from(text_system.shape_line(full_width.into(), px(font_size), &[run], None).width);
+        crate::editor::set_full_width_columns(full_width_advance / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
         EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }
