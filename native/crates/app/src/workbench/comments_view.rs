@@ -2,7 +2,7 @@
 //! with its first comment (icon, author, time, the text's first line, `[Ln n]`) and, with replies, a second line
 //! naming the count and the last author. The title has the filter box with its Show Resolved, Show Unresolved and
 //! Sort By menu, and Collapse All. A thread row has `commentsView/commentThread/context`'s inline actions and context
-//! menu with Reply. shortcut: no filter highlights or history.
+//! menu with Reply. The filter matches draw no highlights: commentsTreeViewer.ts's renderers ignore the filter data.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -21,6 +21,7 @@ use super::panel::PanelView;
 use super::view_filter::ViewFilter;
 use crate::commands::Outcome;
 use crate::filters::matches_fuzzy;
+use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::markdown::{Block, MarkdownString, parse_labeling_images, plain_text};
 use crate::markers_filter::matches_fuzzy2;
@@ -59,7 +60,7 @@ impl ViewState {
             filter_view: InputView::default(),
             filter_focus: cx.focus_handle(),
             filtering: None,
-            filters: Filters { text: String::new(), show_resolved: true, show_unresolved: true, sort_by_updated: false },
+            filters: Filters { text: String::new(), history: HistoryNavigator::new(Vec::new(), 100), show_resolved: true, show_unresolved: true, sort_by_updated: false },
             menu_bounds: Rc::default(),
             tree_focus: cx.focus_handle(),
             selected: None,
@@ -70,6 +71,8 @@ impl ViewState {
 /// `CommentsFilters` and the applied filter text, stored in the view's memento.
 struct Filters {
     text: String,
+    /// The filter box's history (`filterHistory`), at HistoryInputBox's limit of 100.
+    history: HistoryNavigator,
     show_resolved: bool,
     show_unresolved: bool,
     /// `CommentsSortOrder.UpdatedAtDescending`, else `ResourceAscending`.
@@ -79,7 +82,7 @@ struct Filters {
 impl Filters {
     fn memento(&self) -> Value {
         let sort_by = if self.sort_by_updated { "updatedAtDescending" } else { "resourceAscending" };
-        json!({ "filter": self.text, "showResolved": self.show_resolved, "showUnresolved": self.show_unresolved, "sortBy": sort_by })
+        json!({ "filter": self.text, "filterHistory": self.history.elements(), "showResolved": self.show_resolved, "showUnresolved": self.show_unresolved, "sortBy": sort_by })
     }
 
     /// commentsTreeViewer.ts `Filter.filterCommentNode`: the resolved state, then the text on the comments' bodies
@@ -132,6 +135,8 @@ impl Workbench {
         view.filters.sort_by_updated = stored["sortBy"] == "updatedAtDescending";
         view.filters.text = stored["filter"].as_str().unwrap_or_default().to_owned();
         view.filter.set_value(view.filters.text.clone());
+        let history = stored["filterHistory"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        view.filters.history = HistoryNavigator::new(history, 100);
         self.register_panel_view(PanelView {
             id: COMMENTS_VIEW_ID,
             // mainThreadComments.ts registers the container and its view under the same id.
@@ -164,6 +169,19 @@ impl Workbench {
         });
         self.commands.register("workbench.actions.workbench.panel.comments.focusFilter", |workbench, _, window, cx| {
             window.focus(&workbench.comments.view.filter_focus, cx);
+            Outcome::done()
+        });
+        self.commands.register("commentsFocusFilter", |workbench, _, window, cx| {
+            window.focus(&workbench.comments.view.filter_focus, cx);
+            Outcome::done()
+        });
+        self.commands.register("commentsFocusViewFromFilter", |workbench, _, window, cx| {
+            workbench.select_first_comment_thread();
+            window.focus(&workbench.comments.view.tree_focus, cx);
+            Outcome::done()
+        });
+        self.commands.register("commentsClearFilterText", |workbench, _, window, cx| {
+            workbench.edit_comments_filter(|input| input.set_value(String::new()), window, cx);
             Outcome::done()
         });
         self.commands.register("comments.reply", |workbench, args, window, cx| {
@@ -216,10 +234,35 @@ impl Workbench {
         self.comments.view.filtering = Some(cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                workbench.comments.view.filters.text = workbench.comments.view.filter.value.clone();
+                let view = &mut workbench.comments.view;
+                view.filters.text = view.filter.value.clone();
+                view.filters.history.add_to_history(&view.filters.text, false);
                 workbench.comments_view_state_changed(cx);
             });
         }));
+    }
+
+    /// `history.showPrevious` and `history.showNext` in the filter box.
+    pub(super) fn show_comments_filter_history_value(&mut self, previous: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &mut self.comments.view;
+        let value = match previous {
+            true => view.filters.history.show_previous_value(&view.filter.value),
+            false => Some(view.filters.history.show_next_value(&view.filter.value)),
+        };
+        if let Some(value) = value {
+            self.edit_comments_filter(|input| input.set_value(value), window, cx);
+        }
+    }
+
+    /// `commentsFilterFocus` (the filter widget's `focusContextKey`) and the history input's keys.
+    pub(super) fn comments_filter_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+        let focused = self.comments.view.filter_focus.is_focused(window);
+        context.insert("commentsFilterFocus".into(), json!(focused));
+        if focused {
+            for key in ["inputFocus", "historyNavigationWidgetFocus", "historyNavigationForwardsEnabled", "historyNavigationBackwardsEnabled"] {
+                context.insert(key.into(), json!(true));
+            }
+        }
     }
 
     /// commentsView.ts `refresh`: with nothing selected, the first thread is focused and selected.
@@ -679,6 +722,35 @@ mod tests {
         assert_eq!(state, (1, Some(7)));
     }
 
+    /// viewFilter.ts: the filter is a history input whose applied texts are kept in the memento's `filterHistory`;
+    /// commentsViewActions.ts: Escape clears it and Cmd+Down focuses the tree while `commentsFilterFocus`.
+    #[gpui::test]
+    fn the_filter_keeps_its_history_and_escape_clears_it(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comments-filter-history", "one\n");
+        workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
+        let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+        let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.handle_comments_request("$registerCommentController", &[json!(1), json!("review"), json!("Review"), json!("test.ext")], window, cx));
+            drop(workbench.handle_comments_request("$createCommentThread", &[json!(1), json!(7), json!("t"), resource, range, json!([comment]), json!({ "value": "test.ext" }), json!(false)], window, cx));
+            drop(workbench.execute_command("workbench.action.focusCommentsPanel", Vec::new(), window, cx));
+        });
+        cx.simulate_keystrokes("cmd-f a n n");
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.simulate_keystrokes("escape");
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        let filter = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.comments.view.filter.value.clone(), workbench.comments.view.filters.text.clone()));
+        assert_eq!(filter(cx), (String::new(), String::new()));
+        cx.simulate_keystrokes("up");
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        assert_eq!(filter(cx), ("ann".to_owned(), "ann".to_owned()));
+        let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get(MEMENTO_KEY).map(str::to_owned).unwrap());
+        assert_eq!(serde_json::from_str::<Value>(&stored).unwrap()["filterHistory"], json!(["ann"]));
+        cx.simulate_keystrokes("cmd-down");
+        assert!(workbench.update_in(cx, |workbench, window, _| workbench.comments.view.tree_focus.is_focused(window)));
+    }
+
     /// commentsTreeViewer.ts `Filter`: the resolved state first, then the text on bodies and authors, `!` negating
     /// it unless the resource's name matched.
     #[test]
@@ -698,7 +770,7 @@ mod tests {
             is_template: false,
             state_styled_in: Vec::new(),
         };
-        let filters = |text: &str, show_resolved: bool| Filters { text: text.into(), show_resolved, show_unresolved: true, sort_by_updated: false };
+        let filters = |text: &str, show_resolved: bool| Filters { text: text.into(), history: HistoryNavigator::new(Vec::new(), 100), show_resolved, show_unresolved: true, sort_by_updated: false };
         let resolved = thread(Some(1), "Rename total", "Cid");
         assert!(filters("", true).thread_visible(&resolved, false));
         assert!(!filters("", false).thread_visible(&resolved, false));
