@@ -172,11 +172,15 @@ impl Workbench {
         let group = gpui::SharedString::from("outline-tree");
         let guides = self.tree_guides_in_group(group.clone(), rows.iter().map(|row| row.depth).collect(), &active);
         let inset = self.pane_row_inset();
-        let elements: Vec<AnyElement> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset)).into_any_element())
-            .collect();
+        // listView.ts renders only the rows in view; the window's height bounds the view before its first paint.
+        let list_scroll = self.outline_list_scroll(rows.len());
+        let first = ((list_scroll.scroll_top.max(0.) / ROW_HEIGHT) as usize).min(rows.len());
+        let end = (first + (f32::from(window.viewport_size().height) / ROW_HEIGHT).ceil() as usize + 1).min(rows.len());
+        let mut elements = vec![div().h(px(ROW_HEIGHT * first as f32)).flex_none().into_any_element()];
+        for (index, row) in rows.iter().enumerate().take(end).skip(first) {
+            elements.push(div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset)).into_any_element());
+        }
+        elements.push(div().h(px(ROW_HEIGHT * (rows.len() - end) as f32)).flex_none().into_any_element());
         let list = super::list_scroll::ListId::Outline;
         let sticky = if self.outline_pane.find.is_open() { Vec::new() } else { self.tree_sticky_rows(list, &rows.iter().map(|row| row.depth).collect::<Vec<_>>()) };
         let sticky_elements = sticky.iter().map(|sticky_row| self.outline_row(model_id, &rows[sticky_row.index], sticky_row.index, focused, focused_row == Some(rows[sticky_row.index].id), query.as_ref(), cx)).collect();
@@ -223,8 +227,11 @@ impl Workbench {
     /// The rows the tree shows: the groups of several providers, then each element below its expanded parent,
     /// siblings in the Sort By order (`OutlineTreeSorter`).
     pub(super) fn outline_rows<'a>(&self, model_id: u32, outline: &'a OutlineModel) -> Vec<Row<'a>> {
-        let expanded = |id: &str| self.outline_row_expanded(model_id, id);
-        let shown_kind = |element: &OutlineElement| self.shows_symbol_kind("outline", element.symbol.kind);
+        // Read each setting once: a lookup per symbol made the rows of a large outline cost a frame.
+        let collapsed_by_default = self.setting("outline.collapseItems") == "alwaysCollapse";
+        let expanded = |id: &str| collapsed_by_default == self.outline_pane.toggled.contains(&(model_id, id.to_string()));
+        let shown_kinds: Vec<bool> = (0..SHOW_KIND.len() as u64).map(|kind| self.shows_symbol_kind("outline", kind)).collect();
+        let shown_kind = |element: &OutlineElement| shown_kinds.get(element.symbol.kind as usize).copied().unwrap_or(true);
         let filter = self.outline_query().filter(|query| query.filter_mode);
         let shown = |element: &OutlineElement| shown_kind(element) && filter.as_ref().is_none_or(|query| query.keeps(element, &shown_kind));
         let sort_by = self.outline_pane.view_state.sort_by;

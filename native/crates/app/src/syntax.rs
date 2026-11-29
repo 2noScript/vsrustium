@@ -107,6 +107,9 @@ struct TokenStore {
     /// tokens change.
     brackets: Vec<Option<Vec<LineBracket>>>,
     plain_brackets: Vec<Option<Vec<LineBracket>>>,
+    /// abstractSyntaxTokenBackend.ts `AttachedViewHandler._computedLineRanges`: the lines in view last tokenized, and
+    /// whether their tokens were guessed.
+    viewport: Option<(usize, usize, bool)>,
 }
 
 impl TokenStore {
@@ -118,6 +121,7 @@ impl TokenStore {
         self.invalid.add_range(0..line_count);
         self.brackets = vec![None; line_count];
         self.plain_brackets = vec![None; line_count];
+        self.viewport = None;
     }
 
     /// `setEndState`: an end state that changed makes the next line's end state untrusted.
@@ -138,14 +142,12 @@ impl Tokenization {
 
     /// The token styles of line `index` over its tab-expanded text, brackets in their pair colors
     /// (`editor.bracketPairColorization.enabled` defaults on); none without a grammar.
-    // shortcut: tokenizes from the first untrusted line down to this one, where upstream's `tokenizeViewport` guesses a
-    // start state above the viewport (`tokenizeHeuristically`); upgrade when scrolling far before the background is done stalls.
     pub fn highlights(&self, theme: &Theme, languages: &Languages, lines: &[String], index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
         if self.grammar.is_none() {
             return Vec::new();
         }
         let brackets = self.brackets(theme, languages, lines);
-        self.tokenize_to(lines, index);
+        self.tokenize_for_view(lines, index);
         let tokenized = self.lines.borrow();
         let highlights = token_highlights(&theme.tokens, &lines[index], &tokenized.tokens[index], tab_size);
         let expanded_offset = expanded_offsets(&lines[index], tab_size);
@@ -184,7 +186,7 @@ impl Tokenization {
         if self.grammar.is_none() {
             return default_run;
         }
-        self.tokenize_to(lines, index);
+        self.tokenize_for_view(lines, index);
         let tokenized = self.lines.borrow();
         let tokens = &tokenized.tokens[index];
         if tokens.is_empty() {
@@ -201,7 +203,7 @@ impl Tokenization {
             return starts;
         }
         let brackets = self.brackets(theme, languages, lines);
-        self.tokenize_to(lines, index);
+        self.tokenize_for_view(lines, index);
         let tokenized = self.lines.borrow();
         let mut previous = None;
         let mut start = 0;
@@ -360,6 +362,7 @@ impl Tokenization {
         if store.tokens.is_empty() {
             return;
         }
+        store.viewport = None;
         store.tokens.splice(start + 1..=end, (1..new_line_count).map(|_| Vec::new()));
         store.end_states.splice(start..end, (1..new_line_count).map(|_| None));
         store.invalid.add_range_and_resize(start..end + 1, new_line_count);
@@ -426,6 +429,54 @@ impl Tokenization {
         DocumentBrackets::from_lines(&found, document_end)
     }
 
+    /// tokenizerSyntaxTokenBackend.ts `refreshRange` for lines `first..=last` in view, once per range
+    /// (`AttachedViewHandler.update`).
+    pub fn tokenize_viewport(&self, lines: &[String], first: usize, last: usize) {
+        if self.grammar.is_none() || lines.is_empty() {
+            return;
+        }
+        let last = last.min(lines.len() - 1);
+        if self.synced(lines).viewport.is_some_and(|(computed_first, computed_last, _)| (computed_first, computed_last) == (first, last)) {
+            return;
+        }
+        let guessed = self.tokenize_heuristically(lines, first, last);
+        self.lines.borrow_mut().viewport = Some((first, last, guessed));
+    }
+
+    /// textModelTokens.ts `tokenizeHeuristically`: lines in view past the first untrusted one get tokens from a
+    /// guessed start state, and the background tokenizes them again (`requestTokens`); true then.
+    fn tokenize_heuristically(&self, lines: &[String], first: usize, last: usize) -> bool {
+        let first_invalid = self.synced(lines).invalid.min().unwrap_or(usize::MAX);
+        if last <= first_invalid {
+            return false;
+        }
+        if first <= first_invalid {
+            self.tokenize_to(lines, last);
+            return false;
+        }
+        let grammar = self.grammar.as_ref().expect("checked by the caller");
+        let mut store = self.synced(lines);
+        let mut state = guess_start_state(grammar, &store, lines, first);
+        for line in first..=last {
+            let (tokens, end_state) = tokenize_text(grammar, lines, line, state.as_ref());
+            store.tokens[line] = tokens;
+            store.brackets[line] = None;
+            store.plain_brackets[line] = None;
+            state = Some(end_state);
+        }
+        store.invalid.add_range(first..last + 1);
+        true
+    }
+
+    /// The view's reads: tokenizerSyntaxTokenBackend.ts `getLineTokens` takes the tokens as they are while the lines
+    /// in view hold guessed ones, else the lines up to `index` are tokenized.
+    fn tokenize_for_view(&self, lines: &[String], index: usize) {
+        if self.synced(lines).viewport.is_some_and(|(_, _, guessed)| guessed) {
+            return;
+        }
+        self.tokenize_to(lines, index);
+    }
+
     /// `updateTokensUntilLine`: tokenizes each line with an untrusted end state up to line `index`.
     fn tokenize_to(&self, lines: &[String], index: usize) {
         let mut store = self.synced(lines);
@@ -485,27 +536,65 @@ impl Tokenization {
 
     fn tokenize_line(&self, store: &mut TokenStore, lines: &[String], line: usize) {
         let grammar = self.grammar.as_ref().expect("tokenized with a grammar");
-        let text = &lines[line];
         let previous = match line {
             0 => None,
             _ => Some(store.end_states[line - 1].as_ref().expect("a line before the first untrusted one has its end state")),
         };
-        let result = if text.encode_utf16().count() > MAX_TOKENIZATION_LINE_LENGTH {
-            None
-        } else {
-            // A grammar regex Oniguruma cannot run leaves the line without tokens, as nullTokenize does upstream.
-            grammar.tokenize_line(text, previous).map_err(|error| eprintln!("tokenizing line {}: {error}", line + 1)).ok()
-        };
-        let (tokens, state) = match (result, previous) {
-            (Some(entry), _) => entry,
-            (None, Some(state)) => (Vec::new(), state.clone()),
-            (None, None) => (Vec::new(), grammar.tokenize_line("", None).expect("an empty line tokenizes").1),
-        };
+        let (tokens, state) = tokenize_text(grammar, lines, line, previous);
         store.tokens[line] = tokens;
         store.brackets[line] = None;
         store.plain_brackets[line] = None;
         store.set_end_state(line, state);
     }
+}
+
+/// `safeTokenize` of line `line` after `previous` (none at the grammar's start): a line longer than
+/// `MAX_TOKENIZATION_LINE_LENGTH` gets no tokens and passes the state through.
+fn tokenize_text(grammar: &Grammar, lines: &[String], line: usize, previous: Option<&State>) -> (Vec<Token>, State) {
+    let text = &lines[line];
+    let result = if text.encode_utf16().count() > MAX_TOKENIZATION_LINE_LENGTH {
+        None
+    } else {
+        // A grammar regex Oniguruma cannot run leaves the line without tokens, as nullTokenize does upstream.
+        grammar.tokenize_line(text, previous).map_err(|error| eprintln!("tokenizing line {}: {error}", line + 1)).ok()
+    };
+    match (result, previous) {
+        (Some(entry), _) => entry,
+        (None, Some(state)) => (Vec::new(), state.clone()),
+        (None, None) => (Vec::new(), grammar.tokenize_line("", None).expect("an empty line tokenizes").1),
+    }
+}
+
+/// textModelTokens.ts `guessStartState` with `findLikelyRelevantLines`: the lines above `line` each less indented
+/// than the one below, up to one whose start state is known, tokenized from that state; none is the grammar's start.
+fn guess_start_state(grammar: &Grammar, store: &TokenStore, lines: &[String], line: usize) -> Option<State> {
+    // `getLineFirstNonWhitespaceColumn`: 1-based, 0 for a line of spaces and tabs only.
+    let first_non_whitespace_column = |text: &str| text.find(|char| char != ' ' && char != '\t').map_or(0, |index| index + 1);
+    let mut column = first_non_whitespace_column(&lines[line]);
+    let mut relevant = Vec::new();
+    let mut initial_state = None;
+    for above in (0..line).rev() {
+        if column <= 1 {
+            break;
+        }
+        let above_column = first_non_whitespace_column(&lines[above]);
+        if above_column == 0 || above_column >= column {
+            continue;
+        }
+        relevant.push(above);
+        column = above_column;
+        // `getStartState`: line 0 starts in the grammar's start state, another after the end state above it.
+        let start_state = if above == 0 { Some(None) } else { store.end_states[above - 1].as_ref().map(Some) };
+        if let Some(start_state) = start_state {
+            initial_state = start_state.cloned();
+            break;
+        }
+    }
+    let mut state = initial_state;
+    for &relevant_line in relevant.iter().rev() {
+        state = Some(tokenize_text(grammar, lines, relevant_line, state.as_ref()).1);
+    }
+    state
 }
 
 /// The non-transparent `editorBracketHighlight.foreground1..6`, the colors levels cycle through.
@@ -659,6 +748,26 @@ mod tests {
         assert_eq!(tokens.line_tokens(&lines, 2).iter().find(|(_, token_type, _)| *token_type == textmate::StandardTokenType::Comment), None);
     }
 
+    /// textModelTokens.ts `tokenizeHeuristically`: lines in view far below the tokenized ones get their tokens from a
+    /// state guessed from the less indented lines above, without the lines between; the background tokenizes them again.
+    #[test]
+    fn lines_in_view_past_the_tokenized_ones_are_tokenized_from_a_guessed_state() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let lines: Vec<String> = (0..5000).flat_map(|index| [format!("class C{index} {{"), "  run() {".into(), "    return `a${b}`;".into(), "  }".into(), "}".into()]).collect();
+        let scopes = |tokens: &Tokenization, line: usize| tokens.lines.borrow().tokens[line].iter().map(|token| token.scopes.names().join(" ")).collect::<Vec<_>>();
+        let accurate = Tokenization::new(languages.grammars.grammar("typescript"));
+        accurate.tokenize_to(&lines, 20_060);
+        let mut tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        tokens.tokenize_viewport(&lines, 20_002, 20_060);
+        assert_eq!(tokens.lines.borrow().invalid.min(), Some(0), "the lines above the view are left to the background");
+        assert_eq!(scopes(&tokens, 20_002), scopes(&accurate, 20_002), "the guessed state is the class's method body");
+        assert!(tokens.highlights(&load_theme(&extensions, "Dark Modern").unwrap(), &languages, &lines, 100, 4).is_empty(), "the view reads the tokens as they are");
+        while tokens.tokenize_in_background(&lines, std::time::Duration::from_secs(1)) {}
+        assert_eq!(tokens.lines.borrow().invalid.min(), None);
+        assert_eq!(scopes(&tokens, 20_060), scopes(&accurate, 20_060));
+    }
+
     /// Each line's brackets are found again after an edit to it, and after a retokenizing that changed its tokens.
     #[test]
     fn a_line_s_brackets_are_read_again_when_its_text_or_tokens_change() {
@@ -699,6 +808,7 @@ mod tests {
         let editor = group.active_mut().unwrap();
         let frame = |editor: &crate::editor::OpenEditor, line: usize, column: usize| {
             let lines = &editor.document().lines;
+            editor.document().tokens.tokenize_viewport(lines, line.saturating_sub(30), line + 29);
             for index in line.saturating_sub(30)..(line + 30).min(lines.len()) {
                 editor.document().tokens.highlights(&theme, &languages, lines, index, 4);
             }
