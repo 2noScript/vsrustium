@@ -430,6 +430,10 @@ pub struct Workbench {
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
     pub editor_focus: FocusHandle,
+    /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
+    merge_input_focus: [FocusHandle; 2],
+    /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
+    multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
     editor_tab_focus: FocusHandle,
     /// bannerController.ts: the banner element is focusable (`tabIndex = 0`) inside the editor's DOM node.
@@ -785,6 +789,8 @@ impl Workbench {
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
             editor_focus: cx.focus_handle(),
+            merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
+            multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),

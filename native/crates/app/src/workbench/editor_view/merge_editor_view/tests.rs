@@ -146,6 +146,37 @@ fn open_contents_json_asks_for_the_json_and_the_result(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// commands.ts `ToggleBetweenInputs`: input 1 takes the focus unless it has it, else input 2; typing then reaches no
+/// editor and the result's `isMergeResultEditor` goes with its focus.
+#[gpui::test]
+fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-toggle-inputs", cx);
+    let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&dir.join("result.txt")) });
+    run(&workbench, cx, "_open.mergeEditor", vec![args]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        window.focus(&workbench.editor_focus, cx);
+    });
+    cx.run_until_parked();
+    let focus = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let [input1, input2] = &workbench.merge_input_focus;
+            ([input1.is_focused(window), input2.is_focused(window)], workbench.key_context(window)["isMergeResultEditor"].clone())
+        })
+    };
+    assert_eq!(focus(cx), ([false, false], json!(true)));
+    cx.simulate_keystrokes("shift-cmd-t");
+    assert_eq!(focus(cx), ([true, false], json!(false)));
+    cx.simulate_keystrokes("x");
+    let result = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
+    assert_eq!(result, "one\ntwo\nthree", "a focused input takes no typing into the result");
+    cx.simulate_keystrokes("shift-cmd-t");
+    assert_eq!(focus(cx), ([false, true], json!(false)));
+    cx.simulate_keystrokes("shift-cmd-t");
+    assert_eq!(focus(cx), ([true, false], json!(false)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The unhandled conflicts after the next frame's `update_merge_editor`.
 fn unhandled_after_frame(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> usize {
     workbench.update(cx, |workbench, cx| workbench.update_merge_editor(cx));
