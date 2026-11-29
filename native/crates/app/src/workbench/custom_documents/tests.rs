@@ -319,6 +319,35 @@ fn each_group_s_custom_text_editor_has_its_own_webview(cx: &mut TestAppContext) 
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// mainThreadCustomEditors.ts `resolveWebview` passes `editorGroupToColumn` of the editor's group; a copy into a new
+/// window (`copyEditorToNewWindow`) gets a webview of its own, like a split.
+#[gpui::test]
+fn custom_text_editors_resolve_in_their_group_s_column(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let args = [extension, json!("test.text"), json!({}), json!({ "supportsMove": false }), json!(false)];
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        drop(workbench.open_with_resolver(&resource(&dir), Some("test.text"), json!({ "pinned": true }), window, cx));
+    });
+    cx.run_until_parked();
+    let mut resolved = Vec::new();
+    let mut resolve = |cx: &mut VisualTestContext| {
+        let message = next(&receiver, "$resolveCustomEditor");
+        resolved.push((message.args[1].clone(), message.args[4].clone()));
+        answer(message, Value::Null, cx);
+    };
+    resolve(cx);
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    resolve(cx);
+    run(&workbench, "workbench.action.copyEditorToNewWindow", cx);
+    resolve(cx);
+    let expected = [(json!("custom-editor-1"), json!(0)), (json!("custom-editor-2"), json!(1)), (json!("custom-editor-3"), json!(2))];
+    assert_eq!(resolved, expected);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// editorResolverService.ts `doHandleConflictingDefaults`: two default editors for a.bin and no association warn once;
 /// closing the warning keeps the first and stores the editors for `*.bin`, so the next open does not ask.
 #[gpui::test]
