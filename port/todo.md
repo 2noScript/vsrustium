@@ -75,7 +75,6 @@ Ledger wording:
 - [ ] extensionHost launch type (contrib/debug) L
 - [ ] Debug hover and inline values: debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) are not ported (contrib/debug) L
 - [ ] Testing view count badge: testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) is not ported (contrib/testing) M
-- [ ] testing_service.rs:235 workspace trust prompt (contrib/testing) S
 - [ ] task_service.rs:394 Tasks output channel; :601 `${selectedText}` (contrib/tasks, configurationResolver) S
 - [ ] timeline_view.rs:354 pageSize from view height (contrib/timeline) S
 - [ ] local_history_actions.rs:133 extension FS provider resources (contrib/localHistory) M
