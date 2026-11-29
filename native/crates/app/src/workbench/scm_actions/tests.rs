@@ -267,3 +267,34 @@ fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut Test
     assert_eq!(graph(&workbench, cx).0, false, "at the top a background change refreshes too");
     assert_ne!(graph(&workbench, cx).1, stale);
 }
+
+/// scmViewPane.ts `ResourceRenderer` and `onListContextMenu`: a tree mode folder shows
+/// `MenuId.SCMResourceFolderContext`, run with the folder's resources (git's `git.stage` on a folder).
+#[gpui::test]
+fn a_folder_row_shows_the_resource_folder_menu_with_its_resources(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-resource-folder", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = |handle: u64, path: &str| json!([handle, { "scheme": "file", "path": path }, [null, null], "Modified", false, false, "", null, null, null]);
+    let groups = json!([[2, "workingTree", "Changes", {}, false]]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), groups, json!([[2, [[0, 0, [raw(1, "/w/repo/src/a.ts"), raw(2, "/w/repo/c.ts"), raw(3, "/w/repo/src/b.ts")]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let when = crate::contextkey::Expr::deserialize("scmProvider == git && scmResourceGroup == workingTree");
+        workbench.menus.push(MenuItem { menu: MenuId::ScmResourceFolderContext, entry: Entry::Command { id: "git.stage".into(), precondition: None, toggled: None, alt: None }, title: "Stage Changes".into(), group: "1_modification".into(), order: 0., when: when.clone() });
+        workbench.menus.push(MenuItem { menu: MenuId::ScmResourceFolderContext, entry: Entry::Command { id: "git.clean".into(), precondition: None, toggled: None, alt: None }, title: "Discard Changes".into(), group: "inline".into(), order: 1., when });
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let folder = cx.debug_bounds("scm-folder-0-2-src").expect("the tree shows the src folder").center();
+    cx.simulate_mouse_down(folder, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the folder's context menu opens");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { id, .. }] if id == "git.stage"), "{:?}", menu.levels[0].actions);
+        let resource = |handle: u64| json!({ "$mid": 3, "sourceControlHandle": 0, "groupHandle": 2, "handle": handle });
+        assert_eq!(menu.args, [resource(1), resource(3)]);
+    });
+}

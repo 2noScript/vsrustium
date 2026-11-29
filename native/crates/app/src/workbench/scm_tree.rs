@@ -4,14 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{ClickEvent, Context, Div, Stateful, div, prelude::*, px};
-use serde_json::json;
+use gpui::{Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Stateful, Window, div, prelude::*, px};
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::scm_view::{INDENT, ROW_HEIGHT, TWISTIE};
 use crate::commands::Outcome;
 use crate::explorer::compare_file_names;
 use crate::file_icons::FolderIcon;
+use crate::menus::MenuId;
 use crate::scm::{Group, Provider, Resource};
 use crate::search_model::compare_paths;
 
@@ -46,15 +47,24 @@ impl Workbench {
         }
     }
 
-    /// `ResourceRenderer` of a folder node: twistie, folder icon and the compressed label; a click toggles it.
-    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// `ResourceRenderer` of a folder node: twistie, folder icon, the compressed label and `MenuId.SCMResourceFolderContext`
+    /// inline on hover and as its context menu, run with the folder's resources (`RepositoryPaneActionRunner`).
+    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let key = (provider.handle, group.handle, path);
         let expanded = !self.scm.collapsed_folders.contains(&key);
         let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(&label), is_root: false, expanded }, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
         let id = gpui::SharedString::from(format!("scm-folder-{}-{}-{}", provider.handle, group.handle, key.2.display()));
+        let context = self.scm_context(provider, Some(group), None, window);
+        let root = PathBuf::from(provider.root_uri["path"].as_str().unwrap_or_default());
+        let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
+        let args: Vec<Value> = folder_resources(&root.join(&key.2), &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect();
+        let actions = self.inline_actions(MenuId::ScmResourceFolderContext, None, &context, args.clone(), foreground, cx);
+        let selector = id.to_string();
         div()
-            .id(id)
+            .id(id.clone())
+            .debug_selector(move || selector)
+            .group(id.clone())
             .h(px(ROW_HEIGHT))
             .pl(px(INDENT * (1 + depth) as f32))
             .pr(px(12.))
@@ -68,9 +78,14 @@ impl Workbench {
                 }
                 cx.notify();
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceFolderContext, &context, |group| group != "inline");
+                workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+            }))
             .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground))
             .child(icon.mr(px(6.)))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(label))
+            .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
     }
 
     pub(super) fn scm_tree_mode(&self) -> bool {
@@ -96,6 +111,39 @@ impl Workbench {
 
 fn resource_path(resource: &Resource) -> PathBuf {
     PathBuf::from(resource.uri["path"].as_str().unwrap_or_default())
+}
+
+/// `ResourceTree.collect` of the folder at `folder`: its resources depth first, each node's children in the order
+/// they were added.
+pub fn folder_resources(folder: &Path, paths: &[PathBuf]) -> Vec<usize> {
+    let inside: Vec<(usize, Vec<String>)> = paths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| path.strip_prefix(folder).ok().map(|relative| (index, relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect())))
+        .collect();
+    // A resource at the folder's own path is the node's element, collected before its children.
+    let mut resources: Vec<usize> = inside.iter().filter(|(_, parts)| parts.is_empty()).map(|(index, _)| *index).collect();
+    collect(&inside.iter().filter(|(_, parts)| !parts.is_empty()).map(|(index, parts)| (*index, parts.as_slice())).collect::<Vec<_>>(), &mut resources);
+    resources
+}
+
+fn collect(nodes: &[(usize, &[String])], resources: &mut Vec<usize>) {
+    let mut names: Vec<&String> = Vec::new();
+    for (_, parts) in nodes {
+        if !names.contains(&&parts[0]) {
+            names.push(&parts[0]);
+        }
+    }
+    for name in names {
+        let mut deeper = Vec::new();
+        for (index, parts) in nodes.iter().filter(|(_, parts)| parts[0] == *name) {
+            match parts.len() {
+                1 => resources.push(*index),
+                _ => deeper.push((*index, &parts[1..])),
+            }
+        }
+        collect(&deeper, resources);
+    }
 }
 
 /// `SCMTreeSorter` in list mode.
@@ -201,6 +249,15 @@ mod tests {
         );
         let collapsed = tree_rows(Path::new("/r"), &paths, true, &|path| path == Path::new("lib"));
         assert_eq!(collapsed.len(), 5);
+    }
+
+    /// A folder row's actions get `ResourceTree.collect` of its node: depth first in insertion order.
+    #[test]
+    fn a_folder_collects_its_resources_depth_first() {
+        let resources = resources(&["src/b.ts", "src/deep/x.ts", "lib/one.ts", "src/a.ts", "src/deep/y.ts"]);
+        let paths: Vec<PathBuf> = resources.iter().map(resource_path).collect();
+        assert_eq!(folder_resources(Path::new("/r/src"), &paths), [0, 1, 4, 3]);
+        assert_eq!(folder_resources(Path::new("/r/src/deep"), &paths), [1, 4]);
     }
 
     #[test]
