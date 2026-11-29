@@ -1626,7 +1626,7 @@ impl Workbench {
     pub(in crate::workbench) fn folder_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> view_panes::ViewPane {
         // explorerViewlet.ts: the empty view shows while `workspaceFolderCount` is 0, in an empty workspace too.
         let Some(tree) = self.folder.as_ref().filter(|tree| !tree.workspace.folders.is_empty()) else {
-            return view_panes::ViewPane { id: view_panes::EMPTY_VIEW, title: "No Folder Opened".into(), description: None, actions: None, show_actions: false, body: self.empty_view(window, cx).into_any_element() };
+            return view_panes::ViewPane { id: view_panes::EMPTY_VIEW, title: "No Folder Opened".into(), description: None, actions: None, draws_more: false, show_actions: false, body: self.empty_view(window, cx).into_any_element() };
         };
         let foreground = self.foreground_or("sideBar.foreground");
         // explorerviewlet.css: in high contrast an explorer item has a 20px line from the row top, 1px above center.
@@ -1837,7 +1837,7 @@ impl Workbench {
         // explorerView.ts `setEditable`: no horizontal scrolling while a name is edited.
         let horizontal = self.horizontal_scrolling(list_scroll::ListId::Explorer) && self.explorer.edit.is_none();
         let explorer_focused = self.explorer.focus.is_focused(window);
-        view_panes::ViewPane { id: view_panes::FILE_VIEW, title: folder_name, description: None, actions: None, show_actions: explorer_focused, body:
+        view_panes::ViewPane { id: view_panes::FILE_VIEW, title: folder_name, description: None, actions: None, draws_more: false, show_actions: explorer_focused, body:
                 div().id("explorer-pane").relative().flex_1().min_h_0().flex().flex_col()
                 .child(
                 div()

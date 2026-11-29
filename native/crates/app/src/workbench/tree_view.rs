@@ -420,7 +420,7 @@ impl Workbench {
             .children(message)
             .children(rows)
             .into_any_element();
-        super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), show_actions: focused, body }
+        super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), draws_more: false, show_actions: focused, body }
     }
 
     /// treeView.ts `showMessage` in views.css `.message`: a string as text, a markdown string by `processMessage`.

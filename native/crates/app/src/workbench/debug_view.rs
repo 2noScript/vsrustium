@@ -292,7 +292,7 @@ impl Workbench {
             bar.into_any_element()
         });
         let body = div().id(id).flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element();
-        super::view_panes::ViewPane { id, title: title.into(), description: None, actions: bar, show_actions: false, body }
+        super::view_panes::ViewPane { id, title: title.into(), description: None, actions: bar, draws_more: false, show_actions: false, body }
     }
 
     /// breakpointsView.ts `hintContainer`: `$(warning)` 3px after the title, shown by `update_breakpoints_hint`.

@@ -63,6 +63,8 @@ pub struct TimelineView {
 enum ToolbarRun {
     Command(String),
     Menu(Vec<MenuAction>, HashMap<String, Value>),
+    /// The "...": its menu takes the Views submenu while the view is merged with its container.
+    More(Vec<MenuAction>, HashMap<String, Value>),
 }
 
 impl TimelineView {
@@ -699,6 +701,7 @@ impl Workbench {
             title: "Timeline".into(),
             description: Some(description).filter(|description| !description.is_empty()),
             actions: Some(self.timeline_title_actions(window, cx).into_any_element()),
+            draws_more: self.timeline_toolbar(window).iter().any(|(_, _, run)| matches!(run, ToolbarRun::More(..))),
             show_actions: self.timeline.focus.is_focused(window),
             body: body.into_any_element(),
         }
@@ -729,7 +732,7 @@ impl Workbench {
         }
         let secondary_actions = menu_actions(&secondary, MenuId::TimelineTitle, &context);
         if !secondary_actions.is_empty() {
-            items.push((Some("ellipsis"), "More Actions...".into(), ToolbarRun::Menu(secondary_actions, context)));
+            items.push((Some("ellipsis"), "More Actions...".into(), ToolbarRun::More(secondary_actions, context)));
         }
         items
     }
@@ -746,7 +749,8 @@ impl Workbench {
             let item = match (icon, run) {
                 (None, ToolbarRun::Command(id)) => self.command_button(&id, title, args.clone(), foreground, cx),
                 (Some(icon), ToolbarRun::Command(id)) => self.timeline_action(icon, id, title, args.clone(), foreground, cx),
-                (icon, ToolbarRun::Menu(actions, context)) => self.timeline_dropdown(icon.unwrap_or("ellipsis"), title, actions, context, args.clone(), foreground, cx),
+                (icon, ToolbarRun::Menu(actions, context)) => self.timeline_dropdown(icon.unwrap_or("ellipsis"), title, actions, context, false, args.clone(), foreground, cx),
+                (icon, ToolbarRun::More(actions, context)) => self.timeline_dropdown(icon.unwrap_or("ellipsis"), title, actions, context, true, args.clone(), foreground, cx),
             };
             let bounds = self.timeline.toolbar_bounds.clone();
             let tracker = canvas(move |painted, _, _| bounds.borrow_mut().insert(index, painted), |_, _, _, _| {}).absolute().size_full();
@@ -814,14 +818,14 @@ impl Workbench {
                 self.dismiss_hover(cx);
                 let args = vec![self.timeline.model.uri.clone().unwrap_or(Value::Null)];
                 let (_, _, run) = items.into_iter().nth(index).expect("index is below the item count");
-                match run {
-                    ToolbarRun::Command(id) => drop(self.execute_command(&id, args, window, cx)),
-                    ToolbarRun::Menu(actions, context) => {
-                        let bounds = self.timeline.toolbar_bounds.borrow().get(&index).copied().unwrap_or_default();
-                        let anchor = Bounds::new(gpui::point(bounds.origin.x, bounds.origin.y + bounds.size.height), Default::default());
-                        self.show_context_menu_actions(actions, &context, anchor, args, window, cx);
-                    }
-                }
+                let (actions, context) = match run {
+                    ToolbarRun::Command(id) => return drop(self.execute_command(&id, args, window, cx)),
+                    ToolbarRun::Menu(actions, context) => (actions, context),
+                    ToolbarRun::More(actions, context) => (self.view_secondary_actions(TIMELINE_VIEW_ID, actions), context),
+                };
+                let bounds = self.timeline.toolbar_bounds.borrow().get(&index).copied().unwrap_or_default();
+                let anchor = Bounds::new(gpui::point(bounds.origin.x, bounds.origin.y + bounds.size.height), Default::default());
+                self.show_context_menu_actions(actions, &context, anchor, args, window, cx);
                 return;
             }
             _ => return,
@@ -838,14 +842,16 @@ impl Workbench {
         }))
     }
 
-    /// A toolbar icon that shows `actions` as a menu below it (`DropdownMenuActionViewItem`).
+    /// A toolbar icon that shows `actions` as a menu below it (`DropdownMenuActionViewItem`); the view's "..." when
+    /// `more`.
     #[allow(clippy::too_many_arguments, reason = "the menu, its context and arguments, and the icon")]
-    fn timeline_dropdown(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn timeline_dropdown(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, more: bool, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
         self.timeline_icon_button(icon, title, foreground).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.show_context_menu_actions(actions.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                let actions = if more { workbench.view_secondary_actions(TIMELINE_VIEW_ID, actions.clone()) } else { actions.clone() };
+                workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
             }),
         )
     }
