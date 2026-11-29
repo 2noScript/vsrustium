@@ -107,7 +107,8 @@ impl Workbench {
             _ => None,
         };
         // A screenshot draws the cursor as ref-screenshot's `editor.cursorBlinking: solid` does.
-        let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
+        // viewCursors.ts `_getCursorBlinking`: a read-only editor's cursor is solid.
+        let readonly = self.active_editor_readonly().is_some();
         let Some(style) = style.filter(|_| !self.input_carets_hidden && !readonly) else {
             *blink = CursorBlink::default();
             return Some(SOLID);
