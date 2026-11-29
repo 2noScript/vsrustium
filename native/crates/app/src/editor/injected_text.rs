@@ -88,8 +88,21 @@ pub enum WrapWidth {
     Fixed,
     /// An inlay hint: its label chars between its `paddingLeft` and `paddingRight` whitespace (width-only
     /// injections) of these columns; the `editor.inlayHints.padding` box (`padding` columns each side) and font size
-    /// do not count.
-    Hint { left: f32, right: f32, padding: f32 },
+    /// do not count. The box's left side is on the first label part (its chars end at `first_part_end`), its right
+    /// side on the last (from `last_part_start`).
+    Hint { left: f32, right: f32, padding: f32, first_part_end: usize, last_part_start: usize },
+}
+
+impl WrapWidth {
+    /// A wrap before label char `index` of a hint cuts its part's span in two, and each piece takes the part's
+    /// padding (inlayHintsController.ts `cssProperties.padding`): the right side added to the piece before the wrap
+    /// and the left side to the piece after it, in columns.
+    pub fn hint_split_padding(&self, index: usize) -> (f32, f32) {
+        let WrapWidth::Hint { padding, first_part_end, last_part_start, .. } = *self else { return (0., 0.) };
+        let right = if index > last_part_start { padding } else { 0. };
+        let left = if index < first_part_end { padding } else { 0. };
+        (right, left)
+    }
 }
 
 /// One injected text before the char at `position` (after the line's last char at its length).
@@ -287,7 +300,15 @@ impl OpenEditor {
     /// The x of every column of model line `line`.
     pub fn line_layout(&self, line: usize) -> LineLayout {
         let document = self.document();
-        LineLayout::new(&document.lines[line], document.indentation.tab_size, self.injected_text_on(line).iter().map(|injection| (injection.position.column, injection.columns, injection.content.as_str())))
+        let splits = self.hint_splits(line);
+        let columns = |index: usize, injection: &InjectedText| {
+            let split_padding = |(_, char): &(usize, usize)| -> f32 {
+                let (right, left) = injection.wrap.hint_split_padding(*char);
+                right + left
+            };
+            injection.columns + splits.iter().filter(|(split, _)| *split == index).map(split_padding).sum::<f32>()
+        };
+        LineLayout::new(&document.lines[line], document.indentation.tab_size, self.injected_text_on(line).iter().enumerate().map(|(index, injection)| (injection.position.column, columns(index, injection), injection.content.as_str())))
     }
 
     /// `changeDecorations` of one owner's injected text: replaces what it injected before; the lines with

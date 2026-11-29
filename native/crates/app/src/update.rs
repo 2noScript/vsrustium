@@ -3,6 +3,7 @@
 //! by a helper after the app quits. The feed format is in port/notes.md ("Update feed").
 
 pub mod install;
+pub mod unattended_restart;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -435,6 +436,11 @@ impl UpdateService {
         let state = State::Restarting { update: update.clone(), app: app.clone() };
         self.set_state(state, cx);
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_state_for_tests(&mut self, state: State, cx: &mut Context<Self>) {
+        self.set_state(state, cx);
     }
 
     pub fn cancel_restart(&mut self, cx: &mut Context<Self>) {

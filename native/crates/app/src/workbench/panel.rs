@@ -100,10 +100,10 @@ type TabLayoutKey = (Pixels, Vec<&'static str>, Option<&'static str>, bool);
 /// A composite bar tab being dragged (`CompositeDragAndDropData` of type `composite`), drawn as its label.
 #[derive(Clone)]
 pub(super) struct DraggedComposite {
-    id: &'static str,
-    label: SharedString,
-    foreground: Rgba,
-    background: Rgba,
+    pub id: &'static str,
+    pub label: SharedString,
+    pub foreground: Rgba,
+    pub background: Rgba,
 }
 
 impl Render for DraggedComposite {
@@ -416,7 +416,10 @@ impl Workbench {
         let mut overflowing = Vec::new();
         for tab in self.part_tabs(part) {
             match shown.contains(&tab.id) {
-                true => tabs.push(self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, Some(tab.id) == active, tabs.is_empty(), background, window, cx), cx).into_any_element()),
+                true => {
+                    let item = self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, Some(tab.id) == active, tabs.is_empty(), background, window, cx), cx);
+                    tabs.push(self.with_composite_menu(item, tabs_bar, tab.id, part, cx).into_any_element());
+                }
                 false => overflowing.push(MenuAction::Command { id: format!("{}.focus", tab.view), title: panel_tab_label(&tab, self), enabled: true, checked: Some(tab.id) == active, alt: None }),
             }
         }

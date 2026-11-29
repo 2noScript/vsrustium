@@ -157,12 +157,18 @@ fn wrapping_counts_the_injected_width_and_breaks_before_it() {
 
 /// monospaceLineBreaksComputer.ts measures a hint's label chars and its `paddingLeft` whitespace, not its padding
 /// box: "ab |_[cccc |dddd]_|xy" breaks inside the hint before `dddd`, past the whitespace, the box's left side and 5
-/// label chars, as the hint draws them.
+/// label chars. Each view line's span of the label draws its own box (inlayHintsController.ts `cssProperties.padding`
+/// on the label's class), so the first ends past its right side too.
 #[test]
 fn wrapping_a_padded_inlay_hint_skips_its_padding_box() {
     let classifier = Classifier::new(BREAK_BEFORE, BREAK_AFTER);
-    let hint = injection(3, 13., "cccc dddd", WrapWidth::Hint { left: 1., right: 1., padding: 1. });
-    let breaks = line_breaks(&classifier, "ab xy", &wrap_options(), &[hint]).unwrap();
+    let hint = |first_part_end, last_part_start| injection(3, 13., "cccc dddd", WrapWidth::Hint { left: 1., right: 1., padding: 1., first_part_end, last_part_start });
+    let breaks = line_breaks(&classifier, "ab xy", &wrap_options(), &[hint(9, 0)]).unwrap();
     assert_eq!(breaks.offsets, [3, 5]);
+    assert!((breaks.injected[0] - 8.).abs() < 1e-4, "{:?}", breaks.injected);
+    assert_eq!(breaks.hint_splits, [(0, 5)]);
+    // Label parts "cccc " and "dddd": the wrap between them cuts no span.
+    let breaks = line_breaks(&classifier, "ab xy", &wrap_options(), &[hint(5, 5)]).unwrap();
     assert!((breaks.injected[0] - 7.).abs() < 1e-4, "{:?}", breaks.injected);
+    assert_eq!(breaks.hint_splits, []);
 }

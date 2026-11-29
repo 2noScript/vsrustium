@@ -383,7 +383,6 @@ impl Workbench {
 
     /// workingCopyBackupTracker.ts `getUnattendedRestartBlocker`: a modified working copy that a shutdown would ask
     /// about, save, or lose.
-    #[expect(dead_code, reason = "the unattended restart scheduler, the next step of the lifecycle row's unattendedRestart gap, calls it")]
     pub(super) fn working_copy_restart_blocker(&self) -> Option<&'static str> {
         let models: Vec<&OpenEditor> = self.editors.editors.iter().chain(&self.editors.models).filter(|model| tracked(model) && model.is_dirty()).collect();
         let custom = self.dirty_documents(DocumentKind::Custom);

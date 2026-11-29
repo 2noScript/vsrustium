@@ -547,6 +547,10 @@ impl TerminalInstance {
         changed
     }
 
+    pub fn has_child_processes(&self) -> bool {
+        self.pty.as_ref().is_some_and(Pty::has_child_processes)
+    }
+
     pub fn exited(&mut self, code: Option<i32>) {
         self.exit_code = Some(code);
         self.pty = None;

@@ -13,5 +13,13 @@
 	{ "shot": "palette" },
 	{ "key": "return" },
 	{ "wait": 1500 },
-	{ "shot": "panel" }
+	{ "shot": "panel" },
+	{ "rightClick": [26, 321], "foreground": true },
+	{ "wait": 1500 },
+	{ "shot": "item-menu" },
+	{ "key": "escape", "foreground": true },
+	{ "wait": 800 },
+	{ "dragShot": [26, 321, 600, 505] },
+	{ "wait": 1500 },
+	{ "shot": "moved" }
 ]

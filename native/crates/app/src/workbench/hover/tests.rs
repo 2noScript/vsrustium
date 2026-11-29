@@ -251,6 +251,51 @@ fn a_hovered_status_item_is_outlined_and_its_icons_take_the_hover_foreground(cx:
 }
 
 #[gpui::test]
+fn a_hovered_extension_entry_s_icons_follow_its_label_color(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-status-extension", cx);
+    let scale = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.theme.set_customizations(&serde_json::json!({ "statusBarItem.hoverForeground": "#FF0000" }), &serde_json::json!({}));
+        let entry = |id: &str, text: &str, color: Option<&str>| crate::main_thread_status_bar::StatusEntry {
+            entry_id: id.into(),
+            extension_id: None,
+            id: id.into(),
+            name: id.into(),
+            text: text.into(),
+            tooltip: None,
+            command: Some(serde_json::json!("noop")),
+            color: color.map(|color| serde_json::json!(color)),
+            background_color: None,
+            kind: None,
+            align_left: true,
+            priority: 0.,
+            secondary: 0,
+            show_progress: false,
+        };
+        workbench.status_entries.push(entry("plain", "$(check) Plain", None));
+        workbench.status_entries.push(entry("own", "$(check) Own", Some("#00FF00")));
+        cx.notify();
+        window.scale_factor()
+    });
+    cx.run_until_parked();
+    // The test platform paints no text glyphs: the icons are the label's sprites.
+    let icon_colors_when_hovered = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let bounds = cx.debug_bounds(selector).expect("the entry is drawn");
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.read_rendered_frame(|scene, _| {
+            let inside = |sprite: &gpui::MonochromeSprite| bounds.contains(&sprite.bounds.center().map(|v| px(v.0 / scale)));
+            scene.monochrome_sprites.iter().filter(|sprite| inside(sprite)).map(|sprite| sprite.color).collect::<Vec<gpui::Hsla>>()
+        })
+    };
+    // statusbarpart.css `a:hover` color and `span.codicon { color: inherit }`.
+    let icons = icon_colors_when_hovered("status-bar-entry-plain", cx);
+    assert!(!icons.is_empty() && icons.iter().all(|color| *color == gpui::rgb(0xFF0000).into()), "plain: {icons:?}");
+    // statusbarItem.ts `applyColor`: the label's inline color wins over the hover rule.
+    let icons = icon_colors_when_hovered("status-bar-entry-own", cx);
+    assert!(!icons.is_empty() && icons.iter().all(|color| *color == gpui::rgb(0x00FF00).into()), "own: {icons:?}");
+}
+
+#[gpui::test]
 fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover", cx);
     let width = cx.update(|window, _| window.viewport_size().width);

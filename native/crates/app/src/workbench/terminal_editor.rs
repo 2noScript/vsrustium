@@ -232,7 +232,7 @@ impl Workbench {
 
     /// terminalProcessManager.ts `shouldPersist`: a shell under `enablePersistentSessions`, not a task's or an
     /// extension's pty.
-    fn terminal_persists(&self, instance: &TerminalInstance) -> bool {
+    pub(super) fn terminal_persists(&self, instance: &TerminalInstance) -> bool {
         self.setting("terminal.integrated.enablePersistentSessions") != false && !instance.launch.extension_pty && !instance.launch.is_feature_terminal
     }
 

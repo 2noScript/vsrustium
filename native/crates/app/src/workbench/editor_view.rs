@@ -1573,7 +1573,7 @@ impl Workbench {
         self.code_lens_scrolled(cx);
         self.inlay_hints_scrolled(cx);
         self.debug_inline_values_scrolled(cx);
-        cx.notify();
+        self.notify_editor_view(cx);
     }
 
     /// `_reveal`: the scrollbars fade in, and fade out 500ms later unless the pointer is over the editor.
@@ -1586,14 +1586,14 @@ impl Workbench {
                 workbench.update(cx, |workbench, cx| workbench.hide_scrollbars(cx)).ok();
             }));
         }
-        cx.notify();
+        self.notify_editor_view(cx);
     }
 
     /// `_hide`: kept while the pointer is over the editor or drags a slider.
     fn hide_scrollbars(&mut self, cx: &mut Context<Self>) {
         if !self.scrollbars.mouse_over && self.scrollbars.drag.is_none() {
             self.scrollbars.set_shown(false, Instant::now());
-            cx.notify();
+            self.notify_editor_view(cx);
         }
     }
 

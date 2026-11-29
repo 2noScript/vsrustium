@@ -66,7 +66,7 @@ impl PowerSaveBlockers {
     }
 }
 
-static BLOCKERS: LazyLock<Mutex<PowerSaveBlockers>> = LazyLock::new(Default::default);
+pub(crate) static BLOCKERS: LazyLock<Mutex<PowerSaveBlockers>> = LazyLock::new(Default::default);
 
 /// mainThreadPower.ts: the answer to one `MainThreadPower` request.
 pub fn request(method: &str, args: &[Value]) -> Result<Value, String> {

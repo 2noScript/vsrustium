@@ -265,10 +265,10 @@ impl Workbench {
         }
         let size = self.welcome.size.clone();
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 if size.get() != bounds.size {
                     size.set(bounds.size);
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
             },
             |_, _, _, _| {},

@@ -90,6 +90,12 @@ impl Workbench {
         }
     }
 
+    /// Where the last frame drew the bar's item `key`.
+    pub(super) fn drawn_action_bar_item_bounds(&self, bar: &'static str, key: &str, cx: &App) -> Bounds<Pixels> {
+        let focus = self.action_bar_focus(bar, key, cx);
+        self.action_bars.drawn.borrow()[bar].iter().find(|item| item.focus == focus).expect("an item the last frame drew").bounds
+    }
+
     /// The bar's items the last frame drew, in their order.
     #[cfg(test)]
     pub(super) fn drawn_action_bar_items(&self, bar: &'static str) -> Vec<FocusHandle> {

@@ -352,7 +352,9 @@ impl Workbench {
                 let columns = chars as f32 * layout.font_size / layout.editor_font_size + px_columns(self.inlay_hint_padding_px(&item.hint, &layout));
                 let whitespace = |side: &str| if item.hint[side] == json!(true) { px_columns((layout.font_size / 3.).floor()) } else { 0. };
                 let padding = if layout.padding { px_columns((layout.font_size / 4.).floor().max(1.)) } else { 0. };
-                let wrap = WrapWidth::Hint { left: whitespace("paddingLeft"), right: whitespace("paddingRight"), padding };
+                let part_chars = |part: Option<&RenderedPart>| part.map_or(0, |part| part.text.chars().count());
+                let (first_part_end, last_part_start) = (part_chars(parts.first()), chars - part_chars(parts.last()));
+                let wrap = WrapWidth::Hint { left: whitespace("paddingLeft"), right: whitespace("paddingRight"), padding, first_part_end, last_part_start };
                 let content = parts.iter().map(|part| part.text.as_str()).collect();
                 injections.push(InjectedText { position: item.position, columns, content, wrap, owner: InjectionOwner::InlayHint, id, at_range_start: !item.after });
                 rendered.insert(id, parts);
@@ -436,8 +438,9 @@ impl Workbench {
     }
 
     /// The hint `id` drawn in the gap its injected text leaves: each label part a span in the hint font with the
-    /// kind's colors, the active part underlined, a link under the trigger modifier.
-    pub(super) fn inlay_hint_element(&self, editor: &OpenEditor, id: usize, left: f32, line_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// kind's colors, the active part underlined, a link under the trigger modifier. `splits` are the label chars
+    /// the word wrap breaks before.
+    pub(super) fn inlay_hint_element(&self, editor: &OpenEditor, id: usize, splits: &[usize], left: f32, line_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let item = self.inlay_hints.items.get(id)?;
         let parts = self.inlay_hints.rendered.get(&id)?;
         let layout = self.inlay_hint_layout(editor);
@@ -461,32 +464,41 @@ impl Workbench {
             row = row.child(div().w(px(whitespace)).flex_none());
         }
         let count = parts.len();
+        let mut part_start = 0;
         for (position, part) in parts.iter().enumerate() {
             let label_part = label_part(hint, part.index);
             let is_link = !label_part["command"].is_null() || !label_part["location"].is_null();
             let active = is_link && self.inlay_hints.active_part == Some((id, part.index));
-            let mut span = div()
-                .id(("inlay-hint", id * 1000 + part.index))
-                .h_full()
-                .flex()
-                .items_center()
-                .font_family(layout.family.clone())
-                .text_size(px(layout.font_size))
-                .text_color(if active && link_modifier { active_link } else { foreground })
-                .when_some(background, |span, background| span.bg(background))
-                .when(active, |span| span.underline())
-                .when(has_edits, |span| span.cursor_default())
-                .when(active && link_modifier, |span| span.cursor_pointer())
-                .child(part.text.clone());
-            if layout.padding {
-                let (first, last) = (position == 0, position + 1 == count);
-                span = span.when(first, |span| span.pl(px(side_padding)).rounded_l(px(radius))).when(last, |span| span.pr(px(side_padding)).rounded_r(px(radius)));
+            // A wrap inside the part cuts its span in two, each with the part's padding (`hint_split_padding`).
+            let chars: Vec<char> = part.text.chars().collect();
+            let mut cuts: Vec<usize> = splits.iter().filter(|&&split| split > part_start && split < part_start + chars.len()).map(|split| split - part_start).collect();
+            cuts.insert(0, 0);
+            cuts.push(chars.len());
+            part_start += chars.len();
+            for (piece, range) in cuts.windows(2).enumerate() {
+                let mut span = div()
+                    .id(("inlay-hint", (id * 1000 + part.index) * 100 + piece))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .font_family(layout.family.clone())
+                    .text_size(px(layout.font_size))
+                    .text_color(if active && link_modifier { active_link } else { foreground })
+                    .when_some(background, |span, background| span.bg(background))
+                    .when(active, |span| span.underline())
+                    .when(has_edits, |span| span.cursor_default())
+                    .when(active && link_modifier, |span| span.cursor_pointer())
+                    .child(chars[range[0]..range[1]].iter().collect::<String>());
+                if layout.padding {
+                    let (first, last) = (position == 0, position + 1 == count);
+                    span = span.when(first, |span| span.pl(px(side_padding)).rounded_l(px(radius))).when(last, |span| span.pr(px(side_padding)).rounded_r(px(radius)));
+                }
+                let part_index = part.index;
+                span = span
+                    .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| workbench.inlay_hint_part_hovered(id, part_index, *hovered, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.inlay_hint_part_clicked(id, part_index, event, window, cx)));
+                row = row.child(span);
             }
-            let part_index = part.index;
-            span = span
-                .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| workbench.inlay_hint_part_hovered(id, part_index, *hovered, cx)))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.inlay_hint_part_clicked(id, part_index, event, window, cx)));
-            row = row.child(span);
         }
         if hint["paddingRight"] == json!(true) {
             row = row.child(div().w(px(whitespace)).flex_none());
