@@ -24,12 +24,12 @@ const BUFFER_LIFETIME: Duration = Duration::from_secs(5 * 60);
 #[derive(Default)]
 pub struct Urls {
     pub openers: Vec<UriOpener>,
-    handlers: Vec<UriHandler>,
+    pub(super) handlers: Vec<UriHandler>,
     /// Urls for extensions that were activated to register their handler.
     buffer: Vec<(String, Instant, Uri)>,
 }
 
-struct UriHandler {
+pub(super) struct UriHandler {
     handle: u64,
     /// `ExtensionIdentifier.toKey`.
     extension: String,
@@ -282,6 +282,27 @@ mod tests {
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
         assert_eq!(opened, Some((file, 1)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// mainThreadWebviews.ts `onDidClickLink`: a webview's `code-oss:` link goes to the url service, as the opener's do.
+    #[gpui::test]
+    fn a_webview_app_link_goes_to_the_url_service(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-webview-url-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
+        let link = format!("{URL_PROTOCOL}://file{}:2:1", file.display());
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_webview_link(&link, &json!(false), window, cx));
+        cx.run_until_parked();
+        let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone()));
+        assert_eq!(opened, Some(file));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

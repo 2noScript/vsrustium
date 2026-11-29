@@ -420,6 +420,39 @@ fn search_editor_keys_select_matches_delete_file_results_and_focus_the_query(cx:
     assert!(matches!(focused, Some(crate::workbench::input_box_view::InputId::SearchEditor(SearchField::Query))));
 }
 
+/// editorPanes.ts `doShowError`: a `.code-search` file that cannot be read opens as ErrorPlaceholderEditor, whose
+/// Try Again and the file's addition read it again.
+#[gpui::test]
+fn an_unreadable_code_search_file_opens_as_an_error_placeholder(cx: &mut TestAppContext) {
+    use crate::editor::OpenError;
+    let (dir, workbench, cx) = search("search-editor-open-error", cx);
+    let file = dir.join("saved.code-search");
+    let state = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            (editor.document().scheme.clone(), editor.document().open_error.clone(), editor.document().lines.join("\n"))
+        })
+    };
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+    assert_eq!(state(cx), ("search-editor".into(), Some(OpenError::NotFound), String::new()));
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)), "the placeholder has the focus");
+
+    std::fs::write(&file, "# Query: a\\b\n\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Try Again", window, cx));
+    assert_eq!(state(cx).1, Some(OpenError::Failed), "a lone backslash in the query does not parse");
+
+    std::fs::remove_file(&file).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Try Again", window, cx));
+    assert_eq!(state(cx).1, Some(OpenError::NotFound));
+    std::fs::write(&file, "# Query: alpha\n\n1 result - 1 file").unwrap();
+    let added = vec![files::watcher::Change { path: file.clone(), kind: files::watcher::ChangeType::Added }];
+    workbench.update(cx, |workbench, cx| workbench.files_changed(added, cx));
+    assert_eq!(state(cx), ("search-editor".into(), None, "1 result - 1 file".into()));
+    let query = workbench.read_with(cx, |workbench, _| workbench.search_editors.values().next().unwrap().config.query.clone());
+    assert_eq!(query, "alpha");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.search_editors.len()), 1, "the same editor reads the file again");
+}
+
 #[test]
 fn a_preview_keeps_its_space_and_punctuation_before_the_ellipsis() {
     assert_eq!(keep_before_ellipsis(" pixel check."), " \u{200B}pixel \u{200B}check.\u{200B}");

@@ -205,6 +205,7 @@ impl Workbench {
             self.restart_extension_host(window, cx);
         }
         self.configuration_changed(&change, before, cx);
+        self.schedule_unsupported_settings_markers(cx);
         if trusted {
             self.host.send("ExtHostWorkspace", "$onDidGrantWorkspaceTrust", Vec::new());
         }
