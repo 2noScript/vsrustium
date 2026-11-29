@@ -257,8 +257,7 @@ fn install_count_label(count: f64) -> String {
 }
 
 /// `hostService.restart`: the same binary, arguments and working folder start once this process has exited.
-// shortcut: gpui's `App::restart` relaunches with `open`, which loses the working folder of an unbundled binary;
-// milestone 19's packaged `.app` can switch to it.
+// Not gpui's `App::restart`: it relaunches with `open`, which loses the working folder of an unbundled binary.
 fn relaunch(cx: &mut Context<Workbench>) {
     use std::os::unix::process::CommandExt as _;
     let script = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.1; done; cd "$1"; shift; exec "$@""#;

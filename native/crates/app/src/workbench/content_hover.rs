@@ -962,7 +962,7 @@ fn unicode_reason_value(reason: HighlightReason, highlighter: &CodePointHighligh
 }
 
 /// `encodeURIComponent`.
-fn encode_uri_component(text: &str) -> String {
+pub(super) fn encode_uri_component(text: &str) -> String {
     let mut encoded = String::new();
     for byte in text.bytes() {
         match byte {

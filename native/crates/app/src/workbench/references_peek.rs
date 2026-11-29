@@ -100,8 +100,10 @@ impl Workbench {
         self.references_peek.widget.as_mut().map(|widget| &mut widget.layout)
     }
 
+    /// `referenceSearchVisible` is scoped to the peek's editor: false while another group's editor is active.
     pub(super) fn references_peek_visible(&self) -> bool {
-        self.references_peek.widget.is_some()
+        let Some(widget) = &self.references_peek.widget else { return false };
+        self.editors.active().is_some_and(|editor| editor.model_id == widget.layout.model_id)
     }
 
     /// `referenceSearchVisible`, and the list keys of the tree when it has the focus.
@@ -167,10 +169,13 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The controller's `onDidChangeModel`, run on every render: another model in the editor closes the peek.
+    /// The controller's `onDidChangeModel`, run on every render: another model in the peek's editor closes the peek,
+    /// another group's editor taking the focus does not.
     pub(super) fn follow_references_peek_editor(&mut self) {
         let Some(widget) = &self.references_peek.widget else { return };
-        if self.editors.active().is_some_and(|editor| editor.model_id == widget.layout.model_id) {
+        let model_id = widget.layout.model_id;
+        let shown = |editor: Option<&OpenEditor>| editor.is_some_and(|editor| editor.model_id == model_id);
+        if shown(self.editors.active()) || self.editors.group_ids_mru().into_iter().any(|group| shown(self.editors.group_active(group).map(|(editor, _)| editor))) {
             return;
         }
         let widget = self.references_peek.widget.take().expect("checked above");
@@ -240,7 +245,6 @@ impl Workbench {
     }
 
     /// `openReference`: the peek closes (unless to the side) and the reference's range is selected in its editor.
-    // shortcut: one editor group, so to the side opens in it; the editor groups row adds the side.
     fn open_peek_reference(&mut self, reference: usize, side_by_side: bool, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(widget) = &self.references_peek.widget else { return };
         let location = widget.model.references[reference].location.clone();
@@ -274,6 +278,9 @@ impl Workbench {
 
     /// `goToNextOrPreviousReference`: from the reference nearest the zone to the next or previous one.
     fn go_to_next_or_previous_reference(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.references_peek_visible() {
+            return;
+        }
         let Some(widget) = &self.references_peek.widget else { return };
         let Some(position) = self.peek_zone_position(&widget.layout) else { return };
         let editor = self.editors.active().expect("the peek's editor is active");

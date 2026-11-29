@@ -158,6 +158,26 @@ fn filter(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// keybindingsEditor.ts `SourceColumnRenderer`: the contributing extension's name opens it
+/// (`extensionsWorkbenchService.open`).
+#[gpui::test]
+fn an_extension_source_opens_the_extension(cx: &mut TestAppContext) {
+    let (workbench, cx, file) = keybindings_editor_window(cx, "extension-source", "");
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let markdown = scan_extension(&app_root.join("extensions/markdown-language-features"), true).unwrap();
+    workbench.update(cx, |workbench, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(std::slice::from_ref(&markdown)), file, cx);
+        workbench.extensions_viewlet.installed = vec![markdown.clone()];
+        workbench.extensions = vec![markdown];
+    });
+    search(&workbench, "@command:markdown.showPreviewToSide", cx);
+    assert_eq!(shown_commands(&workbench, cx), ["markdown.showPreviewToSide"]);
+    let label = cx.debug_bounds("keybinding-extension-0").expect("the source column links the extension").center();
+    cx.simulate_click(label, gpui::Modifiers::none());
+    let opened: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.extension_editors.iter().map(|editor| editor.id.to_lowercase()).collect());
+    assert_eq!(opened, ["vscode.markdown-language-features"]);
+}
+
 fn shown_commands(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
     workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.entries.iter().map(|entry| entry.row.command.clone()).collect())
 }

@@ -403,7 +403,7 @@ impl Workbench {
             }))
             .children(rows);
         // Frosted glass menus open with a 0.97 scale animation and no fade; submenus have neither (`:not(.monaco-submenu)`).
-        // shortcut: GPUI has no element transforms, so frosted glass menus open without their scale animation.
+        // GPUI has no element transforms, so frosted glass menus open without their scale animation.
         match high_contrast && level == 0 {
             true => panel.with_animation(("context-menu-open", menu.shown), Animation::new(Duration::from_millis(83)), |panel, delta| panel.opacity(delta)).into_any_element(),
             false => panel.into_any_element(),

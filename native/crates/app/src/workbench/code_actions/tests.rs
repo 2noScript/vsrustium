@@ -152,6 +152,45 @@ fn an_automatic_request_shows_the_light_bulb_and_cmd_period_applies_from_the_men
 }
 
 #[gpui::test]
+fn preview_selected_code_action_waits_in_the_refactor_preview(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    answer(&receiver, json!([]), cx);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.quickFix", vec![], window, cx));
+    cx.run_until_parked();
+    answer(&receiver, json!([edit_action("Add a", "a"), edit_action("Add b", "b")]), cx);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("previewSelectedCodeAction", vec![], window, cx));
+    cx.run_until_parked();
+    let first_line = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[0].clone());
+    assert_eq!(first_line(cx), "let x", "the edit waits in the preview");
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("refactorPreview.apply", vec![], window, cx));
+    cx.run_until_parked();
+    assert_eq!(first_line(cx), "alet x");
+}
+
+#[gpui::test]
+fn a_code_action_applies_its_file_edits(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    answer(&receiver, json!([]), cx);
+    let created = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("created.ts");
+    let _ = std::fs::remove_file(&created);
+    let mut action = edit_action("Add a and create a file", "a");
+    action["edit"]["edits"].as_array_mut().unwrap().push(json!({ "newResource": { "scheme": "file", "path": created.to_string_lossy() } }));
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.quickFix", vec![], window, cx));
+    cx.run_until_parked();
+    answer(&receiver, json!([action, edit_action("Add b", "b")]), cx);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("acceptSelectedCodeAction", vec![], window, cx));
+    cx.run_until_parked();
+    for message in receiver.try_iter() {
+        if let Some(work) = message.files {
+            work.run(&mut files::disk::Disk);
+        }
+    }
+    cx.run_until_parked();
+    assert!(created.exists(), "the file edit applies with the text edit");
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "alet x"));
+}
+
+#[gpui::test]
 fn the_marker_hover_asks_for_the_markers_quick_fixes(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);
     answer(&receiver, json!([]), cx);

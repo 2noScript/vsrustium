@@ -81,6 +81,8 @@ fn a_trigger_character_shows_the_hints_and_a_retrigger_keeps_them(cx: &mut TestA
     assert_eq!(contexts[0]["isRetrigger"], json!(true));
     assert_eq!(contexts[0]["triggerCharacter"], json!(","));
     assert_eq!(contexts[0]["activeSignatureHelp"]["activeSignature"], json!(0));
+    // `,` both types a retrigger character and changes the content: the answer goes to the latest trigger.
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.active_parameter_hints().unwrap()["activeSignature"], json!(1)));
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("closeParameterHints", vec![], window, cx));
     workbench.read_with(cx, |workbench, _| assert!(workbench.active_parameter_hints().is_none()));
 }
@@ -112,4 +114,41 @@ fn next_and_previous_wrap_with_cycle_and_an_empty_answer_hides(cx: &mut TestAppC
     type_text(&workbench, cx, "x");
     answer(&receiver, json!({ "signatures": [] }), cx);
     assert_eq!(active(&workbench, cx), None);
+}
+
+#[gpui::test]
+fn a_new_active_parameter_is_read_out_once(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    let alert = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.accessibility.alert.clone());
+    let documented = |parameter: u64| {
+        let parameters = json!([{ "label": [4, 5], "documentation": "first" }, { "label": "b", "documentation": { "value": "*second*" } }]);
+        json!({ "signatures": [{ "label": "foo(a, b)", "documentation": "", "parameters": parameters }], "activeSignature": 0, "activeParameter": parameter })
+    };
+    type_text(&workbench, cx, "(");
+    answer(&receiver, documented(0), cx);
+    let (message, count) = alert(cx).unwrap();
+    assert_eq!(message, "a, first, hint", "an offsets label reads its slice; empty docs are skipped");
+    type_text(&workbench, cx, "x");
+    answer(&receiver, documented(0), cx);
+    assert_eq!(alert(cx).unwrap().1, count, "the same parameter is not read again");
+    type_text(&workbench, cx, ",");
+    answer(&receiver, documented(1), cx);
+    assert_eq!(alert(cx).unwrap(), ("b, *second*, hint".to_string(), count + 1));
+}
+
+#[gpui::test]
+fn docs_taller_than_the_widget_scroll(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    type_text(&workbench, cx, "(");
+    let docs = "word ".repeat(2000);
+    answer(&receiver, json!({ "signatures": [{ "label": "foo(a)", "documentation": docs, "parameters": [{ "label": "a" }] }], "activeSignature": 0, "activeParameter": 0 }), cx);
+    cx.run_until_parked();
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.parameter_hints.widget_bounds.get()).expect("the widget was measured");
+    // The first frame measures the widget hidden; the second draws it where the wheel can reach it.
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let center = gpui::point(gpui::px(bounds.center().x), gpui::px(bounds.center().y));
+    cx.simulate_event(gpui::ScrollWheelEvent { position: center, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))), ..Default::default() });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.parameter_hints.body_scroll.offset().y) < gpui::px(0.));
 }
