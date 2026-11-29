@@ -140,7 +140,7 @@ impl HostSync {
         let is_entry = |editor: &&OpenEditor| {
             matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || editor.document().open_error.is_some()
         };
-        let is_text = |editor: &&OpenEditor| !self.webview_tabs.contains_key(&editor.document().path) && !is_entry(editor) && !is_comment_input(editor);
+        let is_text = |editor: &&OpenEditor| !self.webview_tabs.contains_key(&editor.document().path) && !is_entry(editor) && !is_not_host_editor(editor);
         // A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts).
         let is_document = |editor: &&OpenEditor| self.webview_tabs.get(&editor.document().path).is_none_or(|tab| tab.custom_text) && !is_entry(editor);
         let open: Vec<&OpenEditor> = group.all_editors().filter(is_document).collect();
@@ -402,7 +402,7 @@ impl HostSync {
 
     /// mainThreadEditor.ts `_updatePropertiesNow` on a scroll or layout: the visible lines, when they changed.
     pub fn send_visible_ranges(&mut self, group: &EditorGroup) {
-        let Some(editor) = group.active().filter(|editor| !is_comment_input(editor)) else { return };
+        let Some(editor) = group.active().filter(|editor| !is_not_host_editor(editor)) else { return };
         let lines = editor.visible_model_ranges(group.viewport);
         if self.visible_lines.as_ref() == Some(&lines) {
             return;
@@ -414,7 +414,7 @@ impl HostSync {
 
     /// mainThreadEditor.ts `_updatePropertiesNow` after the model's indentation options changed.
     pub fn send_options(&self, editor: &OpenEditor) {
-        if is_comment_input(editor) {
+        if is_not_host_editor(editor) {
             return;
         }
         self.send("ExtHostEditors", "$acceptEditorPropertiesChanged", vec![json!(snapshot_id(editor)), json!({ "options": options(editor), "selections": null, "visibleRanges": null })]);
@@ -422,7 +422,7 @@ impl HostSync {
 
     /// Tells the host where the cursor of the visible editor moved.
     pub fn send_selection(&self, editor: &OpenEditor, source: &str) {
-        if is_comment_input(editor) {
+        if is_not_host_editor(editor) {
             return;
         }
         let selections = json!({ "selections": selections(editor), "source": source });
@@ -541,8 +541,9 @@ impl HostSync {
 
 /// `TextEditorSnapshot.id`: the code editor's id and the model's id.
 /// mainThreadDocumentsAndEditors.ts: a comment's reply editor is `isSimpleWidget`, its model a document but no text editor.
-fn is_comment_input(editor: &OpenEditor) -> bool {
-    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME
+// shortcut: the references peek's preview is no text editor of the host either, where upstream lists embedded editors.
+fn is_not_host_editor(editor: &OpenEditor) -> bool {
+    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME || editor.peek_preview
 }
 
 pub fn snapshot_id(editor: &OpenEditor) -> String {

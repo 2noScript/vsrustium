@@ -397,8 +397,8 @@ impl Workbench {
         if self.active_notebook_editor().is_some() {
             context.remove("editorLangId");
         }
-        // A focused comment editor's language is in its own scoped context; the title sees the pane's editor.
-        if let Some(editor) = self.editors.pane_editor().filter(|_| self.editors.active().is_some_and(is_comment_input)) {
+        // A focused comment editor's or peek preview's language is in its own scoped context; the title sees the pane's editor.
+        if let Some(editor) = self.editors.pane_editor().filter(|_| self.editors.focused_zone_editor().is_some()) {
             context.insert("editorLangId".into(), json!(editor.document().language_id));
         }
         items.extend(self.multi_diff_title_actions(&context, cx));
@@ -2468,10 +2468,10 @@ impl Workbench {
     }
 
     /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, walkThroughPart.ts
-    /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's.
+    /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && !editor.peek_preview && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
@@ -2521,8 +2521,8 @@ impl Workbench {
         let decoration_marks = self.text_decoration_ruler_marks(editor);
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
-        // simpleCommentEditor.ts also sets `scrollBeyondLastLine: false`.
-        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor);
+        // simpleCommentEditor.ts and referencesWidget.ts also set `scrollBeyondLastLine: false`.
+        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor) && !editor.peek_preview;
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;

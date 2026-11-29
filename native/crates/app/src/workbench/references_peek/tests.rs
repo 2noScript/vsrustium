@@ -54,3 +54,38 @@ fn the_sashes_resize_the_zone_and_the_preview_and_the_layout_is_stored(cx: &mut 
         assert_eq!(layout["ratio"], json!(0.25));
     });
 }
+
+/// referencesWidget.ts `_preview`: an embedded code editor of the revealed reference's model with the cursor at the
+/// reference and the file's references decorated; `togglePeekWidgetFocus` moves the focus between it and the tree,
+/// and typing in it edits the model of the peek's editor.
+#[gpui::test]
+fn the_preview_is_an_editor_of_the_reference_model_that_takes_the_focus(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "peek-preview", "foo\nbar foo\nfoo\n");
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 2, 5, 8), link(&dir, 3, 1, 4)]), cx);
+    workbench.update(cx, |workbench, cx| workbench.reveal_peek_reference(1, cx));
+    workbench.read_with(cx, |workbench, _| {
+        let preview = workbench.editors.peek_editor.as_ref().unwrap();
+        assert!(std::rc::Rc::ptr_eq(&preview.model, &workbench.editors.pane_editor().unwrap().model));
+        assert_eq!(preview.selection().head, Position::new(2, 0));
+        let decorated: Vec<_> = preview.text_decorations.iter().map(|decoration| (decoration.start, decoration.end)).collect();
+        assert_eq!(decorated, [(Position::new(1, 4), Position::new(1, 7)), (Position::new(2, 0), Position::new(2, 3))]);
+    });
+    run(&workbench, cx, "togglePeekWidgetFocus");
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.editors.active().unwrap().peek_preview);
+        let context = workbench.key_context(window);
+        assert_eq!(context["inReferenceSearchEditor"], json!(true));
+        assert_eq!(context["referenceSearchVisible"], json!(true));
+    });
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.pane_editor().unwrap().document().lines[2], "xfoo"));
+    run(&workbench, cx, "togglePeekWidgetFocus");
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.references_peek.tree_focus.is_focused(window));
+        assert!(!workbench.editors.active().unwrap().peek_preview);
+    });
+    run(&workbench, cx, "closeReferenceSearch");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.peek_editor.is_none()));
+}

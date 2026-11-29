@@ -62,7 +62,7 @@ impl Workbench {
 
     /// A press on an unfocused code editor of the active tab focuses it (codeEditorWidget.ts: the DOM focus moves).
     pub(super) fn focus_code_editor(&mut self, model_id: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.comment_editor_focus_moved(model_id, window, cx) && !self.editors.focus_multi_diff_side(model_id) {
+        if !self.zone_editor_focus_moved(model_id, window, cx) && !self.editors.focus_multi_diff_side(model_id) {
             let original = self.editors.active_diff().and_then(|diff| diff.original_editor.as_ref()).is_some_and(|editor| editor.model_id == model_id);
             self.editors.focus_diff_side(original);
         }
@@ -186,8 +186,9 @@ impl Workbench {
             }
             wanted_group != group
         });
-        // A focused comment editor draws in a view zone of its tab's code editor, so before it, which then draws unfocused.
-        if let Some(focused) = self.editors.active().filter(|editor| editor.document().scheme == super::comments::INPUT_SCHEME) {
+        // A focused comment editor or peek preview draws in a view zone of its tab's code editor, so before it, which then
+        // draws unfocused.
+        if let Some(focused) = self.editors.focused_zone_editor().and_then(|id| self.editors.editor_by_id(id)) {
             let area = self.text_area(focused, window, cx).into_any_element();
             self.code_editors.drawn.borrow_mut().insert(focused.model_id, area);
             let pane = self.editors.pane_editor().map(|editor| editor.model_id);

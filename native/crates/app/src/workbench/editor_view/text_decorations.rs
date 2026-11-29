@@ -15,7 +15,12 @@ use crate::theme::parse_hex;
 impl Workbench {
     /// The style of one decoration: its type's options with the decoration's own `renderOptions` over them.
     fn decoration_style(&self, decoration: &TextDecoration) -> Option<DecorationStyle> {
-        let options = self.editors.decoration_types.get(&decoration.key)?;
+        // referencesWidget.css `.reference-decoration`, the references peek preview's own decoration type.
+        let reference = serde_json::json!({ "backgroundColor": { "id": "peekViewEditor.matchHighlightBackground" }, "borderColor": { "id": "peekViewEditor.matchHighlightBorder" } });
+        let options = match decoration.key.as_str() {
+            super::super::references_peek::REFERENCE_DECORATION => &reference,
+            key => self.editors.decoration_types.get(key)?,
+        };
         let dark = !self.theme.kind.is_light();
         let mut style = DecorationStyle::from_options(options, dark);
         if let Some(own) = &decoration.render_options {
