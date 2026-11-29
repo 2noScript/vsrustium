@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
-use crate::multi_diff_editor::Row;
+use crate::multi_diff_editor::{FileListRow, Row};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
@@ -294,12 +294,12 @@ fn focus_file_list_takes_the_keys_and_enter_opens_the_file(cx: &mut TestAppConte
         workbench.update_in(cx, |workbench, window, _| {
             let input = workbench.editors.active_multi_diff().unwrap();
             let context = workbench.key_context(window);
-            (input.cursor.map(|cursor| cursor.0), input.file_list_focus, context.get("multiDiffEditorFileListFocus") == Some(&json!(true)), workbench.editor_focus.is_focused(window))
+            (input.cursor.map(|cursor| cursor.0), input.file_list_focus.clone(), context.get("multiDiffEditorFileListFocus") == Some(&json!(true)), workbench.editor_focus.is_focused(window))
         })
     };
     assert_eq!(state(cx), (Some(0), None, true, false));
     cx.simulate_keystrokes("down");
-    assert_eq!(state(cx), (Some(0), Some(1), true, false), "the list's focus moves, the selection stays");
+    assert_eq!(state(cx), (Some(0), Some(FileListRow::File(1)), true, false), "the list's focus moves, the selection stays");
     cx.simulate_keystrokes("enter");
     assert_eq!(state(cx), (Some(1), None, false, true));
     std::fs::remove_dir_all(dir).unwrap();
@@ -635,7 +635,10 @@ fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut T
         std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
         std::fs::write(dir.join(path), "x").unwrap();
     }
-    workbench.update(cx, |workbench, _| workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true)));
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true));
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+    });
     let resources: Vec<Value> = ["c.txt", "src/deep/d.txt", "a.txt", "lib/e.txt"].iter().map(|path| json!({ "modifiedUri": file_uri(&dir.join(path)) })).collect();
     let options = json!({ "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/tree" }, "title": "Changes", "resources": resources });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
@@ -658,6 +661,20 @@ fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut T
     let lib = cx.debug_bounds("multi-diff-file-list-folder-lib").expect("the folder draws");
     assert_eq!(deep_top(cx) - lib.top(), px(44.));
     cx.simulate_click(lib.center(), gpui::Modifiers::none());
+    assert_eq!(deep_top(cx), lib.top() + px(22.));
+
+    // The keys move over the folders too: Right opens lib, then goes to its file; Left back to lib; Enter closes it.
+    let focus = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().file_list_focus.clone());
+    assert_eq!(focus(cx), Some(FileListRow::Folder("lib".into())));
+    cx.simulate_keystrokes("right");
+    assert_eq!(deep_top(cx) - lib.top(), px(44.));
+    cx.simulate_keystrokes("right");
+    assert_eq!(focus(cx), Some(FileListRow::File(0)));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focus(cx), Some(FileListRow::Folder("src/deep".into())));
+    cx.simulate_keystrokes("up left");
+    assert_eq!(focus(cx), Some(FileListRow::Folder("lib".into())));
+    cx.simulate_keystrokes("enter");
     assert_eq!(deep_top(cx), lib.top() + px(22.));
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.viewFileListAsList", Vec::new(), window, cx)));

@@ -46,9 +46,16 @@ pub struct MultiDiffInput {
     /// The active file's code editor with the focus is its original one (`_activeControl`), else its modified one.
     pub original_focused: bool,
     /// The file list's focused row, when it left the active file's (multiDiffEditorFileList.ts `setFocus`).
-    pub file_list_focus: Option<usize>,
+    pub file_list_focus: Option<FileListRow>,
     /// The file list tree's collapsed folders, relative to its root.
     pub collapsed_folders: HashSet<PathBuf>,
+}
+
+/// A row of the file list: a file by its index, or a tree folder by its path relative to the tree's root.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileListRow {
+    File(usize),
+    Folder(PathBuf),
 }
 
 /// `DocumentDiffItemViewModel`: one file's sides (a missing one is an added or deleted file), where Open File goes,
