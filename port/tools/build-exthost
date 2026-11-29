@@ -3,7 +3,7 @@
 // It is built from a copy of the VS Code tree's src/ (VSCODE_SRC) with port/patches/src-*.patch applied, and inlines
 // product.json (port/product.json over it) and package.json as upstream's build does (src/bootstrap-meta.ts).
 import { $, Glob } from 'bun';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { vscodeSrc } from './vscode-src.ts';
 
@@ -31,4 +31,11 @@ writeFileSync(meta, source);
 
 // The bundle keeps its packages external; Node and Bun resolve them from out-exthost/node_modules.
 symlinkSync(join(vscodeSrc, 'node_modules'), 'out-exthost/node_modules');
+// The host loads AMD modules (iconv-lite-umd, jschardet) from node_modules beside out-exthost (network.ts
+// `nodeModulesPath`), where package-app puts them in the app. A real folder there (a Studio mirror's install from
+// before the split, milestone 22) stays.
+if (!lstatSync('node_modules', { throwIfNoEntry: false })?.isDirectory()) {
+	rmSync('node_modules', { force: true });
+	symlinkSync(join(vscodeSrc, 'node_modules'), 'node_modules');
+}
 await $`bun build ${build}/src/bootstrap-exthost.ts --target=node --format=esm --packages=external --outdir out-exthost`;
