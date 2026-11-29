@@ -407,8 +407,7 @@ impl Workbench {
         for (index, folder) in workspace.folders.iter().enumerate() {
             let parent = folder.path.parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
             let description = (parent != folder.name).then_some(parent);
-            // shortcut: no ROOT_FOLDER icon classes; Seti, the default theme, has no folder icons, others would show one.
-            entries.push(Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description, file_icon: Some(folder.path.clone()), root_folder_icon: true, ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select workspace folder".into());

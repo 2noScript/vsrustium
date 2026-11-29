@@ -51,6 +51,21 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "c" }] }"#).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
     assert_eq!(folder_names(cx), ["a", "c"], "an edit of the workspace file on disk changes the folders");
+
+    // workspaceCommands.ts PICK_WORKSPACE_FOLDER_COMMAND_ID: each folder shows the theme's ROOT_FOLDER icon.
+    let icons = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.removeRootFolder", Vec::new(), window, cx);
+        let picker = workbench.quick_inputs.current().expect("the folder picker shows");
+        assert_eq!(picker.placeholder.as_deref(), Some("Select workspace folder"));
+        let mut icons = Vec::new();
+        for entry in picker.items() {
+            if let crate::quick_input::Entry::Item(item) = entry {
+                icons.push((item.file_icon.clone(), item.root_folder_icon));
+            }
+        }
+        icons
+    });
+    assert_eq!(icons, [(Some(dir.join("a")), true), (Some(dir.join("c")), true)]);
 }
 
 /// nativeWorkspaceEditingService.ts `enterWorkspace`: a folder added to a folder window enters an untitled workspace
