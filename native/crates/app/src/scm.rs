@@ -31,6 +31,7 @@ pub struct Provider {
     pub quick_diff_label: Option<String>,
     pub secondary_quick_diff_label: Option<String>,
     pub has_history_provider: bool,
+    pub has_artifact_provider: bool,
     pub groups: Vec<Group>,
     /// `$onDidChangeHistoryProviderCurrentHistoryItemRefs`: the current, remote and base refs.
     pub history_item_ref: Option<Value>,
@@ -80,6 +81,53 @@ pub struct Resource {
     pub command: Option<Value>,
     pub multi_diff_original: Option<Value>,
     pub multi_diff_modified: Option<Value>,
+}
+
+/// `SCMArtifactGroupDto` (artifact.ts `ISCMArtifactGroup`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArtifactGroup {
+    pub id: String,
+    pub name: String,
+    /// The icon when it is a `ThemeIcon`: its codicon id; the view draws no other icon.
+    pub icon: Option<String>,
+    pub supports_folders: bool,
+    pub dto: Value,
+}
+
+/// `SCMArtifactDto` (artifact.ts `ISCMArtifact`); the DTOs are the arguments their menu actions get.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Artifact {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub timestamp: Option<i64>,
+    pub command: Option<Value>,
+    pub dto: Value,
+}
+
+impl ArtifactGroup {
+    pub fn from_dto(dto: &Value) -> Option<Self> {
+        Some(ArtifactGroup { id: dto["id"].as_str()?.to_string(), name: dto["name"].as_str()?.to_string(), icon: theme_icon(&dto["icon"]), supports_folders: dto["supportsFolders"] == true, dto: dto.clone() })
+    }
+}
+
+impl Artifact {
+    pub fn from_dto(dto: &Value) -> Option<Self> {
+        Some(Artifact {
+            id: dto["id"].as_str()?.to_string(),
+            name: dto["name"].as_str()?.to_string(),
+            description: dto["description"].as_str().map(str::to_string),
+            icon: theme_icon(&dto["icon"]),
+            timestamp: dto["timestamp"].as_f64().map(|timestamp| timestamp as i64),
+            command: Some(dto["command"].clone()).filter(|command| !command.is_null()),
+            dto: dto.clone(),
+        })
+    }
+}
+
+fn theme_icon(icon: &Value) -> Option<String> {
+    icon.get("id").and_then(Value::as_str).map(str::to_string)
 }
 
 impl Provider {
@@ -210,6 +258,7 @@ fn update_features(provider: &mut Provider, features: &Value) {
             "quickDiffLabel" => provider.quick_diff_label = value.as_str().map(str::to_string),
             "secondaryQuickDiffLabel" => provider.secondary_quick_diff_label = value.as_str().map(str::to_string),
             "hasHistoryProvider" => provider.has_history_provider = *value == true,
+            "hasArtifactProvider" => provider.has_artifact_provider = *value == true,
             _ => {}
         }
     }
