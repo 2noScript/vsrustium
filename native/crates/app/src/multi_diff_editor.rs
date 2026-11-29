@@ -41,6 +41,8 @@ pub struct MultiDiffInput {
     pub hovered_header: Option<usize>,
     /// The active file's code editor with the focus is its original one (`_activeControl`), else its modified one.
     pub original_focused: bool,
+    /// The file list's focused row, when it left the active file's (multiDiffEditorFileList.ts `setFocus`).
+    pub file_list_focus: Option<usize>,
 }
 
 /// `DocumentDiffItemViewModel`: one file's sides (a missing one is an added or deleted file), where Open File goes,
@@ -95,7 +97,7 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None }
     }
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
@@ -231,6 +233,7 @@ impl MultiDiffInput {
         }
         self.cursor = Some((file, line));
         self.original_focused = false;
+        self.file_list_focus = None;
     }
 
     /// A press in a file side's code editor makes it the active control (`_activeControl`).

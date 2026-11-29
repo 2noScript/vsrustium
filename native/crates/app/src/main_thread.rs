@@ -66,6 +66,10 @@ impl MainThread for WorkbenchMainThread {
                 crate::perf::extension_activated(&args);
                 return None;
             }
+            ("MainThreadExtensionService", "$onExtensionRuntimeError") => {
+                crate::perf::extension_runtime_error(&args);
+                return None;
+            }
             // `DataTransferFileCache.resolveFileData`: the workbench names the transfer's file, its bytes are read here.
             ("MainThreadLanguageFeatures", "$resolvePasteFileData" | "$resolveDocumentOnDropFileData") => {
                 return Some(self.ask(proxy, method, args).and_then(|path| {

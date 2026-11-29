@@ -538,7 +538,11 @@ impl Workbench {
         }
         let (id, label) = features[selected];
         let content = match id {
-            "runtimeStatus" => self.feature_markdown("runtime-status", &extension_features::runtime_status_markdown(crate::perf::activation(&extension.identifier().id)), cx),
+            "runtimeStatus" => {
+                let id = &extension.identifier().id;
+                let markdown = extension_features::runtime_status_markdown(crate::perf::activation(id), &crate::perf::runtime_errors(id), &crate::perf::messages(id));
+                self.feature_markdown("runtime-status", &markdown, cx)
+            }
             _ => match extension_features::feature_data(manifest, id) {
                 FeatureData::Table { headers, rows } => self.feature_table(&editor.path, editor.hovered_feature_row, &headers, &rows, cx),
                 FeatureData::Markdown(markdown) => self.feature_markdown("feature-markdown", &markdown, cx),

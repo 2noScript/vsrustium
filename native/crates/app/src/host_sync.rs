@@ -207,8 +207,16 @@ impl HostSync {
             .collect();
         // The Output view's editor is visible without a view column (`editorPosition` undefined).
         let panel = group.panel_editor_shown.then(|| group.group_active(crate::editor::PANEL_GROUP)).flatten().filter(|(editor, _)| is_text(editor));
-        let visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> =
-            visible.into_iter().map(|(column, editor, viewport)| (Some(column), editor, viewport)).chain(panel.map(|(editor, viewport)| (None, editor, viewport))).collect();
+        // An embedded editor is a text editor without a column (`_findEditorPosition`); the preview's "no preview available"
+        // model is no model of the model service (referencesWidget.ts `_previewNotAvailableMessage`), so no text editor.
+        let peek = group.peek_editor.as_ref().filter(|peek| open.iter().any(|editor| std::rc::Rc::ptr_eq(&editor.model, &peek.model))).map(|peek| (peek, group.peek_viewport));
+        let peek_listed = peek.is_some();
+        let visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> = visible
+            .into_iter()
+            .map(|(column, editor, viewport)| (Some(column), editor, viewport))
+            .chain(panel.map(|(editor, viewport)| (None, editor, viewport)))
+            .chain(peek.map(|(editor, viewport)| (None, editor, viewport)))
+            .collect();
         let ids: Vec<String> = visible.iter().map(|(_, editor, _)| snapshot_id(editor)).collect();
         let removed_editors: Vec<&String> = self.editors.iter().filter(|id| !ids.contains(id)).collect();
         if !removed_editors.is_empty() {
@@ -228,7 +236,7 @@ impl HostSync {
             delta.insert("addedEditors".into(), Value::Array(added_editors));
         }
         // `_getActiveEditorFromCodeEditor`: a focused comment editor is a simple widget, the pane's editor stays active.
-        let active_id = group.active().filter(is_text).or_else(|| group.pane_editor().filter(is_text)).map(snapshot_id);
+        let active_id = group.active().filter(is_text).filter(|editor| editor.peek_preview.is_none() || peek_listed).or_else(|| group.pane_editor().filter(is_text)).map(snapshot_id);
         if active_id != self.active_editor || delta.contains_key("removedEditors") || delta.contains_key("addedEditors") {
             delta.insert("newActiveEditor".into(), json!(active_id));
         }
@@ -553,13 +561,12 @@ impl HostSync {
 
 /// `TextEditorSnapshot.id`: the code editor's id and the model's id.
 /// mainThreadDocumentsAndEditors.ts: a comment's reply editor is `isSimpleWidget`, its model a document but no text editor.
-// shortcut: the references peek's preview is no text editor of the host either, where upstream lists embedded editors.
 fn is_not_host_editor(editor: &OpenEditor) -> bool {
-    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME || editor.peek_preview
+    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME
 }
 
 pub fn snapshot_id(editor: &OpenEditor) -> String {
-    format!("{CODE_EDITOR_ID},$model{}", editor.model_id)
+    format!("{CODE_EDITOR_ID},$model{}", editor.peek_preview.unwrap_or(editor.model_id))
 }
 
 fn model_added_data(editor: &OpenEditor) -> Value {

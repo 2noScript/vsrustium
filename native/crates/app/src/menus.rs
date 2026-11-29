@@ -110,6 +110,8 @@ pub enum MenuId {
     InteractiveCellDelete,
     TimelineTitle,
     TimelineItemContext,
+    /// `MenuId.TestItem`: a test row's inline actions and context menu in the Testing view.
+    TestItem,
     /// timeline.contribution.ts "Filter Timeline": a toggle per timeline source.
     TimelineFilterSubMenu,
     ViewTitle,
@@ -831,7 +833,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 37] = [
+const API_MENUS: [(&str, MenuId); 38] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -856,6 +858,7 @@ const API_MENUS: [(&str, MenuId); 37] = [
     ("scm/historyItem/context", MenuId::ScmHistoryItemContext),
     ("timeline/title", MenuId::TimelineTitle),
     ("timeline/item/context", MenuId::TimelineItemContext),
+    ("testing/item/context", MenuId::TestItem),
     ("view/title", MenuId::ViewTitle),
     ("view/item/context", MenuId::ViewItemContext),
     ("editor/context/copy", MenuId::EditorContextCopy),

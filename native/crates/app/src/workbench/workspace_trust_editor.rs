@@ -21,7 +21,7 @@ const ROW_HEIGHT: f32 = 24.;
 
 #[derive(Default)]
 pub struct TrustEditor {
-    open: bool,
+    pub open: bool,
     /// The editor's own focus, inside the modal part; the part's handle only places it (key handlers sit below it).
     focus: Option<FocusHandle>,
     part_focus: Option<FocusHandle>,
@@ -52,37 +52,54 @@ impl Workbench {
     }
 
     /// workspace.contribution.ts `ManageWorkspaceTrustAction`; the input is `RequiresModal`, so it opens in the modal
-    /// editor part as the Settings and Profiles editors do.
+    /// group as the Settings and Profiles editors do.
     fn open_workspace_trust_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_modal_editor(window, cx);
+        self.open_preferences_editor(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH, window, cx);
         self.trust_editor.open = true;
         if self.trust_editor.sections.is_empty() {
             self.trust_editor.sections = (0..4).map(|_| cx.focus_handle()).collect();
         }
-        let focus = self.trust_editor.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        self.trust_editor.focus.get_or_insert_with(|| cx.focus_handle());
+        self.trust_editor.part_focus.get_or_insert_with(|| cx.focus_handle());
+        self.focus_workspace_trust_editor(window, cx);
+    }
+
+    pub(super) fn focus_workspace_trust_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.trust_editor.focus.clone().expect("the editor is open");
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    pub(super) fn close_workspace_trust_editor(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn workspace_trust_editor_focused(&self, window: &Window) -> bool {
+        let editor = &self.trust_editor;
+        let parts = [&editor.focus, &editor.part_focus, &editor.path_focus].into_iter().flatten();
+        editor.open && parts.chain(&editor.sections).any(|focus| focus.is_focused(window))
+    }
+
+    /// `EditorInput.dispose`: the editor closed in every group.
+    pub(super) fn dispose_workspace_trust_editor(&mut self, cx: &mut Context<Self>) {
         self.trust_editor.open = false;
         cx.notify();
     }
 
-    pub(super) fn workspace_trust_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.trust_editor.open {
-            return None;
-        }
-        let focus = self.trust_editor.focus.clone()?;
-        let part_focus = self.trust_editor.part_focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        let header = ModalHeader { icon: "shield", title: "Workspace Trust", json_title: "", json_command: "", resource: None, can_move_to_main: false };
-        Some(self.modal_editor_part(header, &part_focus, window, cx, |workbench, _, _, window, cx| workbench.workspace_trust_editor_body(&focus, window, cx).into_any_element()))
+    pub(super) fn workspace_trust_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let header = ModalHeader { icon: "shield", title: "Workspace Trust", json_title: "", json_command: "", resource: None };
+        let part_focus = self.trust_editor.part_focus.clone().expect("the editor is open");
+        self.modal_editor_part(header, &part_focus, window, cx, |workbench, _, _, window, cx| workbench.workspace_trust_editor_part(window, cx).1)
+    }
+
+    /// The editor in the modal part or a group of the editor area, and the focus its part tracks.
+    pub(super) fn workspace_trust_editor_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (FocusHandle, AnyElement) {
+        let focus = self.trust_editor.focus.clone().expect("the editor is open");
+        let part_focus = self.trust_editor.part_focus.clone().expect("the editor is open");
+        (part_focus, self.workspace_trust_editor_body(&focus, window, cx).into_any_element())
     }
 
     fn workspace_trust_editor_body(&self, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let trusted = self.workspace_trust.is_trusted();
         div()
             .id("workspace-trust-editor")
+            .debug_selector(|| "workspace-trust-editor".into())
             .track_focus(focus)
             .key_context("WorkspaceTrustEditor")
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| workbench.workspace_trust_editor_key(event, window, cx)))
