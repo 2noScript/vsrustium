@@ -607,6 +607,7 @@ impl Render for Workbench {
         self.track_dirty_text_files(cx);
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
+        self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
         self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);

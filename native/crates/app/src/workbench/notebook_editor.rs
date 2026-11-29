@@ -1026,6 +1026,28 @@ impl Workbench {
         }
     }
 
+    /// listView.ts `render` of each notebook editor's cell list: the rows overlapping its viewport, none before its
+    /// first layout; the host hears of the code editors whose model changed.
+    pub(super) fn render_notebook_cell_lists(&mut self) {
+        let mut changed = false;
+        for index in 0..self.host.notebooks.editors.len() {
+            let editor = &self.host.notebooks.editors[index];
+            let Some(model) = self.host.notebooks.model(&editor.notebook) else { continue };
+            let view = self.notebook_views.views.get(&editor.tab_model_id);
+            let (top, height) = view.map_or((0., 0.), |view| (view.scroll_top, f32::from(view.bounds.get().size.height)));
+            let rows: Vec<(u64, bool, bool)> = self
+                .notebook_rows(editor.tab_model_id, model)
+                .iter()
+                .filter(|row| !row.hidden && row.layout.top < top + height && row.layout.top + row.layout.height > top)
+                .map(|row| (row.handle, row.kind == CODE, row.editing))
+                .collect();
+            changed |= self.host.notebooks.editors[index].cell_list.render(&rows);
+        }
+        if changed {
+            self.send_host_changes();
+        }
+    }
+
     /// The outline entries of a notebook's cells (`NotebookCellOutlineDataSource.recomputeState`).
     pub(super) fn notebook_outline(&self, model: &NotebookModel) -> Vec<outline::Entry> {
         let key = model.uri_string();
@@ -1192,7 +1214,10 @@ impl Workbench {
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        bounds_cell.set(bounds);
+                        // The rows in view follow the list's height (render_notebook_cell_lists): a new one draws again.
+                        if bounds_cell.replace(bounds).size.height != bounds.size.height {
+                            window.refresh();
+                        }
                         let Some((view, clip)) = &webview else { return };
                         if covered {
                             clip.hide();
