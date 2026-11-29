@@ -32,6 +32,19 @@ fn a_delete_soft_reverts_the_dirty_models_inside(cx: &mut gpui::TestAppContext) 
     assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "1alpha".into(), false)]);
 }
 
+/// workingCopyFileService.ts `doMoveOrCopy`: a copy soft-reverts the target's dirty model, which then shows the copied file.
+#[gpui::test]
+fn a_copy_onto_a_dirty_model_reverts_it_to_the_copied_file(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-copy-revert", "alpha");
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    type_text(&workbench, "1", cx);
+    std::fs::write(&b, "beta").unwrap();
+    std::fs::copy(&b, &a).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(3, &json!([{ "source": uri(&b), "target": uri(&a), "bytes": b"beta".to_vec() }]), cx));
+    cx.run_until_parked();
+    assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "beta".into(), false)]);
+}
+
 /// textFileEditorModelManager.ts `onDidRunWorkingCopyFileOperation` for a move onto an open model: the target model
 /// takes the dirty source's text and stays dirty, and the source's editor goes where the group shows the target already.
 #[gpui::test]

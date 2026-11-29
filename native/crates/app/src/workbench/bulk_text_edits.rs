@@ -175,6 +175,17 @@ impl Workbench {
                         self.soft_revert_model(scheme, &path);
                     }
                 }
+                // FileOperation.Copy: workingCopyFileService.ts soft-reverts the target's dirty models, which then
+                // reload the copied file.
+                3 => {
+                    let bytes = serde_json::from_value::<Vec<u8>>(pair["bytes"].clone()).ok();
+                    for path in self.model_paths_under(scheme, target) {
+                        match bytes.as_deref().filter(|_| path == *target) {
+                            Some(bytes) => changed |= self.revert_model(scheme, &path, bytes),
+                            None => self.soft_revert_model(scheme, &path),
+                        }
+                    }
+                }
                 // FileOperation.Move
                 2 => {
                     if let Ok((source_scheme, ref source)) = uri_parts(&pair["source"]) {

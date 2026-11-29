@@ -476,10 +476,10 @@ impl WorkingCopyFiles for Providers<'_> {
     }
 
     fn did_run(&mut self, operation: FileOperation, files: &[SourceTarget]) {
-        // TextFileEditorModelManager listens first: a moved model continues at its target, a created file's model reverts to
-        // its new contents, which the session reads since the GPUI thread cannot call a provider.
+        // TextFileEditorModelManager listens first: a moved model continues at its target, a created or copied file's model
+        // reverts to its new contents, which the session reads since the GPUI thread cannot call a provider.
         let mut pairs = source_targets(files);
-        if operation == FileOperation::Create {
+        if matches!(operation, FileOperation::Create | FileOperation::Copy) {
             for (pair, file) in pairs.as_array_mut().expect("source_targets is an array").iter_mut().zip(files) {
                 if let Ok(bytes) = files::read_file(self, &file.target) {
                     pair["bytes"] = json!(bytes);
