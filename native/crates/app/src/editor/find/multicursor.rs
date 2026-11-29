@@ -11,13 +11,17 @@ use super::state::NewFindState;
 use crate::editor::cursor::last_position;
 use crate::editor::edit::text_between;
 use crate::editor::view::VerticalReveal;
-use crate::editor::{OpenEditor, Position, Selection, Viewport, WORD_SEPARATORS, word_at};
+use crate::editor::word_operations::{WordClassifier, word_at_position};
+use crate::editor::{OpenEditor, Position, Selection, Viewport};
 
-/// What the actions read outside the find controller: `editor.hasTextFocus()` and `editor.selectedTextMatchMode`.
+/// What the actions read outside the find controller: `editor.hasTextFocus()`, `editor.selectedTextMatchMode`,
+/// `editor.wordSeparators` and `editor.wordSegmenterLocales`.
 #[derive(Clone, Debug)]
 pub struct MultiCursorContext {
     pub text_focused: bool,
     pub match_mode: String,
+    pub word_separators: String,
+    pub word_segmenter_locales: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,28 +83,28 @@ fn create_session(editor: &OpenEditor, find: &FindController, context: &MultiCur
         return Some(new_session(disconnected, uses_find_options, text, whole_word, match_case, None));
     }
     let line = &editor.document().lines[selection.start().line];
-    let word = word_at(line, selection.start().column)?;
+    let word = word_at_position(&WordClassifier::new(&context.word_separators, &context.word_segmenter_locales), line, selection.start().column)?;
     let text = line.chars().skip(word.start).take(word.len()).collect();
     let current = Selection { anchor: Position::new(selection.start().line, word.start), head: Position::new(selection.start().line, word.end) };
     Some(new_session(disconnected, uses_find_options, text, whole_word, match_case, Some(current)))
 }
 
 impl MultiCursorSession {
-    fn params(&self) -> SearchParams<'_> {
-        SearchParams { search_string: &self.search_text, is_regex: false, match_case: self.match_case, word_separators: self.whole_word.then_some(WORD_SEPARATORS) }
+    fn params<'a>(&'a self, word_separators: &'a str) -> SearchParams<'a> {
+        SearchParams { search_string: &self.search_text, is_regex: false, match_case: self.match_case, word_separators: self.whole_word.then_some(word_separators) }
     }
 
     /// `_getNextMatch` and `_getPreviousMatch`: the word under an empty cursor first, then the match after the last
     /// added selection's end or before its start.
-    fn next_match(&mut self, editor: &OpenEditor, next: bool) -> Option<Selection> {
+    fn next_match(&mut self, editor: &OpenEditor, word_separators: &str, next: bool) -> Option<Selection> {
         if let Some(current) = self.current_match.take() {
             return Some(current);
         }
         let last = editor.selections[editor.selections.len() - 1];
         let lines = &editor.document().lines;
         let found = match next {
-            true => find_next_match(lines, &self.params(), last.end(), false),
-            false => find_previous_match(lines, &self.params(), last.start(), false),
+            true => find_next_match(lines, &self.params(word_separators), last.end(), false),
+            false => find_previous_match(lines, &self.params(word_separators), last.start(), false),
         }?;
         Some(Selection { anchor: found.range.start, head: found.range.end })
     }
@@ -155,7 +159,8 @@ pub fn selection_to_find_match(find: &mut FindController, editor: &mut OpenEdito
             false => selection_search_options(find, &context.match_mode).1,
         };
         if !selections_contain_same_text(editor, match_case) {
-            let expanded = editor.selections.iter().map(|selection| expand_empty_to_word(editor, *selection)).collect();
+            let classifier = WordClassifier::new(&context.word_separators, &context.word_segmenter_locales);
+            let expanded = editor.selections.iter().map(|selection| expand_empty_to_word(editor, &classifier, *selection)).collect();
             editor.set_selections(expanded);
             return;
         }
@@ -163,7 +168,7 @@ pub fn selection_to_find_match(find: &mut FindController, editor: &mut OpenEdito
     begin_session_if_needed(find, editor, viewport, context);
     let Some(session) = &mut find.multicursor else { return };
     find.highlight_find_options = session.uses_find_options && session.current_match.is_none();
-    let Some(found) = session.next_match(editor, next) else { return };
+    let Some(found) = session.next_match(editor, &context.word_separators, next) else { return };
     let mut selections = editor.selections.clone();
     if !add {
         selections.pop();
@@ -190,10 +195,10 @@ pub fn select_all(find: &mut FindController, editor: &mut OpenEditor, viewport: 
     let scope = state.search_scope.clone().unwrap_or_else(|| vec![Position::default()..last_position(lines)]);
     let mut matches = match (&find.multicursor, find_regex) {
         (_, true) => {
-            let params = SearchParams { search_string: &state.search_string, is_regex: true, match_case: state.match_case, word_separators: state.whole_word.then_some(WORD_SEPARATORS) };
+            let params = SearchParams { search_string: &state.search_string, is_regex: true, match_case: state.match_case, word_separators: state.whole_word.then_some(context.word_separators.as_str()) };
             find_matches_in_ranges(lines, &params, scope, false, usize::MAX)
         }
-        (Some(session), false) => find_matches_in_ranges(lines, &session.params(), scope, false, usize::MAX),
+        (Some(session), false) => find_matches_in_ranges(lines, &session.params(&context.word_separators), scope, false, usize::MAX),
         (None, false) => return,
     };
     if matches.is_empty() {
@@ -219,12 +224,12 @@ fn selections_contain_same_text(editor: &OpenEditor, match_case: bool) -> bool {
 }
 
 /// `_expandEmptyToWord`.
-fn expand_empty_to_word(editor: &OpenEditor, selection: Selection) -> Selection {
+fn expand_empty_to_word(editor: &OpenEditor, classifier: &WordClassifier, selection: Selection) -> Selection {
     if !selection.is_empty() {
         return selection;
     }
     let line = selection.head.line;
-    match word_at(&editor.document().lines[line], selection.head.column) {
+    match word_at_position(classifier, &editor.document().lines[line], selection.head.column) {
         Some(word) => Selection { anchor: Position::new(line, word.start), head: Position::new(line, word.end) },
         None => selection,
     }
@@ -243,7 +248,8 @@ pub struct SelectionHighlightOptions {
 pub struct SelectionHighlightQuery {
     search_text: String,
     match_case: bool,
-    whole_word: bool,
+    /// `editor.wordSeparators` for a whole-word search.
+    word_separators: Option<String>,
 }
 
 /// `SelectionHighlighter._createState`: the session's search, or the one a new session would make, unless the
@@ -281,7 +287,7 @@ pub fn selection_highlight_query(find: &FindController, editor: &OpenEditor, con
             return None;
         }
     }
-    Some(SelectionHighlightQuery { search_text: session.search_text.clone(), match_case: session.match_case, whole_word: session.whole_word })
+    Some(SelectionHighlightQuery { search_text: session.search_text.clone(), match_case: session.match_case, word_separators: session.whole_word.then(|| context.word_separators.clone()) })
 }
 
 /// `SelectionHighlighterState.findMatches` and `_setState`: the first `LIMIT_FIND_COUNT` (999) matches, without
@@ -291,7 +297,7 @@ pub fn selection_highlight_ranges(editor: &OpenEditor, query: &SelectionHighligh
     if lines.len() > 300_000 || lines.iter().map(|line| line.len() + 1).sum::<usize>() > 20 * 1024 * 1024 {
         return Vec::new();
     }
-    let params = SearchParams { search_string: &query.search_text, is_regex: false, match_case: query.match_case, word_separators: query.whole_word.then_some(WORD_SEPARATORS) };
+    let params = SearchParams { search_string: &query.search_text, is_regex: false, match_case: query.match_case, word_separators: query.word_separators.as_deref() };
     let all = find_matches_in_ranges(lines, &params, vec![Position::default()..last_position(lines)], false, 999);
     let mut selections: Vec<Range<Position>> = editor.selections.iter().map(|selection| selection.start()..selection.end()).collect();
     selections.sort_by_key(|range| (range.start, range.end));

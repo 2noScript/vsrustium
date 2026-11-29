@@ -322,6 +322,8 @@ pub struct Workbench {
     pub app_icon: Option<&'static [u8]>,
     /// `--wait` of command lines that opened files here, until their editors close.
     wait_files: Vec<command_line::WaitFiles>,
+    /// The group and path of each editor `release_closed_wait_files` saw last, to tell a close from a move.
+    wait_shown: Vec<(u32, PathBuf)>,
     /// `--wait` markers of command lines without files: deleted when this window closes.
     wait_markers: Vec<PathBuf>,
     /// `IEnvironmentService.isExtensionDevelopment`.
@@ -579,6 +581,7 @@ impl Render for Workbench {
         self.auto_save_models_changed(cx);
         self.backup_models_changed(cx);
         self.track_dirty_text_files(cx);
+        self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
         self.follow_content_hover_editor(window, cx);
         self.follow_hover_accessible_view(window, cx);
@@ -686,6 +689,7 @@ impl Workbench {
             host_colors: themes::host_color_scheme(),
             app_icon: None,
             wait_files: Vec::new(),
+            wait_shown: Vec::new(),
             wait_markers: Vec::new(),
             extension_development: false,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
@@ -1128,7 +1132,7 @@ impl Workbench {
         for (group, scheme, path, index) in std::mem::take(&mut self.editors.closed) {
             self.remember_closed_editor(group, scheme, path, index);
         }
-        self.release_closed_wait_files(cx);
+        self.release_closed_wait_files();
         self.record_navigation(None);
         self.editors.panel_editor_shown = self.output_view_visible() && self.output_editor().is_some();
         self.open_editors_focused_row = None;
@@ -1985,9 +1989,15 @@ fn show_command_center_context_menu(workbench: &mut Workbench, event: &MouseDown
 }
 
 /// platform.ts `isTahoeOrNewer`: Darwin 25 is macOS 26.
+#[cfg(target_os = "macos")]
 fn is_tahoe_or_newer() -> bool {
     static TAHOE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26);
     *TAHOE
+}
+
+#[cfg(target_os = "linux")]
+fn is_tahoe_or_newer() -> bool {
+    false
 }
 
 /// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's two layers in one fill, cropped to the logo) is

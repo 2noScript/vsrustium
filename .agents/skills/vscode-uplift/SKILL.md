@@ -20,11 +20,11 @@ Equal versions: report "VSRustium follows the newest release" and stop. Otherwis
 
 ## 3. Triage
 
-The **skip set** is everything the port leaves out by Artur's decisions: AI (chat, agents, agent host, sessions, Copilot, MCP, language models, inline chat, embeddings, speech), sign-in and accounts (authentication, GitHub sign-in), Settings Sync, remote and tunnels, Microsoft services (experiments, surveys, issue reporter), telemetry, and the integrated browser. The full list is in `port/notes.md` (the "Decision (Artur)" lines) and `port/roadmap.md` "Decisions (Artur)".
+The **skip set** is everything the port leaves out by Artur's decisions: AI (chat, agents, agent host, sessions, Copilot, MCP, language models, inline chat, embeddings, speech), sign-in and accounts (authentication, GitHub sign-in), Settings Sync, remote and tunnels, Microsoft services (experiments, surveys, issue reporter), telemetry, and the integrated browser. The full list is in `port/notes.md` (the "Decision (Artur)" lines) and the "Decisions (Artur)" rows of `port/roadmap.md`.
 
 Read the diff of every group except "removed by decision" (`git -C upstream diff <from> <to> -- <files>`) and give each change one verdict:
 
-- **port**: user-visible behavior, API or look the port must match. Write what changed in user terms (a setting, a command, a menu entry, a default, a pixel change), the row, its milestone (from the `Rows:` lines in `port/roadmap.md`) and the row's current status.
+- **port**: user-visible behavior, API or look the port must match. Write what changed in user terms (a setting, a command, a menu entry, a default, a pixel change), the row, its milestone (the row's milestone column) and the row's current status.
 - **skip**: a skip-set change, including AI hooks inside kept rows (a chat button in the editor title, an agent context key). Name the skip-set area.
 - **n/a**: Electron, web, server or test-only code the port has no counterpart for, as the ledger's `n/a` rows.
 
@@ -42,7 +42,7 @@ Write `port/plans/uplift-<from>-to-<to>.md`:
 4. Skipped: one line per skip-set area with its line count.
 5. A session split: about 3000 changed lines to port per session, grouped by milestone so sessions touch different files.
 
-Then add or refresh the "Uplift to VS Code <to>" milestone in `port/roadmap.md` (scope with the numbers, steps, done when) pointing at the plan, and commit both as `docs(port): plan the uplift to VS Code <to>`.
+Then add or refresh the "uplift to VS Code <to>" milestone row in the Work table of `port/ledger.md` (scope with the numbers and steps in its detail, done when in its check) pointing at the plan, and commit both as `docs(port): plan the uplift to VS Code <to>`.
 
 ## 5. Report
 

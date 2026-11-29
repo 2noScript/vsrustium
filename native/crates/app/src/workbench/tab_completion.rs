@@ -68,7 +68,8 @@ impl Workbench {
         let Some(snippet) = snippets.pop() else { return };
         let clipboard = snippet.needs_clipboard().then(|| cx.read_from_clipboard().and_then(|item| item.text())).flatten();
         let before = snippet.prefix.chars().count();
-        let ranges: Vec<_> = editor.selections.iter().map(|selection| (Position { line: selection.head.line, column: selection.head.column.saturating_sub(before) }, selection.head, snippet.body.as_str(), false)).collect();
+        let code_snippet = snippet.code_snippet();
+        let ranges: Vec<_> = editor.selections.iter().map(|selection| (Position { line: selection.head.line, column: selection.head.column.saturating_sub(before) }, selection.head, code_snippet.as_str(), false)).collect();
         self.insert_snippets(SnippetInsert { snippets: &ranges, clipboard: clipboard.as_deref(), undo_stop_before: true, undo_stop_after: true, reason: "snippet" }, cx);
     }
 

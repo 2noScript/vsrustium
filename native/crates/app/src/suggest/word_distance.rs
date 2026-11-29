@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use super::{CompletionItem, KIND_KEYWORD};
-use crate::editor::{Position, word_at};
+use crate::editor::{Position, TextDocument, pattern_words, word_definition};
+use crate::languages::Languages;
 
 /// A range with 0-based lines and 1-based columns, as smart_select.rs's `Span`.
 pub type Span = (Position, Position);
@@ -23,11 +24,11 @@ pub struct WordDistance {
 
 impl WordDistance {
     /// `WordDistance.create` for the cursor at `position`: `None` (`WordDistance.None`) without brackets around it.
-    pub fn new(lines: &[String], position: Position, ranges: Vec<Span>) -> Option<WordDistance> {
+    pub fn new(document: &TextDocument, languages: &Languages, position: Position, ranges: Vec<Span>) -> Option<WordDistance> {
         let &(start, end) = ranges.first()?;
-        let mut word_ranges = compute_word_ranges(lines, start.line, end.line);
-        let text = &lines[position.line];
-        if let Some(word) = word_at(text, position.column).filter(|word| word.start < position.column) {
+        let mut word_ranges = compute_word_ranges(&document.lines, word_definition(languages, &document.language_id), start.line, end.line);
+        let text = &document.lines[position.line];
+        if let Some(word) = document.word_at(languages, position.line, position.column).filter(|word| word.start < position.column) {
             word_ranges.remove(&text.chars().skip(word.start).take(position.column - word.start).collect::<String>());
         }
         Some(WordDistance { position, ranges, word_ranges })
@@ -60,18 +61,11 @@ impl WordDistance {
 }
 
 /// editorWebWorker.ts `$computeWordRanges`: the words of lines `start` up to, not including, `end`, numbers left out.
-fn compute_word_ranges(lines: &[String], start: usize, end: usize) -> HashMap<String, Vec<Span>> {
+fn compute_word_ranges(lines: &[String], word_definition: &onig::Regex, start: usize, end: usize) -> HashMap<String, Vec<Span>> {
     let mut result: HashMap<String, Vec<Span>> = HashMap::new();
     for (line_index, line) in lines.iter().enumerate().take(end).skip(start) {
-        let chars: Vec<char> = line.chars().collect();
-        let mut column = 0;
-        while column < chars.len() {
-            let Some(word) = word_at(line, column).filter(|word| word.start == column) else {
-                column += 1;
-                continue;
-            };
-            let text: String = chars[word.clone()].iter().collect();
-            column = word.end;
+        for word in pattern_words(word_definition, line) {
+            let text: String = line.chars().skip(word.start).take(word.len()).collect();
             if text.parse::<f64>().is_ok() {
                 continue;
             }

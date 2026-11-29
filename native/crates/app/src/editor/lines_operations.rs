@@ -10,7 +10,8 @@ use regex::Regex;
 
 use super::auto_indent::{self, AutoIndent, Model};
 use super::edit::{Command, command};
-use super::{ContentChanged, EditReason, OpenEditor, Position, Replace, Selection, cursor, text_between, word_at};
+use super::word_operations::{WordClassifier, word_at_position};
+use super::{ContentChanged, EditReason, OpenEditor, Position, Replace, Selection, cursor, text_between};
 
 /// The case actions of linesOperations.ts (`AbstractCaseAction`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -399,15 +400,16 @@ impl OpenEditor {
         self.run_commands_between_stops(commands, "editor.action.transpose")
     }
 
-    /// `AbstractCaseAction.run`: each selection's text, or the word at an empty cursor, in the new case.
-    pub fn transform_case(&mut self, transform: CaseTransform) -> Option<ContentChanged> {
+    /// `AbstractCaseAction.run`: each selection's text, or the word at an empty cursor
+    /// (`getConfiguredWordAtPosition`), in the new case.
+    pub fn transform_case(&mut self, transform: CaseTransform, classifier: &WordClassifier) -> Option<ContentChanged> {
         let document = self.document();
         let lines = &document.lines;
         let mut edits = Vec::new();
         for selection in &self.selections {
             let (start, end) = match selection.is_empty() {
                 true => {
-                    let Some(word) = word_at(&lines[selection.head.line], selection.head.column) else { continue };
+                    let Some(word) = word_at_position(classifier, &lines[selection.head.line], selection.head.column) else { continue };
                     (Position::new(selection.head.line, word.start), Position::new(selection.head.line, word.end))
                 }
                 false => (selection.start(), selection.end()),

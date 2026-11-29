@@ -2,6 +2,7 @@
 //! PTY; its output is read on a thread and its exit is waited for on another.
 
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -89,7 +90,20 @@ impl Pty {
         unsafe { libc::kill(self.pid, signal) };
     }
 
+    /// node-pty `process` (pty.cc `pty_getproc` on Linux): the first argument of the foreground process group leader.
+    #[cfg(target_os = "linux")]
+    pub fn foreground_process(&self) -> Option<String> {
+        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if group <= 0 {
+            return None;
+        }
+        let cmdline = std::fs::read(format!("/proc/{group}/cmdline")).ok()?;
+        let name = cmdline.split(|byte| *byte == 0).next()?;
+        Some(String::from_utf8_lossy(name).into_owned())
+    }
+
     /// node-pty `process` (pty.cc `pty_getproc`): the name of the terminal's foreground process group leader.
+    #[cfg(target_os = "macos")]
     pub fn foreground_process(&self) -> Option<String> {
         let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         if group <= 0 {
@@ -105,7 +119,14 @@ impl Pty {
         Some(name.to_string_lossy().into_owned())
     }
 
+    /// The current directory of the shell (terminalProcess.ts `getCwd`, which reads `/proc/<pid>/cwd` on Linux).
+    #[cfg(target_os = "linux")]
+    pub fn cwd(&self) -> Option<String> {
+        std::fs::read_link(format!("/proc/{}/cwd", self.pid)).ok().map(|path| path.to_string_lossy().into_owned())
+    }
+
     /// The current directory of the shell (terminalProcess.ts `getCwd`, which asks `lsof` on macOS).
+    #[cfg(target_os = "macos")]
     pub fn cwd(&self) -> Option<String> {
         let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;

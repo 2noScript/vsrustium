@@ -90,6 +90,26 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn text_editor_show_and_hide_open_and_close_the_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-hide-editor", cx);
+    std::fs::write(dir.join("near.js"), "four").unwrap();
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", method, &args, window, cx));
+    // extHostTextEditor.ts `show(column)`: the editor's document opens in that column.
+    assert_eq!(request("$tryShowEditor", vec![json!(id), json!(1)], cx), Ok(Value::Null));
+    let (groups, active) = workbench.read_with(cx, |workbench, _| (workbench.groups_in_grid_order().len(), workbench.editors.active().unwrap().document().name()));
+    assert_eq!((groups, active.as_str()), (2, "far.js"));
+    // `hide()` closes the editor in its group; an unknown id is no error.
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    assert_eq!(request("$tryHideEditor", vec![json!(id)], cx), Ok(Value::Null));
+    // The emptied second group closes too (`workbench.editor.closeEmptyGroups`).
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 1);
+    assert_eq!(request("$tryHideEditor", vec![json!("unknown")], cx), Ok(Value::Null));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn view_columns_pick_or_add_groups_in_grid_order(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("view-columns", cx);
     let show = |position: i64, cx: &mut VisualTestContext| {
@@ -195,4 +215,17 @@ fn workspace_encodings_read_files_encoding_of_the_resource_language(cx: &mut Tes
     assert_eq!(open(&workbench, vec![file_uri(&log)], cx), Ok(Value::Null));
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "iso88591", "the open model is plaintext");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_extension_host_reads_default_settings_from_the_workbench(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None);
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let ask = |path: &str, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.default_settings_content(&json!({ "scheme": "vscode", "authority": "defaultsettings", "path": path })));
+    assert!(ask("/defaultSettings.jsonc", cx).as_str().unwrap().starts_with('{'));
+    assert!(ask("/keybindings.json", cx).as_str().unwrap().starts_with("// Override key bindings"));
+    assert_eq!(ask("/missing.json", cx), Value::Null);
 }

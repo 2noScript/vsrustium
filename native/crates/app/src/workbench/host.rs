@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::oneshot;
 use gpui::{App, Context, Window, WindowHandle};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
 use serde_json::Value;
 
@@ -39,15 +41,13 @@ impl Workbench {
         });
         // electron-browser windowActions.ts `ToggleWindowAlwaysOnTopAction`: Electron's floating window level.
         self.commands.register("workbench.action.toggleWindowAlwaysOnTop", |_, _, window, _| {
-            let ns_window = crate::dialog::ns_window(window);
-            let level = if ns_window.level() == NSFloatingWindowLevel { NSNormalWindowLevel } else { NSFloatingWindowLevel };
-            ns_window.setLevel(level);
+            set_always_on_top(window, !is_always_on_top(window));
             Outcome::done()
         });
         // `EnableWindowAlwaysOnTopAction` and `DisableWindowAlwaysOnTopAction`, an editor window's title actions.
-        for (id, level) in [("workbench.action.enableWindowAlwaysOnTop", NSFloatingWindowLevel), ("workbench.action.disableWindowAlwaysOnTop", NSNormalWindowLevel)] {
+        for (id, on_top) in [("workbench.action.enableWindowAlwaysOnTop", true), ("workbench.action.disableWindowAlwaysOnTop", false)] {
             self.commands.register(id, move |_, _, window, _| {
-                crate::dialog::ns_window(window).setLevel(level);
+                set_always_on_top(window, on_top);
                 Outcome::done()
             });
         }
@@ -64,8 +64,7 @@ impl Workbench {
     /// contextkeys.ts `IsMainWindowFullscreenContext`.
     pub(super) fn host_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
         context.insert("isFullscreen".into(), Value::Bool(window.is_fullscreen()));
-        let always_on_top = crate::dialog::app_kit_window(window).is_some_and(|ns_window| ns_window.level() == NSFloatingWindowLevel);
-        context.insert("isWindowAlwaysOnTop".into(), Value::Bool(always_on_top));
+        context.insert("isWindowAlwaysOnTop".into(), Value::Bool(is_always_on_top(window)));
     }
 
     /// window.ts `vscode:showResolveShellEnvError`: the error of resolving the login shell's environment at startup.
@@ -138,6 +137,7 @@ impl Workbench {
         if self.lifecycle.document_edited == edited && self.lifecycle.represented_filename == represented {
             return;
         }
+        #[cfg(target_os = "macos")]
         if let Some(ns_window) = crate::dialog::app_kit_window(window) {
             ns_window.setDocumentEdited(edited);
             ns_window.setRepresentedFilename(&NSString::from_str(&represented.as_deref().map(|path| path.to_string_lossy()).unwrap_or_default()));
@@ -287,7 +287,7 @@ pub(super) fn open_new_window(path: Option<PathBuf>, cx: &mut App) {
 }
 
 /// `open_new_window` for a command line, with its `--profile` or `--profile-temp` and the files to open in it.
-fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profile: CliProfile, cx: &mut App) {
+pub(super) fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profile: CliProfile, cx: &mut App) {
     let mut request = WindowRequest { profile, ..WindowRequest::default() };
     match path.map(Openable::of) {
         Some(Openable::Workspace(path)) => request.workspace = Some(config::workspace::Workspace::open(path)),
@@ -304,10 +304,34 @@ fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profi
                 workbench.open_command_line_files(request.files, None, window, cx);
                 window.activate_window();
             })),
+            #[cfg(not(test))]
             None => open_window_or_log(request, cx),
+            // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
+            #[cfg(test)]
+            None => tests::open_request_window(request, cx),
         }
     });
 }
+
+/// Electron's `setAlwaysOnTop` on macOS: the floating window level.
+#[cfg(target_os = "macos")]
+pub(super) fn is_always_on_top(window: &Window) -> bool {
+    crate::dialog::app_kit_window(window).is_some_and(|ns_window| ns_window.level() == NSFloatingWindowLevel)
+}
+
+#[cfg(target_os = "macos")]
+fn set_always_on_top(window: &Window, on_top: bool) {
+    crate::dialog::ns_window(window).setLevel(if on_top { NSFloatingWindowLevel } else { NSNormalWindowLevel });
+}
+
+/// GPUI has no always-on-top window state on Linux yet.
+#[cfg(target_os = "linux")]
+pub(super) fn is_always_on_top(_window: &Window) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn set_always_on_top(_window: &Window, _on_top: bool) {}
 
 #[cfg(test)]
 mod tests;

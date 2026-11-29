@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FocusHandle, FontWeight, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, Role,
     ScrollHandle, Size, Subscription, Task, TextRun, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, rgba, size,
 };
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSProcessInfo;
 use serde_json::{Value, json};
 use storage::Storage;
@@ -288,7 +289,10 @@ impl ProcessExplorer {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let pid = std::process::id();
+        #[cfg(target_os = "macos")]
         let total_memory = NSProcessInfo::processInfo().physicalMemory() as f64;
+        #[cfg(target_os = "linux")]
+        let total_memory = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as f64 * libc::sysconf(libc::_SC_PAGESIZE) as f64 };
         // `update`: `ps` runs off the main thread, the next run 1 s after the last one ended.
         let refresh = cx.spawn(async move |explorer, cx| {
             loop {

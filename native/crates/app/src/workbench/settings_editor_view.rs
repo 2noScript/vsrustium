@@ -500,7 +500,8 @@ impl Workbench {
         let show_advanced = settings.get_value(Some("workbench.settings.alwaysShowAdvancedSettings"), &Default::default()) == Some(json!(true));
         editor.model = Model::new(groups, show_advanced, |id| groups.iter().find(|group| group.extension_id.as_deref() == Some(id)).map_or_else(|| id.to_string(), |group| group.title.clone()));
         let folder = editor.folder.as_deref();
-        editor.inspections = editor.model.settings.iter().map(|setting| inspect_setting(&settings.configuration, &setting.key, editor.target, folder)).collect();
+        let language = parse_query(&editor.search.value).language_filter;
+        editor.inspections = editor.model.settings.iter().map(|setting| inspect_setting(&settings.configuration, &setting.key, editor.target, folder, language.as_deref())).collect();
         editor.model.hide_deprecated(&editor.inspections);
     }
 
@@ -585,6 +586,8 @@ impl Workbench {
             editor.history.add_to_history(&editor.search.value, false);
             self.save_settings_search_history();
         }
+        // The tree elements are inspected with the query's `@lang:` filter (`createSettingsTreeSettingElement`).
+        self.refresh_settings_model();
         self.render_settings(cx);
         self.settings_editor.tree.scroll_to(gpui::ListOffset::default());
     }

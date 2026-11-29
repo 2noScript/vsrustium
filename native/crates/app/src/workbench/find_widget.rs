@@ -19,7 +19,7 @@ use crate::commands::Outcome;
 use crate::editor::find::controller::{AutoFindInSelection, FindController, FindOptions, FocusAction, QueryOptions, SeedFromSelection};
 use crate::editor::find::multicursor::{self, MultiCursorContext, SelectionHighlightOptions, SelectionHighlightQuery};
 use crate::editor::find::state::{MATCHES_LIMIT, NewFindState};
-use crate::editor::{ContentChanged, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, Viewport, expand_tabs, visible_column};
+use crate::editor::{ContentChanged, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, Viewport, expand_tabs, visible_column, word_operations};
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
@@ -388,7 +388,7 @@ impl Workbench {
     /// `editor.find.replaceHistory` at "workspace".
     pub(super) fn restore_find_state(&mut self) {
         let query = self.stored_query_options(self.find.controller.query_options());
-        self.find.controller = FindController::new(self.find.controller.options, query);
+        self.find.controller = FindController::new(self.find.controller.options.clone(), query);
         self.find.model_id = None;
         let stored_history = |workbench: &Self, setting: &str, key: &str| {
             let elements = match workbench.setting(setting).as_str() == Some("workspace") {
@@ -506,7 +506,8 @@ impl Workbench {
         let is_loop = self.setting("editor.find.loop").as_bool().unwrap_or(true);
         let cursor_move_on_type = self.setting("editor.find.cursorMoveOnType").as_bool().unwrap_or(true);
         let global_find_clipboard = self.setting("editor.find.globalFindClipboard").as_bool().unwrap_or(false);
-        FindOptions { seed_search_string_from_selection: seed, auto_find_in_selection, is_loop, global_find_clipboard, cursor_move_on_type, ..FindOptions::default() }
+        let (word_separators, word_segmenter_locales) = self.word_separators(false).unwrap_or((word_operations::DEFAULT_WORD_SEPARATORS.to_string(), Vec::new()));
+        FindOptions { seed_search_string_from_selection: seed, auto_find_in_selection, is_loop, global_find_clipboard, cursor_move_on_type, word_separators, word_segmenter_locales, ..FindOptions::default() }
     }
 
     /// Typing in an input changes the state: the search string moves the cursor to the nearest match.
@@ -621,7 +622,8 @@ impl Workbench {
     }
 
     fn multicursor_context(&self, window: &Window) -> MultiCursorContext {
-        MultiCursorContext { text_focused: self.editor_focus.is_focused(window), match_mode: self.selected_text_match_mode() }
+        let (word_separators, word_segmenter_locales) = self.word_separators(false).unwrap_or((word_operations::DEFAULT_WORD_SEPARATORS.to_string(), Vec::new()));
+        MultiCursorContext { text_focused: self.editor_focus.is_focused(window), match_mode: self.selected_text_match_mode(), word_separators, word_segmenter_locales }
     }
 
     /// multicursor.ts: a text blur ends the session, and so does a text focus unless it matches with the find options.

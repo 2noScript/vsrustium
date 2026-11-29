@@ -110,7 +110,8 @@ impl Workbench {
     fn insert_picked_snippet(&mut self, snippet: &Snippet, cx: &mut Context<Self>) {
         let clipboard = snippet.needs_clipboard().then(|| cx.read_from_clipboard().and_then(|item| item.text())).flatten();
         let Some(editor) = self.editors.active() else { return };
-        let snippets: Vec<_> = editor.selections.iter().map(|selection| (selection.start(), selection.end(), snippet.body.as_str(), false)).collect();
+        let code_snippet = snippet.code_snippet();
+        let snippets: Vec<_> = editor.selections.iter().map(|selection| (selection.start(), selection.end(), code_snippet.as_str(), false)).collect();
         self.insert_snippets(SnippetInsert { snippets: &snippets, clipboard: clipboard.as_deref(), undo_stop_before: true, undo_stop_after: true, reason: "snippet" }, cx);
         if !snippet.snippet_identifier.is_empty() {
             self.update_snippet_usage(&snippet.snippet_identifier);

@@ -264,7 +264,7 @@ impl Workbench {
                     return;
                 };
                 let target = link_target(&url, model_path.as_deref());
-                let options = OpenOptions { allow_commands: true, contributed_openers: ContributedOpeners::Any, ..OpenOptions::default() };
+                let options = OpenOptions { allow_commands: true, from_workspace: true, contributed_openers: ContributedOpeners::Any, ..OpenOptions::default() };
                 drop(workbench.open_link(target, options, window, cx));
             });
         })

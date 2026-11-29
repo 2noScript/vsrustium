@@ -54,7 +54,7 @@ impl Workbench {
             editor.push_undo_stop();
         }
         let version = editor.alternative_version_id();
-        let (edits, selections, texts) = snippet_edits(editor, insert.snippets, insert.clipboard);
+        let (edits, selections, texts) = snippet_edits(editor, &self.languages, insert.snippets, insert.clipboard);
         let trivial = texts.iter().all(|text| text.stops.iter().all(|(index, _)| *index == 0));
         let merging = editor.snippet_session.is_some();
         let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown(insert.reason));

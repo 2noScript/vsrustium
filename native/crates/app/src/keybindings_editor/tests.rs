@@ -126,6 +126,16 @@ fn convert_unbound_commands_to_entries() {
     assert_eq!(commands.last(), Some(&("command_without_keybinding", "", true, "")), "untitled commands come last");
 }
 
+/// unboundCommands.ts: a registered command with `metadata.args` is not unbound; an editor action with them is.
+#[test]
+fn registered_commands_with_args_metadata_are_not_unbound() {
+    let entries = model(&[], &[], &["cursorMove", "command_without_keybinding"]).fetch("", false);
+    let commands: Vec<&str> = entries.iter().map(|entry| entry.row.command.as_str()).collect();
+    assert!(!commands.contains(&"cursorMove"));
+    assert!(commands.contains(&"command_without_keybinding"));
+    assert!(commands.contains(&"editor.fold"), "editor.fold has args metadata, editor actions are listed anyway");
+}
+
 #[test]
 fn filter_by_command_id_and_title() {
     let id = "workbench.action.view.size.1";

@@ -5,6 +5,8 @@ use super::*;
 use crate::editor::{EditReason, Selection};
 use crate::editor::edit::tests::editor;
 
+const NO_DASH: &str = "`~!@#$%^&*()=+[{]}\\|;:'\",.<>/?";
+
 const VIEWPORT: Viewport = Viewport { width: 800., height: 600., char_width: 7.2, line_height: 18., sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None };
 
 fn position(line: usize, column: usize) -> Position {
@@ -45,6 +47,10 @@ fn new_controller(query: QueryOptions) -> FindController {
     FindController::new(FindOptions::default(), query)
 }
 
+fn classifier() -> WordClassifier {
+    WordClassifier::new(word_operations::DEFAULT_WORD_SEPARATORS, &[])
+}
+
 fn regex() -> QueryOptions {
     QueryOptions { is_regex: true, ..Default::default() }
 }
@@ -52,11 +58,33 @@ fn regex() -> QueryOptions {
 #[test]
 fn search_string_at_position() {
     let mut editor = editor("ABC DEF\n0123 456", "\n");
-    assert_eq!(selection_search_string(&editor, Seed::Single, false).as_deref(), Some("ABC"));
+    assert_eq!(selection_search_string(&editor, &classifier(), Seed::Single, false).as_deref(), Some("ABC"));
     select(&mut editor, [1, 3, 1, 3]);
-    assert_eq!(selection_search_string(&editor, Seed::Single, false).as_deref(), Some("ABC"));
+    assert_eq!(selection_search_string(&editor, &classifier(), Seed::Single, false).as_deref(), Some("ABC"));
     select(&mut editor, [1, 5, 1, 5]);
-    assert_eq!(selection_search_string(&editor, Seed::Single, false).as_deref(), Some("DEF"));
+    assert_eq!(selection_search_string(&editor, &classifier(), Seed::Single, false).as_deref(), Some("DEF"));
+}
+
+/// `getConfiguredWordAtPosition`: the word under an empty cursor ends at `editor.wordSeparators`, without the number
+/// branch of `DEFAULT_WORD_REGEXP`.
+#[test]
+fn search_string_at_position_takes_the_word_separators() {
+    let mut editor = editor("foo-bar = 3.14", "\n");
+    assert_eq!(selection_search_string(&editor, &classifier(), Seed::Single, false).as_deref(), Some("foo"));
+    assert_eq!(selection_search_string(&editor, &WordClassifier::new(NO_DASH, &[]), Seed::Single, false).as_deref(), Some("foo-bar"));
+    select(&mut editor, [1, 12, 1, 12]);
+    assert_eq!(selection_search_string(&editor, &classifier(), Seed::Single, false).as_deref(), Some("3"));
+}
+
+/// findModel.ts: whole words end at `editor.wordSeparators`.
+#[test]
+fn whole_word_search_takes_the_word_separators() {
+    let mut editor = editor("foo-bar foo", "\n");
+    let mut controller = FindController::new(FindOptions { word_separators: NO_DASH.into(), ..FindOptions::default() }, QueryOptions { whole_word: true, ..Default::default() });
+    start_find(&mut controller, &mut editor);
+    controller.change(&mut editor, VIEWPORT, search("foo"), true);
+    assert_eq!(controller.state.matches_count, 1);
+    assert_eq!(selections(&editor), [[1, 9, 1, 12]]);
 }
 
 #[test]
@@ -64,7 +92,7 @@ fn search_string_with_selection() {
     let mut editor = editor("ABC DEF\n0123 456", "\n");
     for (selection, expected) in [([1, 1, 1, 2], "A"), ([1, 2, 1, 4], "BC"), ([1, 2, 1, 7], "BC DE")] {
         select(&mut editor, selection);
-        assert_eq!(selection_search_string(&editor, Seed::Single, false).as_deref(), Some(expected));
+        assert_eq!(selection_search_string(&editor, &classifier(), Seed::Single, false).as_deref(), Some(expected));
     }
 }
 
@@ -73,7 +101,7 @@ fn search_string_with_multiline_selection() {
     let mut editor = editor("ABC DEF\n0123 456", "\n");
     for selection in [[1, 1, 2, 1], [1, 1, 2, 4], [1, 7, 2, 4]] {
         select(&mut editor, selection);
-        assert_eq!(selection_search_string(&editor, Seed::Single, false), None);
+        assert_eq!(selection_search_string(&editor, &classifier(), Seed::Single, false), None);
     }
 }
 

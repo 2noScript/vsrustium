@@ -19,9 +19,10 @@ use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
 use crate::editor::{
     CursorEdit, EditReason, OpenEditor, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
-    on_disk, selections_after, text_between, uri_string, word_at,
+    on_disk, selections_after, text_between, uri_string,
 };
 use crate::commands::Outcome;
+use crate::languages::Languages;
 use crate::host_sync::snapshot_id;
 
 /// The requests `host_request` answers; every other one stays with the session.
@@ -47,6 +48,8 @@ pub const HOST_REQUESTS: &[(&str, &str)] = &[
     ("MainThreadTextEditors", "$removeTextEditorDecorationType"),
     ("MainThreadTextEditors", "$trySetDecorations"),
     ("MainThreadTextEditors", "$trySetDecorationsFast"),
+    ("MainThreadTextEditors", "$tryShowEditor"),
+    ("MainThreadTextEditors", "$tryHideEditor"),
     ("MainThreadPower", "$getSystemIdleState"),
     ("MainThreadPower", "$getSystemIdleTime"),
     ("MainThreadPower", "$getCurrentThermalState"),
@@ -104,6 +107,22 @@ impl Workbench {
                     editor.text_decorations.retain(|decoration| decoration.key != key);
                 }
                 cx.notify();
+                Ok(null)
+            }
+            // mainThreadEditors.ts: an editor the host no longer has is left alone, without an error.
+            ("MainThreadTextEditors", method @ ("$tryShowEditor" | "$tryHideEditor")) => {
+                let id = arg(0).as_str().unwrap_or_default();
+                let groups = self.groups_in_grid_order();
+                let Some(group) = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id)) else { return Ok(null) };
+                if method == "$tryShowEditor" {
+                    let uri = self.editors.group_active(group).expect("found above").0.document().uri();
+                    self.try_show_text_document(&uri, &json!({ "position": arg(1), "preserveFocus": false }), window, cx)?;
+                    return Ok(null);
+                }
+                self.focus_group(group, window, cx);
+                let index = self.editors.active_index().expect("the group shows the editor");
+                // shortcut: answers before a dirty editor's save prompt closes it, upstream awaits closeEditor; route through the forwarded requests if an extension awaits it.
+                drop(self.close_editors(vec![index], window, cx));
                 Ok(null)
             }
             ("MainThreadTextEditors", method) => {
@@ -197,14 +216,10 @@ impl Workbench {
                 document
             }
             ("vscode", _) => {
-                let text = match self.preferences_content(path) {
-                    Some(text) => text,
-                    None => {
-                        let bytes = settings_file_system::read_file(&self.settings.lock().unwrap(), &resource(uri))
-                            .map_err(|error| serialized_error(&format!("cannot open {}. Detail: {error}", uri_string(scheme, path))))?;
-                        String::from_utf8(bytes).expect("schemas are JSON text")
-                    }
-                };
+                let default_settings = self.preferences_content(path);
+                let bytes = settings_file_system::read_file(&self.settings.lock().unwrap(), &resource(uri), default_settings)
+                    .map_err(|error| serialized_error(&format!("cannot open {}. Detail: {error}", uri_string(scheme, path))))?;
+                let text = String::from_utf8(bytes).expect("schemas and default settings are JSON text");
                 TextDocument::from_text(scheme, path, &text, encoding::UTF8.into(), None, &self.languages, &self.settings.lock().unwrap())
             }
             // textModelResolverService.ts `ensureResolvedTextModelContent`: an inmemory resource resolves only to a model it has.
@@ -260,6 +275,12 @@ impl Workbench {
             self.replace_model_text(scheme, path, encoding::decode(&bytes, &resolved), true, cx);
         }
         Ok(())
+    }
+
+    /// `PreferencesService.getDefaultSettingsContent` for the extension host's `vscode://defaultsettings` reads; null
+    /// for any other resource.
+    pub(crate) fn default_settings_content(&self, uri: &Value) -> Value {
+        uri_parts(uri).ok().and_then(|(_, path)| self.preferences_content(&path)).map_or(Value::Null, Value::String)
     }
 
     /// textFileService.ts `resolveDecoding`, `validateDetectedEncoding` and `resolveEncoding`, which the extension host
@@ -477,7 +498,7 @@ impl Workbench {
         if !options["selection"].is_null() {
             let viewport = self.editors.viewport;
             let editor = self.editors.active_mut().expect("just shown");
-            let (start, end) = range(editor, &options["selection"]);
+            let (start, end) = selection_range(editor, &options["selection"]);
             editor.move_to(start, false);
             editor.move_to(end, true);
             // editorOptions.ts applyTextEditorOptions: `TextEditorSelectionRevealType`, the center without one.
@@ -678,12 +699,12 @@ impl Workbench {
 
 /// `SnippetSession`: each template, with whitespace adjusted unless kept, replaces its range; the selections are
 /// each copy's first tab stop. The expanded templates come back in the order given.
-pub(super) fn snippet_edits(editor: &OpenEditor, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
+pub(super) fn snippet_edits(editor: &OpenEditor, languages: &Languages, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
     let mut cursor_edits = Vec::new();
     let mut texts = Vec::new();
     for &(start, end, template, keep_whitespace) in snippets {
         let line_indent: String = editor.document().lines[start.line].chars().take(start.column).take_while(|c| *c == ' ' || *c == '\t').collect();
-        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| snippet_variable(name, editor, start, end, clipboard));
+        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| snippet_variable(name, editor, languages, start, end, clipboard));
         let prefix = |chars: usize| snippet.text.chars().take(chars).collect::<String>();
         let selection = Selection { anchor: end_of(start, &prefix(snippet.selection.start)), head: end_of(start, &prefix(snippet.selection.end)) };
         cursor_edits.push(CursorEdit::new(vec![Replace::new(start, end, snippet.text.clone())], selection));
@@ -705,14 +726,14 @@ fn css_hex_alpha(color: &str) -> String {
 }
 
 /// snippetVariables.ts: the selection, model and file variables; the rest insert their default.
-fn snippet_variable(name: &str, editor: &OpenEditor, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
+fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
     let lines = &editor.document().lines;
     let path = &editor.document().path;
     match name {
         "CLIPBOARD" => clipboard.map(str::to_owned),
         "SELECTION" | "TM_SELECTED_TEXT" => Some(text_between(lines, start, end)).filter(|text| !text.is_empty()),
         "TM_CURRENT_LINE" => Some(lines[end.line].clone()),
-        "TM_CURRENT_WORD" => word_at(&lines[end.line], end.column).map(|word| lines[end.line].chars().skip(word.start).take(word.len()).collect()),
+        "TM_CURRENT_WORD" => editor.document().word_at(languages, end.line, end.column).map(|word| lines[end.line].chars().skip(word.start).take(word.len()).collect()),
         "TM_LINE_INDEX" => Some(end.line.to_string()),
         "TM_LINE_NUMBER" => Some((end.line + 1).to_string()),
         "TM_FILENAME" => Some(editor.document().name()),
@@ -747,6 +768,15 @@ pub(super) fn uri_parts(uri: &Value) -> Result<(&str, PathBuf), Value> {
 pub(super) fn range(editor: &OpenEditor, range: &Value) -> (Position, Position) {
     let start = position(editor, &range["startLineNumber"], &range["startColumn"]);
     let end = position(editor, &range["endLineNumber"], &range["endColumn"]);
+    if end < start { (end, start) } else { (start, end) }
+}
+
+/// editorOptions.ts `applyTextEditorOptions`: a selection without its end is the caret at its start.
+pub(super) fn selection_range(editor: &OpenEditor, selection: &Value) -> (Position, Position) {
+    let start = position(editor, &selection["startLineNumber"], &selection["startColumn"]);
+    let end_line = selection.get("endLineNumber").filter(|line| !line.is_null()).unwrap_or(&selection["startLineNumber"]);
+    let end_column = selection.get("endColumn").filter(|column| !column.is_null()).unwrap_or(&selection["startColumn"]);
+    let end = position(editor, end_line, end_column);
     if end < start { (end, start) } else { (start, end) }
 }
 

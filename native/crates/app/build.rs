@@ -27,8 +27,10 @@ fn main() {
         }
     }
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("nls_index.tsv"), index).unwrap();
-    embed_info_plist();
-    render_app_icons();
+    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
+        embed_info_plist();
+        render_app_icons();
+    }
 }
 
 /// An unbundled executable takes CFBundleName from its `__TEXT,__info_plist` section: the app menu and the Dock

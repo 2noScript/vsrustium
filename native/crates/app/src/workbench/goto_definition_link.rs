@@ -10,7 +10,7 @@ use serde_json::json;
 use super::Workbench;
 use super::content_hover::{Anchor, Part, PartContent, Participant};
 use super::goto_symbol::DEFINITION;
-use crate::editor::{OpenEditor, Position, Selection, char_column, column_at_visible, expand_tabs, utf16_column, visible_column, word_at};
+use crate::editor::{OpenEditor, Position, Selection, char_column, column_at_visible, expand_tabs, utf16_column, visible_column};
 use crate::language_features::Candidate;
 use crate::references_model::{Location, Range as DtoRange};
 
@@ -174,7 +174,7 @@ impl Workbench {
     fn start_find_definition(&mut self, position: Position, cx: &mut Context<Self>) -> bool {
         let editor = self.editors.active().expect("the link is in the active editor");
         let line = position.line;
-        let Some(word) = word_at(&editor.document().lines[line], position.column) else {
+        let Some(word) = editor.document().word_at(&self.languages, line, position.column) else {
             self.cancel_definition_link(cx);
             return false;
         };

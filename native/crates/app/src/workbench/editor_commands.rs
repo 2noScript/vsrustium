@@ -154,7 +154,8 @@ impl Workbench {
                 if workbench.edit_blocked(false, cx) {
                     return Outcome::done();
                 }
-                workbench.run_on_active_editor(|editor: &mut OpenEditor| editor.transform_case(transform), cx)
+                let Some(classifier) = workbench.word_classifier(false) else { return Outcome::done() };
+                workbench.run_on_active_editor(|editor: &mut OpenEditor| editor.transform_case(transform, &classifier), cx)
             });
         }
         let comment_actions = [
@@ -508,6 +509,12 @@ impl Workbench {
     /// `getMapForWordSeparators` with the active editor's `editor.wordSeparators` (or the default one) and
     /// `editor.wordSegmenterLocales`.
     pub(super) fn word_classifier(&self, default_separators: bool) -> Option<WordClassifier> {
+        let (separators, locales) = self.word_separators(default_separators)?;
+        Some(WordClassifier::new(&separators, &locales))
+    }
+
+    /// The active editor's `editor.wordSeparators` (or the default one) and `editor.wordSegmenterLocales`.
+    pub(super) fn word_separators(&self, default_separators: bool) -> Option<(String, Vec<String>)> {
         let editor = self.editors.active()?;
         let (resource, language) = (editor.document().path.clone(), editor.document().language_id.clone());
         let overrides = Overrides { resource: Some(&resource), override_identifier: Some(&language) };
@@ -518,7 +525,7 @@ impl Workbench {
             _ => word_operations::DEFAULT_WORD_SEPARATORS,
         };
         let locales = word_operations::segmenter_locales(settings.get_value(Some("editor.wordSegmenterLocales"), &overrides).as_ref());
-        Some(WordClassifier::new(separators, &locales))
+        Some((separators.to_string(), locales))
     }
 
     /// `DeleteWordCommand.runEditorCommand` with the auto-closing settings and pairs of the editor's language.

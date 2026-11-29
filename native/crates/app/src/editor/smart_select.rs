@@ -8,7 +8,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 
 use super::cursor::{Position, Selection};
-use super::{OpenEditor, word_at};
+use super::OpenEditor;
+use super::in_place_replace::DEFAULT_WORD_REGEXP;
 use crate::brackets::PairBracket;
 use crate::languages::Languages;
 
@@ -163,10 +164,7 @@ fn word_ranges(lines: &[String], word_pattern: Option<&onig::Regex>, position: P
     let mut ranges = Vec::new();
     let line = &lines[position.line];
     let at = |column: usize| Position::new(position.line, column + 1);
-    let word = match word_pattern {
-        Some(pattern) => pattern_word_at(pattern, line, position.column - 1),
-        None => word_at(line, position.column - 1),
-    };
+    let word = pattern_word_at(word_pattern.unwrap_or(&DEFAULT_WORD_REGEXP), line, position.column - 1);
     if let Some(word) = word {
         let chars: Vec<char> = line.chars().collect();
         if select_subwords
@@ -184,11 +182,62 @@ fn word_ranges(lines: &[String], word_pattern: Option<&onig::Regex>, position: P
     ranges
 }
 
-/// `getWordAtText` with a language's `wordPattern`: the first match that touches char `column`, in chars.
-/// shortcut: matches over the whole line, where upstream scans a 50-char window back from the cursor (`windowSize`).
+/// `getWordAtText` with a language's `wordPattern` and the default config (`maxLen` 1000, `windowSize` 15, `timeBudget` 150 ms): the match that touches char `column`, in chars.
 pub(super) fn pattern_word_at(pattern: &onig::Regex, line: &str, column: usize) -> Option<std::ops::Range<usize>> {
-    let chars = |offset: usize| line[..offset].chars().count();
-    pattern.find_iter(line).map(|(start, end)| chars(start)..chars(end)).filter(|word| !word.is_empty()).find(|word| word.start <= column && column <= word.end)
+    const MAX_LEN: usize = 1000;
+    const WINDOW_SIZE: usize = 15;
+    let mut offsets: Vec<usize> = line.char_indices().map(|(offset, _)| offset).collect();
+    offsets.push(line.len());
+    let char_count = offsets.len() - 1;
+    let first = if char_count > MAX_LEN { (column + 1).saturating_sub(MAX_LEN / 2) } else { 0 };
+    let last = if char_count > MAX_LEN { (column + 1 + MAX_LEN / 2).min(char_count) } else { char_count };
+    let text = &line[offsets[first]..offsets[last]];
+    let offsets: Vec<usize> = offsets[first..=last].iter().map(|offset| offset - offsets[first]).collect();
+    let pos = column - first;
+    let started = std::time::Instant::now();
+    let mut stop = None;
+    let mut found = None;
+    for i in 1.. {
+        if started.elapsed() >= std::time::Duration::from_millis(150) {
+            break;
+        }
+        let window_start = pos as isize - (WINDOW_SIZE * i) as isize;
+        let this_match = match_enclosing(pattern, text, &offsets, window_start.max(0) as usize, pos, stop);
+        if this_match.is_none() && found.is_some() {
+            break;
+        }
+        found = this_match;
+        if window_start <= 0 {
+            break;
+        }
+        stop = Some(window_start as usize);
+    }
+    found.map(|word| first + word.start..first + word.end)
+}
+
+/// `_findRegexMatchEnclosingPosition`: searches `text` from char `from` for a match around char `pos`, giving up past char `stop`. `offsets` holds each char's byte offset and the text's length.
+fn match_enclosing(pattern: &onig::Regex, text: &str, offsets: &[usize], from: usize, pos: usize, stop: Option<usize>) -> Option<std::ops::Range<usize>> {
+    let char_at = |byte: usize| offsets.partition_point(|&offset| offset < byte);
+    let mut from = offsets[from];
+    let mut region = onig::Region::new();
+    while from <= text.len() {
+        pattern.search_with_options(text, from, text.len(), onig::SearchOptions::SEARCH_OPTION_NONE, Some(&mut region))?;
+        let (start, end) = region.pos(0)?;
+        let word = char_at(start)..char_at(end);
+        // An empty match never moves `lastIndex` in upstream's `exec`; step one char past it.
+        if word.is_empty() {
+            from = offsets.get(word.start + 1).copied().unwrap_or(text.len() + 1);
+            continue;
+        }
+        if word.start <= pos && word.end >= pos {
+            return Some(word);
+        }
+        if stop.is_some_and(|stop| word.start > stop) {
+            return None;
+        }
+        from = end;
+    }
+    None
 }
 
 /// `_addInWordRanges`: the part of `word` around `offset` between `_`, `-` and lower-to-upper case steps.

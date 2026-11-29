@@ -105,6 +105,7 @@ pub struct TerminalView {
     /// The link under the pointer and whether the link modifier is down.
     pub(super) hovered_link: Option<super::terminal_links::HoveredLink>,
     pub(super) link_modifier: bool,
+    pub(super) extension_links: super::terminal_links::ExtensionLinks,
     /// The instances whose initial hint a key or a click dismissed for good.
     pub(super) initial_hint_dismissed: std::collections::HashSet<u32>,
     /// Where the title's "..." painted, the anchor of its menu.
@@ -193,6 +194,7 @@ impl TerminalView {
             quick_fixes: Default::default(),
             hovered_link: None,
             link_modifier: false,
+            extension_links: Default::default(),
             initial_hint_dismissed: Default::default(),
             more_actions_bounds: Default::default(),
         }

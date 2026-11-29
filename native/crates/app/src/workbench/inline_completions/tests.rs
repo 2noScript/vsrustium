@@ -11,14 +11,14 @@ fn next_word_takes_a_word_or_what_comes_before_it() {
 }
 
 #[test]
-fn a_completion_without_range_replaces_the_word_before_the_cursor() {
+fn a_completion_without_range_replaces_the_default_range() {
     let lines = vec!["let co".to_owned()];
     let indentation = crate::editor::Indentation { tab_size: 4, indent_size: None, insert_spaces: true };
-    let item = completion_item(&lines, Position::new(0, 6), indentation, 1, 2, &json!({ "insertText": "console", "idx": 3 })).unwrap();
+    let item = completion_item(&lines, (Position::new(0, 4), Position::new(0, 6)), indentation, 1, 2, &json!({ "insertText": "console", "idx": 3 })).unwrap();
     assert_eq!((item.edit.start, item.edit.end, item.idx), (Position::new(0, 4), Position::new(0, 6), 3));
-    let ranged = completion_item(&lines, Position::new(0, 6), indentation, 1, 2, &json!({ "insertText": { "snippet": "co${1:nsole}" }, "range": { "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 7 } })).unwrap();
+    let ranged = completion_item(&lines, (Position::new(0, 4), Position::new(0, 6)), indentation, 1, 2, &json!({ "insertText": { "snippet": "co${1:nsole}" }, "range": { "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 7 } })).unwrap();
     assert_eq!((ranged.edit.text.as_str(), ranged.snippet.as_deref()), ("console", Some("co${1:nsole}")));
-    let reversed = completion_item(&lines, Position::new(0, 6), indentation, 1, 2, &json!({ "insertText": "console", "range": { "startLineNumber": 1, "startColumn": 7, "endLineNumber": 1, "endColumn": 5 } })).unwrap();
+    let reversed = completion_item(&lines, (Position::new(0, 4), Position::new(0, 6)), indentation, 1, 2, &json!({ "insertText": "console", "range": { "startLineNumber": 1, "startColumn": 7, "endLineNumber": 1, "endColumn": 5 } })).unwrap();
     assert_eq!((reversed.edit.start, reversed.edit.end), (Position::new(0, 4), Position::new(0, 6)));
 }
 
@@ -383,11 +383,11 @@ fn answer_suggest_with(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<
 }
 
 fn completion_list(workbench: &gpui::Entity<Workbench>, suggestions: &[Value], cx: &mut VisualTestContext) -> Value {
-    let (line, head) = workbench.read_with(cx, |workbench, _| {
+    let (head, word) = workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
-        (editor.document().lines[0].clone(), editor.selection().head.column)
+        let head = editor.selection().head.column;
+        (head, editor.document().word_at(&workbench.languages, 0, head).unwrap_or(head..head))
     });
-    let word = crate::editor::word_at(&line, head).unwrap_or(head..head);
     let word_range = range(1, word.start as u64 + 1, 1, word.end as u64 + 1);
     let mut items = Vec::new();
     for suggestion in suggestions {

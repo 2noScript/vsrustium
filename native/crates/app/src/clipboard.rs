@@ -44,7 +44,7 @@ pub fn distinct_parents(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.iter().filter(|path| !inside_another(path)).cloned().collect()
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "macos"))]
 mod pasteboard {
     use objc2_app_kit::{NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString};
     use objc2_foundation::{NSArray, NSData, NSString};
@@ -83,6 +83,30 @@ mod pasteboard {
         pasteboard.clearContents();
         pasteboard.setString_forType(&NSString::from_str(text), string);
     }
+}
+
+/// shortcut: the file list and HTML formats are not written or read on Linux yet (port/todo.md Linux gap): Explorer's
+/// Copy and Paste of files does nothing there. The find text is macOS-only upstream too:
+/// clipboardService.ts reads and writes it only `if (isMacintosh)`.
+#[cfg(all(not(test), target_os = "linux"))]
+mod pasteboard {
+    pub fn write_data(_format: &str, _data: &[u8]) {}
+
+    pub fn add_data(_format: &str, _data: &[u8]) {}
+
+    pub fn read_data(_format: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub fn has(_format: &str) -> bool {
+        false
+    }
+
+    pub fn read_find_text() -> String {
+        String::new()
+    }
+
+    pub fn write_find_text(_text: &str) {}
 }
 
 /// Tests run in parallel and must not touch the machine's pasteboards: each test thread has its own.
