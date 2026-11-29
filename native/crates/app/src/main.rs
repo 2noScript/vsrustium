@@ -257,28 +257,10 @@ fn main() -> anyhow::Result<()> {
         false => Arc::new(Mutex::new(open_shared_storage(flag_value("--shared-data-dir").map(PathBuf::from))?)),
     };
     let cli_profile = CliProfile::from_args(&args);
-    // windowsMainService.ts: a start without paths, or any start with `preserve`, opens the last session's windows;
-    // app.ts: one with a forced profile opens only its new empty window.
-    let restored = match (development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some(), positional.is_empty()) {
-        (true, _) => Vec::new(),
-        (false, no_paths) => {
-            let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
-            let setting = user_settings.get_value(Some("window.restoreWindows"), &Overrides::default()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_else(|| "all".into());
-            let restore_fullscreen = user_settings.get_value(Some("window.restoreFullscreen"), &Overrides::default()) == Some(json!(true));
-            let (last_active, opened) = windows_state::load(&user_data);
-            let mut windows = match no_paths || setting == "preserve" {
-                true => windows_state::to_restore(&setting, last_active, opened),
-                false => Vec::new(),
-            };
-            // windowsStateHandler.ts `getNewWindowState`: fullscreen comes back only with `window.restoreFullscreen`.
-            for ui in windows.iter_mut().filter_map(|window| window.ui.as_mut()).filter(|ui| ui.mode == windows_state::FULLSCREEN && !restore_fullscreen) {
-                ui.mode = windows_state::NORMAL;
-            }
-            windows
-        }
-    };
+    // app.ts: a start with a forced profile opens only its new empty window.
+    let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     let app = AppState { args: args.clone(), runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
-    let startup = (!positional.is_empty() || restored.is_empty()).then(|| WindowRequest { workspace, files, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() });
+    let startup = WindowRequest { workspace, files, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
     let application = application();
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
     application.on_reopen(|cx| {
@@ -294,30 +276,32 @@ fn main() -> anyhow::Result<()> {
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
         workbench::accessibility::watch_assistive_apps(cx);
-        // app.ts `macOpenFiles`: AppKit sends the launch's documents before `applicationDidFinishLaunching:`; they replace the
-        // last session's windows and open from the task, as effects deferred from this callback never run.
-        let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_next().ok().flatten()).collect();
+        // app.ts `macOpenFiles`: AppKit sends the launch's documents before `applicationDidFinishLaunching:`; they take the
+        // startup window's place and open from the task, as effects deferred from this callback never run.
+        let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_recv().ok()).collect();
         let opens_documents = no_cli_paths && launch_urls.iter().flatten().any(|url| url.starts_with("file:"));
+        let restored = match restores {
+            true => last_session_windows(&app.user_data, !no_cli_paths, opens_documents),
+            false => Vec::new(),
+        };
+        let opens_startup = !opens_documents && (!no_cli_paths || restored.is_empty());
         cx.spawn(async move |cx| {
             let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
             while let Some(opened) = futures::StreamExt::next(&mut opened_urls).await {
+                let opened = workbench::url_handler::with_following_documents(opened, &mut opened_urls, cx).await;
                 cx.update(|cx| workbench::url_handler::open_system_urls(opened, cx));
             }
         })
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
-        if !opens_documents {
-            for window in restored {
-                let workspace = window.workspace.clone().or(window.folder.clone()).map(Workspace::open);
-                open_window_or_log(WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }, cx);
-            }
-            if let Some(startup) = startup
-                && let Err(error) = open_window(startup, cx)
-            {
-                eprintln!("{error:#}");
-                std::process::exit(1);
-            }
+        for window in restored {
+            let workspace = window.workspace.clone().or(window.folder.clone()).map(Workspace::open);
+            open_window_or_log(WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }, cx);
+        }
+        if opens_startup && let Err(error) = open_window(startup, cx) {
+            eprintln!("{error:#}");
+            std::process::exit(1);
         }
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
         if let Some(message) = shell_env_error
@@ -871,6 +855,41 @@ fn icon_theme_follows_workbench_icon_theme() {
     assert!(!icons_with(r#"{ "workbench.iconTheme": null }"#));
     assert!(icons_with(r#"{ "workbench.iconTheme": "no-such-theme" }"#));
     std::fs::remove_dir_all(&user_home).unwrap();
+}
+
+/// windowsMainService.ts `getPathsToOpen` at startup: the last session's windows open for a start without paths, and
+/// next to the command line's paths or the documents Finder hands the app with `window.restoreWindows` `preserve`.
+fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool) -> Vec<windows_state::WindowState> {
+    let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
+    let setting = user_settings.get_value(Some("window.restoreWindows"), &Overrides::default()).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_else(|| "all".into());
+    if (cli_paths || opens_documents) && setting != "preserve" {
+        return Vec::new();
+    }
+    let restore_fullscreen = user_settings.get_value(Some("window.restoreFullscreen"), &Overrides::default()) == Some(json!(true));
+    let (last_active, opened) = windows_state::load(user_data);
+    let mut windows = windows_state::to_restore(&setting, last_active, opened);
+    // windowsStateHandler.ts `getNewWindowState`: fullscreen comes back only with `window.restoreFullscreen`.
+    for ui in windows.iter_mut().filter_map(|window| window.ui.as_mut()).filter(|ui| ui.mode == windows_state::FULLSCREEN && !restore_fullscreen) {
+        ui.mode = windows_state::NORMAL;
+    }
+    windows
+}
+
+#[test]
+fn a_finder_launch_restores_the_last_session_only_with_preserve() {
+    let user_data = std::env::temp_dir().join(format!("vsrustium-finder-launch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&user_data);
+    std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
+    std::fs::create_dir_all(user_data.join("folder")).unwrap();
+    let folder = windows_state::WindowState { folder: Some(user_data.join("folder")), ..Default::default() };
+    windows_state::save(&user_data, Some(&folder), &[]);
+    let restored_with = |setting: &str| {
+        std::fs::write(user_data.join("User/settings.json"), format!(r#"{{ "window.restoreWindows": "{setting}" }}"#)).unwrap();
+        last_session_windows(&user_data, false, true)
+    };
+    assert_eq!(restored_with("preserve"), [folder]);
+    assert_eq!(restored_with("all"), []);
+    std::fs::remove_dir_all(&user_data).unwrap();
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.

@@ -68,8 +68,22 @@ impl Workbench {
     }
 }
 
+/// app.ts `open-file`: Electron hands the documents one by one, so the ones that follow within 100 ms open together.
+pub(crate) async fn with_following_documents(mut urls: Vec<String>, following: &mut (impl futures::Stream<Item = Vec<String>> + Unpin), cx: &gpui::AsyncApp) -> Vec<String> {
+    if !urls.iter().any(|url| url.starts_with("file:")) {
+        return urls;
+    }
+    loop {
+        let timeout = cx.background_executor().timer(Duration::from_millis(100));
+        match futures::future::select(futures::StreamExt::next(following), timeout).await {
+            futures::future::Either::Left((Some(more), _)) => urls.extend(more),
+            _ => return urls,
+        }
+    }
+}
+
 /// app.ts `open-file`: the documents Finder or the Dock hands the app open as the command line's paths would
-/// (`start_open_window`), any other url as `open-url`.
+/// (`start_open_window` in the `DOCK` context), any other url as `open-url`.
 pub(crate) fn open_system_urls(urls: Vec<String>, cx: &mut gpui::App) {
     let mut args = vec![String::new()];
     for url in urls {
@@ -80,7 +94,7 @@ pub(crate) fn open_system_urls(urls: Vec<String>, cx: &mut gpui::App) {
         }
     }
     if args.len() > 1 {
-        super::host::start_open_window(args, PathBuf::from("/"), cx);
+        super::host::start_open_window(args, PathBuf::from("/"), true, cx);
     }
 }
 
@@ -317,6 +331,57 @@ mod tests {
         let opened: Vec<Vec<PathBuf>> = windows.iter().filter(|other| **other != workbench).filter_map(|other| other.read_with(cx, |other, _| other.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()))).collect();
         assert_eq!(opened, [["one", "two", "three"].map(|folder| dir.join(folder)).to_vec()]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// windowsMainService.ts `shouldOpenNewWindow`: on macOS `window.openFilesInNewWindow` `default` opens the files of
+    /// the `DOCK` context in a new window, `off` (its default value) in the last active one.
+    #[gpui::test]
+    fn a_file_from_finder_opens_in_a_new_window_with_open_files_in_new_window_default(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-finder-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let open_from_finder = |cx: &mut gpui::VisualTestContext| {
+            cx.cx.update(|cx| open_system_urls(vec![format!("file://{}", file.display())], cx));
+            cx.run_until_parked();
+        };
+        workbench.update(cx, |workbench, _| workbench.update_setting("window.openFilesInNewWindow", json!("default")));
+        open_from_finder(cx);
+        assert_eq!(cx.cx.update(|cx| cx.windows().len()), 2, "a new window opens the file");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_none()));
+        workbench.update(cx, |workbench, _| workbench.update_setting("window.openFilesInNewWindow", json!("off")));
+        cx.cx.update(|cx| cx.windows().into_iter().find(|handle| handle.downcast::<Workbench>().is_some_and(|handle| handle.entity(cx).is_ok_and(|other| other != workbench))).unwrap().update(cx, |_, window, _| window.remove_window()).unwrap());
+        open_from_finder(cx);
+        assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1);
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone())), Some(file));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// app.ts `open-file`: documents that follow within 100 ms open with the first; a later one on its own.
+    #[gpui::test]
+    fn documents_that_follow_within_100_ms_open_together(cx: &mut gpui::TestAppContext) {
+        let (sender, mut following) = futures::channel::mpsc::unbounded::<Vec<String>>();
+        sender.unbounded_send(vec!["file:///b".into()]).unwrap();
+        let burst = cx.spawn(|cx| async move {
+            let first = with_following_documents(vec!["file:///a".into()], &mut following, &cx).await;
+            let next = futures::StreamExt::next(&mut following).await.unwrap();
+            (first, next)
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        sender.unbounded_send(vec!["file:///c".into()]).unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        sender.unbounded_send(vec!["file:///d".into()]).unwrap();
+        let (first, next) = cx.foreground_executor().block_test(burst);
+        assert_eq!(first, ["file:///a", "file:///b", "file:///c"]);
+        assert_eq!(next, ["file:///d"]);
     }
 
     /// app.ts `handleProtocolUrl`: `windowId=_blank` opens the file in a new window (`forceNewWindow`), at its line.

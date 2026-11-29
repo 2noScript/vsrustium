@@ -86,7 +86,7 @@ pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(launch) = launches.next().await {
             let _ = cx.update(|cx| match launch {
-                Launch::Open { args, cwd } => crate::workbench::host::start_open_window(args, cwd, cx),
+                Launch::Open { args, cwd } => crate::workbench::host::start_open_window(args, cwd, false, cx),
                 Launch::Status(reply) => drop(reply.send(main_diagnostics(cx))),
             });
         }
