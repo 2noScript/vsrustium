@@ -149,7 +149,7 @@ Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs
 | config/workspace.rs:101 | folders of non-file schemes, with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace | platform/workspace, MainThreadExtensionService | 3 | L |
 | config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
 | host_sync.rs:179 | notebook cells: only rendered ones | MainThreadTextEditors | 3 | M |
-| nls.rs:29 | per-module messages | workbench/services/localization | 3 | M |
+| nls.rs:29 | per-module messages: build-time source map (command id to localize2 module and key), last; no heuristic | workbench/services/localization | 3 | L |
 | settings_editor.rs:935 | `@lang:` value | workbench/contrib/preferences | 3 | M |
 | webview.rs:398 | non-file resources | workbench/contrib/webview | 3 | M |
 | output.rs:265 | logger group and `when` | workbench/services/output | 3 | M |
