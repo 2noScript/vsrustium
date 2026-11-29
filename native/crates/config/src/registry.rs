@@ -84,6 +84,12 @@ pub struct Registry {
     pub code_action_kinds: Vec<String>,
     /// inlineCompletions.contribution.ts: `inlineCompletionProviderGetMatcher` of every inline completion provider.
     pub inline_completion_providers: Vec<String>,
+    /// The extensions' `contributes.colors`, `semanticTokenTypes` and `semanticTokenModifiers` entries and their
+    /// debuggers, which the workbench-colors, token-styling and launch schemas list.
+    pub colors: Vec<Value>,
+    pub semantic_token_types: Vec<Value>,
+    pub semantic_token_modifiers: Vec<Value>,
+    pub debuggers: Vec<crate::debuggers::Debugger>,
 }
 
 /// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
@@ -185,6 +191,13 @@ impl Registry {
                 }
             }
         }
+        for (_, description) in extensions {
+            let contributes = &description["contributes"];
+            registry.colors.extend(contributes["colors"].as_array().into_iter().flatten().cloned());
+            registry.semantic_token_types.extend(contributes["semanticTokenTypes"].as_array().into_iter().flatten().cloned());
+            registry.semantic_token_modifiers.extend(contributes["semanticTokenModifiers"].as_array().into_iter().flatten().cloned());
+        }
+        registry.debuggers = crate::debuggers::debuggers(extensions);
         registry.list_folding_range_providers(extensions);
         registry.list_default_formatters(extensions, &[]);
         registry.finish();

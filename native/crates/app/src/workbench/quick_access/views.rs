@@ -132,7 +132,7 @@ impl Workbench {
     }
 
     /// The view's `when`, which `allViewDescriptors` keeps whether or not the user hid the view.
-    fn view_when_holds(&self, view: &MovableView) -> bool {
+    pub(in crate::workbench) fn view_when_holds(&self, view: &MovableView) -> bool {
         match self.tree_views.views.iter().find(|tree_view| tree_view.id == view.id) {
             Some(tree_view) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)),
             None => matches!(view.id, OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW) || self.movable_view_shown(view),

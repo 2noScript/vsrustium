@@ -16,7 +16,8 @@ use super::text_files::SaveOptions;
 use serde_json::json;
 
 use crate::editor::save_participants::SaveParticipants;
-use crate::editor::{ContentChanged, Position, Selection, TYPING_LABEL, uri_string, utf16_column};
+use crate::editor::edit_stack::UndoElement;
+use crate::editor::{ContentChanged, Position, Selection, uri_string, utf16_column};
 use crate::local_history;
 
 /// The text participants to run: all, or the ones `SaveParticipantsContribution` registers before or after
@@ -162,18 +163,22 @@ impl Workbench {
     }
 
     /// workingCopyHistoryTracker.ts `onDidSave`: the saved file goes into the local history with its modification
-    /// time, named after its undo stack (`resolveSourceFromUndoRedo`): the last element's label unless it is typing,
-    /// "Undo / Redo" while the stack has a future.
+    /// time, its source from the undo stack (`resolveSourceFromUndoRedo`).
     pub(super) fn add_local_history_entry(&self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
+        let Ok(metadata) = std::fs::metadata(path) else { return };
         let source = self.editors.model(scheme, path).and_then(|model| {
+            let undo_redo = model.text_model().undo_redo.clone();
+            let undo_redo = undo_redo.borrow();
             let key = model.undo_key();
-            let service = self.editors.undo_redo.borrow();
-            match service.last_label(&key) {
-                Some(label) => (label != TYPING_LABEL).then(|| label.to_owned()),
-                None => service.has_elements(&key).then(|| "undoRedo.source".to_owned()),
+            match undo_redo.last_element_and_label(&key) {
+                // Typing and workspace text edits are `undoredo.textBufferEdit`: a plain save.
+                // shortcut: rename's and code actions' own codes and labels are not ported, so they save plainly too.
+                Some((UndoElement::Model(_) | UndoElement::MultiModel(_), _)) => None,
+                Some((_, label)) => Some(label.to_owned()),
+                None if undo_redo.has_elements(&key) => Some("undoRedo.source".to_owned()),
+                None => None,
             }
         });
-        let Ok(metadata) = std::fs::metadata(path) else { return };
         let settings = self.settings.lock().unwrap();
         let Some(limits) = local_history::tracked(&settings, path, metadata.len()) else { return };
         let history_home = settings.user_home().join("History");

@@ -182,20 +182,22 @@ impl<E: Split> UndoRedoService<E> {
 
     /// `getLastElement`: the closest past element, none while the stack has a future.
     pub fn last_element(&self, key: &str) -> Option<&E> {
-        let stack = self.stacks.get(key)?;
-        if !stack.future.is_empty() {
-            return None;
-        }
-        self.elements[stack.past.last()?].actual.as_ref()
+        self.last_element_and_label(key).map(|(element, _)| element)
     }
 
-    /// `getLastElement(resource).label`: none while the stack has a future.
-    pub fn last_label(&self, key: &str) -> Option<&str> {
+    pub fn last_element_and_label(&self, key: &str) -> Option<(&E, &str)> {
         let stack = self.stacks.get(key)?;
         if !stack.future.is_empty() {
             return None;
         }
-        Some(&self.elements[stack.past.last()?].label)
+        let element = &self.elements[stack.past.last()?];
+        Some((element.actual.as_ref()?, &element.label))
+    }
+
+    /// `getLastElement(resource).label`.
+    #[cfg(test)]
+    pub fn last_label(&self, key: &str) -> Option<&str> {
+        Some(&self.elements[self.stacks.get(key)?.past.last()?].label)
     }
     /// `getLastElement` to append to (`EditStack._getOrCreateEditStackElement`).
     pub fn last_element_mut(&mut self, key: &str) -> Option<&mut E> {
