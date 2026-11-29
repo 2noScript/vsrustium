@@ -81,7 +81,7 @@ Ledger wording:
 - [ ] Files m12: explorer errors as dialog, Add Folder error, readonly: likely class 1, prove
 - [ ] Sticky tab shrink with badge (contrib/files; editor tabs belong to the item-focus session)
 - [ ] backup_tracker.rs:168 orphaned backups (services/workingCopy) M; :278 interactive window backup (contrib/interactive) M
-- [ ] output_actions.rs:296 open `output:` resource; output_view.rs:170 quiet reveal status entry; :278 "..." menu; :3 panel view (likely class 1) (contrib/output) S each
+- [ ] output_actions.rs:296 open `output:` resource; output_view.rs:278 "..." menu (contrib/output) S each
 - [ ] comment_thread_widget.rs:5 several forms; :29 body line height; comments_view.rs:4 thread menus, filter highlights and history, markdown body; comment_navigation.rs:3 focus and whole-line ranges (contrib/comments) M
 - [ ] scm_view.rs:80 headers as view_panes panes; :492 labels.ts shorten (contrib/scm) M
 - [ ] perf_view.rs:119 CPU speed and memory metrics (contrib/performance) S
