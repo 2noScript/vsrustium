@@ -1,9 +1,11 @@
-//! documentSemanticTokens.ts, viewportSemanticTokens.ts and getSemanticTokens.ts: the semantic tokens of the active
-//! model from the extensions' providers, styled by the theme over the TextMate tokens (sparseTokensStore.ts).
+//! documentSemanticTokens.ts, viewportSemanticTokens.ts and getSemanticTokens.ts: the semantic tokens of the open
+//! models from the extensions' providers, styled by the theme over the TextMate tokens (sparseTokensStore.ts).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ops::Range;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use base64::Engine;
@@ -15,12 +17,12 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
-use crate::editor::{ContentChange, ContentChanged, OpenEditor, char_column, expand_tabs};
+use crate::editor::{ContentChange, OpenEditor, SharedModel, TextModel, char_column, expand_tabs};
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::{Candidate, LanguageFeatures};
 use crate::semantic_tokens::{
-    SemanticTokensDto, SemanticTokensLegend, SemanticTokensProviderStyling, TokenStyle, apply_semantic_tokens_edits, decode_semantic_tokens_dto,
-    is_semantic_coloring_enabled, to_multiline_tokens,
+    SemanticToken, SemanticTokensDto, SemanticTokensLegend, SemanticTokensProviderStyling, TokenStyle, apply_content_change, apply_semantic_tokens_edits,
+    decode_semantic_tokens_dto, is_semantic_coloring_enabled, to_multiline_tokens,
 };
 
 const DOCUMENT_REGISTER: &str = "$registerDocumentSemanticTokensProvider";
@@ -28,22 +30,10 @@ const RANGE_REGISTER: &str = "$registerDocumentRangeSemanticTokensProvider";
 
 #[derive(Default)]
 pub(super) struct SemanticTokens {
-    model_id: Option<u32>,
-    /// A `ModelSemanticColoring` watches the model: semantic coloring is enabled for it.
-    watching: bool,
-    /// `_currentDocumentResponse`
-    response: Option<Response>,
-    /// The model's semantic tokens (`tokenization.setSemanticTokens`), sorted by line, then start.
-    tokens: Vec<Token>,
-    /// `hasCompleteSemanticTokens`
-    complete: bool,
-    /// `_fetchDocumentSemanticTokens` while it is scheduled.
-    fetch: Option<Task<()>>,
-    /// The running document request (`_currentDocumentRequestCancellationTokenSource`).
-    request: Option<Task<()>>,
-    /// The model's changes since the document request went out.
-    pending_changes: Vec<ContentChange>,
-    providers_changed_during_request: bool,
+    /// `DocumentSemanticTokensFeature._watchers`, by model uri; the tokens are on the models.
+    watchers: HashMap<String, ModelSemanticColoring>,
+    /// The model the viewport requests are for: the active code editor's (`ViewportSemanticTokensContribution`).
+    viewport_model: Option<u32>,
     /// `SemanticTokensStylingService.getStyling` per provider handle; a theme change drops them.
     stylings: HashMap<u64, SemanticTokensProviderStyling>,
     /// `_tokenizeViewport` while it is scheduled.
@@ -57,22 +47,31 @@ pub(super) struct SemanticTokens {
     range_debounce: FeatureDebounce<100, 500>,
 }
 
+/// `ModelSemanticColoring`: the document requests of one model with semantic coloring on.
+struct ModelSemanticColoring {
+    /// Weak: the editors' strong counts decide when a model is disposed (`keep_or_dispose`).
+    model: Weak<RefCell<TextModel>>,
+    /// `isAttachedToEditor`: a group's code editor shows the model.
+    attached: bool,
+    /// `_currentDocumentResponse`
+    response: Option<Response>,
+    /// `_fetchDocumentSemanticTokens` while it is scheduled.
+    fetch: Option<Task<()>>,
+    /// The running document request (`_currentDocumentRequestCancellationTokenSource`).
+    request: Option<Task<()>>,
+    providers_changed_during_request: bool,
+}
+
 struct Response {
     handle: u64,
     result_id: u32,
     data: Vec<u32>,
 }
 
-/// A styled token: 0-based line, UTF-16 columns.
-#[derive(Clone, Debug, PartialEq)]
-struct Token {
-    line: usize,
-    start: u32,
-    end: u32,
-    style: TokenStyle,
-}
-
 type Call = (u64, oneshot::Receiver<Result<Value, Value>>);
+
+/// An open model: its uri, the model, whether semantic coloring is on for it.
+type OpenModel = (String, SharedModel, bool);
 
 impl Workbench {
     pub(super) fn register_semantic_tokens(&mut self) {
@@ -82,90 +81,124 @@ impl Workbench {
         self.commands.register("_provideDocumentRangeSemanticTokens", |workbench, args, _, cx| workbench.provide_document_range_semantic_tokens(&args, cx));
     }
 
-    /// `DocumentSemanticTokensFeature`'s watcher moves to the active model; the viewport asks again (`onDidChangeModel`).
-    // shortcut: only the active model keeps semantic tokens, so a model shown again waits for its provider; keep a
-    // `ModelSemanticColoring` per open model once background models are rendered.
+    /// The open models or the shown ones changed: a watcher for each new model with coloring on (`onModelAdded`),
+    /// none for a closed one (`onModelRemoved`), a request when a model is shown or hidden (`onDidChangeAttached`);
+    /// the viewport asks again for a new active model (`onDidChangeModel`).
     pub(super) fn semantic_tokens_model_changed(&mut self, cx: &mut Context<Self>) {
+        let (models, shown) = self.semantic_models();
+        let closed: Vec<String> = self
+            .semantic_tokens
+            .watchers
+            .iter()
+            .filter(|(uri, watcher)| !models.iter().any(|(open_uri, model, _)| open_uri == *uri && watcher.model.upgrade().is_some_and(|watched| Rc::ptr_eq(model, &watched))))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in closed {
+            self.dispose_semantic_coloring(&uri);
+        }
+        for (uri, model, enabled) in models {
+            let attached = shown.iter().any(|shown| Rc::ptr_eq(shown, &model));
+            match self.semantic_tokens.watchers.get_mut(&uri) {
+                None if enabled => self.register_semantic_coloring(uri, model, attached, cx),
+                Some(watcher) if watcher.attached != attached => {
+                    watcher.attached = attached;
+                    if watcher.fetch.is_none() {
+                        let delay = self.document_tokens_delay(&uri);
+                        self.schedule_document_tokens(&uri, delay, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
         let model_id = self.editors.active().map(|editor| editor.model_id);
-        if model_id == self.semantic_tokens.model_id {
-            return;
+        if model_id != self.semantic_tokens.viewport_model {
+            self.semantic_tokens.viewport_model = model_id;
+            self.cancel_range_requests();
+            self.schedule_viewport_tokens(cx);
         }
-        self.dispose_semantic_coloring();
-        self.semantic_tokens.model_id = model_id;
-        if self.editors.active().is_some_and(|editor| self.semantic_coloring_enabled(editor)) {
-            self.register_semantic_coloring(cx);
-        }
-        self.cancel_range_requests();
-        self.schedule_viewport_tokens(cx);
         cx.notify();
     }
 
-    /// `onDidChangeContent`: the tokens follow the edit (`SparseMultilineTokens.acceptEdit`), the document asks again
-    /// after the debounce, a running request records the change, the viewport drops its requests.
-    pub(super) fn semantic_tokens_content_changed(&mut self, change: &ContentChanged, cx: &mut Context<Self>) {
-        for content in &change.changes {
-            apply_content_change(&mut self.semantic_tokens.tokens, content);
-        }
-        let state = &mut self.semantic_tokens;
-        if state.watching {
-            if state.request.is_some() {
-                state.pending_changes.extend(change.changes.iter().cloned());
-            }
-            if state.fetch.is_none() {
-                let delay = self.document_tokens_delay();
-                self.schedule_document_tokens(delay, cx);
+    /// Every open model once, and the models the groups' code editors show.
+    fn semantic_models(&self) -> (Vec<OpenModel>, Vec<SharedModel>) {
+        let groups = std::iter::once(self.editors.id).chain(self.editors.other_groups.iter().map(|group| group.id));
+        let shown: Vec<&OpenEditor> = groups.filter_map(|id| self.editors.group_active(id)).map(|(editor, _)| editor).collect();
+        let mut models: Vec<OpenModel> = Vec::new();
+        for editor in self.editors.all_editors().chain(shown.iter().copied()) {
+            if !models.iter().any(|(_, model, _)| Rc::ptr_eq(model, &editor.model)) {
+                models.push((editor.document().uri_string(), editor.model.clone(), self.semantic_coloring_enabled(editor)));
             }
         }
-        self.cancel_range_requests();
-        self.schedule_viewport_tokens(cx);
+        (models, shown.into_iter().map(|editor| editor.model.clone()).collect())
     }
 
-    /// The registries' `onDidChange`: `handleRegistryChange`, and the viewport asks again.
+    /// `onDidChangeContent` of the model at `uri`: its document request after the debounce; the viewport drops its
+    /// requests and asks again. The tokens moved with the edit and a running request recorded it (`ModelSemanticTokens`).
+    pub(super) fn semantic_tokens_content_changed(&mut self, uri: &str, cx: &mut Context<Self>) {
+        if self.semantic_tokens.watchers.get(uri).is_some_and(|watcher| watcher.fetch.is_none()) {
+            let delay = self.document_tokens_delay(uri);
+            self.schedule_document_tokens(uri, delay, cx);
+        }
+        if self.editors.active().is_some_and(|editor| editor.document().uri_string() == uri) {
+            self.cancel_range_requests();
+            self.schedule_viewport_tokens(cx);
+        }
+    }
+
+    /// The registries' `onDidChange`: `handleRegistryChange` of every watcher, and the viewport asks again.
     pub(super) fn semantic_tokens_providers_changed(&mut self, cx: &mut Context<Self>) {
-        if self.semantic_tokens.watching {
-            let delay = self.document_tokens_delay();
-            self.schedule_document_tokens(delay, cx);
+        let uris: Vec<String> = self.semantic_tokens.watchers.keys().cloned().collect();
+        for uri in uris {
+            let delay = self.document_tokens_delay(&uri);
+            self.schedule_document_tokens(&uri, delay, cx);
         }
         self.cancel_range_requests();
         self.schedule_viewport_tokens(cx);
     }
 
-    /// `handleSettingOrThemeChange`: the watcher goes when coloring turns off, comes when it turns on, and after a
-    /// theme change drops the tokens and asks again (`handleThemeChange`).
+    /// `handleSettingOrThemeChange`: per model, the watcher goes when coloring turns off, comes when it turns on, and
+    /// after a theme change drops the tokens and asks again (`handleThemeChange`).
     pub(super) fn semantic_tokens_settings_changed(&mut self, theme_changed: bool, cx: &mut Context<Self>) {
         if theme_changed {
             self.semantic_tokens.stylings.clear();
         }
-        let enabled = self.editors.active().is_some_and(|editor| self.semantic_coloring_enabled(editor));
-        match (self.semantic_tokens.watching, enabled) {
-            (true, false) => self.dispose_semantic_coloring(),
-            (false, true) => self.register_semantic_coloring(cx),
-            (true, true) if theme_changed => {
-                self.release_document_response();
-                self.set_semantic_tokens(Vec::new(), false);
-                let delay = self.document_tokens_delay();
-                self.schedule_document_tokens(delay, cx);
+        let (models, shown) = self.semantic_models();
+        for (uri, model, enabled) in models {
+            match (self.semantic_tokens.watchers.contains_key(&uri), enabled) {
+                (true, false) => self.dispose_semantic_coloring(&uri),
+                (false, true) => {
+                    let attached = shown.iter().any(|shown| Rc::ptr_eq(shown, &model));
+                    self.register_semantic_coloring(uri, model, attached, cx);
+                }
+                (true, true) if theme_changed => {
+                    self.release_document_response(&uri);
+                    model.borrow_mut().semantic_tokens.set(Vec::new(), false);
+                    let delay = self.document_tokens_delay(&uri);
+                    self.schedule_document_tokens(&uri, delay, cx);
+                }
+                _ => {}
             }
-            _ => {}
         }
         self.cancel_range_requests();
         self.schedule_viewport_tokens(cx);
         cx.notify();
     }
 
-    /// `$emitDocumentSemanticTokensEvent` and `$emitDocumentRangeSemanticTokensEvent`: a provider of the model
-    /// changed its tokens (`handleProviderDidChange`, the range providers' `onDidChange`).
+    /// `$emitDocumentSemanticTokensEvent` and `$emitDocumentRangeSemanticTokensEvent`: a provider changed its tokens
+    /// (`handleProviderDidChange` of the watchers of its models, the range providers' `onDidChange`).
     pub(crate) fn semantic_tokens_event(&mut self, event_handle: u64, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        let uri = editor.document().uri();
-        let language = editor.document().language_id.clone();
-        let candidate = Candidate { uri: &uri, language: &language };
-        let fired = |method: &str| self.language_features.ordered(method, &candidate).iter().any(|registration| registration.args.get(3) == Some(&json!(event_handle)));
-        let (document, range) = (fired(DOCUMENT_REGISTER), fired(RANGE_REGISTER));
-        if document && self.semantic_tokens.watching {
-            match self.semantic_tokens.request.is_some() {
-                true => self.semantic_tokens.providers_changed_during_request = true,
-                false => self.schedule_document_tokens(Duration::ZERO, cx),
+        let fired = |model: &SharedModel, method: &str| {
+            let document = &model.borrow().document;
+            let candidate = Candidate { uri: &document.uri(), language: &document.language_id };
+            self.language_features.ordered(method, &candidate).iter().any(|registration| registration.args.get(3) == Some(&json!(event_handle)))
+        };
+        let document: Vec<String> = self.semantic_tokens.watchers.iter().filter(|(_, watcher)| watcher.model.upgrade().is_some_and(|model| fired(&model, DOCUMENT_REGISTER))).map(|(uri, _)| uri.clone()).collect();
+        let range = self.editors.active().is_some_and(|editor| fired(&editor.model, RANGE_REGISTER));
+        for uri in document {
+            let watcher = self.semantic_tokens.watchers.get_mut(&uri).expect("listed above");
+            match watcher.request.is_some() {
+                true => watcher.providers_changed_during_request = true,
+                false => self.schedule_document_tokens(&uri, Duration::ZERO, cx),
             }
         }
         if range {
@@ -177,12 +210,10 @@ impl Workbench {
     /// The semantic styles of line `index` over its tab-expanded text, to lay over the TextMate styles with
     /// `overlay_semantic_styles`.
     pub(super) fn semantic_token_styles(&self, editor: &OpenEditor, index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
-        if self.semantic_tokens.model_id != Some(editor.model_id) {
-            return Vec::new();
-        }
-        let tokens = &self.semantic_tokens.tokens;
+        let model = editor.text_model();
+        let tokens = &model.semantic_tokens.tokens;
         let first = tokens.partition_point(|token| token.line < index);
-        let text = &editor.document().lines[index];
+        let text = &model.document.lines[index];
         let expanded = |utf16: u32| expand_tabs(&text.chars().take(char_column(text, utf16 as usize)).collect::<String>(), tab_size).len();
         let mut styles = Vec::new();
         for token in tokens[first..].iter().take_while(|token| token.line == index) {
@@ -231,44 +262,45 @@ impl Workbench {
         is_semantic_coloring_enabled(&self.suggest_setting(editor, "editor.semanticHighlighting.enabled"), self.theme.semantic_highlighting)
     }
 
-    /// `onDidChangeLanguage` of the watched model: the response, the running request and the tokens go, the
-    /// providers are asked at once; the viewport asks again (`onDidChangeModelLanguage`).
-    pub(super) fn semantic_tokens_language_changed(&mut self, cx: &mut Context<Self>) {
-        if self.semantic_tokens.watching {
-            self.release_document_response();
-            self.semantic_tokens.request = None;
-            self.set_semantic_tokens(Vec::new(), false);
-            self.schedule_document_tokens(Duration::ZERO, cx);
+    /// `onDidChangeLanguage` of the model at `uri`: its response, running request and tokens go, its providers are
+    /// asked at once; the viewport asks again (`onDidChangeModelLanguage`).
+    pub(super) fn semantic_tokens_language_changed(&mut self, uri: &str, cx: &mut Context<Self>) {
+        if self.semantic_tokens.watchers.contains_key(uri) {
+            self.release_document_response(uri);
+            let watcher = self.semantic_tokens.watchers.get_mut(uri).expect("checked above");
+            watcher.request = None;
+            if let Some(model) = watcher.model.upgrade() {
+                let mut model = model.borrow_mut();
+                model.semantic_tokens.pending_changes = None;
+                model.semantic_tokens.set(Vec::new(), false);
+            }
+            self.schedule_document_tokens(uri, Duration::ZERO, cx);
         }
         self.cancel_range_requests();
         self.schedule_viewport_tokens(cx);
     }
 
     /// `new ModelSemanticColoring`: asks at once.
-    fn register_semantic_coloring(&mut self, cx: &mut Context<Self>) {
-        self.semantic_tokens.watching = true;
-        self.schedule_document_tokens(Duration::ZERO, cx);
+    fn register_semantic_coloring(&mut self, uri: String, model: SharedModel, attached: bool, cx: &mut Context<Self>) {
+        let watcher = ModelSemanticColoring { model: Rc::downgrade(&model), attached, response: None, fetch: None, request: None, providers_changed_during_request: false };
+        self.semantic_tokens.watchers.insert(uri.clone(), watcher);
+        self.schedule_document_tokens(&uri, Duration::ZERO, cx);
     }
 
     /// `ModelSemanticColoring.dispose`
-    fn dispose_semantic_coloring(&mut self) {
-        self.release_document_response();
-        let state = &mut self.semantic_tokens;
-        state.watching = false;
-        state.request = None;
-        state.fetch = None;
-        self.set_semantic_tokens(Vec::new(), false);
-    }
-
-    /// `tokenization.setSemanticTokens`
-    fn set_semantic_tokens(&mut self, tokens: Vec<Token>, complete: bool) {
-        self.semantic_tokens.tokens = tokens;
-        self.semantic_tokens.complete = complete;
+    fn dispose_semantic_coloring(&mut self, uri: &str) {
+        self.release_document_response(uri);
+        let watcher = self.semantic_tokens.watchers.remove(uri).expect("a watched model");
+        if let Some(model) = watcher.model.upgrade() {
+            let mut model = model.borrow_mut();
+            model.semantic_tokens.pending_changes = None;
+            model.semantic_tokens.set(Vec::new(), false);
+        }
     }
 
     /// `SemanticTokensResponse.dispose`
-    fn release_document_response(&mut self) {
-        if let Some(response) = self.semantic_tokens.response.take() {
+    fn release_document_response(&mut self, uri: &str) {
+        if let Some(response) = self.semantic_tokens.watchers.get_mut(uri).and_then(|watcher| watcher.response.take()) {
             self.release_semantic_tokens(response.handle, response.result_id);
         }
     }
@@ -278,98 +310,113 @@ impl Workbench {
     }
 
     /// `_debounceInformation.get(model)` of the document request.
-    fn document_tokens_delay(&mut self) -> Duration {
-        match self.semantic_debounce_key(DOCUMENT_REGISTER) {
-            Some(key) => self.semantic_tokens.document_debounce.get(&key),
-            None => Duration::ZERO,
-        }
+    fn document_tokens_delay(&mut self, uri: &str) -> Duration {
+        let Some(model) = self.semantic_tokens.watchers.get(uri).and_then(|watcher| watcher.model.upgrade()) else { return Duration::ZERO };
+        let key = self.semantic_debounce_key(&model, DOCUMENT_REGISTER);
+        self.semantic_tokens.document_debounce.get(&key)
     }
 
-    /// The debounce's key: the watched model with every provider of `register` for it.
-    fn semantic_debounce_key(&self, register: &str) -> Option<String> {
-        let editor = self.editors.active().filter(|editor| Some(editor.model_id) == self.semantic_tokens.model_id)?;
-        let uri = editor.document().uri();
-        let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
+    /// The debounce's key: the model with every provider of `register` for it.
+    fn semantic_debounce_key(&self, model: &SharedModel, register: &str) -> String {
+        let document = &model.borrow().document;
+        let uri = document.uri();
+        let candidate = Candidate { uri: &uri, language: &document.language_id };
         let handles: Vec<u64> = self.language_features.ordered(register, &candidate).iter().map(|registration| registration.handle).collect();
-        Some(format!("{uri}{handles:?}"))
+        format!("{uri}{handles:?}")
     }
 
     /// `_fetchDocumentSemanticTokens.schedule(delay)`
-    fn schedule_document_tokens(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        self.semantic_tokens.fetch = Some(cx.spawn(async move |workbench, cx| {
+    fn schedule_document_tokens(&mut self, uri: &str, delay: Duration, cx: &mut Context<Self>) {
+        let Some(watcher) = self.semantic_tokens.watchers.get_mut(uri) else { return };
+        let uri = uri.to_string();
+        watcher.fetch = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                workbench.semantic_tokens.fetch = None;
-                workbench.fetch_document_semantic_tokens_now(cx);
+                if let Some(watcher) = workbench.semantic_tokens.watchers.get_mut(&uri) {
+                    watcher.fetch = None;
+                    workbench.fetch_document_semantic_tokens_now(&uri, cx);
+                }
             });
         }));
     }
 
-    /// `_fetchDocumentSemanticTokensNow`: the highest scoring providers, the last result's id to its provider.
-    fn fetch_document_semantic_tokens_now(&mut self, cx: &mut Context<Self>) {
-        if self.semantic_tokens.request.is_some() {
+    /// `_fetchDocumentSemanticTokensNow`: the highest scoring providers, the last result's id to its provider; a
+    /// model no code editor shows is not asked.
+    fn fetch_document_semantic_tokens_now(&mut self, uri: &str, cx: &mut Context<Self>) {
+        let watcher = &self.semantic_tokens.watchers[uri];
+        if watcher.request.is_some() {
             return;
         }
-        let Some(editor) = self.editors.active().filter(|editor| Some(editor.model_id) == self.semantic_tokens.model_id) else { return };
-        let uri = editor.document().uri();
-        let language = editor.document().language_id.clone();
-        let candidate = Candidate { uri: &uri, language: &language };
+        let Some(model) = watcher.model.upgrade() else { return };
+        let (uri_value, language, line_count) = {
+            let document = &model.borrow().document;
+            (document.uri(), document.language_id.clone(), document.lines.len())
+        };
+        let candidate = Candidate { uri: &uri_value, language: &language };
         let handles = highest_group(&self.language_features, DOCUMENT_REGISTER, &candidate);
         if handles.is_empty() {
-            if self.semantic_tokens.response.is_some() {
-                self.set_semantic_tokens(Vec::new(), false);
+            if watcher.response.is_some() {
+                model.borrow_mut().semantic_tokens.set(Vec::new(), false);
                 cx.notify();
             }
             return;
         }
-        let last = self.semantic_tokens.response.as_ref().map(|response| (response.handle, response.result_id));
+        if !watcher.attached {
+            return;
+        }
+        let last = watcher.response.as_ref().map(|response| (response.handle, response.result_id));
         let calls: Vec<Call> = handles
             .into_iter()
             .map(|handle| {
                 let previous_result_id = last.filter(|(last_handle, _)| *last_handle == handle).map_or(0, |(_, result_id)| result_id);
-                (handle, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSemanticTokens", vec![json!(handle), uri.clone(), json!(previous_result_id)]))
+                (handle, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSemanticTokens", vec![json!(handle), uri_value.clone(), json!(previous_result_id)]))
             })
             .collect();
-        let line_count = editor.document().lines.len();
-        self.semantic_tokens.pending_changes.clear();
-        self.semantic_tokens.providers_changed_during_request = false;
-        let debounce_key = self.semantic_debounce_key(DOCUMENT_REGISTER).expect("the watched model is active");
-        self.semantic_tokens.request = Some(cx.spawn(async move |workbench, cx| {
+        model.borrow_mut().semantic_tokens.pending_changes = Some(Vec::new());
+        let debounce_key = self.semantic_debounce_key(&model, DOCUMENT_REGISTER);
+        let watcher = self.semantic_tokens.watchers.get_mut(uri).expect("checked above");
+        watcher.providers_changed_during_request = false;
+        let uri = uri.to_string();
+        watcher.request = Some(cx.spawn(async move |workbench, cx| {
             let started = cx.background_executor().now();
             let result = document_semantic_tokens(calls).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.semantic_tokens.document_debounce.update(&debounce_key, cx.background_executor().now() - started);
-                workbench.document_semantic_tokens_answered(result, line_count, cx);
+                workbench.document_semantic_tokens_answered(&uri, result, line_count, cx);
             });
         }));
     }
 
-    fn document_semantic_tokens_answered(&mut self, result: Result<Option<(u64, Option<SemanticTokensDto>)>, Value>, line_count: usize, cx: &mut Context<Self>) {
-        self.semantic_tokens.request = None;
-        let pending_changes = std::mem::take(&mut self.semantic_tokens.pending_changes);
+    fn document_semantic_tokens_answered(&mut self, uri: &str, result: Result<Option<(u64, Option<SemanticTokensDto>)>, Value>, line_count: usize, cx: &mut Context<Self>) {
+        let watcher = self.semantic_tokens.watchers.get_mut(uri).expect("a disposed watcher drops its request");
+        watcher.request = None;
+        let Some(model) = watcher.model.upgrade() else { return };
+        let pending_changes = model.borrow_mut().semantic_tokens.pending_changes.take().unwrap_or_default();
         match result {
-            Ok(Some((handle, tokens))) => self.set_document_semantic_tokens(Some(handle), tokens, line_count, &pending_changes, cx),
-            Ok(None) => self.set_document_semantic_tokens(None, None, line_count, &pending_changes, cx),
+            Ok(Some((handle, tokens))) => self.set_document_semantic_tokens(uri, Some(handle), tokens, line_count, &pending_changes, cx),
+            Ok(None) => self.set_document_semantic_tokens(uri, None, None, line_count, &pending_changes, cx),
             // Upstream reads an error as tokens not available yet.
-            Err(_) => self.reschedule_document_tokens_if_needed(&pending_changes, cx),
+            Err(_) => self.reschedule_document_tokens_if_needed(uri, &pending_changes, cx),
         }
         cx.notify();
     }
 
     /// `_setDocumentSemanticTokens`: a delta applies to the last result's data; the changes made while the request
     /// ran move the new tokens.
-    fn set_document_semantic_tokens(&mut self, provider: Option<u64>, tokens: Option<SemanticTokensDto>, line_count: usize, pending_changes: &[ContentChange], cx: &mut Context<Self>) {
-        let current = self.semantic_tokens.response.take();
+    fn set_document_semantic_tokens(&mut self, uri: &str, provider: Option<u64>, tokens: Option<SemanticTokensDto>, line_count: usize, pending_changes: &[ContentChange], cx: &mut Context<Self>) {
+        let watcher = self.semantic_tokens.watchers.get_mut(uri).expect("a watched model");
+        let (model, current) = (watcher.model.upgrade(), watcher.response.take());
         if let Some(current) = &current {
             self.release_semantic_tokens(current.handle, current.result_id);
         }
+        let Some(model) = model else { return };
         let Some(handle) = provider.filter(|handle| self.language_features.registration(*handle).is_some()) else {
-            self.set_semantic_tokens(Vec::new(), false);
+            model.borrow_mut().semantic_tokens.set(Vec::new(), false);
             return;
         };
         let Some(tokens) = tokens else {
-            self.set_semantic_tokens(Vec::new(), true);
-            self.reschedule_document_tokens_if_needed(pending_changes, cx);
+            model.borrow_mut().semantic_tokens.set(Vec::new(), true);
+            self.reschedule_document_tokens_if_needed(uri, pending_changes, cx);
             return;
         };
         let (result_id, data) = match tokens {
@@ -377,40 +424,41 @@ impl Workbench {
             SemanticTokensDto::Delta { id, deltas } => {
                 let Some(current) = current else {
                     self.release_semantic_tokens(handle, id);
-                    self.set_semantic_tokens(Vec::new(), true);
+                    model.borrow_mut().semantic_tokens.set(Vec::new(), true);
                     return;
                 };
                 match apply_semantic_tokens_edits(&current.data, &deltas) {
                     Ok(data) => (id, data),
                     Err(_) => {
                         self.release_semantic_tokens(handle, id);
-                        self.set_semantic_tokens(Vec::new(), true);
-                        self.schedule_document_tokens(Duration::ZERO, cx);
+                        model.borrow_mut().semantic_tokens.set(Vec::new(), true);
+                        self.schedule_document_tokens(uri, Duration::ZERO, cx);
                         return;
                     }
                 }
             }
         };
-        let mut styled = self.style_semantic_tokens(handle, &data, line_count);
+        let language = model.borrow().document.language_id.clone();
+        let mut styled = self.style_semantic_tokens(handle, &data, &language, line_count);
         for change in pending_changes {
             apply_content_change(&mut styled, change);
         }
-        self.semantic_tokens.response = Some(Response { handle, result_id, data });
-        self.set_semantic_tokens(styled, true);
-        self.reschedule_document_tokens_if_needed(pending_changes, cx);
+        self.semantic_tokens.watchers.get_mut(uri).expect("a watched model").response = Some(Response { handle, result_id, data });
+        model.borrow_mut().semantic_tokens.set(styled, true);
+        self.reschedule_document_tokens_if_needed(uri, pending_changes, cx);
     }
 
-    fn reschedule_document_tokens_if_needed(&mut self, pending_changes: &[ContentChange], cx: &mut Context<Self>) {
-        let changed = !pending_changes.is_empty() || self.semantic_tokens.providers_changed_during_request;
-        if changed && self.semantic_tokens.fetch.is_none() {
-            let delay = self.document_tokens_delay();
-            self.schedule_document_tokens(delay, cx);
+    fn reschedule_document_tokens_if_needed(&mut self, uri: &str, pending_changes: &[ContentChange], cx: &mut Context<Self>) {
+        let watcher = &self.semantic_tokens.watchers[uri];
+        let changed = !pending_changes.is_empty() || watcher.providers_changed_during_request;
+        if changed && watcher.fetch.is_none() {
+            let delay = self.document_tokens_delay(uri);
+            self.schedule_document_tokens(uri, delay, cx);
         }
     }
 
     /// `toMultilineTokens2` with the provider's styling (`getStyling`).
-    fn style_semantic_tokens(&mut self, handle: u64, data: &[u32], line_count: usize) -> Vec<Token> {
-        let Some(editor) = self.editors.active() else { return Vec::new() };
+    fn style_semantic_tokens(&mut self, handle: u64, data: &[u32], language: &str, line_count: usize) -> Vec<SemanticToken> {
         let styling = match self.semantic_tokens.stylings.entry(handle) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -420,17 +468,20 @@ impl Workbench {
         };
         let theme = &self.theme.semantic;
         let style_of = |token_type: &str, modifiers: &[&str], language: &str| theme.get_token_style_metadata(token_type, modifiers, language);
-        let lines = to_multiline_tokens(data, styling, &editor.document().language_id, line_count, &style_of);
+        let lines = to_multiline_tokens(data, styling, language, line_count, &style_of);
         let mut tokens = Vec::new();
         for (line, ranges) in lines.into_iter().enumerate() {
-            tokens.extend(ranges.into_iter().map(|range| Token { line, start: range.start, end: range.end, style: range.style }));
+            tokens.extend(ranges.into_iter().map(|range| SemanticToken { line, start: range.start, end: range.end, style: range.style }));
         }
         tokens
     }
 
     fn schedule_viewport_tokens(&mut self, cx: &mut Context<Self>) {
-        let delay = match self.semantic_debounce_key(RANGE_REGISTER) {
-            Some(key) => self.semantic_tokens.range_debounce.get(&key),
+        let delay = match self.editors.active() {
+            Some(editor) => {
+                let key = self.semantic_debounce_key(&editor.model, RANGE_REGISTER);
+                self.semantic_tokens.range_debounce.get(&key)
+            }
             None => Duration::ZERO,
         };
         self.semantic_tokens.viewport = Some(cx.spawn(async move |workbench, cx| {
@@ -450,23 +501,24 @@ impl Workbench {
     /// `_tokenizeViewportNow`: without complete document tokens, the range providers are asked for the visible
     /// ranges and a viewport above and below them.
     fn tokenize_viewport_now(&mut self, cx: &mut Context<Self>) {
-        if self.semantic_tokens.complete {
+        let Some(editor) = self.editors.active() else { return };
+        if editor.text_model().semantic_tokens.complete {
             return;
         }
-        let Some(editor) = self.editors.active().filter(|editor| Some(editor.model_id) == self.semantic_tokens.model_id) else { return };
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
         let handles = highest_group(&self.language_features, RANGE_REGISTER, &candidate);
         if !self.semantic_coloring_enabled(editor) || handles.is_empty() {
-            if !self.semantic_tokens.tokens.is_empty() {
-                self.set_semantic_tokens(Vec::new(), false);
+            let mut model = editor.model.borrow_mut();
+            if !model.semantic_tokens.tokens.is_empty() {
+                model.semantic_tokens.set(Vec::new(), false);
                 cx.notify();
             }
             return;
         }
         let (model_id, version_id, line_count) = (editor.model_id, editor.text_model().version_id, editor.document().lines.len());
-        let debounce_key = self.semantic_debounce_key(RANGE_REGISTER).expect("the watched model is active");
+        let debounce_key = self.semantic_debounce_key(&editor.model, RANGE_REGISTER);
         for (first, last) in visible_ranges_plus_viewport_above_below(editor, self.editors.viewport) {
             let range = json!({ "startLineNumber": first + 1, "startColumn": 1, "endLineNumber": last + 1, "endColumn": editor.document().lines[last].encode_utf16().count() + 1 });
             let calls: Vec<Call> = handles
@@ -492,14 +544,16 @@ impl Workbench {
     /// `_requestRange`'s answer: dropped when the model changed since, else `setPartialSemanticTokens`.
     fn range_semantic_tokens_answered(&mut self, model_id: u32, version_id: u32, line_count: usize, (first, last): (usize, usize), result: Option<(u64, Option<Vec<u32>>)>, cx: &mut Context<Self>) {
         let Some((handle, Some(data))) = result else { return };
-        let current = self.editors.active().is_some_and(|editor| (editor.model_id, editor.text_model().version_id) == (model_id, version_id));
-        if !current || self.semantic_tokens.complete {
+        let Some(editor) = self.editors.active().filter(|editor| (editor.model_id, editor.text_model().version_id) == (model_id, version_id)) else { return };
+        if editor.text_model().semantic_tokens.complete {
             return;
         }
-        let new_tokens = self.style_semantic_tokens(handle, &data, line_count);
+        let (model, language) = (editor.model.clone(), editor.document().language_id.clone());
+        let new_tokens = self.style_semantic_tokens(handle, &data, &language, line_count);
         let first = new_tokens.first().map_or(first, |token| token.line.min(first));
         let last = new_tokens.last().map_or(last, |token| token.line.max(last));
-        let tokens = &mut self.semantic_tokens.tokens;
+        let mut model = model.borrow_mut();
+        let tokens = &mut model.semantic_tokens.tokens;
         let start = tokens.partition_point(|token| token.line < first);
         let end = tokens.partition_point(|token| token.line <= last);
         tokens.splice(start..end, new_tokens);
@@ -709,89 +763,6 @@ pub(super) fn visible_ranges_plus_viewport_above_below(editor: &OpenEditor, view
     let start = lines.start.saturating_sub(around);
     let end = (lines.end - 1).saturating_add(around).min(editor.view_line_count() - 1);
     editor.folding.shown_ranges(editor.model_line(start), editor.model_line(end))
-}
-
-/// `SparseMultilineTokens.acceptEdit`: the delete, then the insert of one change, on 0-based lines.
-fn apply_content_change(tokens: &mut Vec<Token>, change: &ContentChange) {
-    let (start_line, end_line) = (change.start_line - 1, change.end_line - 1);
-    let (start, end) = (change.start_column as i64 - 1, change.end_column as i64 - 1);
-    if start_line != end_line || start != end {
-        accept_delete_range(tokens, start_line, start, end_line, end);
-    }
-    let text = change.text.replace("\r\n", "\n").replace('\r', "\n");
-    let eol_count = text.matches('\n').count();
-    let first_line_length = text.split('\n').next().map_or(0, |line| line.encode_utf16().count()) as i64;
-    let last_line_length = text.rsplit('\n').next().map_or(0, |line| line.encode_utf16().count()) as i64;
-    if eol_count == 0 && first_line_length == 0 {
-        return;
-    }
-    let one_word_character = eol_count == 0 && first_line_length == 1 && text.starts_with(|c: char| c.is_ascii_alphanumeric());
-    accept_insert_text(tokens, start_line, start, eol_count, first_line_length, last_line_length, one_word_character);
-}
-
-/// `SparseMultilineTokensStorage.acceptDeleteRange`
-fn accept_delete_range(tokens: &mut Vec<Token>, start_line: usize, start: i64, end_line: usize, end: i64) {
-    let deleted_lines = end_line - start_line;
-    tokens.retain_mut(|token| {
-        let (token_start, token_end) = (token.start as i64, token.end as i64);
-        if token.line < start_line || (token.line == start_line && token_end <= start) {
-            return true;
-        }
-        let ends_after = token.line == end_line && token_end > end;
-        if token.line == start_line && token_start < start {
-            token.end = if ends_after { (token_end - (end - start)) as u32 } else { start as u32 };
-        } else if token.line == start_line && token_start == start {
-            if !ends_after {
-                return false;
-            }
-            token.end = (token_end - (end - start)) as u32;
-        } else if token.line < end_line || (token.line == end_line && token_start < end) {
-            if !ends_after {
-                return false;
-            }
-            (token.line, token.start, token.end) = (start_line, start as u32, (start + token_end - end) as u32);
-        } else if token.line > end_line {
-            token.line -= deleted_lines;
-        } else {
-            token.line -= deleted_lines;
-            (token.start, token.end) = ((token_start - (end - start)) as u32, (token_end - (end - start)) as u32);
-        }
-        true
-    });
-}
-
-/// `SparseMultilineTokensStorage.acceptInsertText`: a token grows by one typed word character at its edges.
-fn accept_insert_text(tokens: &mut [Token], line: usize, character: i64, eol_count: usize, first_line_length: i64, last_line_length: i64, one_word_character: bool) {
-    for token in tokens {
-        let (start, end) = (token.start as i64, token.end as i64);
-        if token.line < line || (token.line == line && end < character) {
-            continue;
-        }
-        if token.line == line && end == character {
-            if one_word_character {
-                token.end += 1;
-            }
-            continue;
-        }
-        if token.line == line && start < character && character < end {
-            token.end = if eol_count == 0 { (end + first_line_length) as u32 } else { character as u32 };
-            continue;
-        }
-        if token.line == line && start == character && one_word_character {
-            continue;
-        }
-        if token.line != line {
-            token.line += eol_count;
-            continue;
-        }
-        token.line += eol_count;
-        if eol_count == 0 {
-            (token.start, token.end) = ((start + first_line_length) as u32, (end + first_line_length) as u32);
-        } else {
-            let new_start = last_line_length + (start - character);
-            (token.start, token.end) = (new_start as u32, (new_start + end - start) as u32);
-        }
-    }
 }
 
 /// A token style as a highlight; a property the style leaves unset stays `None`.

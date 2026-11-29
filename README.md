@@ -11,8 +11,8 @@ Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (586 rows). V
 
 ```mermaid
 pie showData
-    "verified" : 396
-    "ported" : 36
+    "verified" : 400
+    "ported" : 32
     "removed" : 126
     "n/a" : 28
 ```
@@ -20,18 +20,18 @@ pie showData
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
 | workbench contribution | 54 | 16 | 30 | 3 | `███████████████░░░░░ 77%` |
-| src/vs/platform | 67 | 2 | 30 | 13 | `███████████████████░ 97%` |
+| src/vs/platform | 68 | 1 | 30 | 13 | `████████████████████ 99%` |
 | built-in extension | 88 | 1 | 6 | 0 | `████████████████████ 99%` |
 | MainThread* shape (Rust side) | 57 | 2 | 30 | 0 | `███████████████████░ 97%` |
 | workbench service | 59 | 6 | 23 | 7 | `██████████████████░░ 91%` |
-| src/vs/editor/contrib | 48 | 6 | 2 | 1 | `██████████████████░░ 89%` |
+| src/vs/editor/contrib | 51 | 3 | 2 | 1 | `███████████████████░ 94%` |
 | workbench part | 10 | 1 | 2 | 0 | `██████████████████░░ 91%` |
 | extension host seam | 7 | 0 | 0 | 0 | `████████████████████ 100%` |
 | cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **396** | **36** | **126** | **28** | `██████████████████░░ 92%` |
+| **all** | **400** | **32** | **126** | **28** | `███████████████████░ 93%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.

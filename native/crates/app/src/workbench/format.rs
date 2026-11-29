@@ -572,7 +572,7 @@ impl Workbench {
         let changes: Vec<ContentChanged> = [eol_change, change].into_iter().flatten().collect();
         if !shown {
             for change in &changes {
-                self.send_model_edit(&key.scheme, &key.path, change);
+                self.send_model_edit(&key.scheme, &key.path, change, cx);
             }
             self.host.send_visible_ranges(&self.editors);
             cx.notify();
@@ -730,7 +730,7 @@ impl Workbench {
         if reason == SaveReason::Auto || self.language_setting(editor, "editor.formatOnSave") != json!(true) {
             return None;
         }
-        self.run_save_participants(scheme, path, reason, SavePhase::BeforeFormat);
+        self.run_save_participants(scheme, path, reason, SavePhase::BeforeFormat, cx);
         let editor = self.editors.model(scheme, path)?;
         let mode = self.language_setting(editor, "editor.formatOnSaveMode");
         let key = ModelKey { scheme: scheme.to_owned(), path: path.to_owned() };
@@ -753,7 +753,7 @@ impl Workbench {
             format.await;
             let saved = workbench.update(cx, |workbench, cx| {
                 if workbench.editors.model(&scheme, &path).is_some() {
-                    workbench.run_save_participants(&scheme, &path, reason, SavePhase::AfterFormat);
+                    workbench.run_save_participants(&scheme, &path, reason, SavePhase::AfterFormat, cx);
                 }
                 workbench.save_model_with(scheme, path, reason, SaveOptions { skip_participants: true, ..options }, cx)
             });

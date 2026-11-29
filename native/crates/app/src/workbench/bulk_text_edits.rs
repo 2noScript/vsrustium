@@ -72,7 +72,7 @@ impl Workbench {
             if tasks.len() == 1 && is_no_op {
                 return Ok(Value::Null);
             }
-            elements.push(SingleModelEditStackElement::new(model.undo_key(), scheme, path.clone(), model.alternative_version_id(), model.selections.clone()));
+            elements.push(SingleModelEditStackElement::new(model.undo_key(), scheme, path.clone(), model.alternative_version_id(), model.document().eol, model.selections.clone()));
         }
         let Some(first) = elements.first() else { return Ok(Value::Null) };
         let first_key = first.key.clone();
@@ -83,7 +83,6 @@ impl Workbench {
         let undo_redo = self.editors.undo_redo.clone();
         undo_redo.borrow_mut().push(label.unwrap_or("Workspace Edit").to_owned(), element.resources(), undo_group, 0, false, element);
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
-        let mut eols = Vec::new();
         for (scheme, ref path, replaces, eol) in tasks {
             let in_active_editor = self.editors.active().is_some_and(|editor| editor.document().is(scheme, path));
             let model = self.editors.model_mut(scheme, path).expect("resolved above");
@@ -119,14 +118,12 @@ impl Workbench {
                 model.execute_edits(edits, None, EditReason::ApplyEdits)
             };
             if let Some(change) = change {
-                self.send_model_edit(scheme, path, &change);
+                self.send_model_edit(scheme, path, &change, cx);
             }
-            eols.extend(eol.map(|sequence| (scheme, path.clone(), sequence)));
-        }
-        // `push_eol` ends the model's element, so the EOL changes come after every model's edits joined it.
-        for (scheme, path, sequence) in eols {
-            if let Some(change) = self.editors.model_mut(scheme, &path).expect("resolved above").push_eol(sequence) {
-                self.send_model_edit(scheme, &path, &change);
+            if let Some(sequence) = eol
+                && let Some(change) = self.editors.model_mut(scheme, path).expect("resolved above").push_eol(sequence)
+            {
+                self.send_model_edit(scheme, path, &change, cx);
             }
         }
         if let Some(element) = undo_redo.borrow_mut().last_element_mut(&first_key) {
@@ -166,7 +163,7 @@ impl Workbench {
                 // FileOperation.Create
                 0 => {
                     if let Ok(bytes) = serde_json::from_value::<Vec<u8>>(pair["bytes"].clone()) {
-                        changed |= self.revert_model(scheme, target, &bytes);
+                        changed |= self.revert_model(scheme, target, &bytes, cx);
                     }
                 }
                 // FileOperation.Delete
@@ -189,7 +186,7 @@ impl Workbench {
                 // FileOperation.Move
                 2 => {
                     if let Ok((source_scheme, ref source)) = uri_parts(&pair["source"]) {
-                        changed |= self.move_models(source_scheme, source, scheme, target);
+                        changed |= self.move_models(source_scheme, source, scheme, target, cx);
                         self.move_custom_editors(source_scheme, source, scheme, target);
                         if source_scheme == "file" && scheme == "file" {
                             self.move_local_history(source, target, cx);
@@ -229,13 +226,13 @@ impl Workbench {
         self.host.send_dirty_state(&self.editors, model, false);
     }
 
-    fn move_models(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path) -> bool {
+    fn move_models(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) -> bool {
         let sources = self.model_paths_under(source_scheme, source);
         for old in &sources {
             let rest = old.strip_prefix(source).expect("model_paths_under");
             let new = if rest.as_os_str().is_empty() { target.to_path_buf() } else { target.join(rest) };
             if self.editors.model(target_scheme, &new).is_some() {
-                self.move_onto_open_model(source_scheme, old, target_scheme, &new);
+                self.move_onto_open_model(source_scheme, old, target_scheme, &new, cx);
                 continue;
             }
             let model = self.editors.model_mut(source_scheme, old).expect("model_paths_under");
@@ -250,11 +247,11 @@ impl Workbench {
     /// (dirty when the source was, else as on disk), and the active group's editors of the source show the target model
     /// (editorService.ts `replaceEditors`), or close where the group has an editor of it already.
     // shortcut: the other groups keep their editors of the source; move them too with GroupState editing.
-    fn move_onto_open_model(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path) {
+    fn move_onto_open_model(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) {
         let model = self.editors.model(source_scheme, source).expect("the caller found the model");
         let (text, dirty) = (model.document().lines.join(model.document().eol), model.is_dirty());
         self.soft_revert_model(source_scheme, source);
-        self.update_model(target_scheme, target, &text, !dirty);
+        self.update_model(target_scheme, target, &text, !dirty, cx);
         let target_model = self.editors.model(target_scheme, target).expect("the caller found the model").model.clone();
         for index in (0..self.editors.editors.len()).rev() {
             if !self.editors.editors[index].document().is(source_scheme, source) {
@@ -294,7 +291,7 @@ impl Workbench {
     }
 
     /// `TextFileEditorModel.revert`: the model takes the text of `bytes` and is clean.
-    pub(super) fn revert_model(&mut self, scheme: &str, path: &Path, bytes: &[u8]) -> bool {
+    pub(super) fn revert_model(&mut self, scheme: &str, path: &Path, bytes: &[u8], cx: &mut Context<Self>) -> bool {
         let document = TextDocument::from_bytes(scheme, path, bytes, None, &self.languages, &self.settings.lock().unwrap());
         let Some(model) = self.editors.model_mut(scheme, path) else { return false };
         let end = document_end(&model.document().lines);
@@ -303,19 +300,20 @@ impl Workbench {
         model.push_undo_stop();
         model.mark_saved();
         if let Some(change) = change {
-            self.send_model_edit(scheme, path, &change);
+            self.send_model_edit(scheme, path, &change, cx);
         }
         true
     }
 
     /// The change of a model edited without the keyboard: with the cursor when the active editor shows it.
-    pub(super) fn send_model_edit(&mut self, scheme: &str, path: &Path, change: &ContentChanged) {
+    pub(super) fn send_model_edit(&mut self, scheme: &str, path: &Path, change: &ContentChanged, cx: &mut Context<Self>) {
         match self.editors.active_index().filter(|&index| self.editors.editors[index].document().is(scheme, path)) {
             Some(index) => self.host.send_content_change(&self.editors, self.editors.tab_model(index), change),
             None => self.host.send_model_change(&self.editors, self.editors.model(scheme, path).expect("just edited"), change),
         }
         self.search_model_changed(scheme, path);
         self.language_detection.content_changed(scheme, path);
+        self.semantic_tokens_content_changed(&uri_string(scheme, path), cx);
     }
 }
 

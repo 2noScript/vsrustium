@@ -234,7 +234,7 @@ impl Workbench {
                     return;
                 }
                 if let Ok(bytes) = std::fs::read(path) {
-                    workbench.revert_model(scheme, path, &bytes);
+                    workbench.revert_model(scheme, path, &bytes, cx);
                 }
                 workbench.open_disk_resource(scheme, path.clone(), false, window, cx);
                 let settings = workbench.settings.lock().unwrap();
