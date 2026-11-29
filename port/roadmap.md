@@ -49,7 +49,9 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | linked_editing.rs:274 | empty range 1px | editor/contrib/linkedEditing | 3 | S |
 | semantic_tokens.rs:87, :89, :136 | per-model tokens (M); reset on language change (S); setting vs theme split (S) | semanticTokens | 3 | M |
 | brackets.rs:423 | unclosed pair range | editor/contrib/bracketMatching | 3 | M |
-| `word_at` callers: suggest_controller.rs, snippets.rs, goto_definition_link.rs, marker_decorations.rs, goto_symbol.rs | `model.getWordAtPosition` takes the language's `wordPattern` through `getWordAtText`; the port matches `DEFAULT_WORD_REGEXP` | editor/common | 3 | M |
+| edit.rs:348 | the word highlighter seeds with `DEFAULT_WORD_REGEXP`, not the language's `wordPattern` (`OpenEditor` has no `Languages`) | editor/contrib/wordHighlighter | 3 | S |
+| folding.rs:302 | Oniguruma rejects the JS class `[\w-?]` of css `wordPattern`; the language falls back to `DEFAULT_WORD_REGEXP` | editor/common | 3 | S |
+| inline_completions.rs:368 | `getDefaultRange` ends at the line's max column; the port's ends at the cursor | editor/contrib/inlineCompletions | 3 | S |
 | find/controller.rs:101 | model EOL in the seed string | editor/contrib/find | 3 | S |
 | edit.rs:795 | pushEOL on the undo stack | editor/common, platform/undoRedo | 3 | M |
 | unchanged_regions.rs:170 | regions tracked through edits | diff editor | 3 | M |

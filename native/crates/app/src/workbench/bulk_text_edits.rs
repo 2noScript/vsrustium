@@ -91,7 +91,7 @@ impl Workbench {
             let change = if in_active_editor && replaces.iter().any(|replace| replace.3) {
                 let templates: Vec<String> = replaces.iter().map(|&(_, _, text, is_snippet, _, _)| if is_snippet { text.to_string() } else { escape_snippet(text) }).collect();
                 let snippets: Vec<_> = replaces.iter().zip(&templates).map(|(&(start, end, _, _, keep_whitespace, _), template)| (start, end, template.as_str(), keep_whitespace)).collect();
-                let (edits, selections, _) = snippet_edits(model, &snippets, clipboard.as_deref());
+                let (edits, selections, _) = snippet_edits(model, &self.languages, &snippets, clipboard.as_deref());
                 model.execute_edits(edits, Some(selections), EditReason::Unknown("snippet"))
             } else if in_active_editor {
                 // `_createEditsTasks`: the active editor's edits are made more minimal, in runs split by edits with metadata.

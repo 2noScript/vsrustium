@@ -170,8 +170,7 @@ impl Workbench {
         let path = (editor.document().scheme == "file").then(|| editor.document().path.to_string_lossy().into_owned());
         let snippets = filter_and_sort_snippets(bucket, path.as_deref(), SnippetGetOptions::default(), &ignored, &usages);
         let pairs = self.languages.rules(&language).map(|rules| rules.auto_closing_pairs.clone()).unwrap_or_default();
-        let text = &editor.document().lines[head.line];
-        let mut list = snippet_completions(text, head.line, head.column, trigger_character, &pairs, &snippets);
+        let mut list = snippet_completions(&editor.document(), &self.languages, head.line, head.column, trigger_character, &pairs, &snippets);
         for item in list["b"].as_array_mut().into_iter().flatten() {
             let index = item["x"].take().as_u64().unwrap_or(0) as usize;
             item["d"] = resolve_snippet_completion(snippets[index])["d"].take();

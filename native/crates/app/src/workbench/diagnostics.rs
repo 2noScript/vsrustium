@@ -116,7 +116,7 @@ impl Workbench {
             let mut markers = service.read(ReadOptions { resource: Some(&resource), take: Some(MAX_MARKER_DECORATIONS + 1), ..Default::default() });
             let truncated = markers.len() > MAX_MARKER_DECORATIONS;
             markers.truncate(MAX_MARKER_DECORATIONS);
-            editor.update_markers(&markers);
+            editor.update_markers(&markers, &self.languages);
             editor.text_model_mut().markers_truncated = truncated;
         }
     }

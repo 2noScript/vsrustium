@@ -13,7 +13,8 @@ use super::Workbench;
 use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner};
-use crate::editor::{OpenEditor, Position, char_column, utf16_column, word_at};
+use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
+use crate::languages::Languages;
 use crate::language_features::Candidate;
 
 const REGISTER: &str = "$registerInlayHintsProvider";
@@ -211,7 +212,6 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.inlay_hints.request = None;
                 let Some(editor) = workbench.editors.active().filter(|editor| editor.model_id == model_id) else { return };
-                let lines = editor.document().lines.clone();
                 let mut items = Vec::new();
                 let mut caches = Vec::new();
                 for (handle, list) in lists {
@@ -219,7 +219,7 @@ impl Workbench {
                         caches.push((handle, cache_id));
                     }
                     for hint in list["hints"].as_array().into_iter().flatten() {
-                        items.push(hint_item(&lines, handle, hint.clone()));
+                        items.push(hint_item(&editor.document(), &workbench.languages, handle, hint.clone()));
                     }
                 }
                 // `InlayHintsFragments` keeps the providers that answer; their events ask again.
@@ -657,11 +657,12 @@ fn hint_ranges(editor: &OpenEditor, viewport: crate::editor::Viewport) -> Vec<Va
 /// `InlayHintsFragments`: the hint at its validated position, attached after the word (or token) it ends, else
 /// before the one it starts.
 // shortcut: off a word the port looks at the chars around the position, where upstream takes the token at it.
-fn hint_item(lines: &[String], handle: u64, hint: Value) -> HintItem {
+fn hint_item(document: &TextDocument, languages: &Languages, handle: u64, hint: Value) -> HintItem {
+    let lines = &document.lines;
     let line = (hint["position"]["lineNumber"].as_u64().unwrap_or(1).max(1) as usize - 1).min(lines.len() - 1);
     let text = &lines[line];
     let column = char_column(text, hint["position"]["column"].as_u64().unwrap_or(1).max(1) as usize - 1);
-    let after = match word_at(text, column) {
+    let after = match document.word_at(languages, line, column) {
         Some(word) => word.start < column,
         None => column > 0 && text.chars().nth(column - 1).is_some_and(|c| !c.is_whitespace()) && text.chars().nth(column).is_none_or(char::is_whitespace),
     };
