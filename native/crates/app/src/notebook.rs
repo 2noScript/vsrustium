@@ -473,12 +473,10 @@ impl NotebookModel {
                 let append = edit["append"] == true;
                 let output = self.cells[index].outputs.iter_mut().find(|output| output.id == output_id).expect("found by its id");
                 match append {
-                    true => {
-                        output.items.extend(items.iter().cloned());
-                        merge_streams(&mut output.items);
-                    }
+                    true => output.items.extend(items.iter().cloned()),
                     false => output.items = items.clone(),
                 }
+                merge_streams(&mut output.items);
                 events.push(json!({ "kind": change::OUTPUT_ITEM, "index": index, "outputId": output_id, "outputItems": items.iter().map(OutputItem::dto).collect::<Vec<_>>(), "append": append }));
                 Ok(self.transient["transientOutputs"] != true)
             }
@@ -686,21 +684,183 @@ pub fn untitled_uri(counter: usize, ending: &str, view_type: &str) -> Value {
 }
 
 /// notebookCellOutputTextModel.ts `optimizeOutputItems`: an output of stream items only keeps one item per mime,
-/// their bytes in order.
-// shortcut: `compressOutputItemStreams`' cursor-up and carriage return folding is not ported; plain appends only.
+/// their bytes in order through `compressOutputItemStreams`.
 fn merge_streams(items: &mut Vec<OutputItem>) {
     let is_stream = |item: &OutputItem| matches!(item.mime.as_str(), "application/vnd.code.notebook.stdout" | "application/vnd.code.notebook.stderr");
     if items.len() < 2 || !items.iter().all(is_stream) {
         return;
     }
-    let mut merged: Vec<OutputItem> = Vec::new();
+    let mut streams: Vec<(OutputItem, Vec<Vec<u8>>)> = Vec::new();
     for item in items.drain(..) {
-        match merged.iter_mut().find(|existing| existing.mime == item.mime) {
-            Some(existing) => existing.data.extend(item.data),
-            None => merged.push(item),
+        match streams.iter_mut().find(|(first, _)| first.mime == item.mime) {
+            Some((_, buffers)) => buffers.push(item.data),
+            None => streams.push((OutputItem { data: Vec::new(), ..item.clone() }, vec![item.data])),
         }
     }
-    *items = merged;
+    for (mut item, buffers) in streams {
+        item.data = compress_output_item_streams(buffers);
+        items.push(item);
+    }
+}
+
+const MOVE_CURSOR_1_LINE_COMMAND: &[u8] = b"\x1b[A";
+
+/// notebookCommon.ts `compressOutputItemStreams`: a stream that starts by moving the cursor up a line drops the
+/// previous stream's last line, then backspaces and carriage returns rewrite the text.
+pub fn compress_output_item_streams(mut buffers: Vec<Vec<u8>>) -> Vec<u8> {
+    for index in 1..buffers.len() {
+        if !buffers[index].starts_with(MOVE_CURSOR_1_LINE_COMMAND) {
+            continue;
+        }
+        let Some(last_line_feed) = buffers[index - 1].iter().rposition(|byte| *byte == b'\n') else { continue };
+        buffers[index - 1].truncate(last_line_feed);
+        buffers[index].drain(..MOVE_CURSOR_1_LINE_COMMAND.len());
+    }
+    format_stream_text(buffers.concat())
+}
+
+fn format_stream_text(bytes: Vec<u8>) -> Vec<u8> {
+    if !bytes.contains(&8) && !bytes.contains(&b'\r') {
+        return bytes;
+    }
+    let text: Vec<u16> = String::from_utf8_lossy(&bytes).encode_utf16().collect();
+    String::from_utf16_lossy(&fix_carriage_return(fix_backspace(text))).into_bytes()
+}
+
+/// `fixBackspace`: `/[^\n]\x08/g` removed until nothing changes, on UTF-16 units as JavaScript strings are.
+fn fix_backspace(mut text: Vec<u16>) -> Vec<u16> {
+    loop {
+        let mut kept = Vec::with_capacity(text.len());
+        let mut index = 0;
+        while index < text.len() {
+            if text[index] != u16::from(b'\n') && text.get(index + 1) == Some(&8) {
+                index += 2;
+                continue;
+            }
+            kept.push(text[index]);
+            index += 1;
+        }
+        if kept.len() == text.len() {
+            return kept;
+        }
+        text = kept;
+    }
+}
+
+const CR: u16 = b'\r' as u16;
+const LF: u16 = b'\n' as u16;
+const DOLLAR: u16 = b'$' as u16;
+
+/// JavaScript's line terminators, which `.`, `^` and `$` of a multiline regex stop at.
+fn is_line_terminator(unit: u16) -> bool {
+    matches!(unit, CR | LF | 0x2028 | 0x2029)
+}
+
+/// `fixCarriageReturn`, on UTF-16 units.
+fn fix_carriage_return(text: Vec<u16>) -> Vec<u16> {
+    // `/\r+\n/gm` becomes a newline.
+    let mut txt = Vec::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        let run = text[index..].iter().take_while(|unit| **unit == CR).count();
+        if run > 0 && text.get(index + run) != Some(&LF) {
+            txt.extend_from_slice(&text[index..index + run]);
+        }
+        index += run;
+        if let Some(unit) = text.get(index) {
+            txt.push(*unit);
+            index += 1;
+        }
+    }
+    if !txt.contains(&CR) {
+        return txt;
+    }
+    let is_line_break = |unit: &u16| matches!(*unit, LF | 0x2028 | 0x2029);
+    if txt.contains(&DOLLAR) && txt.split(is_line_break).any(|line| line.contains(&CR) && line.contains(&DOLLAR)) {
+        return fix_dollar_carriage_returns(txt);
+    }
+    let pending_carriage_return = txt.ends_with(&[CR]) && !txt.ends_with(&[CR, CR]);
+    if pending_carriage_return {
+        txt.pop();
+    }
+    let mut result = Vec::with_capacity(txt.len());
+    let mut line_start = 0;
+    for (index, unit) in txt.iter().enumerate() {
+        if is_line_break(unit) {
+            result.extend(overwrite_line(&txt[line_start..index]));
+            result.push(*unit);
+            line_start = index + 1;
+        }
+    }
+    result.extend(overwrite_line(&txt[line_start..]));
+    if pending_carriage_return {
+        result.push(CR);
+    }
+    result
+}
+
+/// Later `\r`-separated segments overwrite prefixes; only the uncovered suffix of each earlier segment stays.
+fn overwrite_line(line: &[u16]) -> Vec<u16> {
+    if !line.contains(&CR) {
+        return line.to_vec();
+    }
+    let mut fragments = Vec::new();
+    let mut length = 0;
+    for segment in line.split(|unit| *unit == CR).filter(|segment| !segment.is_empty()).rev() {
+        if segment.len() > length {
+            fragments.extend_from_slice(&segment[length..]);
+            length = segment.len();
+        }
+    }
+    fragments
+}
+
+/// The legacy loop of `fixCarriageReturn` for lines with `$`, whose `String.replace` reads `$` patterns in the
+/// replacement text.
+fn fix_dollar_carriage_returns(mut txt: Vec<u16>) -> Vec<u16> {
+    let line_start = |txt: &[u16], index: usize| index == 0 || is_line_terminator(txt[index - 1]);
+    let run_end = |txt: &[u16], start: usize| start + txt[start..].iter().take_while(|unit| !is_line_terminator(**unit)).count();
+    // `txt.search(/\r[^$]/g) > -1`
+    while txt.windows(2).any(|pair| pair[0] == CR && pair[1] != DOLLAR) {
+        // `/^(.*)\r+/m`: the first line start whose text runs into a `\r`.
+        let (base_start, base_end) = (0..txt.len()).filter(|index| line_start(&txt, *index)).map(|start| (start, run_end(&txt, start))).find(|(_, end)| txt.get(*end) == Some(&CR)).expect("a \\r follows a line's text");
+        let base = txt[base_start..base_end].to_vec();
+        // `/\r+(.*)$/m`: the text after the first run of `\r`.
+        let first_cr = txt.iter().position(|unit| *unit == CR).expect("checked by the loop");
+        let after_crs = first_cr + txt[first_cr..].iter().take_while(|unit| **unit == CR).count();
+        let insert_end = run_end(&txt, after_crs);
+        let mut insert = txt[after_crs..insert_end].to_vec();
+        insert.extend_from_slice(base.get(insert.len()..).unwrap_or_default());
+        // `txt.replace(/\r+.*$/m, '\r')`
+        txt.splice(first_cr..insert_end, [CR]);
+        // `.replace(/^.*\r/m, insert)`
+        let (start, end) = (0..txt.len()).filter(|index| line_start(&txt, *index)).map(|start| (start, run_end(&txt, start))).find(|(_, end)| txt.get(*end) == Some(&CR)).expect("the \\r left above");
+        let replacement = js_substitution(&insert, &txt, start, end + 1);
+        txt.splice(start..end + 1, replacement);
+    }
+    txt
+}
+
+/// `GetSubstitution` of `String.prototype.replace` for a pattern without groups.
+fn js_substitution(replacement: &[u16], text: &[u16], start: usize, end: usize) -> Vec<u16> {
+    let mut result = Vec::new();
+    let mut index = 0;
+    while index < replacement.len() {
+        let next = replacement.get(index + 1).copied();
+        match (replacement[index], next) {
+            (DOLLAR, Some(DOLLAR)) => result.push(DOLLAR),
+            (DOLLAR, Some(0x26)) => result.extend_from_slice(&text[start..end]),
+            (DOLLAR, Some(0x60)) => result.extend_from_slice(&text[..start]),
+            (DOLLAR, Some(0x27)) => result.extend_from_slice(&text[end..]),
+            (unit, _) => {
+                result.push(unit);
+                index += 1;
+                continue;
+            }
+        }
+        index += 2;
+    }
+    result
 }
 
 fn object_or_empty(value: &Value) -> Value {

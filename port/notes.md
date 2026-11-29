@@ -989,3 +989,5 @@ GPUI or Rust std limits Artur accepted as differences from 1.147.0; one line eac
 - GPUI's StyledText holds no inline elements: a dialog's message icon sits beside the text, so wraps under it differ.
 - GPUI text runs carry no font size: code spans of setting descriptions keep 13px where settingsEditor2.css sets 11px.
 - No screen reader announcements: the search editor's match navigation has no `alert`.
+- Terminal persistence serializes the alternate screen when one is active, not the normal buffer: alacritty_terminal keeps `Term::inactive_grid` private (terminal/serialize.rs).
+- No ICU collation in Rust std: `localeCompare` (command palette, terminal suggest `ignorePunctuation`) and `compareFileNames` follow a few ASCII rules; non-ASCII punctuation and accents sort by code point.

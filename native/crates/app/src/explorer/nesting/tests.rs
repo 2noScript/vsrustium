@@ -10,20 +10,20 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 fn trie(config: &[(&str, &[&str])]) -> FileNestingTrie {
     let config: Vec<(String, Vec<String>)> = config.iter().map(|(parent, children)| (parent.to_string(), strings(children))).collect();
-    FileNestingTrie::new(&config)
+    FileNestingTrie::new(&config).unwrap()
 }
 
 #[track_caller]
-fn assert_nesting(actual: HashMap<String, Vec<String>>, expected: &[(&str, &[&str])]) {
+fn assert_nesting(actual: Result<HashMap<String, Vec<String>>, String>, expected: &[(&str, &[&str])]) {
     let as_sets = |entries: Vec<(String, Vec<String>)>| -> HashMap<String, HashSet<String>> { entries.into_iter().map(|(parent, children)| (parent, children.into_iter().collect())).collect() };
     let expected = expected.iter().map(|(parent, children)| (parent.to_string(), strings(children))).collect();
-    assert_eq!(as_sets(actual.into_iter().collect()), as_sets(expected));
+    assert_eq!(as_sets(actual.unwrap().into_iter().collect()), as_sets(expected));
 }
 
 #[test]
 fn suf_trie_exact_matches() {
     let mut t = SufTrie::default();
-    t.add(".npmrc", "MyKey");
+    t.add(".npmrc", "MyKey").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["MyKey"]);
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
     assert!(t.get("a.npmrc", &ATTRIBUTES).is_empty());
@@ -32,7 +32,7 @@ fn suf_trie_exact_matches() {
 #[test]
 fn suf_trie_star_matches() {
     let mut t = SufTrie::default();
-    t.add("*.npmrc", "MyKey");
+    t.add("*.npmrc", "MyKey").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["MyKey"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -43,7 +43,7 @@ fn suf_trie_star_matches() {
 #[test]
 fn suf_trie_star_substitutes() {
     let mut t = SufTrie::default();
-    t.add("*.npmrc", "${capture}.json");
+    t.add("*.npmrc", "${capture}.json").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), [".json"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -54,9 +54,9 @@ fn suf_trie_star_substitutes() {
 #[test]
 fn suf_trie_multi_matches() {
     let mut t = SufTrie::default();
-    t.add("*.npmrc", "Key1");
-    t.add("*.json", "Key2");
-    t.add("*d.npmrc", "Key3");
+    t.add("*.npmrc", "Key1").unwrap();
+    t.add("*.json", "Key2").unwrap();
+    t.add("*d.npmrc", "Key3").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["Key1"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -69,9 +69,9 @@ fn suf_trie_multi_matches() {
 #[test]
 fn suf_trie_multi_substitutes() {
     let mut t = SufTrie::default();
-    t.add("*.npmrc", "Key1.${capture}.js");
-    t.add("*.json", "Key2.${capture}.js");
-    t.add("*d.npmrc", "Key3.${capture}.js");
+    t.add("*.npmrc", "Key1.${capture}.js").unwrap();
+    t.add("*.json", "Key2.${capture}.js").unwrap();
+    t.add("*d.npmrc", "Key3.${capture}.js").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["Key1..js"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -85,7 +85,7 @@ fn suf_trie_multi_substitutes() {
 #[test]
 fn pre_trie_exact_matches() {
     let mut t = PreTrie::default();
-    t.add(".npmrc", "MyKey");
+    t.add(".npmrc", "MyKey").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["MyKey"]);
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
     assert!(t.get("a.npmrc", &ATTRIBUTES).is_empty());
@@ -94,7 +94,7 @@ fn pre_trie_exact_matches() {
 #[test]
 fn pre_trie_star_matches() {
     let mut t = PreTrie::default();
-    t.add("*.npmrc", "MyKey");
+    t.add("*.npmrc", "MyKey").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["MyKey"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -105,7 +105,7 @@ fn pre_trie_star_matches() {
 #[test]
 fn pre_trie_star_substitutes() {
     let mut t = PreTrie::default();
-    t.add("*.npmrc", "${capture}.json");
+    t.add("*.npmrc", "${capture}.json").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), [".json"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -116,9 +116,9 @@ fn pre_trie_star_substitutes() {
 #[test]
 fn pre_trie_multi_matches() {
     let mut t = PreTrie::default();
-    t.add("*.npmrc", "Key1");
-    t.add("*.json", "Key2");
-    t.add("*d.npmrc", "Key3");
+    t.add("*.npmrc", "Key1").unwrap();
+    t.add("*.json", "Key2").unwrap();
+    t.add("*d.npmrc", "Key3").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["Key1"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -131,9 +131,9 @@ fn pre_trie_multi_matches() {
 #[test]
 fn pre_trie_multi_substitutes() {
     let mut t = PreTrie::default();
-    t.add("*.npmrc", "Key1.${capture}.js");
-    t.add("*.json", "Key2.${capture}.js");
-    t.add("*d.npmrc", "Key3.${capture}.js");
+    t.add("*.npmrc", "Key1.${capture}.js").unwrap();
+    t.add("*.json", "Key2.${capture}.js").unwrap();
+    t.add("*d.npmrc", "Key3.${capture}.js").unwrap();
     assert_eq!(t.get(".npmrc", &ATTRIBUTES), ["Key1..js"]);
     assert!(t.get("npmrc", &ATTRIBUTES).is_empty());
     assert!(t.get(".npmrcs", &ATTRIBUTES).is_empty());
@@ -147,7 +147,7 @@ fn pre_trie_multi_substitutes() {
 #[test]
 fn pre_trie_empty_matches() {
     let mut t = PreTrie::default();
-    t.add("package*json", "package");
+    t.add("package*json", "package").unwrap();
     assert_eq!(t.get("package.json", &ATTRIBUTES), ["package"]);
     assert_eq!(t.get("packagejson", &ATTRIBUTES), ["package"]);
     assert_eq!(t.get("package-lock.json", &ATTRIBUTES), ["package"]);
@@ -293,4 +293,10 @@ fn dirname_matching() {
     let t = trie(&[("index.ts", &["${dirname}.ts"])]);
     let files = strings(&["otherFile.ts", "MyComponent.ts", "index.ts"]);
     assert_nesting(t.nest(&files, "MyComponent"), &[("index.ts", &["MyComponent.ts"]), ("otherFile.ts", &[])]);
+}
+
+#[test]
+fn a_second_star_fails_like_upstreams_throw() {
+    let config = [("*.a*".to_string(), strings(&["${capture}.b"]))];
+    assert_eq!(FileNestingTrie::new(&config).err().as_deref(), Some("Unexpected star in SufTrie key: *.a*"));
 }
