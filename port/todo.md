@@ -70,7 +70,7 @@ Ledger wording:
 
 ## Gap audit: views
 
-- [ ] debug_service.rs session_ended removes the session at once; debugModel.ts `addSession` keeps it inactive until a session with the same configuration starts, so the Debug Console picker still lists it with its output and Clear Console hides it (`sessionsToIgnore`) (contrib/debug) M
+- [ ] Restart (`workbench.action.debug.restart`, a `terminated` event with `restart`) starts a new session; debugService.ts `restartSession` relaunches the same session object, so its Debug Console output stays in the same console (contrib/debug) M
 - [ ] Disassembly view (contrib/debug) L
 - [ ] extensionHost launch type (contrib/debug) L
 - [ ] Debug hover and inline values: debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) are not ported (contrib/debug) L

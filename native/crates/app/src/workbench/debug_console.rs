@@ -2,6 +2,7 @@
 //! and the input that evaluates an expression in the focused frame.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Pixels, Task, Window, div, prelude::*, px};
@@ -44,6 +45,10 @@ pub struct DebugConsole {
     session_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The `workbench.action.debug.selectRepl.<index>` commands registered so far.
     select_commands: usize,
+    /// The tree's input while it is not the focused session's console: an inactive session picked, or the ended one.
+    pub(super) selected_session: Option<String>,
+    /// repl.ts `sessionsToIgnore`: inactive sessions whose console was cleared.
+    ignored_sessions: HashSet<String>,
 }
 
 impl DebugConsole {
@@ -63,6 +68,8 @@ impl DebugConsole {
             filter_menu_bounds: Rc::default(),
             session_menu_bounds: Rc::default(),
             select_commands: 0,
+            selected_session: None,
+            ignored_sessions: HashSet::new(),
         }
     }
 }
@@ -203,19 +210,23 @@ impl Workbench {
         !include_present || include_matched
     }
 
-    /// The tree's input: the focused session's, or with no session the last one that wrote, as an ended session's
-    /// elements stay until another session shows.
-    fn shown_repl_session(&self) -> Option<String> {
-        match &self.debug.focus.session {
-            Some(focused) => Some(self.repl_owner(focused)),
-            None => self.debug.repl.last().map(|element| self.repl_owner(repl_element_session(element))),
+    /// repl.ts `selectSession`: the picked or ended session, the focused one, else the first not cleared.
+    pub(super) fn shown_repl_session(&self) -> Option<String> {
+        let ignored = &self.debug_console.ignored_sessions;
+        if let Some(selected) = self.debug_console.selected_session.as_ref().filter(|id| !ignored.contains(*id)) {
+            return Some(self.repl_owner(selected));
         }
+        if let Some(focused) = &self.debug.focus.session {
+            return Some(self.repl_owner(focused));
+        }
+        let first = self.debug.sessions_including_inactive().into_iter().find(|session| !ignored.contains(&session.id));
+        first.map(|session| self.repl_owner(&session.id)).or_else(|| self.debug.repl.last().map(|element| self.repl_owner(repl_element_session(element))))
     }
 
     /// `mapFocusedSessionToSelected`: a session that merges its console with its parent's writes to the parent's.
     fn repl_owner(&self, session_id: &str) -> String {
         let mut owner = session_id;
-        while let Some(session) = self.debug.session(owner) {
+        while let Some(session) = self.debug.sessions_including_inactive().into_iter().find(|session| session.id == owner) {
             match &session.parent {
                 Some(parent) if session.options["repl"] == "mergeWithParent" => owner = parent,
                 _ => break,
@@ -231,7 +242,8 @@ impl Workbench {
 
     /// `SelectReplActionViewItem.getSessions`: the sessions with a console of their own.
     fn repl_sessions(&self) -> Vec<&crate::debug::session::Session> {
-        self.debug.sessions.iter().filter(|session| session.parent.is_none() || session.options["repl"] != "mergeWithParent").collect()
+        let separate = |session: &&crate::debug::session::Session| session.parent.is_none() || session.options["repl"] != "mergeWithParent";
+        self.debug.sessions_including_inactive().into_iter().filter(separate).filter(|session| !self.debug_console.ignored_sessions.contains(&session.id)).collect()
     }
 
     /// `FocusSessionActionViewItem`: the selected console's session, child sessions indented.
@@ -301,11 +313,29 @@ impl Workbench {
 
     /// repl.ts `selectRepl`: focus the session, or its stopped or first child (`resolveChildSession`).
     pub(super) fn select_repl(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.debug.session(session_id).is_none() {
+            self.debug_console.selected_session = Some(session_id.to_owned());
+            cx.notify();
+            return;
+        }
+        self.debug_console.selected_session = None;
         let children: Vec<_> = self.debug.sessions.iter().filter(|session| session.parent.as_deref() == Some(session_id)).collect();
         let child = children.iter().find(|session| session.state(None) == crate::debug::session::State::Stopped).or(children.first());
         let target = child.map_or(session_id.to_owned(), |session| session.id.clone());
         let focus = self.debug.focus_target(Some(&target), None);
         self.set_debug_focus(focus, false, window, cx);
+    }
+
+    /// repl.ts `clearRepl`: empties the shown console; a cleared inactive session leaves the picker.
+    pub(super) fn clear_repl(&mut self) {
+        let Some(shown) = self.shown_repl_session() else { return };
+        let repl = std::mem::take(&mut self.debug.repl);
+        let kept = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != shown).collect();
+        self.debug.repl = kept;
+        if self.debug.inactive_sessions.iter().any(|session| session.id == shown) {
+            self.debug_console.ignored_sessions.insert(shown);
+            self.debug_console.selected_session = None;
+        }
     }
 
     pub(super) fn debug_console_visible(&self) -> bool {
@@ -518,7 +548,7 @@ impl Workbench {
     }
 }
 
-fn repl_element_session(element: &ReplElement) -> &str {
+pub(super) fn repl_element_session(element: &ReplElement) -> &str {
     match element {
         ReplElement::Output { session_id, .. } | ReplElement::Variable { session_id, .. } | ReplElement::Evaluation { session_id, .. } => session_id,
     }
@@ -675,6 +705,29 @@ mod tests {
         workbench.update(cx, |workbench, _| {
             assert_eq!(workbench.debug.focus.session.as_deref(), Some("b"));
             assert!(matches!(workbench.shown_repl_elements()[..], [ReplElement::Output { value, .. }] if value == "from b"));
+        });
+    }
+
+    #[gpui::test]
+    fn an_ended_session_stays_in_the_picker_until_cleared_or_started_again(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        let started = |id: &str, handle: u32| crate::debug::session::Session::new(id.into(), handle, json!({ "type": "node", "name": id.to_uppercase() }), json!({}), None, json!({}));
+        let ids = |sessions: Vec<&crate::debug::session::Session>| sessions.iter().map(|session| session.id.clone()).collect::<Vec<_>>();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.sessions = vec![started("a", 1), started("b", 2), started("c", 3)];
+            workbench.debug.repl = vec![output("a", "from a"), output("b", "from b"), output("c", "from c")];
+            workbench.debug.focus.session = Some("a".into());
+            workbench.session_ended("a", window, cx);
+            assert_eq!(ids(workbench.repl_sessions()), ["a", "b", "c"]);
+            workbench.select_repl("a", window, cx);
+            assert!(matches!(workbench.shown_repl_elements()[..], [ReplElement::Output { value, .. }] if value == "from a"));
+            drop(workbench.execute_command("workbench.debug.panel.action.clearReplAction", Vec::new(), window, cx));
+            assert_eq!(ids(workbench.repl_sessions()), ["b", "c"]);
+            assert_eq!(workbench.debug.repl.len(), 2);
+            workbench.session_ended("b", window, cx);
+            workbench.debug.add_session(started("b", 4));
+            assert_eq!(ids(workbench.repl_sessions()), ["c", "b"]);
+            assert!(matches!(workbench.debug.repl[..], [ReplElement::Output { ref value, .. }] if value == "from c"));
         });
     }
 }

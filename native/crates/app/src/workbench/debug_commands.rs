@@ -184,7 +184,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.debug.panel.action.clearReplAction", |workbench, _, _, cx| {
-            workbench.debug.repl.clear();
+            workbench.clear_repl();
             cx.notify();
             Outcome::done()
         });
