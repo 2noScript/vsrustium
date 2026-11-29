@@ -11,8 +11,8 @@ Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (584 rows). V
 
 ```mermaid
 pie showData
-    "verified" : 417
-    "ported" : 13
+    "verified" : 418
+    "ported" : 12
     "removed" : 126
     "n/a" : 28
 ```
@@ -31,7 +31,7 @@ pie showData
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **417** | **13** | **126** | **28** | `███████████████████░ 97%` |
+| **all** | **418** | **12** | **126** | **28** | `███████████████████░ 97%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
