@@ -65,8 +65,8 @@ Scheduling (evidence rule above):
 - [ ] syntax.rs:266, :301, :328 (incremental bracket tree, background tokenizer); minimap.rs:87; minimap_view.rs:432; unicode_highlight.rs:63; indentation.rs:43; comment.rs:45; smart_select.rs:243
 
 Ledger wording:
-- [ ] editor/contrib/stickyScroll "one-line children left out": upstream behavior, reword.
-- [ ] workbench/contrib/codeEditor: notes.md:503 "files.insertFinalNewline not ported" looks stale (class 1).
+- [x] editor/contrib/stickyScroll "one-line children left out": upstream behavior, reword.
+- [x] workbench/contrib/codeEditor: notes.md:503 "files.insertFinalNewline not ported" looks stale (class 1): saveParticipant.test.ts cases in cargo test -p app save_participants.
 
 ## Gap audit: views
 
