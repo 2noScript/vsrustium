@@ -63,8 +63,8 @@ impl OutlinePane {
 pub(super) struct Row<'a> {
     pub(super) depth: usize,
     pub(super) id: &'a str,
-    group: Option<&'a str>,
-    element: Option<&'a OutlineElement>,
+    pub(super) group: Option<&'a str>,
+    pub(super) element: Option<&'a OutlineElement>,
     pub(super) has_children: bool,
 }
 
@@ -316,7 +316,7 @@ impl Workbench {
 
     /// `icon_color` overrides the symbol color on a selected row of the focused tree; iconlabel.css shows the detail
     /// at full opacity on a focused or selected row.
-    fn outline_element_label(&self, element: &OutlineElement, highlights: &[std::ops::Range<usize>], focused_or_selected: bool, icon_color: Option<gpui::Rgba>) -> Div {
+    pub(super) fn outline_element_label(&self, element: &OutlineElement, highlights: &[std::ops::Range<usize>], focused_or_selected: bool, icon_color: Option<gpui::Rgba>) -> Div {
         let symbol = &element.symbol;
         let codicon = crate::symbol_icons::codicon(symbol.kind);
         let icon_color = icon_color.or_else(|| crate::symbol_icons::color_key(codicon).and_then(|key| self.theme.color(key))).unwrap_or(self.color("foreground"));
@@ -656,7 +656,7 @@ fn outline_element_title(element: &OutlineElement) -> String {
     format!("{} ({})", element.symbol.name, crate::symbol_icons::kind_name(element.symbol.kind).unwrap_or("undefined"))
 }
 
-fn push_elements<'a>(rows: &mut Vec<Row<'a>>, elements: &'a [OutlineElement], depth: usize, sort_by: SortOrder, expanded: &impl Fn(&str) -> bool, shown: &impl Fn(&OutlineElement) -> bool) {
+pub(super) fn push_elements<'a>(rows: &mut Vec<Row<'a>>, elements: &'a [OutlineElement], depth: usize, sort_by: SortOrder, expanded: &impl Fn(&str) -> bool, shown: &impl Fn(&OutlineElement) -> bool) {
     let mut sorted: Vec<&OutlineElement> = elements.iter().filter(|element| shown(element)).collect();
     sorted.sort_by(|a, b| compare_elements(a, b, sort_by));
     for element in sorted {
