@@ -8,7 +8,8 @@ use super::search::escape_regexp_characters;
 use super::state::{FindState, FindStateChanged, NewFindState};
 use crate::editor::cursor::line_len;
 use crate::editor::edit::text_between;
-use crate::editor::{ContentChanged, OpenEditor, Position, Viewport, word_at};
+use crate::editor::word_operations::{self, WordClassifier};
+use crate::editor::{ContentChanged, OpenEditor, Position, Viewport};
 
 /// `SEARCH_STRING_MAX_LENGTH`.
 const SEARCH_STRING_MAX_LENGTH: usize = 524288;
@@ -30,7 +31,7 @@ pub enum AutoFindInSelection {
 }
 
 /// `editor.find` options the controller reads.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FindOptions {
     pub seed_search_string_from_selection: SeedFromSelection,
     pub auto_find_in_selection: AutoFindInSelection,
@@ -40,11 +41,14 @@ pub struct FindOptions {
     pub global_find_clipboard: bool,
     /// `editor.find.cursorMoveOnType`: a research that may move the cursor moves it to the next match.
     pub cursor_move_on_type: bool,
+    /// `editor.wordSeparators` and `editor.wordSegmenterLocales` of the editor's language.
+    pub word_separators: String,
+    pub word_segmenter_locales: Vec<String>,
 }
 
 impl Default for FindOptions {
     fn default() -> Self {
-        FindOptions { seed_search_string_from_selection: SeedFromSelection::Always, auto_find_in_selection: AutoFindInSelection::Never, is_loop: true, close_on_result: false, global_find_clipboard: false, cursor_move_on_type: true }
+        FindOptions { seed_search_string_from_selection: SeedFromSelection::Always, auto_find_in_selection: AutoFindInSelection::Never, is_loop: true, close_on_result: false, global_find_clipboard: false, cursor_move_on_type: true, word_separators: word_operations::DEFAULT_WORD_SEPARATORS.to_string(), word_segmenter_locales: Vec::new() }
     }
 }
 
@@ -87,7 +91,7 @@ pub struct QueryOptions {
 }
 
 /// `getSelectionSearchString`: a single-line selection, or the word at an empty cursor.
-pub fn selection_search_string(editor: &OpenEditor, seed: Seed, non_empty_only: bool) -> Option<String> {
+pub fn selection_search_string(editor: &OpenEditor, classifier: &WordClassifier, seed: Seed, non_empty_only: bool) -> Option<String> {
     let selection = editor.selection();
     let (start, end) = (selection.start(), selection.end());
     if !(seed == Seed::Single && start.line == end.line || seed == Seed::Multiple) {
@@ -95,7 +99,7 @@ pub fn selection_search_string(editor: &OpenEditor, seed: Seed, non_empty_only: 
     }
     let lines = &editor.document().lines;
     if selection.is_empty() {
-        let word = word_at(&lines[start.line], start.column).filter(|_| !non_empty_only)?;
+        let word = word_operations::word_at_position(classifier, &lines[start.line], start.column).filter(|_| !non_empty_only)?;
         return Some(lines[start.line].chars().skip(word.start).take(word.len()).collect());
     }
     // shortcut: lines join with "\n", not the model EOL; the port's search runs on "\n"-joined text.
@@ -142,9 +146,15 @@ impl FindController {
         }
         if let Some(model) = &mut self.model {
             model.cursor_move_on_type = self.options.cursor_move_on_type;
+            model.word_separators.clone_from(&self.options.word_separators);
             model.state_changed(editor, &mut self.state, viewport, changed);
         }
         Some(changed)
+    }
+
+    /// `getMapForWordSeparators` of the options' word separators.
+    pub fn word_classifier(&self) -> WordClassifier {
+        WordClassifier::new(&self.options.word_separators, &self.options.word_segmenter_locales)
     }
 
     /// `onDidChangeModel`: the scope clears, the options reload, and a visible find restarts.
@@ -244,12 +254,12 @@ impl FindController {
         let mut changes = NewFindState { is_revealed: Some(true), ..new };
         match opts.seed_search_string_from_selection {
             Seed::Single => {
-                if let Some(seed) = selection_search_string(editor, Seed::Single, opts.seed_search_string_from_non_empty_selection).filter(|seed| !seed.is_empty()) {
+                if let Some(seed) = selection_search_string(editor, &self.word_classifier(), Seed::Single, opts.seed_search_string_from_non_empty_selection).filter(|seed| !seed.is_empty()) {
                     changes.search_string = Some(if self.state.is_regex { escape_regexp_characters(&seed) } else { seed });
                 }
             }
             Seed::Multiple if !opts.update_search_scope => {
-                if let Some(seed) = selection_search_string(editor, Seed::Multiple, false).filter(|seed| !seed.is_empty()) {
+                if let Some(seed) = selection_search_string(editor, &self.word_classifier(), Seed::Multiple, false).filter(|seed| !seed.is_empty()) {
                     changes.search_string = Some(seed);
                 }
             }
@@ -271,7 +281,7 @@ impl FindController {
         }
         changes.is_loop = Some(opts.is_loop);
         self.change(editor, viewport, changes, false);
-        let mut model = FindModel::new(editor, &mut self.state, viewport);
+        let mut model = FindModel::new(editor, &mut self.state, viewport, self.options.word_separators.clone());
         model.cursor_move_on_type = self.options.cursor_move_on_type;
         self.model = Some(model);
     }
@@ -384,7 +394,7 @@ impl FindController {
 
     /// `SelectionMatchFindAction` (Cmd+F3, Shift+Cmd+F3): the selection or word becomes the search string.
     pub fn selection_match_find_action(&mut self, editor: &mut OpenEditor, viewport: Viewport, next: bool) {
-        if let Some(seed) = selection_search_string(editor, Seed::Single, false).filter(|seed| !seed.is_empty()) {
+        if let Some(seed) = selection_search_string(editor, &self.word_classifier(), Seed::Single, false).filter(|seed| !seed.is_empty()) {
             self.set_search_string(editor, viewport, &seed);
         }
         if self.move_to_match(editor, viewport, next) {

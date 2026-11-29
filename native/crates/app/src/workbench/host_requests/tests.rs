@@ -196,3 +196,16 @@ fn workspace_encodings_read_files_encoding_of_the_resource_language(cx: &mut Tes
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "iso88591", "the open model is plaintext");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn the_extension_host_reads_default_settings_from_the_workbench(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None);
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let ask = |path: &str, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.default_settings_content(&json!({ "scheme": "vscode", "authority": "defaultsettings", "path": path })));
+    assert!(ask("/defaultSettings.jsonc", cx).as_str().unwrap().starts_with('{'));
+    assert!(ask("/keybindings.json", cx).as_str().unwrap().starts_with("// Override key bindings"));
+    assert_eq!(ask("/missing.json", cx), Value::Null);
+}
