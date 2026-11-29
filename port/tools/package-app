@@ -10,7 +10,7 @@
 //   ARCH (arm64 or x64, default the host's; for another arch first `cargo build --release -p app --target <triple>`)
 // Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed", per platform and arch:
 //   VSRustium-<version>-darwin-<arch>.zip and darwin-<arch>-prerelease.json, and darwin-<arch>.json unless PRERELEASE=1.
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, rebuildNativeModule, writeFeedEntries } from './app-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
@@ -29,6 +29,14 @@ if (arch !== 'arm64' && arch !== 'x64') {
 }
 const rustTarget = arch === 'x64' ? 'x86_64-apple-darwin' : 'aarch64-apple-darwin';
 const machOArch = arch === 'x64' ? 'x86_64' : 'arm64';
+// A stale bundle ships extension host code without the current patches (a mirror's out-exthost from an older sync).
+// shortcut: compares with the port's inputs only, not the VS Code tree's src, which is pinned to the release tag.
+const bundleTime = statSync('out-exthost/bootstrap-exthost.js').mtimeMs;
+const exthostInputs = ['port/tools/build-exthost', 'port/product.json', ...new Bun.Glob('port/patches/src-*.patch').scanSync()];
+const newerInputs = exthostInputs.filter(input => statSync(input).mtimeMs > bundleTime);
+if (newerInputs.length) {
+	throw new Error(`out-exthost is older than ${newerInputs.join(', ')}: run port/tools/build-exthost`);
+}
 const product = await buildProduct();
 const version = product.version;
 

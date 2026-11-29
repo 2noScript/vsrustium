@@ -71,6 +71,11 @@ impl Workbench {
     /// storage writes synchronously and the app can exit without a shutdown phase.
     pub(super) fn record_editor_history(&mut self) {
         let Some(editor) = self.editors.active() else { return };
+        // shortcut: the history holds paths, so the Settings and Keyboard Shortcuts editors stay out; add them when
+        // it holds editor inputs (historyService.ts keeps any editor with a serializer).
+        if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME {
+            return;
+        }
         // A notebook editor's history entry is its notebook (a cell model is what its code editor edits).
         let path = match self.active_notebook_resource() {
             Some((_, path)) => path,
