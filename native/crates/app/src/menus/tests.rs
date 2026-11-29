@@ -227,6 +227,40 @@ fn extension_submenus() {
     assert_eq!(actions, [MenuAction::Submenu { title: "More".into(), actions: vec![one], checked: false }]);
 }
 
+/// menusExtensionPoint.ts, the `submenus` and `menus` handlers: what they skip is a message of the extension.
+#[test]
+fn skipped_menu_contributions_are_extension_messages() {
+    let contributes = json!({
+        "commands": [{ "command": "m.run", "title": "Run" }],
+        "submenus": [{ "id": "m.more", "label": "More" }, { "id": "m.more", "label": "Again" }, { "id": "m.blank", "label": "" }, { "id": 1 }, "m.text"],
+        "menus": {
+            "editor/context": [{ "submenu": "m.more" }, { "submenu": "m.more" }, { "submenu": "m.unknown" }, { "command": "m.run", "alt": "m.run" }],
+            "editor/title/context": [{ "command": "m.run", "group": 1 }],
+            "explorer/context": { "command": "m.run" },
+            "file/newFile": [{ "submenu": "m.more" }],
+            "editor/content": [{ "command": "m.run" }]
+        }
+    });
+    extension_menus(&[extension("menu-messages", contributes)]);
+    let messages: Vec<_> = crate::perf::messages("menu-messages").into_iter().map(|(severity, message)| format!("{severity:?}: {message}")).collect();
+    assert_eq!(
+        messages,
+        [
+            "Info: The `m.more` submenu was already previously registered.",
+            "Warning: `` is not a valid submenu label",
+            "Error: property `id` is mandatory and must be of type `string`",
+            "Error: submenu items must be an object",
+            "Warning: The `m.more` submenu was already contributed to the `editor/context` menu.",
+            "Error: Menu item references a submenu `m.unknown` which is not defined in the 'submenus' section.",
+            "Info: Menu item references the same command as default and alt-command",
+            "Error: property `group` can be omitted or must be of type `string`",
+            "Error: submenu items must be an array",
+            "Error: Menu item references a submenu for a menu which doesn't have submenu support.",
+            "Error: editor/content is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"contribEditorContentMenu\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api menu-messages",
+        ]
+    );
+}
+
 /// clipboard.ts and menusExtensionPoint.ts: the github extension's share items fill the Share submenus of the
 /// Explorer and editor context menus; Copy As stays hidden while nothing fills it.
 #[test]
