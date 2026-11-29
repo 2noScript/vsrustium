@@ -401,3 +401,53 @@ fn copied_path_labels_have_no_prefix() {
     assert_eq!(path_label_without_prefix(Path::new("/folder1/src/folder/file"), Some(&workspace), true, "/"), "folder/file");
     assert_eq!(path_label_without_prefix(Path::new("/folder2/other"), Some(&workspace), true, "/"), "other");
 }
+
+/// labels.test.ts 'shorten - not windows' (an empty path in place of its `null`).
+#[test]
+fn shorten_cuts_each_path_to_its_unique_segments() {
+    let paths = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+    // nothing to shorten
+    assert_eq!(shorten(&paths(&["a"])), ["a"]);
+    assert_eq!(shorten(&paths(&["a", "b"])), ["a", "b"]);
+    assert_eq!(shorten(&paths(&["/a", "/b"])), ["/a", "/b"]);
+    assert_eq!(shorten(&paths(&["~/a/b/c", "~/a/b/c"])), ["~/a/b/c", "~/a/b/c"]);
+    assert_eq!(shorten(&paths(&["a", "b", "c"])), ["a", "b", "c"]);
+    // completely different paths
+    assert_eq!(shorten(&paths(&["a/b", "c/d", "e/f"])), ["…/b", "…/d", "…/f"]);
+    // same beginning
+    assert_eq!(shorten(&paths(&["a", "a/b"])), ["a", "…/b"]);
+    assert_eq!(shorten(&paths(&["a/b", "a/b/c"])), ["…/b", "…/c"]);
+    assert_eq!(shorten(&paths(&["a", "a/b", "a/b/c"])), ["a", "…/b", "…/c"]);
+    assert_eq!(shorten(&paths(&["/a/b", "/a/c"])), ["/a/b", "/a/c"]);
+    // same ending
+    assert_eq!(shorten(&paths(&["a", "b/a"])), ["a", "b/…"]);
+    assert_eq!(shorten(&paths(&["a/b/c", "d/b/c"])), ["a/…", "d/…"]);
+    assert_eq!(shorten(&paths(&["a/b/c/d", "f/b/c/d"])), ["a/…", "f/…"]);
+    assert_eq!(shorten(&paths(&["d/e/a/b/c", "d/b/c"])), ["…/a/…", "d/b/…"]);
+    assert_eq!(shorten(&paths(&["a/b/c/d", "a/f/b/c/d"])), ["a/b/…", "…/f/…"]);
+    assert_eq!(shorten(&paths(&["a/b/a", "b/b/a"])), ["a/b/…", "b/b/…"]);
+    assert_eq!(shorten(&paths(&["d/f/a/b/c", "h/d/b/c"])), ["…/a/…", "h/…"]);
+    assert_eq!(shorten(&paths(&["/x/b", "/y/b"])), ["/x/…", "/y/…"]);
+    // same name ending
+    assert_eq!(shorten(&paths(&["a/b", "a/c", "a/e-b"])), ["…/b", "…/c", "…/e-b"]);
+    // same in the middle
+    assert_eq!(shorten(&paths(&["a/b/c", "d/b/e"])), ["…/c", "…/e"]);
+    // case-sensitive
+    assert_eq!(shorten(&paths(&["a/b/c", "d/b/C"])), ["…/c", "…/C"]);
+    // empty or null
+    assert_eq!(shorten(&paths(&[""])), ["./"]);
+    assert_eq!(shorten(&paths(&["a", "a/b", "a/b/c", "d/b/c", "d/b"])), ["a", "a/b", "a/b/c", "d/b/c", "d/b"]);
+    assert_eq!(shorten(&paths(&["a", "a/b", "b"])), ["a", "a/b", "b"]);
+    assert_eq!(shorten(&paths(&["", "a", "b", "b/c", "a/c"])), ["./", "a", "b", "b/c", "a/c"]);
+    // url paths
+    assert_eq!(shorten(&paths(&["https://a.com/b"])), ["https://a.com/b"]);
+    assert_eq!(shorten(&paths(&["https://a.com/", "https://b.com/"])), ["https://a.com/", "https://b.com/"]);
+    assert_eq!(shorten(&paths(&["https://a.com/b", "https://a.com/c"])), ["https://a.com/b", "https://a.com/c"]);
+    assert_eq!(shorten(&paths(&["https://a.com/x/y", "https://b.com/x/y"])), ["https://a.com/…", "https://b.com/…"]);
+    assert_eq!(shorten(&paths(&["https://a.com/b", "https://a.com/b/c"])), ["https://a.com/b", "https://a.com/…/c"]);
+    assert_eq!(shorten(&paths(&["https://a.com/b", "http://a.com/b"])), ["https://a.com/b", "http://a.com/b"]);
+    assert_eq!(shorten(&paths(&["https://a.com/x/y/z", "https://a.com/x/w/z"])), ["https://a.com/…/y/…", "https://a.com/…/w/…"]);
+    assert_eq!(shorten(&paths(&["https://a.com/b", "/c/d"])), ["https://a.com/b", "/c/d"]);
+    assert_eq!(shorten(&paths(&["https://a.com/x", "/c/x"])), ["https://a.com/…", "/c/x"]);
+    assert_eq!(shorten(&paths(&["https://a.com/x/y", "/c/x/y"])), ["https://a.com/…", "/c/x/…"]);
+}

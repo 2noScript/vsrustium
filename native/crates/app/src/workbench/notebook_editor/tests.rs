@@ -495,6 +495,8 @@ fn the_outline_header_collapses_and_expands_the_notebook_s_headers(cx: &mut Test
     assert!(all_collapsed(cx), "Collapse All folds `# Title`; `# Other` is a leaf");
     workbench.update(cx, |workbench, cx| workbench.set_outline_all_expanded(true, cx));
     assert!(!all_collapsed(cx));
+    let depths = workbench.read_with(cx, |workbench, _| workbench.tree_depths(crate::workbench::list_scroll::ListId::Outline));
+    assert_eq!(depths, [0, 1, 0], "the sticky rows read the notebook outline's shown depths");
 }
 
 #[gpui::test]
@@ -904,6 +906,15 @@ fn markdown_headers_fold_their_sections(cx: &mut TestAppContext) {
     assert_eq!(rows(cx).0, [false, true, true, true]);
     run(&workbench, "notebook.unfold", cx);
     assert_eq!(rows(cx).0, [false, false, false, true], "the inner section stays collapsed");
+
+    // `levels`: two levels down unfold the section and the one inside it; two levels up fold both again.
+    let with_args = |id: &str, args: serde_json::Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, vec![args], window, cx)));
+    };
+    with_args("notebook.unfold", json!({ "index": 0, "levels": 2 }), cx);
+    assert_eq!(rows(cx).0, [false; 4]);
+    with_args("notebook.fold", json!({ "index": 3, "levels": 2, "direction": "up" }), cx);
+    assert_eq!(rows(cx).1, [Some((true, 3)), None, Some((true, 1)), None]);
 }
 
 /// cellCommands.ts, notebookClipboard.ts and cellEditorOptions.ts on the toolbar's cell.

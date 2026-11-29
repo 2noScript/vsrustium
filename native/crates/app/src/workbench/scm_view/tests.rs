@@ -103,6 +103,21 @@ fn scm_repositories_sort_by_name(cx: &mut TestAppContext) {
     });
 }
 
+/// scmRepositoryRenderer.ts: same-named repositories are told apart by labels.ts `shorten` of their parent folders.
+#[gpui::test]
+fn same_named_repositories_show_their_shortened_parent_folders(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-same-name", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in [(0, "/w/a/src/app"), (1, "/w/b/src/app"), (2, "/w/other")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+    });
+    workbench.read_with(cx, |workbench, _| {
+        let descriptions: Vec<_> = workbench.scm_repositories().iter().map(|provider| workbench.scm_repository_description(provider)).collect();
+        assert_eq!(descriptions, [Some("/w/a/\u{2026}".to_string()), Some("/w/b/\u{2026}".to_string()), None]);
+    });
+}
+
 #[gpui::test]
 fn scm_input_models_survive_the_release_of_host_models(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-input-model", cx);

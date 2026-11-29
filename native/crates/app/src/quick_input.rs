@@ -932,6 +932,79 @@ pub fn path_label_without_prefix(path: &Path, workspace: Option<&Workspace>, rel
     label.replace('/', separator)
 }
 
+/// labels.ts `shorten` with the posix separator: each path cut to the first shortest run of its segments that no
+/// other path holds, the cut parts written as `…`; a path with no such run stays whole.
+pub fn shorten(paths: &[String]) -> Vec<String> {
+    let mut shortened = Vec::with_capacity(paths.len());
+    for (index, original) in paths.iter().enumerate() {
+        if original.is_empty() {
+            shortened.push("./".to_string());
+            continue;
+        }
+        let (prefix, trimmed) = split_path_root(original);
+        let segments: Vec<&str> = trimmed.split('/').collect();
+        let unique = (1..=segments.len()).find_map(|length| {
+            (0..=segments.len() - length).rev().find_map(|start| {
+                let subpath = segments[start..start + length].join("/");
+                let held_elsewhere = paths.iter().enumerate().any(|(other_index, other)| {
+                    if other_index == index || other.is_empty() || !other.contains(&subpath) {
+                        return false;
+                    }
+                    // A subpath ending the path only clashes with another path ending in it as a whole segment.
+                    let with_separator = if start > 0 && other.contains('/') { format!("/{subpath}") } else { subpath.clone() };
+                    start + length != segments.len() || other.ends_with(&with_separator)
+                });
+                (!held_elsewhere).then(|| shortened_path(prefix, &segments, start, length, subpath))
+            })
+        });
+        shortened.push(unique.unwrap_or_else(|| original.clone()));
+    }
+    shortened
+}
+
+/// The root `shorten` keeps in front: a url's `scheme://`, a unc `\\`, a leading `/` or `~`.
+fn split_path_root(path: &str) -> (&str, &str) {
+    let is_url = path.find(':').is_some_and(|colon| colon > 0 && !path[..colon].contains(['/', '\\', '?', '#']) && path[colon + 1..].starts_with("//"));
+    let root = if is_url {
+        path.find("//").unwrap() + 2
+    } else if path.starts_with("\\\\") {
+        2
+    } else if path.starts_with(['/', '~']) {
+        1
+    } else {
+        0
+    };
+    path.split_at(root)
+}
+
+fn shortened_path(prefix: &str, segments: &[&str], mut start: usize, mut length: usize, mut subpath: String) -> String {
+    let mut result = String::new();
+    if segments[0].ends_with(':') || !prefix.is_empty() {
+        if start == 1 {
+            start = 0;
+            length += 1;
+            subpath = format!("{}/{subpath}", segments[0]);
+        }
+        if start > 0 {
+            result = format!("{}/", segments[0]);
+        }
+        result = format!("{prefix}{result}");
+    }
+    if start > 0 {
+        result.push_str("\u{2026}/");
+    }
+    result.push_str(&subpath);
+    if start + length < segments.len() {
+        // A trailing empty segment keeps its slash.
+        if start + length == segments.len() - 1 && segments[segments.len() - 1].is_empty() {
+            result.push('/');
+        } else {
+            result.push_str("/\u{2026}");
+        }
+    }
+    result
+}
+
 /// Where a dragged quick input lands (`QuickInputDragAndDropController._layout`): `top` and `left` of the widget
 /// kept inside the window and snapped within 20px to `top_snap`, the 25% line and the horizontal center.
 /// Returns the view state: top as a fraction of the window height, the widget's center as a fraction of its width.

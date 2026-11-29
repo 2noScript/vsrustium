@@ -31,7 +31,7 @@ impl Workbench {
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                    workbench.set_notebook_fold(tab, index, !collapsed);
+                    workbench.set_notebook_fold(tab, index, !collapsed, false, 1);
                     workbench.focus_notebook_cell(tab, handle, false, window, cx);
                 })),
         )
@@ -66,7 +66,7 @@ impl Workbench {
             }))
         });
         let expand = button("more", "notebook-folded-expand").ml(px(4.)).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
-            workbench.set_notebook_fold(tab, index, false);
+            workbench.set_notebook_fold(tab, index, false, false, 1);
             cx.notify();
         }));
         Some(
@@ -83,18 +83,20 @@ impl Workbench {
         )
     }
 
-    /// `setFoldingStateUp` one level: the innermost section holding cell `index` collapses or expands; a focused cell
-    /// it hides gives the focus to the nearest visible cell above (`getNearestVisibleCellIndexUpwards`).
-    pub(super) fn set_notebook_fold(&mut self, tab: u32, index: usize, collapse: bool) {
+    /// The innermost section holding cell `index` collapses or expands, with the sections `levels` up or down from
+    /// it (`outline::fold_ranges`); a focused cell it hides gives the focus to the nearest visible cell above
+    /// (`getNearestVisibleCellIndexUpwards`).
+    pub(super) fn set_notebook_fold(&mut self, tab: u32, index: usize, collapse: bool, up: bool, levels: usize) {
         let Some(editor) = self.host.notebooks.editor(tab) else { return };
         let Some(model) = self.host.notebooks.model(&editor.notebook) else { return };
-        let Some((start, _)) = outline::section_of(&self.notebook_folding_ranges(model), index) else { return };
-        let header = model.cells[start].handle;
+        let headers: Vec<_> = outline::fold_ranges(&self.notebook_folding_ranges(model), index, up, levels).iter().map(|(start, _)| model.cells[*start].handle).collect();
         let view = self.notebook_views.views.entry(tab).or_default();
-        match collapse {
-            true => view.collapsed.insert(header),
-            false => view.collapsed.remove(&header),
-        };
+        for header in headers {
+            match collapse {
+                true => view.collapsed.insert(header),
+                false => view.collapsed.remove(&header),
+            };
+        }
         let model = self.host.notebooks.model(&self.host.notebooks.editor(tab).expect("found above").notebook).expect("found above");
         let rows = self.notebook_rows(tab, model);
         let editor = self.host.notebooks.editors.iter_mut().find(|editor| editor.tab_model_id == tab).expect("found above");
@@ -118,17 +120,19 @@ impl Workbench {
         }
     }
 
-    /// `NotebookFoldingAction` and `NotebookUnfoldingAction`: `{ index, direction }` or the active cell; a code cell
-    /// folds nothing downwards. shortcut: `levels` above 1 fold one level, no caller passes more.
+    /// `NotebookFoldingAction` and `NotebookUnfoldingAction`: `{ index, levels, direction }` or the active cell; a
+    /// code cell folds nothing downwards.
     fn fold_command(&mut self, args: Option<&Value>, collapse: bool) {
         let Some(editor) = self.active_notebook_editor() else { return };
         let (tab, focus) = (editor.tab_model_id, editor.focus);
         let index = args.and_then(|args| args["index"].as_u64()).map_or(focus, |index| index as usize);
         let up = args.is_some_and(|args| args["direction"] == "up");
+        // `args.levels || 1`: 0 or none is one level.
+        let levels = args.and_then(|args| args["levels"].as_u64()).filter(|&levels| levels > 0).map_or(1, |levels| levels as usize);
         let Some(model) = self.host.notebooks.model(&editor.notebook) else { return };
-        if model.cells.get(index).is_none_or(|cell| cell.kind == CODE && !up) {
+        if model.cells.get(index).is_none_or(|cell| collapse && cell.kind == CODE && !up) {
             return;
         }
-        self.set_notebook_fold(tab, index, collapse);
+        self.set_notebook_fold(tab, index, collapse, up, levels);
     }
 }

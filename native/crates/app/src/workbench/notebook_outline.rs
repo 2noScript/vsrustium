@@ -33,8 +33,8 @@ impl Workbench {
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
         };
         let indent = self.tree_indent();
-        let mut elements = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
+        let render_row = |index: usize, cx: &mut Context<Self>| {
+            let row = &rows[index];
             let entry = &entries[row.entry];
             let is_selected = selected == Some(row.entry);
             let icon_color = match focused && is_selected {
@@ -57,43 +57,45 @@ impl Workbench {
             };
             let icon = (self.setting("outline.icons") != false).then(|| self.outline_entry_icon(model, entry, icon_color, ROW_HEIGHT)).flatten();
             let cell = entry.cell;
-            elements.push(
-                div()
-                    .id(("notebook-outline-row", index))
-                    .h(px(ROW_HEIGHT))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .mx(px(self.pane_row_inset()))
-                    .rounded(px(4.))
-                    .pl(px(11. + indent * row.depth as f32))
-                    .when(!is_selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
-                    .when(is_selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
-                    .child(twistie)
-                    .child(
-                        div()
-                            // tree.css: the twistie's 6px padding-right less its translateX(3px).
-                            .ml(px(3.))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .children(icon)
-                            .child(format!(" {}", entry.label.replace('\n', "\u{23ce}"))),
-                    )
-                    .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                        window.focus(&workbench.outline_pane.focus, cx);
-                        workbench.reveal_notebook_outline_entry(tab, cell, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
+            div()
+                .id(("notebook-outline-row", index))
+                .h(px(ROW_HEIGHT))
+                .flex_none()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .mx(px(self.pane_row_inset()))
+                .rounded(px(4.))
+                .pl(px(11. + indent * row.depth as f32))
+                .when(!is_selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
+                .when(is_selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
+                .child(twistie)
+                .child(
+                    div()
+                        // tree.css: the twistie's 6px padding-right less its translateX(3px).
+                        .ml(px(3.))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .children(icon)
+                        .child(format!(" {}", entry.label.replace('\n', "\u{23ce}"))),
+                )
+                .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                    window.focus(&workbench.outline_pane.focus, cx);
+                    workbench.reveal_notebook_outline_entry(tab, cell, cx);
+                }))
+                .into_any_element()
+        };
+        let elements: Vec<AnyElement> = (0..rows.len()).map(|index| render_row(index, cx)).collect();
         let tree = div().id("notebook-outline-tree").track_focus(&self.outline_pane.focus).size_full().overflow_y_scroll().track_scroll(&self.outline_pane.scroll).line_height(px(ROW_HEIGHT)).children(elements);
-        // shortcut: no sticky rows over a notebook's outline, `tree_depths` has none for it; add them with its rows.
-        Some(div().relative().size_full().child(tree).child(self.list_scroll_layer(super::list_scroll::ListId::Outline, cx)).into_any_element())
+        let list = super::list_scroll::ListId::Outline;
+        let sticky = self.tree_sticky_rows(list, &rows.iter().map(|row| row.depth).collect::<Vec<_>>());
+        let sticky_elements = sticky.iter().map(|sticky_row| render_row(sticky_row.index, cx)).collect();
+        let sticky_container = self.tree_sticky_container(list, &sticky, sticky_elements, cx);
+        Some(div().relative().size_full().child(tree).child(self.list_scroll_layer(list, cx)).children(sticky_container).into_any_element())
     }
 
     /// outlinePane.ts `updateAllCollapsedCtx` while a notebook editor is active: every top entry is a leaf or collapsed.
@@ -103,6 +105,14 @@ impl Workbench {
         let (headers_only, code_cells) = self.notebook_outline_filters();
         let rows = self.notebook_outline_rows(editor.tab_model_id, &self.notebook_outline(model), headers_only, code_cells);
         Some(rows.iter().filter(|row| row.depth == 0).all(|row| !row.has_children || !self.outline_row_expanded(editor.tab_model_id, &row.entry.to_string())))
+    }
+
+    /// The shown rows' depths while a notebook editor is active, for the sticky rows.
+    pub(super) fn notebook_outline_depths(&self) -> Option<Vec<usize>> {
+        let editor = self.active_notebook_editor()?;
+        let model = self.host.notebooks.model(&editor.notebook)?;
+        let (headers_only, code_cells) = self.notebook_outline_filters();
+        Some(self.notebook_outline_rows(editor.tab_model_id, &self.notebook_outline(model), headers_only, code_cells).iter().map(|row| row.depth).collect())
     }
 
     fn notebook_outline_filters(&self) -> (bool, bool) {

@@ -111,8 +111,8 @@ impl ScmView {
 }
 
 impl Workbench {
-    // shortcut: the Run and Debug, Extensions and webview view headers are drawn here, not as panes of view_panes.rs;
-    // a container moves there with a `PaneContainer` variant.
+    // shortcut: the Extensions and webview view headers are drawn here, not as panes of view_panes.rs; a container
+    // moves there with a `PaneContainer` variant.
     pub(super) fn section_header(&self, title: &str, expanded: bool, separated: bool) -> Div {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         let border = self.theme.color("sideBarSectionHeader.border").or(self.theme.color("surface.border")).filter(|_| separated);
@@ -433,6 +433,24 @@ impl Workbench {
         root.file_name().map_or_else(|| provider.label.clone(), |name| name.to_string_lossy().into_owned())
     }
 
+    /// scmRepositoryRenderer.ts: the provider label for repositories at one root, else labels.ts `shorten` of the
+    /// parent folders of the same-named ones.
+    pub(super) fn scm_repository_description(&self, provider: &Provider) -> Option<String> {
+        let root = provider.root_uri["path"].as_str()?;
+        let repositories = self.scm_repositories();
+        if repositories.iter().filter(|other| other.root_uri["path"].as_str() == Some(root)).count() > 1 {
+            return Some(provider.label.clone());
+        }
+        let own_name = self.scm_repository_name(provider);
+        let same_name: Vec<_> = repositories.iter().filter(|other| other.root_uri["path"].is_string() && self.scm_repository_name(other) == own_name).collect();
+        if same_name.len() < 2 {
+            return None;
+        }
+        let parents: Vec<_> = same_name.iter().map(|other| std::path::Path::new(other.root_uri["path"].as_str().unwrap()).parent().map(|parent| crate::quick_input::path_label(parent, self.workspace())).unwrap_or_default()).collect();
+        let position = same_name.iter().position(|other| other.handle == provider.handle)?;
+        Some(crate::quick_input::shorten(&parents).swap_remove(position))
+    }
+
     pub(super) fn focused_scm_provider(&self) -> Option<&Provider> {
         self.scm.focused.and_then(|handle| self.scm.model.provider(handle))
     }
@@ -735,16 +753,7 @@ impl Workbench {
             None => self.scm_repository_name(provider),
         };
         let root = provider.root_uri["path"].as_str();
-        let description = root.and_then(|root| {
-            if repositories.iter().filter(|other| other.root_uri["path"].as_str() == Some(root)).count() > 1 {
-                return Some(provider.label.clone());
-            }
-            // shortcut: same-named repositories show their whole parent folder, not labels.ts `shorten` of it; port
-            // `shorten` when a second view needs it.
-            let own_name = self.scm_repository_name(provider);
-            let same_name = repositories.iter().filter(|other| other.root_uri["path"].is_string() && self.scm_repository_name(other) == own_name).count();
-            (same_name > 1).then(|| std::path::Path::new(root).parent().map(|parent| crate::quick_input::path_label(parent, self.workspace())).unwrap_or_default())
-        });
+        let description = self.scm_repository_description(provider);
         let title = match root {
             Some(root) => format!("{}: {}", provider.label, crate::quick_input::path_label(std::path::Path::new(root), None)),
             None => provider.label.clone(),

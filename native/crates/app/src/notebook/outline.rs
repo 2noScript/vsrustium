@@ -132,6 +132,37 @@ pub fn section_of(ranges: &[(usize, usize)], index: usize) -> Option<(usize, usi
     ranges.iter().rev().find(|(start, end)| (*start..=*end).contains(&index)).copied()
 }
 
+/// foldingController.ts `setFoldingStateUp` and `setFoldingStateDown`: the ranges a fold of cell `index` reaches,
+/// `levels` deep: up, the innermost range holding it and its parents (`getAllRegionsAtLine`); down, that range and
+/// the ranges nested in it less than `levels` deep (`getRegionsInside`).
+pub fn fold_ranges(ranges: &[(usize, usize)], index: usize, up: bool, levels: usize) -> Vec<(usize, usize)> {
+    let Some(innermost) = section_of(ranges, index) else { return Vec::new() };
+    let contains = |outer: (usize, usize), inner: (usize, usize)| outer.0 <= inner.0 && inner.1 <= outer.1;
+    let mut reached = vec![innermost];
+    if up {
+        for &range in ranges.iter().rev() {
+            if reached.len() >= levels {
+                break;
+            }
+            if range.0 < reached[reached.len() - 1].0 && contains(range, reached[reached.len() - 1]) {
+                reached.push(range);
+            }
+        }
+        return reached;
+    }
+    let mut parents: Vec<(usize, usize)> = Vec::new();
+    for &range in ranges.iter().filter(|range| innermost.0 < range.0 && range.0 < innermost.1) {
+        while parents.last().is_some_and(|&parent| !contains(parent, range)) {
+            parents.pop();
+        }
+        parents.push(range);
+        if parents.len() < levels {
+            reached.push(range);
+        }
+    }
+    reached
+}
+
 /// `getCellFirstNonEmptyLine`.
 fn first_non_empty_line(text: &str) -> String {
     match text.lines().find(|line| !line.trim().is_empty()) {
@@ -215,5 +246,10 @@ mod tests {
         assert_eq!(section_of(&ranges, 1), Some((0, 4)));
         assert_eq!(section_of(&ranges, 7), Some((5, 7)));
         assert_eq!(folding_ranges(&[cell(true, "# only")]), []);
+        assert_eq!(fold_ranges(&ranges, 3, false, 1), [(2, 4)]);
+        assert_eq!(fold_ranges(&ranges, 3, true, 2), [(2, 4), (0, 4)]);
+        assert_eq!(fold_ranges(&ranges, 0, false, 1), [(0, 4)]);
+        assert_eq!(fold_ranges(&ranges, 0, false, 2), [(0, 4), (2, 4)]);
+        assert_eq!(fold_ranges(&ranges, 7, true, 5), [(5, 7)]);
     }
 }
