@@ -148,9 +148,9 @@ Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs
 | exthost/session.rs:755 | generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe | seam/rpc | 3 | L |
 | config/workspace.rs:101 | folders of non-file schemes, with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace | platform/workspace, MainThreadExtensionService | 3 | L |
 | config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
-| host_sync.rs:179 | notebook cells: only rendered ones | MainThreadTextEditors | 3 | M |
+| host_sync.rs:179 | notebook cells: only the ones a ListView template holds (rowCache.ts keeps a released template's model, listView.ts `render` order; markup cells only after edit mode) | MainThreadTextEditors | 3 | L |
 | nls.rs:29 | per-module messages: build-time source map (command id to localize2 module and key), last; no heuristic | workbench/services/localization | 3 | L |
-| webview.rs:398 | non-file resources | workbench/contrib/webview | 3 | M |
+| webview.rs:398 | non-file resources: `localResourceRoots` as URIs, the scheme handler answers from the provider's `$readFile` | workbench/contrib/webview | 3 | L |
 | output/filter.rs:100 | hidden areas: last, after the editor audit lands hidden areas; report if it never does | workbench/contrib/output | 3 | M |
 
 ### Linux
