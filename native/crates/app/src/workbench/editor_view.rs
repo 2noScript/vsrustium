@@ -920,7 +920,7 @@ impl Workbench {
             let is_focused = focused == Some(index);
             let is_selected = selected == Some(index);
             // breadcrumbscontrol.css: the focused or selected item's label is underlined.
-            let segment = div().when(is_focused || is_selected, |label| label.underline()).child(segment);
+            let segment = div().debug_selector(move || format!("breadcrumb-label-{index}")).when(is_focused || is_selected, |label| label.underline()).child(segment);
             let foreground = match (is_focused, is_selected) {
                 (true, true) => selection_foreground,
                 (true, false) => focus_foreground,
@@ -947,8 +947,9 @@ impl Workbench {
                             }
                         },
                     )
+                    // Pinned to the padding box: without an inset, an absolute child starts after the first item's 16px.
                     .absolute()
-                    .size_full(),
+                    .inset_0(),
                 )
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     if workbench.editors.id != group {
@@ -969,7 +970,8 @@ impl Workbench {
                 .child(segment)
                 .map(|item| match inline {
                     true => item.when(root_folder, |item| item.child(div().text_size(px(13. * 0.9)).child("\u{a0}\u{2022}\u{a0}"))).when(index == last, |item| item.pr(px(4.))),
-                    false => item.when(index < last, |item| item.child(self.breadcrumb_separator(foreground, hoverable.then_some(focus_foreground)))),
+                    // editortitlecontrol.css: the last item hides its separator and ends in 8px of padding.
+                    false => item.when(index < last, |item| item.child(self.breadcrumb_separator(foreground, hoverable.then_some(focus_foreground)))).when(index == last, |item| item.pr(px(8.))),
                 })
         });
         div()

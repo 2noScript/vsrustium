@@ -86,6 +86,10 @@ fn focus_and_select_shows_the_outline_picker(cx: &mut TestAppContext) {
     let (picker, active, _) = state(cx);
     assert_eq!(picker, Some((2, ids(&["A", "A/run", "A/stop", "B"]), Some(ids(&["A/run"])[0].clone()), true)), "run's picker, A expanded");
     assert!(active, "a showing picker keeps breadcrumbsActive");
+    let tree = cx.debug_bounds("breadcrumbs-picker-tree").unwrap();
+    let (scale, class) = workbench.update_in(cx, |workbench, window, _| (window.scale_factor(), workbench.color("symbolIcon.classForeground")));
+    let colors: Vec<gpui::Hsla> = cx.read_rendered_frame(|scene, _| scene.monochrome_sprites.iter().filter(|sprite| tree.contains(&sprite.bounds.center().map(|v| gpui::px(v.0 / scale)))).map(|sprite| sprite.color).collect());
+    assert!(!colors.is_empty() && !colors.contains(&class.into()), "the picker's symbol icons are uncolored: {colors:?}");
 
     cx.simulate_keystrokes("alt-left");
     assert_eq!(state(cx).0.map(|(item, _, focused, _)| (item, focused)), Some((1, Some(ids(&["A"])[0].clone()))), "focusPreviousWithPicker shows A's picker");
@@ -108,7 +112,11 @@ fn a_click_shows_the_file_picker(cx: &mut TestAppContext) {
     std::fs::write(dir.join("b.txt"), "b\n").unwrap();
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::create_dir_all(dir.join(".git")).unwrap();
-    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
+        let seti = exthost::scan::scan_extension(&std::path::Path::new(env!("VSCODE_SRC")).join("extensions/theme-seti"), true).unwrap();
+        workbench.file_icons = crate::file_icons::FileIconTheme::load(&[seti], "vs-seti").ok();
+    });
     cx.run_until_parked();
     let file_item = cx.debug_bounds("breadcrumb-item-0").expect("the file item is drawn").center();
     cx.simulate_click(file_item, gpui::Modifiers::none());
@@ -122,6 +130,22 @@ fn a_click_shows_the_file_picker(cx: &mut TestAppContext) {
     };
     let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
     assert_eq!(rows(cx), Some((vec![path("sub"), path("a.txt"), path("b.txt")], Some(path("a.txt")), true)), ".git is a files.exclude default");
+
+    // breadcrumbsPicker.ts `_layout`, contextview.ts and roundedCorners.css, measured against the reference with ui-pair:
+    // the last item's 8px padding, the picker at the item's left edge, the arrow's 8px and the 2px point anchor, the
+    // width plus the 1px border, the border, DefaultIndent and the twistie before a folder's contents, only DefaultIndent
+    // before a file's (Seti has no folder icons), and the focused row's rounded outline.
+    let item = cx.debug_bounds("breadcrumb-item-0").unwrap();
+    let label = cx.debug_bounds("breadcrumb-label-0").unwrap();
+    let tree = cx.debug_bounds("breadcrumbs-picker-tree").unwrap();
+    let contents = cx.debug_bounds("breadcrumbs-picker-row-contents-0").unwrap();
+    let file_contents = cx.debug_bounds("breadcrumbs-picker-row-contents-1").unwrap();
+    let viewport = cx.update(|window, _| f32::from(window.viewport_size().width)) - 8.;
+    let width = viewport.min((viewport / 4.17).max(240.)) + 2.;
+    let (scale, outline) = workbench.update_in(cx, |workbench, window, _| (window.scale_factor(), workbench.theme.color("list.focusOutline").or(workbench.theme.color("focusBorder")).unwrap()));
+    let radii: Vec<f32> = cx.read_rendered_frame(|scene, _| scene.quads.iter().filter(|quad| quad.border_color == outline.into() && quad.border_widths.top.0 > 0.).map(|quad| quad.corner_radii.top_left.0 / scale).collect());
+    let measured = (item.right() - label.right(), tree.left() - item.left(), tree.top() - item.bottom(), f32::from(tree.size.width).round() == width.round(), contents.left() - tree.left(), file_contents.left() - tree.left(), radii.contains(&4.));
+    assert_eq!(measured, (gpui::px(8.), gpui::px(0.), gpui::px(10.), true, gpui::px(1. + 8. + 16. + 6.), gpui::px(1. + 8.), true), "{:?} {width} {radii:?}", tree.size.width);
 
     cx.simulate_keystrokes("escape");
     assert_eq!(rows(cx), None, "Escape closes the picker");
