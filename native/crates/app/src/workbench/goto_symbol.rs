@@ -1,6 +1,8 @@
 //! goToCommands.ts, goToSymbol.ts and symbolNavigation.ts: Go to and Peek Definition, Declaration, Type Definition,
 //! Implementations and References, their `_execute*Provider` API commands, and the F12 walk through the results.
 
+use std::ops::Range;
+
 use futures::channel::oneshot;
 use gpui::{AppContext, Context, Div, Styled, Task, Window, div, px};
 use serde_json::{Value, json};
@@ -124,7 +126,7 @@ impl Workbench {
     pub(super) fn register_goto_symbol_commands(&mut self) {
         for action in ACTIONS {
             self.commands.register(action.id, move |workbench, _, window, cx| {
-                workbench.run_symbol_navigation(action, None, window, cx);
+                workbench.run_symbol_navigation(action, None, None, window, cx);
                 Outcome::done()
             });
         }
@@ -225,16 +227,26 @@ impl Workbench {
         let open_in_peek = !open_to_side && self.setting("editor.definitionLinkOpensInPeek") == json!(true);
         self.editors.active_mut().expect("the link is in the active editor").move_to(position, false);
         let action = Action { id: "", kind: DEFINITION, open_to_side, open_in_peek, compact: false, mute_message: true };
-        self.run_symbol_navigation(action, None, window, cx);
+        self.run_symbol_navigation(action, None, None, window, cx);
+    }
+
+    /// inlayHintsLocations.ts `goToDefinitionWithLocation`: a muted Go to Definition anchored at the span's start,
+    /// with the peek over the span, the cursor left where it is.
+    pub(super) fn go_to_definition_with_location(&mut self, span: Range<Position>, open_to_side: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let open_in_peek = !open_to_side && self.setting("editor.definitionLinkOpensInPeek") == json!(true);
+        let action = Action { id: "", kind: DEFINITION, open_to_side, open_in_peek, compact: false, mute_message: true };
+        self.run_symbol_navigation(action, None, Some(span), window, cx);
     }
 
     /// `SymbolNavigationAction.runEditorCommand`: the links at the cursor; a change of the text or the cursor before
     /// they arrive drops them (`EditorStateCancellationTokenSource` with Value and Position).
-    fn run_symbol_navigation(&mut self, action: Action, generic: Option<GenericLocations>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `anchor` is the `SymbolNavigationAnchor` range asked at its start instead of the cursor; the peek opens over it.
+    fn run_symbol_navigation(&mut self, action: Action, generic: Option<GenericLocations>, anchor: Option<Range<Position>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let head = editor.selection().head;
         let state = (editor.model_id, editor.text_model().version_id, head);
-        let position = json!({ "lineNumber": head.line + 1, "column": utf16_column(&editor.document().lines[head.line], head.column) + 1 });
+        let asked = anchor.as_ref().map_or(head, |anchor| anchor.start);
+        let position = json!({ "lineNumber": asked.line + 1, "column": utf16_column(&editor.document().lines[asked.line], asked.column) + 1 });
         let task = match &generic {
             Some(generic) => Task::ready(generic.locations.clone()),
             None => self.provide_locations(action.kind, editor, position, action.compact, cx),
@@ -247,13 +259,13 @@ impl Workbench {
                 if super::editor_state::is_cancelled(&operation) || workbench.editors.active().is_none_or(|editor| (editor.model_id, editor.text_model().version_id, editor.selection().head) != state) {
                     return;
                 }
-                workbench.symbol_navigation_result(action, ReferencesModel::new(links, title), generic, window, cx);
+                workbench.symbol_navigation_result(action, ReferencesModel::new(links, title), generic, anchor, window, cx);
             });
         })
         .detach();
     }
 
-    fn symbol_navigation_result(&mut self, action: Action, model: ReferencesModel, generic: Option<GenericLocations>, window: &mut Window, cx: &mut Context<Self>) {
+    fn symbol_navigation_result(&mut self, action: Action, model: ReferencesModel, generic: Option<GenericLocations>, anchor: Option<Range<Position>>, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editors.active().expect("checked by the caller");
         let head = editor.selection().head;
         let line = editor.document().lines[head.line].clone();
@@ -282,7 +294,7 @@ impl Workbench {
         {
             // Already at the only result: the alternative runs, and cannot run this action back.
             self.goto_symbol.active_alternatives.push(action.id);
-            self.run_symbol_navigation(alternative, None, window, cx);
+            self.run_symbol_navigation(alternative, None, anchor, window, cx);
             self.goto_symbol.active_alternatives.retain(|id| *id != action.id);
             return;
         }
@@ -290,7 +302,8 @@ impl Workbench {
         let preference = generic.and_then(|generic| generic.multiple).map(String::from).unwrap_or_else(setting);
         let selection = editor.selection();
         if action.open_in_peek || preference == "peek" && model.references.len() > 1 {
-            return self.open_references_peek(model, selection.start()..selection.end(), action.open_in_peek, window, cx);
+            let range = anchor.unwrap_or(selection.start()..selection.end());
+            return self.open_references_peek(model, range, action.open_in_peek, window, cx);
         }
         let first = model.first_reference().expect("not empty");
         let peek = model.references.len() > 1 && preference == "gotoAndPeek";
@@ -384,7 +397,7 @@ impl Workbench {
         }
         let generic = GenericLocations { locations: locations.iter().filter_map(Location::from_dto).collect(), multiple, no_result };
         let action = Action { id: "editor.action.goToLocation", kind: REFERENCES, open_to_side: false, open_in_peek, compact: false, mute_message: false };
-        self.run_symbol_navigation(action, Some(generic), window, cx);
+        self.run_symbol_navigation(action, Some(generic), None, window, cx);
         Outcome::done()
     }
 
@@ -396,7 +409,7 @@ impl Workbench {
             return Outcome::done();
         }
         let action = ACTIONS.into_iter().find(|action| action.id == "editor.action.referenceSearch.trigger").expect("registered");
-        self.run_symbol_navigation(action, None, window, cx);
+        self.run_symbol_navigation(action, None, None, window, cx);
         Outcome::done()
     }
 

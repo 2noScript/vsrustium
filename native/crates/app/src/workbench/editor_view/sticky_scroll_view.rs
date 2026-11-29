@@ -31,12 +31,14 @@ pub(in crate::workbench) struct StickyScroll {
     /// The `ClickLinkGesture` session: the projected span is underlined once it has definitions; dropping the
     /// request cancels the lookup.
     span_underlined: bool,
+    /// `_candidateDefinitionsLength`: the count of the last lookup that found definitions.
+    candidate_definitions: usize,
     _span_request: Option<Task<()>>,
 }
 
 impl StickyScroll {
     pub(in crate::workbench) fn new(cx: &mut Context<Workbench>) -> Self {
-        StickyScroll { focus: cx.focus_handle(), focused_index: 0, hovered_index: None, show_end_for_line: None, fold_icons: FoldControls::default(), hovered_span: None, projected_span: None, span_underlined: false, _span_request: None }
+        StickyScroll { focus: cx.focus_handle(), focused_index: 0, hovered_index: None, show_end_for_line: None, fold_icons: FoldControls::default(), hovered_span: None, projected_span: None, span_underlined: false, candidate_definitions: 0, _span_request: None }
     }
 
     pub(in crate::workbench) fn is_focused(&self, window: &Window) -> bool {
@@ -283,13 +285,16 @@ impl Workbench {
     /// center, on text it goes to the clicked span's start, elsewhere on the line to the line's start.
     fn click_sticky_line(&mut self, end_line: usize, position: Option<Position>, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.modifiers();
-        // `_createClickLinkGesture` `onExecute`: Cmd+click on text goes to the definition of the span (Alt opens it
-        // to the side).
+        // `_createClickLinkGesture` `onExecute`: Cmd+click on text goes to the definition of the projected span (Alt
+        // opens it to the side); with several candidates the clicked line is revealed first.
         if modifiers.platform && !modifiers.control && event.standard_click() {
-            if let Some(position) = position {
-                window.focus(&self.editor_focus, cx);
-                self.go_to_definition_at(position, modifiers.alt, window, cx);
+            let (Some(position), Some((line, columns))) = (position, self.sticky_scroll.projected_span.clone()) else { return };
+            if self.sticky_scroll.candidate_definitions > 1 {
+                let start = Position::new(position.line, 0);
+                self.reveal_from_sticky(start, Reveal::Position(start), window, cx);
             }
+            window.focus(&self.editor_focus, cx);
+            self.go_to_definition_with_location(Position::new(line - 1, columns.start)..Position::new(line - 1, columns.end), modifiers.alt, window, cx);
             return;
         }
         if modifiers.control || modifiers.alt || modifiers.platform || !event.standard_click() {
@@ -329,6 +334,9 @@ impl Workbench {
             let definitions = request.await;
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.sticky_scroll.span_underlined = !definitions.is_empty();
+                if !definitions.is_empty() {
+                    workbench.sticky_scroll.candidate_definitions = definitions.len();
+                }
                 cx.notify();
             });
         }));

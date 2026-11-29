@@ -172,6 +172,36 @@ fn cmd_over_a_word_links_it_and_cmd_click_goes_to_the_definition(cx: &mut TestAp
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().selection().head, Position::new(0, 0)));
 }
 
+/// inlayHintsLocations.ts `goToDefinitionWithLocation` (sticky scroll's Cmd+click): the providers are asked at the
+/// span's start, the cursor stays where it is when nothing is found, and the peek opens over the span
+/// (zoneWidget.ts `show` selects it).
+#[gpui::test]
+fn go_to_definition_with_location_asks_at_the_span_and_keeps_the_cursor(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "with-location", "foo\nbar foo\nfoo\n");
+    run(&workbench, cx, "cursorDown");
+    let span = Position::new(0, 0)..Position::new(0, 3);
+    workbench.update_in(cx, |workbench, window, cx| workbench.go_to_definition_with_location(span.clone(), false, window, cx));
+    cx.run_until_parked();
+    let asked: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideDefinition").collect();
+    assert!(asked[0].args.contains(&json!({ "lineNumber": 1, "column": 1 })), "asked at {:?}", asked[0].args);
+    for message in asked {
+        let _ = message.reply.expect("a call").send(Ok(json!([])));
+    }
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.active().unwrap().selection().head, Position::new(1, 0));
+        assert!(!workbench.editor_message_visible(), "the gesture's action is muted");
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.go_to_definition_with_location(span.clone(), false, window, cx));
+    cx.run_until_parked();
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 2, 5, 8), link(&dir, 3, 1, 4)]), cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.references_peek_visible());
+        let selection = workbench.editors.active().unwrap().selection();
+        assert_eq!((selection.anchor, selection.head), (span.start, span.end));
+    });
+}
+
 /// Several definitions link the word with a count; without Cmd, or past the line's end, nothing is asked.
 #[gpui::test]
 fn several_definitions_link_the_word_with_a_count(cx: &mut TestAppContext) {
