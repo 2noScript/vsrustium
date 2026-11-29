@@ -7,6 +7,18 @@ use std::sync::{LazyLock, OnceLock};
 
 use serde_json::Value;
 
+/// Where a packaged app keeps its files: VSRustium.app/Contents/Resources/app (package-app), or
+/// resources/app beside the binary in the Linux folder (package-linux), as VS Code's builds.
+#[cfg(target_os = "macos")]
+pub const BUNDLED_APP: &str = "Contents/Resources/app";
+#[cfg(target_os = "linux")]
+pub const BUNDLED_APP: &str = "resources/app";
+
+/// Whether `app_root` is a packaged app's, not the VS Code tree a checkout run reads.
+pub fn is_bundled(app_root: &Path) -> bool {
+    app_root.ends_with(BUNDLED_APP)
+}
+
 static PRODUCT: OnceLock<Value> = OnceLock::new();
 static OVERLAY: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../../../port/product.json")).expect("port/product.json is JSON"));
 

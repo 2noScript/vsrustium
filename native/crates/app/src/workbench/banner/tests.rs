@@ -24,7 +24,7 @@ fn a_folder_in_the_installation_folder_shows_the_warning_until_closed(cx: &mut T
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let item = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.banner_item().map(|item| (item.id, item.message)));
     assert_eq!(item(&workbench, cx), None, "run from the checkout the app is not installed");
-    workbench.update(cx, |workbench, _| workbench.app_root = dir.join("VSRustium.app/Contents/Resources/app"));
+    workbench.update(cx, |workbench, _| workbench.app_root = dir.join("VSRustium.app").join(crate::product::BUNDLED_APP));
     let install = crate::quick_input::path_label(&dir.join("VSRustium.app"), None);
     let message = format!("Files you store within the installation folder ('{install}') may be OVERWRITTEN or DELETED IRREVERSIBLY without warning at update time.");
     assert_eq!(item(&workbench, cx), Some(("appRootWarning.banner", message)));
