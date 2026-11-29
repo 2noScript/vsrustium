@@ -159,6 +159,10 @@ impl Workbench {
             self.accessibility.screen_reader_attached = attached;
             self.screen_reader_mode_changed(cx);
         }
+        let optimized = self.is_screen_reader_optimized();
+        if let Some(tree) = self.folder.as_mut() {
+            tree.screen_reader_optimized = optimized;
+        }
         self.line_signals(cx);
     }
 

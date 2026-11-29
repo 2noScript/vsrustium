@@ -11,7 +11,7 @@ use super::Workbench;
 use super::editor_status::{StatusPick, label_item};
 use super::quick_input_view::icon_at;
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, visible_column};
+use crate::editor::{OpenEditor, column_x};
 use crate::language_features::Candidate;
 use crate::quick_input::{Entry, Kind, QuickInput};
 
@@ -444,7 +444,7 @@ impl Workbench {
             let Some(top) = editor.view_zone_top(group.zone_id, viewport) else { continue };
             let text = &editor.document().lines[zone.anchor.expect("code lens zones sit above a line").line];
             let first = text.chars().position(|character| !character.is_whitespace()).unwrap_or(text.chars().count());
-            let left = content_left + visible_column(text, first, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left;
+            let left = content_left + column_x(text, first, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
             let mut widget = div()
                 .absolute()
                 .left(px(left))

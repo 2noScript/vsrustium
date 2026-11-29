@@ -1685,6 +1685,16 @@ impl Workbench {
         // explorerViewer.ts `onDragOver`: over a compact row's folder other than its last, that name alone is the
         // drop target, without feedback on the rows.
         let segment_drop_target = drop_target.filter(|target| tree_rows.iter().any(|row| row.compressed.iter().rev().skip(1).any(|(path, _)| path == *target)));
+        // listWidget.ts `drop-target-before` and `drop-target-after`: a dragged root's place is a 1px
+        // list.dropBetweenBackground line above or below a root, or below the last row for the end.
+        let last_row = tree_rows.len().saturating_sub(1);
+        let between_color = self.theme.color("list.dropBetweenBackground");
+        let root_drop = self.explorer.root_drop.clone().filter(|_| cx.has_active_drag() && self.explorer.drop_target.is_none());
+        let drop_line = |index: usize, path: &std::path::Path| match &root_drop {
+            Some(drop) if drop.target.as_deref() == Some(path) => Some(!drop.after),
+            Some(drop) if drop.target.is_none() && index == last_row => Some(false),
+            _ => None,
+        };
         // listWidget.ts: a selected row gets a 1px dotted listSelectionOutline (activeContrastBorder) inside it.
         let selection_outline = self.theme.color("contrastActiveBorder");
         let folder_name = tree.workspace.label();
@@ -1807,6 +1817,10 @@ impl Workbench {
                     row.relative().bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)).children(outline)
                 })
                 .when(is_drop_target, |row| row.bg(drop_background))
+                .when_some(drop_line(index, &path).filter(|_| !sticky).zip(between_color), |row, (top, color)| {
+                    let line = div().absolute().left_0().w_full().h(px(1.)).bg(color);
+                    row.relative().child(if top { line.top_0() } else { line.bottom_0() })
+                })
                 .when_some(focus_outline.filter(|_| is_focused && !is_edited), |row, color| {
                     row.relative().child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color))
                 })
@@ -1817,7 +1831,8 @@ impl Workbench {
                     row.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedItems>, window, cx| {
                         if event.bounds.contains(&event.event.position) {
                             let items = event.drag(cx).clone();
-                            workbench.explorer_drag_over(Some(&over), &items, window, cx);
+                            let after = event.event.position.y >= event.bounds.center().y;
+                            workbench.explorer_drag_over(Some(&over), after, &items, window, cx);
                         }
                     }))
                     .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, window, cx| {

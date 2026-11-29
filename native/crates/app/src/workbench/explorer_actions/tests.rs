@@ -191,6 +191,24 @@ fn rename_copy_paste_cut_delete_and_undo(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerView.ts's paste listener: Cmd+V pastes files Finder copied (`clipboardData.files`) into the focused folder.
+#[gpui::test]
+fn cmd_v_pastes_the_files_finder_copied(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-paste-native", cx);
+    let finder = dir.with_extension("finder");
+    std::fs::create_dir_all(&finder).unwrap();
+    std::fs::write(finder.join("from-finder.txt"), "finder").unwrap();
+    select(&workbench, &dir.join("sub"), cx);
+    cx.write_to_clipboard(gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![finder.join("from-finder.txt")].into()))] });
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    assert_eq!(names(&dir.join("sub")), ["from-finder.txt"]);
+    assert_eq!(std::fs::read_to_string(dir.join("sub/from-finder.txt")).unwrap(), "finder");
+    assert!(finder.join("from-finder.txt").exists(), "a copy, not a move");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&finder).unwrap();
+}
+
 fn menu_titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
     workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().expect("a context menu shows");
@@ -401,6 +419,50 @@ fn a_folder_dropped_on_the_root_is_added_to_the_workspace(cx: &mut TestAppContex
     let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
     assert_eq!(folders, ["a", "dropped"]);
     assert!(workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.is_empty()), "no error");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerViewer.ts `doHandleRootDrop`: a root dragged to a root's upper half goes before it, to its lower half after
+/// it, below the rows to the end.
+#[gpui::test]
+fn dragging_a_root_reorders_the_workspace_folders(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-explorer-root-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "one", "two", "three"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three" }] }"#).unwrap();
+    let workspace = Workspace::open(file.clone());
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.skip_dialogs = true;
+        workbench
+    });
+    cx.run_until_parked();
+    let folders = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+    // Root rows are 22px from y 96: one, two, three.
+    let drag = |from, to, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(px(120.), px(140.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        let root_drop = workbench.read_with(cx, |workbench, _| workbench.explorer.root_drop.clone().map(|drop| (drop.target.map(|target| super::file_name(&target)), drop.after)));
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        root_drop
+    };
+    // A folder change restarts the file watcher, whose thread reports to the test scheduler.
+    cx.executor().allow_parking();
+    // The first folder stays: changing it restarts the extension host.
+    assert_eq!(drag(point(px(120.), px(151.)), point(px(120.), px(121.)), cx), Some((Some("two".into()), false)));
+    assert_eq!(folders(cx), ["one", "three", "two"]);
+    assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(400.)), cx), Some((None, true)));
+    assert_eq!(folders(cx), ["one", "two", "three"]);
+    assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(158.)), cx), Some((Some("three".into()), true)));
+    assert_eq!(folders(cx), ["one", "three", "two"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
