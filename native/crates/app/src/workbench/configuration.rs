@@ -144,7 +144,7 @@ impl Workbench {
         }
         if ["workbench.colorCustomizations", "editor.tokenColorCustomizations", "editor.semanticTokenColorCustomizations"].iter().any(|key| affects(change, key)) {
             self.customize_theme();
-            self.semantic_tokens_settings_changed(cx);
+            self.semantic_tokens_settings_changed(true, cx);
             // themeService.ts fires `onDidColorThemeChange` for customizations too.
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
@@ -177,7 +177,7 @@ impl Workbench {
             self.sticky_outline_providers_changed(cx);
         }
         if affects(change, "editor.semanticHighlighting.enabled") {
-            self.semantic_tokens_settings_changed(cx);
+            self.semantic_tokens_settings_changed(false, cx);
         }
         if affects(change, "editor.linkedEditing") || affects(change, "editor.renameOnType") {
             self.linked_editing_reinitialize(false, cx);

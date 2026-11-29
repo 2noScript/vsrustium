@@ -460,6 +460,7 @@ impl Workbench {
             self.send_indentation_if_changed(Some(before));
             self.refresh_language_status(cx);
             self.linked_editing_reinitialize(true, cx);
+            self.semantic_tokens_language_changed(cx);
         }
         cx.notify();
     }

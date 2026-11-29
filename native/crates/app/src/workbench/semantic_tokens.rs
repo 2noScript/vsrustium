@@ -85,8 +85,6 @@ impl Workbench {
     /// `DocumentSemanticTokensFeature`'s watcher moves to the active model; the viewport asks again (`onDidChangeModel`).
     // shortcut: only the active model keeps semantic tokens, so a model shown again waits for its provider; keep a
     // `ModelSemanticColoring` per open model once background models are rendered.
-    // shortcut: no `onDidChangeLanguage` reset; a language change keeps the tokens until the next request, add a
-    // language hook once the port changes a model's language in place.
     pub(super) fn semantic_tokens_model_changed(&mut self, cx: &mut Context<Self>) {
         let model_id = self.editors.active().map(|editor| editor.model_id);
         if model_id == self.semantic_tokens.model_id {
@@ -132,23 +130,23 @@ impl Workbench {
         self.schedule_viewport_tokens(cx);
     }
 
-    /// `handleSettingOrThemeChange`: the watcher goes when coloring turns off, comes when it turns on, and else
-    /// drops the tokens and asks again (`handleThemeChange`).
-    // shortcut: a theme change and an `editor.semanticHighlighting.enabled` change arrive here alike, so a setting
-    // change that keeps coloring on also asks again; split the hook when that refetch costs too much.
-    pub(super) fn semantic_tokens_settings_changed(&mut self, cx: &mut Context<Self>) {
-        self.semantic_tokens.stylings.clear();
+    /// `handleSettingOrThemeChange`: the watcher goes when coloring turns off, comes when it turns on, and after a
+    /// theme change drops the tokens and asks again (`handleThemeChange`).
+    pub(super) fn semantic_tokens_settings_changed(&mut self, theme_changed: bool, cx: &mut Context<Self>) {
+        if theme_changed {
+            self.semantic_tokens.stylings.clear();
+        }
         let enabled = self.editors.active().is_some_and(|editor| self.semantic_coloring_enabled(editor));
         match (self.semantic_tokens.watching, enabled) {
             (true, false) => self.dispose_semantic_coloring(),
             (false, true) => self.register_semantic_coloring(cx),
-            (true, true) => {
+            (true, true) if theme_changed => {
                 self.release_document_response();
                 self.set_semantic_tokens(Vec::new(), false);
                 let delay = self.document_tokens_delay();
                 self.schedule_document_tokens(delay, cx);
             }
-            (false, false) => {}
+            _ => {}
         }
         self.cancel_range_requests();
         self.schedule_viewport_tokens(cx);
@@ -231,6 +229,19 @@ impl Workbench {
     /// `isSemanticColoringEnabled` for the model.
     pub(super) fn semantic_coloring_enabled(&self, editor: &OpenEditor) -> bool {
         is_semantic_coloring_enabled(&self.suggest_setting(editor, "editor.semanticHighlighting.enabled"), self.theme.semantic_highlighting)
+    }
+
+    /// `onDidChangeLanguage` of the watched model: the response, the running request and the tokens go, the
+    /// providers are asked at once; the viewport asks again (`onDidChangeModelLanguage`).
+    pub(super) fn semantic_tokens_language_changed(&mut self, cx: &mut Context<Self>) {
+        if self.semantic_tokens.watching {
+            self.release_document_response();
+            self.semantic_tokens.request = None;
+            self.set_semantic_tokens(Vec::new(), false);
+            self.schedule_document_tokens(Duration::ZERO, cx);
+        }
+        self.cancel_range_requests();
+        self.schedule_viewport_tokens(cx);
     }
 
     /// `new ModelSemanticColoring`: asks at once.

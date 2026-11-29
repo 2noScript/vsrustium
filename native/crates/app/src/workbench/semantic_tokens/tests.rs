@@ -137,7 +137,7 @@ fn turning_the_setting_off_clears_the_tokens_and_releases_the_result(cx: &mut Te
     assert_eq!(styles(&workbench, cx, 1).len(), 1);
     workbench.update(cx, |workbench, cx| {
         workbench.settings.lock().unwrap().update_value_derived("editor.semanticHighlighting.enabled", Some(&json!(false))).unwrap();
-        workbench.semantic_tokens_settings_changed(cx);
+        workbench.semantic_tokens_settings_changed(false, cx);
     });
     cx.executor().advance_clock(DOCUMENT_MAX_DELAY);
     let sent = answer(&receiver, "$provideDocumentSemanticTokens", full(2), cx);
@@ -207,4 +207,39 @@ fn the_document_delay_follows_the_providers_answer_time(cx: &mut TestAppContext)
     assert!(!asked(cx), "the answers took 1000ms, so the debounce is 1000ms, not REQUEST_MIN_DELAY");
     cx.executor().advance_clock(Duration::from_millis(1));
     assert!(asked(cx));
+}
+
+/// `handleSettingOrThemeChange(false)`: a setting change that keeps coloring on keeps the tokens and asks nothing.
+#[gpui::test]
+fn a_setting_change_that_keeps_coloring_on_keeps_the_tokens(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx, "setting-on", DOCUMENT_REGISTER, DOCUMENT_HANDLE);
+    answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("editor.semanticHighlighting.enabled", Some(&json!(true))).unwrap();
+        workbench.semantic_tokens_settings_changed(false, cx);
+    });
+    cx.executor().advance_clock(DOCUMENT_MAX_DELAY);
+    let sent = answer(&receiver, "$provideDocumentSemanticTokens", full(2), cx);
+    assert_eq!(sent, []);
+    assert_eq!(styles(&workbench, cx, 1).len(), 1);
+}
+
+/// `onDidChangeLanguage`: the tokens and the last result go, the provider is asked again without a previous result.
+#[gpui::test]
+fn a_language_change_drops_the_tokens_and_asks_again(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx, "language", DOCUMENT_REGISTER, DOCUMENT_HANDLE);
+    answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
+    workbench.update(cx, |workbench, cx| {
+        let (scheme, path) = {
+            let document = workbench.editors.active().unwrap().document();
+            (document.scheme.clone(), document.path.clone())
+        };
+        workbench.set_model_language(&scheme, &path, "markdown", cx);
+        assert_eq!(workbench.semantic_token_styles(workbench.editors.active().unwrap(), 1, 4), []);
+    });
+    cx.run_until_parked();
+    let sent = answer(&receiver, "$provideDocumentSemanticTokens", full(2), cx);
+    assert!(sent.contains(&("$releaseDocumentSemanticTokens", vec![json!(DOCUMENT_HANDLE), json!(1)])));
+    let request = sent.iter().find(|(method, _)| *method == "$provideDocumentSemanticTokens").expect("the provider is asked at once");
+    assert_eq!(request.1[2], json!(0));
 }
