@@ -22,8 +22,10 @@ const FEED: &str = "https://github.com/rokartur/vsrustium/releases/latest/downlo
 #[test]
 fn each_channel_has_its_feed_under_the_releases_url() {
     let releases = "https://github.com/rokartur/vsrustium/releases";
-    assert_eq!(feed_url(releases, "latest"), FEED);
-    assert_eq!(feed_url(&format!("{releases}/"), "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-arm64-prerelease.json");
+    assert_eq!(feed_url(releases, "darwin-arm64", "latest"), FEED);
+    assert_eq!(feed_url(&format!("{releases}/"), "darwin-arm64", "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-arm64-prerelease.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "latest"), "https://github.com/rokartur/vsrustium/releases/latest/download/darwin-x64.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-x64-prerelease.json");
 }
 
 #[test]
@@ -200,7 +202,8 @@ fn the_release_channel_picks_the_feed_from_the_next_check(cx: &mut gpui::TestApp
         service.check_for_updates(true, cx);
     });
     cx.run_until_parked();
-    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/download/pre-release/darwin-arm64-prerelease.json", "/latest/download/darwin-arm64.json"]);
+    let platform = exthost::gallery::CURRENT_TARGET_PLATFORM;
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/download/pre-release/{platform}-prerelease.json"), format!("/latest/download/{platform}.json")]);
 }
 
 #[gpui::test]
@@ -219,7 +222,7 @@ fn a_metered_connection_defers_the_automatic_check_until_it_is_not_metered(cx: &
     service.update(cx, |service, cx| service.set_metered(false, cx));
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
-    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/latest/download/darwin-arm64.json"]);
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{}.json", exthost::gallery::CURRENT_TARGET_PLATFORM)]);
     assert!(events.borrow().contains(&State::CheckingForUpdates { explicit: false }));
 }
 
