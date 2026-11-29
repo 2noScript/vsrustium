@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Writes the coverage block of README.md (between the `coverage` markers) from port/ledger.md's status column.
+// Writes the coverage block of README.md (between the `coverage` markers) from the status column of port/ledger.md's Units table.
 // Run after a ledger recount: bun port/tools/readme-coverage.ts
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,12 +7,13 @@ import { join } from 'node:path';
 const root = join(import.meta.dir, '../..');
 const statuses = ['verified', 'ported', 'removed', 'n/a'] as const;
 const areas = new Map<string, Record<string, number>>();
-for (const line of readFileSync(join(root, 'port/ledger.md'), 'utf8').split('\n')) {
+const units = readFileSync(join(root, 'port/ledger.md'), 'utf8').split('\n## Units')[1];
+for (const line of units.split('\n')) {
 	const cells = line.split(' | ');
-	if (!line.startsWith('| ') || cells.length < 4 || cells[2] === 'status' || cells[2].startsWith('-')) {
+	if (!line.startsWith('| ') || cells.length < 6 || cells[3] === 'status' || cells[3].startsWith('-')) {
 		continue;
 	}
-	const [, area, status] = cells;
+	const [, area, , status] = cells;
 	const counts = areas.get(area) ?? { verified: 0, ported: 0, removed: 0, 'n/a': 0, stub: 0, todo: 0 };
 	counts[status]++;
 	areas.set(area, counts);
@@ -32,7 +33,7 @@ const bar = (done: number, all: number) => {
 const inScope = (c: Record<string, number>) => c.verified + c.ported + c.stub + c.todo;
 
 const lines = [
-	`Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (${inScope(total) + total.removed + total['n/a']} rows). Verified means 1:1 with a named check; ported means written, with gaps listed in [port/roadmap.md](port/roadmap.md#open-work).`,
+	`Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (${inScope(total) + total.removed + total['n/a']} rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.`,
 	'',
 	'```mermaid',
 	'pie showData',

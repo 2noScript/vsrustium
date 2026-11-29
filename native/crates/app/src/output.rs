@@ -263,7 +263,8 @@ impl Output {
         }
     }
 
-    // shortcut: a logger's `group` and `when` are ignored, every logger is its own channel; the port's host registers no grouped or conditional logger.
+    // A logger's `group` is not read: only the shared process (none in the port) and the telemetry loggers (hidden, Show
+    // Telemetry is not registered) set one; no 1.147.0 caller sets `when`.
     fn register_log_channel(&mut self, logger: &Logger) {
         let label = logger.name.clone().unwrap_or_else(|| logger.id.clone());
         let channel = OutputChannel { extension_id: logger.extension_id.clone(), ..OutputChannel::new(logger.id.clone(), label, logger.file.clone(), true) };

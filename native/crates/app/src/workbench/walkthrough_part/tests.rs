@@ -327,12 +327,21 @@ fn command_links_render_as_text() {
     assert_eq!(links, ["https://code.visualstudio.com/docs"]);
 }
 
-/// walkThroughPart.css: an h4 shows uppercase, its bold run where it was.
-#[test]
-fn an_h4_is_uppercase() {
-    let blocks = parse("#### Tips **and** tricks");
-    let Block::Heading(4, inline) = &blocks[0] else { panic!("an h4: {blocks:?}") };
-    let upper = uppercase(inline);
-    assert_eq!(upper.text, "TIPS AND TRICKS");
-    assert_eq!(upper.spans, inline.spans);
+struct HeadingPage(gpui::Entity<Workbench>, Block);
+
+impl gpui::Render for HeadingPage {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        let Self(workbench, block) = self;
+        workbench.update(cx, |workbench, cx| workbench.page_block("heading", block, &[], &mut 0, window, cx))
+    }
+}
+
+/// walkThroughPart.css: an h4 shows uppercase. The shipped page has no h4, so the test draws one.
+#[gpui::test]
+fn an_h4_is_uppercase(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench(cx);
+    let block = parse("#### Tips **and** tricks").remove(0);
+    let (_, cx) = cx.add_window_view(|_, _| HeadingPage(workbench, block));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("walkthrough-heading TIPS AND TRICKS").is_some());
 }

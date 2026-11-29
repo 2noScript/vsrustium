@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::{CompletionItem, KIND_PROPERTY, select_first};
-use crate::editor::word_at;
+use crate::editor::{Position, TextDocument};
+use crate::languages::Languages;
 
 /// `new LRUCache(300, 0.66)`: past 300 entries it keeps the newest `Math.round(300 * 0.66)`.
 const LRU_LIMIT: usize = 300;
@@ -46,15 +47,16 @@ impl Memory {
         }
     }
 
-    /// `select` at the char `column` of `line`, a line of a model of `language`.
-    pub fn select(&self, language: &str, line: &str, column: usize, items: &[CompletionItem]) -> usize {
+    /// `select` at `position` of a model, its column in chars.
+    pub fn select(&self, document: &TextDocument, languages: &Languages, position: Position, items: &[CompletionItem]) -> usize {
+        let language = &document.language_id;
         match self {
             Memory::First => select_first(items),
             Memory::RecentlyUsed { cache, .. } => {
                 if items.is_empty() {
                     return 0;
                 }
-                if line_suffix(line, column).ends_with(char::is_whitespace) {
+                if line_suffix(&document.lines[position.line], position.column).ends_with(char::is_whitespace) {
                     return select_first(items);
                 }
                 let top = items[0].score.score;
@@ -80,7 +82,7 @@ impl Memory {
                 recency.unwrap_or(0)
             }
             Memory::RecentlyUsedByPrefix { trie, .. } => {
-                let word = word_until(line, column);
+                let word = word_until(document, languages, position);
                 if word.is_empty() {
                     return select_first(items);
                 }
@@ -98,7 +100,8 @@ impl Memory {
         }
     }
 
-    pub fn memorize(&mut self, language: &str, line: &str, column: usize, item: &CompletionItem) {
+    pub fn memorize(&mut self, document: &TextDocument, languages: &Languages, position: Position, item: &CompletionItem) {
+        let language = &document.language_id;
         match self {
             Memory::First => {}
             Memory::RecentlyUsed { cache, seq } => {
@@ -109,7 +112,7 @@ impl Memory {
             Memory::RecentlyUsedByPrefix { trie, seq } => {
                 let value = MemItem { kind: item.kind, insert_text: item.insert_text.clone(), touch: *seq };
                 *seq += 1;
-                trie.insert(format!("{language}/{}", word_until(line, column)), value);
+                trie.insert(format!("{language}/{}", word_until(document, languages, position)), value);
             }
         }
     }
@@ -180,9 +183,9 @@ fn lru_set(cache: &mut Vec<(String, MemItem)>, key: String, value: MemItem) {
 }
 
 /// `model.getWordUntilPosition(pos).word`.
-fn word_until(line: &str, column: usize) -> String {
-    match word_at(line, column) {
-        Some(word) if word.start < column => line.chars().skip(word.start).take(column - word.start).collect(),
+fn word_until(document: &TextDocument, languages: &Languages, position: Position) -> String {
+    match document.word_at(languages, position.line, position.column) {
+        Some(word) if word.start < position.column => document.lines[position.line].chars().skip(word.start).take(position.column - word.start).collect(),
         _ => String::new(),
     }
 }

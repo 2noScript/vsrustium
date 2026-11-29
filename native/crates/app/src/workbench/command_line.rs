@@ -2,7 +2,6 @@
 //! `--goto` and `--wait`, and window.ts `onOpenFiles` and `trackClosedWaitFiles` for the editors they open.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -141,42 +140,57 @@ impl Workbench {
                     Outcome::Pending(receiver) => matches!(receiver.await, Ok(Ok(_))),
                 };
             }
-            let _ = workbench.update(cx, |workbench, cx| {
+            let _ = workbench.update(cx, |workbench, _| {
                 // window.ts: a marker whose editors did not open is deleted right away.
                 if !opened {
                     let _ = std::fs::remove_file(&marker);
                     return;
                 }
                 workbench.wait_files.push(WaitFiles { marker, open: paths.clone(), paths });
-                workbench.release_closed_wait_files(cx);
+                workbench.release_closed_wait_files();
             });
         })
         .detach();
     }
 
-    /// editor.ts `whenEditorClosed`, from the state after a change: a waited path whose editors all closed is done;
-    /// a diff editor shows both sides and a merge editor its result (`EditorResourceAccessor.getOriginalUri`).
-    // shortcut: a path counts as closed once no editor shows it, where upstream counts the first close event of any
-    // editor of it; they differ when one file is open in two groups.
-    pub(super) fn release_closed_wait_files(&mut self, cx: &mut Context<Self>) {
+    /// editor.ts `whenEditorClosed`, from the state after a change: an editor of a waited path that left its group
+    /// closes it, unless the path came into another group (`EditorCloseContext.MOVE`); one that stays shows the
+    /// replacing editor (`REPLACE`, an untitled file saved). A diff editor shows both sides and a merge editor its
+    /// result (`EditorResourceAccessor.getOriginalUri`).
+    pub(super) fn release_closed_wait_files(&mut self) {
         let mut shown = Vec::new();
-        let groups = std::iter::once(&self.editors.editors).chain(self.editors.other_groups.iter().map(|group| &group.editors));
-        for editor in groups.flatten() {
-            if let Some(diff) = self.editors.diffs.get(&editor.model_id) {
-                shown.extend([diff.original.path.clone(), diff.modified.path.clone()]);
-            } else if let Some(merge) = self.editors.merges.get(&editor.model_id) {
-                shown.push(merge.result.path.clone());
-            } else if editor.document().scheme == "file" || editor.text_model().associated_file {
-                shown.push(editor.document().path.clone());
+        for group in self.groups_in_grid_order() {
+            for editor in self.editors.group_tabs(group).0 {
+                if let Some(diff) = self.editors.diffs.get(&editor.model_id) {
+                    shown.extend([(group, diff.original.path.clone()), (group, diff.modified.path.clone())]);
+                } else if let Some(merge) = self.editors.merges.get(&editor.model_id) {
+                    shown.push((group, merge.result.path.clone()));
+                } else if editor.document().scheme == "file" || editor.text_model().associated_file {
+                    shown.push((group, editor.document().path.clone()));
+                }
             }
         }
+        let before = std::mem::replace(&mut self.wait_shown, shown);
+        let shown = &self.wait_shown;
+        let came_in = |path: &PathBuf| shown.iter().any(|entry| &entry.1 == path && !before.contains(entry));
+        let closed: Vec<&PathBuf> = before.iter().filter(|entry| !shown.contains(entry) && !came_in(&entry.1)).map(|(_, path)| path).collect();
         for wait in &mut self.wait_files {
-            wait.open.retain(|path| shown.contains(path));
+            wait.open.retain(|path| !closed.contains(&path));
         }
-        let (done, waiting) = std::mem::take(&mut self.wait_files).into_iter().partition(|wait| wait.open.is_empty());
+        self.delete_saved_wait_markers();
+    }
+
+    /// `whenEditorClosed`: a wait whose editors closed deletes its marker once none of its files is dirty (a pending
+    /// auto save), checked each frame as `onDidChangeDirty` would.
+    pub(super) fn delete_saved_wait_markers(&mut self) {
+        if self.wait_files.is_empty() {
+            return;
+        }
+        let dirty = |path: &PathBuf| self.editors.model("file", path).is_some_and(|editor| editor.is_dirty());
+        let (done, waiting): (Vec<WaitFiles>, _) = std::mem::take(&mut self.wait_files).into_iter().partition(|wait| wait.open.is_empty() && !wait.paths.iter().any(dirty));
         self.wait_files = waiting;
         for wait in done {
-            delete_wait_marker_when_saved(wait, cx);
+            let _ = std::fs::remove_file(&wait.marker);
         }
     }
 
@@ -188,19 +202,6 @@ impl Workbench {
             let _ = std::fs::remove_file(marker);
         }
     }
-}
-
-/// `whenEditorClosed`: the waited files still dirty (a pending auto save) are saved first.
-fn delete_wait_marker_when_saved(wait: WaitFiles, cx: &mut Context<Workbench>) {
-    cx.spawn(async move |workbench, cx| {
-        let dirty = |workbench: &mut Workbench, _: &mut Context<Workbench>| wait.paths.iter().any(|path| workbench.editors.model("file", path).is_some_and(|editor| editor.is_dirty()));
-        // shortcut: polls the dirty state, the port has no `onDidChangeDirty` event to wait on.
-        while workbench.update(cx, dirty).unwrap_or(false) {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-        }
-        let _ = std::fs::remove_file(&wait.marker);
-    })
-    .detach();
 }
 
 #[cfg(test)]

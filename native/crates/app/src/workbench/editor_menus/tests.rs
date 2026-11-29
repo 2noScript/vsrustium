@@ -231,6 +231,41 @@ fn the_host_moves_and_closes_tabs_by_their_ids(cx: &mut TestAppContext) {
     assert!(open_names(&workbench, cx).is_empty());
 }
 
+/// mainThreadEditorTabs.ts `$closeTab` and `$closeGroup` close in every group they name, not only the first.
+#[gpui::test]
+fn the_host_closes_tabs_and_groups_in_every_named_group(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("editor-tabs-groups", &["a.txt", "b.txt", "c.txt", "d.txt"], cx);
+    let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadEditorTabs", method: method.into(), args };
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx));
+        let crate::commands::Outcome::Ready(result) = outcome else { panic!("{method} waits") };
+        result
+    };
+    let id = |name: &str, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let group = workbench.groups_in_grid_order().into_iter().find(|group| workbench.editors.group_tabs(*group).0.iter().any(|editor| editor.document().name() == name)).unwrap();
+            crate::host_sync::tab_id(group, workbench.editors.group_tabs(group).0.iter().find(|editor| editor.document().name() == name).unwrap())
+        })
+    };
+    let group_names = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let groups = workbench.groups_in_grid_order();
+            groups.iter().map(|group| workbench.editors.group_tabs(*group).0.iter().map(|editor| editor.document().name()).collect::<Vec<_>>()).collect::<Vec<_>>()
+        })
+    };
+    for name in ["c.txt", "d.txt"] {
+        let tab = id(name, cx);
+        assert_eq!(request("$moveTab", vec![json!(tab), json!(9), json!(1)], cx), Ok(json!(null)));
+    }
+    assert_eq!(group_names(cx), [vec!["a.txt", "b.txt"], vec!["c.txt", "d.txt"]]);
+    let (a, c) = (id("a.txt", cx), id("c.txt", cx));
+    assert_eq!(request("$closeTab", vec![json!([a, c])], cx), Ok(json!(true)));
+    assert_eq!(group_names(cx), [vec!["b.txt"], vec!["d.txt"]]);
+    let groups = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order());
+    assert_eq!(request("$closeGroup", vec![json!(groups)], cx), Ok(json!(true)));
+    assert!(open_names(&workbench, cx).is_empty());
+}
+
 #[gpui::test]
 fn shift_f10_shows_the_editor_menu_below_the_cursor_without_moving_it(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("show-context-menu", &["a.txt"], cx);

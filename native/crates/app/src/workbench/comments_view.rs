@@ -390,24 +390,30 @@ impl Workbench {
         div().flex_1().min_h_0().flex().flex_col().child(list.group(group).children(rows))
     }
 
-    /// The selected row's background and, in the focused tree, its `list.focusOutline`.
-    pub(super) fn list_row_selection(&self, row: gpui::Stateful<Div>, selected: bool, tree_focused: bool) -> gpui::Stateful<Div> {
-        if !selected {
-            return row.hover(|row| row.bg(self.color("list.hoverBackground")));
-        }
-        let (background, foreground) = match tree_focused {
-            true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
-            false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
+    /// listWidget.ts `style`: the selected row's background and, in the focused tree, the focused row's outline
+    /// (`list.focusAndSelectionOutline` on a selected one, `list.focusOutline` else).
+    pub(super) fn list_row_selection(&self, row: gpui::Stateful<Div>, selected: bool, is_focus: bool, tree_focused: bool) -> gpui::Stateful<Div> {
+        let outline = match (tree_focused && is_focus, selected) {
+            (false, _) => None,
+            (true, true) => self.theme.color("list.focusAndSelectionOutline").or(self.theme.color("list.focusOutline")),
+            (true, false) => self.theme.color("list.focusOutline"),
         };
-        let outline = self.theme.color("list.focusAndSelectionOutline").or(self.theme.color("list.focusOutline")).filter(|_| tree_focused);
-        row.relative()
-            .bg(background)
-            .when_some(foreground, |row, color| row.text_color(color))
-            // The row's own rounding (the Problems rows' 4px) shows only on the background; the outline takes it too.
-            .when_some(outline, |mut row, color| {
-                let radius = row.style().corner_radii.top_left;
-                row.child(div().absolute().inset_0().border_1().border_color(color).when_some(radius, |outline, radius| outline.rounded(radius)))
-            })
+        let row = match (selected, is_focus) {
+            (false, false) => return row.hover(|row| row.bg(self.color("list.hoverBackground"))),
+            (false, true) => row.relative(),
+            (true, _) => {
+                let (background, foreground) = match tree_focused {
+                    true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
+                    false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
+                };
+                row.relative().bg(background).when_some(foreground, |row, color| row.text_color(color))
+            }
+        };
+        // The row's own rounding (the Problems rows' 4px) shows only on the background; the outline takes it too.
+        row.when_some(outline, |mut row, color| {
+            let radius = row.style().corner_radii.top_left;
+            row.child(div().absolute().inset_0().border_1().border_color(color).debug_selector(|| "list-focus-outline".into()).when_some(radius, |outline, radius| outline.rounded(radius)))
+        })
     }
 
     /// `ResourceWithCommentsRenderer`: the file label, then `· owner` when several controllers have comments.
@@ -429,7 +435,7 @@ impl Workbench {
             .rounded(px(4.))
             .pl(px(11.))
             .cursor_pointer();
-        self.list_row_selection(row, selected, tree_focused)
+        self.list_row_selection(row, selected, selected, tree_focused)
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground).mr(px(3.)))
             .children(icon.map(|icon| icon.mr(px(6.))))
             .child(div().flex_none().child(name))
@@ -493,7 +499,7 @@ impl Workbench {
         let thread_handle = thread.handle;
         let selected = self.comments.view.selected == Some(Row::Thread(controller, thread_handle));
         let row = div().id(gpui::SharedString::from(format!("comments-thread-{controller}-{thread_handle}"))).flex_none().mx(px(self.pane_row_inset())).rounded(px(4.)).pl(px(38.)).cursor_pointer();
-        self.list_row_selection(row, selected, tree_focused)
+        self.list_row_selection(row, selected, selected, tree_focused)
             .child(first_line)
             .children(replies)
             .on_click(cx.listener(move |workbench, _, window, cx| {

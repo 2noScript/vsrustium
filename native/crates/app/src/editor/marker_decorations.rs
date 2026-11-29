@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use super::{OpenEditor, Position, char_column, end_of, folding::tracked, word_at};
+use super::{OpenEditor, Position, TextDocument, char_column, end_of, folding::tracked};
+use crate::languages::Languages;
 use crate::markers::{DEPRECATED, HINT, Marker, UNNECESSARY};
 
 /// `MarkerDecorations.MAX_MARKER_DECORATIONS_LIMIT`.
@@ -19,7 +20,7 @@ pub struct MarkerDecoration {
 impl OpenEditor {
     /// `MarkerDecorations.update`: markers are compared by identity, so a decoration whose marker is still
     /// there keeps the range it tracked through edits; returns whether anything changed.
-    pub fn update_markers(&mut self, markers: &[Arc<Marker>]) -> bool {
+    pub fn update_markers(&mut self, markers: &[Arc<Marker>], languages: &Languages) -> bool {
         let before = self.text_model().markers.len();
         self.text_model_mut().markers.retain(|decoration| markers.iter().any(|marker| Arc::ptr_eq(marker, &decoration.marker)));
         let removed = before != self.text_model().markers.len();
@@ -28,7 +29,7 @@ impl OpenEditor {
             if self.text_model().markers.iter().any(|decoration| Arc::ptr_eq(&decoration.marker, marker)) {
                 continue;
             }
-            let (start, end) = decoration_range(&self.document().lines, marker);
+            let (start, end) = decoration_range(&self.document(), languages, marker);
             self.text_model_mut().markers.push(MarkerDecoration { marker: marker.clone(), start, end });
             added = true;
         }
@@ -48,7 +49,8 @@ impl OpenEditor {
 /// `_createDecorationRange`: a hint without tags is 2 columns wide on its first line; an empty range grows to the
 /// word at it unless it is at or past the line's last non-whitespace; a whole line (`endColumn` `Number.MAX_VALUE`)
 /// starts at its first non-whitespace.
-fn decoration_range(lines: &[String], marker: &Marker) -> (Position, Position) {
+fn decoration_range(document: &TextDocument, languages: &Languages, marker: &Marker) -> (Position, Position) {
+    let lines = &document.lines;
     let (mut end_line, mut end_column) = (marker.end_line, marker.end_column);
     if marker.severity == HINT && !marker.has_tag(UNNECESSARY) && !marker.has_tag(DEPRECATED) {
         (end_line, end_column) = (marker.start_line, marker.start_column + 2);
@@ -62,7 +64,7 @@ fn decoration_range(lines: &[String], marker: &Marker) -> (Position, Position) {
         if last_non_whitespace == 0 || end.column >= last_non_whitespace {
             return (start, end);
         }
-        return match word_at(line, start.column) {
+        return match document.word_at(languages, start.line, start.column) {
             Some(word) => (Position::new(start.line, word.start), Position::new(start.line, word.end)),
             None => (start, end),
         };
@@ -98,8 +100,8 @@ mod tests {
     }
 
     fn range(lines: &[&str], marker: &Marker) -> ((usize, usize), (usize, usize)) {
-        let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
-        let (start, end) = decoration_range(&lines, marker);
+        let editor = crate::editor::edit::tests::editor(&lines.join("\n"), "\n");
+        let (start, end) = decoration_range(&editor.document(), &Languages::new(&[]), marker);
         ((start.line, start.column), (end.line, end.column))
     }
 
