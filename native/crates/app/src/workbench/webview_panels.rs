@@ -69,6 +69,9 @@ pub(super) struct WebviewPanel {
     /// overlayWebview.ts `_firstLoadPendingMessages`: the messages posted before the first webview was made.
     first_load_messages: Option<Vec<Value>>,
     pub(super) custom: Option<CustomEditor>,
+    /// A custom text editor's tab, by model id: each editor of the resource has a webview of its own
+    /// (`supportsMultipleEditorsPerDocument`).
+    pub(super) editor: Option<u32>,
     /// A built-in media preview's page, which talks to the workbench instead of an extension.
     pub(super) media: Option<MediaPreview>,
     /// `enableFindWidget` of the panel options, and the find widget's state (`webviewFindWidgetVisible`,
@@ -277,15 +280,15 @@ impl Workbench {
         // shortcut: the webview hides under these overlays, where Electron draws them over its iframe.
         let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
         // The modal part covers the grid's webviews.
-        let modal = self.modal_group_open().then(|| self.editors.group_tabs(crate::editor::MODAL_GROUP)).and_then(|(editors, active)| active.map(|index| editors[index].document()));
-        let modal = modal.map(|document| (document.scheme.clone(), document.path.clone()));
+        let modal = self.modal_group_open().then(|| self.editors.group_tabs(crate::editor::MODAL_GROUP)).and_then(|(editors, active)| active.map(|index| &editors[index]));
+        let modal = modal.map(|editor| (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id));
         let gpui_focused = window.focused(cx).is_some();
         let mut created = Vec::new();
         let mut revived = Vec::new();
         for panel in &mut self.webview_panels.panels {
             let shown = match panel.scheme == WEBVIEW_VIEW_SCHEME {
                 true => visible_views.contains(&panel.path),
-                false => visible_editors.iter().any(|(scheme, path)| panel.scheme == *scheme && panel.path == *path),
+                false => visible_editors.iter().any(|visible| panel.covers(visible)),
             };
             if shown && panel.webview.is_none() && webview::supported() {
                 created.push(panel.handle.clone());
@@ -293,7 +296,7 @@ impl Workbench {
             if shown && panel.revive {
                 revived.push(panel.handle.clone());
             }
-            let under_modal = modal.as_ref().is_some_and(|(scheme, path)| !(panel.scheme == *scheme && panel.path == *path));
+            let under_modal = modal.as_ref().is_some_and(|modal| !panel.covers(modal));
             match (&panel.webview, shown) {
                 (Some(webview), true) if covered || under_modal => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
@@ -379,13 +382,13 @@ impl Workbench {
         Some(document)
     }
 
-    /// The scheme and path of each group's active editor, the modal group's included while it is open.
-    fn visible_editor_documents(&self) -> Vec<(String, PathBuf)> {
+    /// The scheme, path and model id of each group's active editor, the modal group's included while it is open.
+    fn visible_editor_documents(&self) -> Vec<(String, PathBuf, u32)> {
         let modal = self.modal_group_open().then_some(crate::editor::MODAL_GROUP);
         let groups = self.groups_in_grid_order().into_iter().chain(modal);
         let active = groups.filter_map(|group| {
             let (editors, active) = self.editors.group_tabs(group);
-            active.map(|index| (editors[index].document().scheme.clone(), editors[index].document().path.clone()))
+            active.map(|index| (editors[index].document().scheme.clone(), editors[index].document().path.clone(), editors[index].model_id))
         });
         active.collect()
     }
@@ -395,7 +398,7 @@ impl Workbench {
     fn release_hidden_webview_panels(&mut self) {
         let visible_editors = self.visible_editor_documents();
         for panel in &mut self.webview_panels.panels {
-            let shown = visible_editors.iter().any(|(scheme, path)| panel.scheme == *scheme && panel.path == *path);
+            let shown = visible_editors.iter().any(|visible| panel.covers(visible));
             if panel.scheme != WEBVIEW_VIEW_SCHEME && !shown && !panel.retain_context_when_hidden {
                 panel.webview = None;
             }
@@ -755,6 +758,7 @@ impl WebviewPanel {
             webview: None,
             first_load_messages: Some(Vec::new()),
             custom,
+            editor: None,
             media: None,
             find_enabled: false,
             carousel: None,
@@ -771,7 +775,12 @@ impl WebviewPanel {
     }
 
     pub(super) fn shows(&self, editor: &OpenEditor) -> bool {
-        editor.document().is(&self.scheme, &self.path)
+        self.covers(&(editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id))
+    }
+
+    /// Whether the panel shows over the tab of this scheme, path and model id.
+    fn covers(&self, (scheme, path, model_id): &(String, PathBuf, u32)) -> bool {
+        self.scheme == *scheme && self.path == *path && self.editor.is_none_or(|editor| editor == *model_id)
     }
 
     /// webviewElement.ts `doUpdateContent`.

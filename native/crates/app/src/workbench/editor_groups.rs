@@ -444,9 +444,14 @@ impl Workbench {
     pub(super) fn split_editor(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
         let copy = self.editors.active_tab().is_some_and(|tab| copies_into_split(&tab.document().scheme));
         let source = self.editors.id;
+        let source_tab = self.editors.active_tab().map(|tab| tab.model_id);
         let group = self.editors.add_group(copy);
+        if let (Some(source_tab), Some(copy_tab)) = (source_tab, self.editors.group_tabs(group).0.first().map(|tab| tab.model_id)) {
+            self.copy_custom_text_editor(source_tab, copy_tab);
+        }
         self.add_to_grid(source, direction, group);
         self.focus_group(group, window, cx);
+        self.resolve_custom_editors(cx);
     }
 
     /// editorActions.ts `CloseEditorsInOtherGroupsAction`: each group closes all its editors in turn (a save prompt

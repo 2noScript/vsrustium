@@ -209,7 +209,7 @@ impl Workbench {
             return;
         }
         let copies: Vec<_> = match transfer {
-            Transfer::CopyEditor => self.editors.copy_active().into_iter().collect(),
+            Transfer::CopyEditor => self.copy_active_editor().into_iter().collect(),
             Transfer::CopyGroup => self.copy_group_editors(),
             _ => Vec::new(),
         };
@@ -221,8 +221,12 @@ impl Workbench {
         let active = self.editors.active_index();
         let group = self.create_auxiliary_part(bounds, cx);
         self.activate_group(group);
-        for editor in copies.into_iter().chain(moved) {
+        let copied: Vec<_> = copies.iter().map(|(source, copy)| (*source, copy.model_id)).collect();
+        for editor in copies.into_iter().map(|(_, copy)| copy).chain(moved) {
             self.insert_moved_editor(editor);
+        }
+        for (source, copy) in copied {
+            self.copy_custom_text_editor(source, copy);
         }
         if let (Transfer::CopyGroup | Transfer::MoveGroup, Some(active)) = (transfer, active) {
             self.editors.activate(active.min(self.editors.editors.len().saturating_sub(1)));
@@ -236,6 +240,7 @@ impl Workbench {
         self.auxiliary_windows.windows.last_mut().expect("created above").focus_scrolled = empty;
         self.close_group_if_empty(source);
         self.editors_changed(cx);
+        self.resolve_custom_editors(cx);
     }
 
     /// How far the part's groups draw up (`focus_scrolled`), which ends once the part is more than one empty group.
@@ -252,16 +257,21 @@ impl Workbench {
         }
     }
 
-    /// Copies of the active group's editors in tab order, its active editor's copy first.
-    fn copy_group_editors(&mut self) -> Vec<crate::editor::OpenEditor> {
+    /// Copies of the active group's editors in tab order, each with the model id of the tab it copies.
+    fn copy_group_editors(&mut self) -> Vec<(u32, crate::editor::OpenEditor)> {
         let Some(active) = self.editors.active_index() else { return Vec::new() };
         let mut copies = Vec::new();
         for index in 0..self.editors.editors.len() {
             self.editors.activate(index);
-            copies.extend(self.editors.copy_active());
+            copies.extend(self.copy_active_editor());
         }
         self.editors.activate(active);
         copies
+    }
+
+    fn copy_active_editor(&mut self) -> Option<(u32, crate::editor::OpenEditor)> {
+        let source = self.editors.active_tab()?.model_id;
+        self.editors.copy_active().map(|copy| (source, copy))
     }
 
     /// editorParts.ts `createAuxiliaryEditorPart`: the part and its one group now, its window after this update

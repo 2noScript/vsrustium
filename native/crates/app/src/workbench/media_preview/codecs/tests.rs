@@ -113,6 +113,43 @@ fn reads_a_field_that_starts_past_its_parent() {
     assert_eq!(info(&file).map(|info| info.tracks), Some(vec![]));
 }
 
+/// The reader parses bytes from any file: every truncation of each container, and each with seeded random bytes
+/// written over it, reads without a panic.
+#[test]
+fn reads_cut_and_corrupted_files_without_a_panic() {
+    let ftyp = mp4_box("ftyp", &[text("isom"), zeros(4)]);
+    let fixtures = [
+        [ftyp.clone(), mp4_box("moov", &[mp4_track("vide", mp4_box("avc1", &[zeros(78)])), mp4_track("soun", mp4_box("mp4a", &[zeros(28), mpeg4_audio_esds(&[0x12, 0x10])]))])].concat(),
+        [ftyp, mp4_box("moov", &[mp4_track("soun", mp4_box("mp4a", &[zeros(28), mpeg4_audio_esds(&[0xF8, 0x80])]))])].concat(),
+        webm(&[(1, "V_VP9"), (2, "A_OPUS"), (2, "A_AAC/MPEG4/LC")]),
+        [ogg_beginning_of_stream_page([text("Speex   "), zeros(72)].concat()), text("OggS"), zeros(23)].concat(),
+        wav([u16_le(0xFFFE), u16_le(2), u32_le(48000), u32_le(384000), u16_le(8), u16_le(32), u16_le(22), u16_le(32), u32_le(3), u16_le(0x0003), zeros(14)].concat()),
+    ];
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for fixture in &fixtures {
+        for length in 0..fixture.len() {
+            info(&fixture[..length]);
+        }
+        for _ in 0..5000 {
+            let mut corrupted = fixture.clone();
+            for _ in 0..1 + random() % 8 {
+                let index = (random() % corrupted.len() as u64) as usize;
+                corrupted[index] = random() as u8;
+            }
+            info(&corrupted);
+        }
+    }
+    for length in [0, 1, 16, 4096] {
+        info(&(0..length).map(|_| random() as u8).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn stops_at_the_read_limit() {
     // Box headers in 33 chunks before the track descriptions.
