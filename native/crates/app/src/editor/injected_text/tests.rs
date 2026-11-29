@@ -59,6 +59,45 @@ fn an_injection_moves_with_the_text_typed_before_it() {
     assert!(editor.injected_text_on(0).is_empty());
 }
 
+/// modelLineProjectionData.ts with an inlay hint's `Right` stop: Right stops after the hint, then passes the char;
+/// Left from there stops after it and skips the stop before it.
+#[test]
+fn cursor_moves_stop_after_an_inlay_hint() {
+    let mut editor = crate::editor::edit::tests::editor("abcd\nf(1);\nabcd", "\n");
+    let hint = |column| InjectedText { position: Position::new(1, column), columns: 3., content: "abc".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::InlayHint, id: 0, at_range_start: true };
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![hint(2), hint(5)]);
+    let head = |editor: &OpenEditor| (editor.selection().head.column, editor.head_past_injections(0));
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(1, 1))]);
+    let mut heads = Vec::new();
+    for right in [true, true, false, false] {
+        editor.move_horizontally(right, false);
+        heads.push(head(&editor));
+    }
+    assert_eq!(heads, [(2, 1), (3, 0), (2, 1), (1, 0)]);
+    assert_eq!(editor.line_layout(1).cursor_x(2, 1), 5.);
+    // Down onto the hint's column lands after it, up before it.
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(0, 2))]);
+    editor.move_vertically(true, false);
+    assert_eq!(head(&editor), (2, 1));
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(2, 2))]);
+    editor.move_vertically(false, false);
+    assert_eq!(head(&editor), (2, 0));
+    // End goes to the view line's max column, after a hint at the line's end.
+    editor.move_to_line_edge(true, false);
+    assert_eq!(head(&editor), (5, 1));
+}
+
+/// `normalizeOffsetInInputWithInjectionsAroundInjections` with `PositionAffinity.None`.
+#[test]
+fn a_cursor_rests_at_the_injections_stops() {
+    use CursorStops::{Both, Left, Right};
+    // Ghost text has no stop after it, a color box both.
+    assert_eq!((cursor_stop(&[Left], usize::MAX), cursor_stop(&[Both], 1), cursor_stop(&[Both], 0)), (0, 1, 0));
+    // After a `Right` stop the cursor stays, after a `Left` only stop it goes back before it.
+    assert_eq!((cursor_stop(&[Right, Left], 1), cursor_stop(&[Left, Right], 1), cursor_stop(&[Right, Right], 1)), (1, 0, 1));
+    assert_eq!(cursor_stop(&[], 3), 0);
+}
+
 fn wrap_options() -> WrapOptions {
     WrapOptions {
         column: 10,

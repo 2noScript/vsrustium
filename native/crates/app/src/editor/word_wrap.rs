@@ -620,6 +620,8 @@ impl OpenEditor {
             leftovers.push((if select { anchor_leftover } else { leftover }, leftover));
         }
         self.set_cursor_states(selections, leftovers);
+        let heads: Vec<_> = self.selections.iter().map(|selection| (selection.head, if down && !row_ends.contains(&selection.head) { usize::MAX } else { 0 })).collect();
+        self.set_heads_past_injections(heads);
         self.set_row_ends(row_ends);
     }
 
@@ -653,6 +655,9 @@ impl OpenEditor {
             selections.push(selection.moved(moved, select));
         }
         self.set_cursor_states(selections, Vec::new());
+        // The model line's end is after its injections there, a row end before the ones the next view line starts with.
+        let heads: Vec<_> = self.selections.iter().map(|selection| (selection.head, if end && !row_ends.contains(&selection.head) { usize::MAX } else { 0 })).collect();
+        self.set_heads_past_injections(heads);
         self.set_row_ends(row_ends);
     }
 
