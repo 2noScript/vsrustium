@@ -25,6 +25,14 @@ fn page_down_focuses_the_last_row_on_the_page() {
     let long = ListScroll { count: 20, row_height: 18., viewport: 90., scroll_top: 0. };
     assert_eq!(page_focus(long, true, Some(0)), Some((4, 0.)));
 }
+
+/// The disassembly table's rows with source lines are taller: the page edge and the step count their heights.
+#[test]
+fn page_down_counts_each_rows_height() {
+    let heights = [18., 36., 18., 18., 18., 18.];
+    assert_eq!(page_focus_rows(&heights, 72., 0., true, Some(0)), Some((2, 0.)));
+    assert_eq!(page_focus_rows(&heights, 72., 0., true, Some(2)), Some((5, 54.)));
+}
 #[test]
 fn nested_parents_stick_up_to_the_item_count_and_40_percent_of_the_view() {
     // a/ b/ c/ with ten files in c, 22px rows.

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, ClickEvent, Context, Div, ListAlignment, ListOffset, ListState, Task, Window, div, list, prelude::*, px};
+use gpui::{AnyElement, App, ClickEvent, Context, Div, FocusHandle, ListAlignment, ListOffset, ListState, MouseButton, Task, Window, div, list, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::debug_service::answer;
@@ -29,11 +29,16 @@ pub struct DisassemblyView {
     hovered_glyph: Option<u64>,
     /// The lines of the source files the rows show, read when their instructions load.
     sources: HashMap<PathBuf, Vec<String>>,
+    /// The table's focus and its focused and selected rows, by address (`identityProvider`) so loads keep them.
+    focus: FocusHandle,
+    focused: Option<u64>,
+    selected: Option<u64>,
+    hovered: bool,
 }
 
-impl Default for DisassemblyView {
-    fn default() -> Self {
-        Self { model: Disassembly::default(), list: ListState::new(0, ListAlignment::Top, px(200.)), loading: false, last_top: 0, hovered_glyph: None, sources: HashMap::new() }
+impl DisassemblyView {
+    pub fn new(cx: &mut App) -> Self {
+        Self { model: Disassembly::default(), list: ListState::new(0, ListAlignment::Top, px(200.)), loading: false, last_top: 0, hovered_glyph: None, sources: HashMap::new(), focus: cx.focus_handle(), focused: None, selected: None, hovered: false }
     }
 }
 
@@ -62,7 +67,7 @@ impl Workbench {
                 let _ = workbench.update(cx, |workbench, cx| workbench.disassembly_scrolled(event.visible_range.clone(), cx));
             });
             if let Some(reference) = self.focused_instruction_reference() {
-                self.reload_disassembly(reference, 0, cx);
+                self.reload_disassembly(reference, 0, window, cx);
             }
         }
         self.editors_changed(cx);
@@ -86,8 +91,10 @@ impl Workbench {
 
     /// `onDidChangeState`: a new debug run starts with an empty view.
     pub(super) fn clear_disassembly(&mut self) {
-        self.disassembly_view.model.clear();
-        self.disassembly_view.list.reset(0);
+        let view = &mut self.disassembly_view;
+        view.model.clear();
+        view.list.reset(0);
+        (view.focused, view.selected) = (None, None);
     }
 
     /// `goToInstructionAndOffset`: an unknown reference loads the instructions around it first.
@@ -116,14 +123,14 @@ impl Workbench {
         }
     }
 
-    /// `reloadDisassembly`: the view empties and loads 400 instructions around the reference, centered on it.
-    fn reload_disassembly(&mut self, reference: String, offset: i64, cx: &mut Context<Self>) {
+    /// `reloadDisassembly`: the view empties and loads 400 instructions around the reference, centered and focused on it.
+    fn reload_disassembly(&mut self, reference: String, offset: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.disassembly_view.loading = true;
         self.clear_disassembly();
         let load = self.load_instructions(reference.clone(), offset, -INSTRUCTIONS_TO_LOAD * 4, INSTRUCTIONS_TO_LOAD * 8, cx);
-        cx.spawn(async move |workbench, cx| {
+        cx.spawn_in(window, async move |workbench, cx| {
             load.await;
-            let _ = workbench.update(cx, |workbench, cx| {
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let line_height = workbench.disassembly_line_height();
                 let view = &mut workbench.disassembly_view;
                 view.loading = false;
@@ -138,6 +145,9 @@ impl Workbench {
                 // `reveal(targetIndex, 0.5)`: the row in the middle of the view.
                 let rows = (view.list.viewport_bounds().size.height / px(line_height)) as usize;
                 view.list.scroll_to(ListOffset { item_ix: target.saturating_sub(rows / 2), offset_in_item: px(0.) });
+                // "Always focus the target address on reload, or arrow key navigation would look terrible".
+                view.focused = view.model.entries.get(target).map(|entry| entry.address);
+                window.focus(&view.focus.clone(), cx);
                 cx.notify();
             });
         })
@@ -222,16 +232,34 @@ impl Workbench {
     }
 
     /// The editor body: the breakpoint column and the instruction column of each row, or "Disassembly not
-    /// available." while no instruction is loaded.
-    pub(super) fn disassembly_editor_body(&self, cx: &mut Context<Self>) -> Div {
+    /// available." while no instruction is loaded. A click focuses the table without moving its focused row
+    /// (`mouseSupport: false`).
+    pub(super) fn disassembly_editor_body(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let line_height = self.disassembly_line_height();
-        let body = div().flex_1().min_h_0().flex().flex_col().bg(self.color("editor.background")).text_color(self.color("foreground"));
-        if self.disassembly_view.model.entries.is_empty() {
+        let view = &self.disassembly_view;
+        let body = div()
+            .id("disassembly-view")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(self.color("editor.background"))
+            .text_color(self.color("foreground"))
+            .track_focus(&view.focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.disassembly_view.focus.clone(), cx)))
+            .on_hover(cx.listener(|workbench, hovered: &bool, _, cx| {
+                workbench.disassembly_view.hovered = *hovered;
+                cx.notify();
+            }));
+        if view.model.entries.is_empty() {
             let row = div().h(px(line_height)).flex().child(div().w(px(line_height)).flex_none()).child(self.disassembly_text("Disassembly not available."));
             return body.child(row);
         }
-        let rows = list(self.disassembly_view.list.clone(), cx.processor(|workbench: &mut Workbench, index: usize, _, cx| workbench.disassembly_row(index, cx))).size_full();
-        body.child(rows)
+        let rows = list(view.list.clone(), cx.processor(|workbench: &mut Workbench, index: usize, window, cx| workbench.disassembly_row(index, window, cx))).size_full();
+        // table.css: the disabled sash after the fixed breakpoint column draws the column border on hover.
+        let border = (view.hovered || self.is_motion_reduced()).then(|| self.theme.color("tree.tableColumnsBorder")).flatten();
+        body.child(rows).when_some(border, |body, border| body.child(div().absolute().top(px(1.)).bottom_0().left(px(line_height)).w(px(1.)).bg(border)))
     }
 
     fn disassembly_text(&self, text: impl Into<gpui::SharedString>) -> Div {
@@ -239,10 +267,14 @@ impl Workbench {
         div().font_family(super::editor_view::EDITOR_FONT).text_size(px(super::editor_view::EDITOR_FONT_SIZE * zoom)).line_height(px(self.disassembly_line_height())).whitespace_nowrap().child(text.into())
     }
 
-    fn disassembly_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn disassembly_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let line_height = self.disassembly_line_height();
-        let entry = &self.disassembly_view.model.entries[index];
+        let view = &self.disassembly_view;
+        let entry = &view.model.entries[index];
         let address = entry.address;
+        let table_focused = view.focus.is_focused(window);
+        let row_focused = view.focused == Some(address);
+        let row_selected = view.selected == Some(address);
         let (tops, focused_top, focused) = self.instruction_pointer_addresses();
         let source = self.disassembly_source_lines(entry);
         let instruction = instruction_text(&entry.instruction);
@@ -268,15 +300,86 @@ impl Workbench {
             );
         }
         column = column.child(self.disassembly_text(instruction).when_some(background, |text, background| text.bg(background)));
+        // listWidget.ts styles: the selection active or inactive by the table's focus, the focus outline only while
+        // the table has focus, the hover on rows neither focused nor selected.
+        let selection = match (row_selected, table_focused) {
+            (false, _) => None,
+            (true, true) => Some((self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground"))),
+            (true, false) => Some((self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground"))),
+        };
+        let outline = self.theme.color("list.focusOutline").filter(|_| row_focused && table_focused);
         let hover = self.color("list.hoverBackground");
         div()
             .id(("disassembly-row", index))
+            .relative()
             .w_full()
             .flex()
-            .hover(move |row| row.bg(hover))
+            .when(!row_focused && !row_selected, |row| row.hover(move |row| row.bg(hover)))
+            .when_some(selection, |row, (background, foreground)| row.bg(background).when_some(foreground, |row, foreground| row.text_color(foreground)))
             .child(self.disassembly_glyph(index, address, focused_top, focused, line_height, cx))
             .child(column)
+            .when_some(outline, |row, outline| row.child(div().absolute().inset_0().border_1().border_color(outline)))
             .into_any_element()
+    }
+
+    /// The row heights `DisassemblyView`'s delegate gives: the instruction's line and its source lines.
+    fn disassembly_row_heights(&self) -> Vec<f32> {
+        let line_height = self.disassembly_line_height();
+        self.disassembly_view.model.entries.iter().map(|entry| line_height * (1 + self.disassembly_source_lines(entry).map_or(0, |lines| lines.len())) as f32).collect()
+    }
+
+    /// list.contribution.ts `listFocus` and `listHasSelectionOrFocus` while the table has focus.
+    pub(super) fn disassembly_list_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+        let view = &self.disassembly_view;
+        if view.focus.is_focused(window) {
+            context.insert("listFocus".into(), json!(true));
+            context.insert("listHasSelectionOrFocus".into(), json!(view.focused.is_some() || view.selected.is_some()));
+        }
+    }
+
+    /// The list commands on the focused table (`multipleSelectionSupport: false`): the focus moves and reveals,
+    /// `list.select` selects the focused row, `list.clear` drops selection and focus.
+    pub(super) fn disassembly_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.disassembly_view.focus.is_focused(window) {
+            return false;
+        }
+        let heights = self.disassembly_row_heights();
+        let view = &mut self.disassembly_view;
+        let count = view.model.entries.len();
+        if count == 0 {
+            return true;
+        }
+        let focus = view.focused.and_then(|address| view.model.index_of_address(address));
+        let last = count - 1;
+        let next = match id {
+            "list.focusDown" | "list.focusAnyDown" => focus.map_or(0, |index| (index + 1).min(last)),
+            "list.focusUp" | "list.focusAnyUp" => focus.map_or(0, |index| index.saturating_sub(1)),
+            "list.focusFirst" | "list.focusAnyFirst" => 0,
+            "list.focusLast" | "list.focusAnyLast" => last,
+            "list.focusPageDown" | "list.focusPageUp" => {
+                let top = view.list.logical_scroll_top();
+                let scroll_top = heights[..top.item_ix].iter().sum::<f32>() + f32::from(top.offset_in_item);
+                let viewport = f32::from(view.list.viewport_bounds().size.height);
+                let Some((target, scroll_top)) = crate::list_tree::page_focus_rows(&heights, viewport, scroll_top, id == "list.focusPageDown", focus) else { return true };
+                view.list.scroll_to(list_offset(&heights, scroll_top));
+                target
+            }
+            "list.select" => {
+                view.selected = view.focused;
+                cx.notify();
+                return true;
+            }
+            "list.clear" => {
+                (view.focused, view.selected) = (None, None);
+                cx.notify();
+                return true;
+            }
+            _ => return true,
+        };
+        view.focused = Some(view.model.entries[next].address);
+        view.list.scroll_to_reveal_item(next);
+        cx.notify();
+        true
     }
 
     /// `BreakpointRenderer`: the frame arrow, the breakpoint, or under the pointer the hint; a click removes the
@@ -348,6 +451,18 @@ impl Workbench {
         let range = crate::anything_quick_access::TextRange { start_line_number: line as usize, start_column: column as usize, end_line_number: end_line as usize, end_column: end_column as usize };
         self.select_range(&path, range, cx);
     }
+}
+
+/// The row and the offset in it at `scroll_top`.
+fn list_offset(heights: &[f32], scroll_top: f32) -> ListOffset {
+    let mut top = 0.;
+    for (item_ix, height) in heights.iter().enumerate() {
+        if top + height > scroll_top {
+            return ListOffset { item_ix, offset_in_item: px(scroll_top - top) };
+        }
+        top += height;
+    }
+    ListOffset { item_ix: heights.len(), offset_in_item: px(0.) }
 }
 
 /// The address padded to 25 columns, the bytes to 30 (at least 10 spaces after each), then the instruction.
@@ -440,6 +555,17 @@ mod tests {
         }
         let addresses = workbench.read_with(cx, |workbench, _| workbench.disassembly_view.model.entries.iter().map(|entry| entry.address).collect::<Vec<_>>());
         assert_eq!(addresses, vec![0xffc, 0x1000, 0x1004]);
+
+        let table = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| (workbench.disassembly_view.focus.is_focused(window), workbench.disassembly_view.focused, workbench.disassembly_view.selected, workbench.key_context(window).get("listFocus").cloned()));
+        assert_eq!(table(cx), (true, Some(0x1000), None, Some(json!(true))), "the reload focuses the table on the frame's row");
+        let run = |id: &str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, Vec::new(), window, cx)));
+        run("list.focusDown", cx);
+        run("list.select", cx);
+        assert_eq!(table(cx), (true, Some(0x1004), Some(0x1004), Some(json!(true))));
+        run("list.focusFirst", cx);
+        assert_eq!(table(cx), (true, Some(0xffc), Some(0x1004), Some(json!(true))), "the focus moves without the selection");
+        run("list.clear", cx);
+        assert_eq!(table(cx), (true, None, None, Some(json!(true))));
 
         workbench.update(cx, |workbench, cx| workbench.toggle_instruction_breakpoint(0x1004, cx));
         cx.run_until_parked();
