@@ -260,3 +260,35 @@ fn the_extension_host_reads_default_settings_from_the_workbench(cx: &mut TestApp
     assert!(ask("/keybindings.json", cx).as_str().unwrap().starts_with("// Override key bindings"));
     assert_eq!(ask("/missing.json", cx), Value::Null);
 }
+
+/// mainThreadDocuments.ts \`$trySaveDocument\` awaits \`textFileService.save\`: an untitled document's answer comes once
+/// the save dialog picked its file and the text is written.
+#[gpui::test]
+fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-save-after-dialog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    drop(settings.lock().unwrap().update_value("files.simpleDialog.enable", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let (requests, received) = futures::channel::mpsc::unbounded();
+    workbench.update_in(cx, |_, window, cx| crate::workbench::extension_host_restart::serve_main_thread_requests(received, window, cx));
+    let uri = workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocuments", "$tryCreateDocument", &[json!({ "content": "hello" })], window, cx)).unwrap();
+
+    let (reply, answer) = std::sync::mpsc::channel();
+    requests.unbounded_send(crate::main_thread::HostRequest { proxy: "MainThreadDocuments".into(), method: "$trySaveDocument".into(), args: vec![uri], reply }).unwrap();
+    cx.run_until_parked();
+    assert!(answer.try_recv().is_err(), "no answer while the save dialog is open");
+    let target = dir.join("saved.txt");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.with_current_quick_input(window, cx, |input| input.edit_input(|input_box| input_box.set_value(target.to_string_lossy().into_owned())));
+        _ = workbench.execute_command("workbench.action.acceptSelectedQuickOpenItem", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap(), Ok(json!(true)));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
+    std::fs::remove_dir_all(dir).unwrap();
+}

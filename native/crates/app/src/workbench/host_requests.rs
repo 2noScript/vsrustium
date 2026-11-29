@@ -83,7 +83,6 @@ impl Workbench {
             ("MainThreadWindow", "$getInitialState") => Ok(self.window_initial_state(window)),
             ("MainThreadPower", method) => crate::power::request(method, args).map_err(|error| serialized_error(&error)),
             ("MainThreadDocuments", "$tryOpenDocument") => self.try_open_document(arg(0), arg(1), arg(2), arg(3) == true, cx),
-            ("MainThreadDocuments", "$trySaveDocument") => self.try_save_document(arg(0), cx),
             ("MainThreadDocuments", "$tryCreateDocument") => self.try_create_document(arg(0), cx),
             ("workbench", "isDirty") => uri_parts(arg(0)).map(|(scheme, path)| json!(self.editors.model(scheme, &path).is_some_and(|model| model.is_dirty()))),
             ("workbench", "hasModel") => uri_parts(arg(0)).map(|(scheme, path)| json!(self.editors.model(scheme, &path).is_some())),
@@ -427,22 +426,16 @@ impl Workbench {
         }
     }
 
-    /// `$trySaveDocument`: `textFileService.save`, true once the model is saved; a clean model is not written.
-    fn try_save_document(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
+    /// `$trySaveDocument`: `textFileService.save`, true once the model is saved, after its dialogs; a clean model is not
+    /// written. extension_host_restart.rs `serve_main_thread_requests` awaits the answer.
+    pub(crate) fn try_save_document(&mut self, uri: &Value, cx: &mut Context<Self>) -> Result<futures::channel::oneshot::Receiver<bool>, Value> {
         let (scheme, ref path) = uri_parts(uri)?;
-        let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(json!(false)) };
+        let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(saved_already(false)) };
         // textFileService.ts `save`: an untitled model saves as its associated file, or as the path the save dialog picks.
-        if scheme == "untitled" {
-            if model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
-                return Ok(json!(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
-            }
-            // shortcut: this request answers on the session thread's wait, which cannot outlast a dialog; the save goes
-            // on after the dialogs and the answer is false. Move the request to the forwarded ones to await it.
-            drop(self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx));
-            return Ok(json!(false));
+        if scheme == "untitled" && model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
+            return Ok(saved_already(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
         }
-        let saved = self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx);
-        Ok(json!(super::text_files::saved_now(saved) == Some(true)))
+        Ok(self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx))
     }
 
     /// First half of `$trySaveDocument` through a provider: false without a model, true when clean, else the bytes to write.
@@ -763,6 +756,12 @@ fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, star
         "TM_FILEPATH" => Some(path.to_string_lossy().into_owned()),
         _ => None,
     }
+}
+
+fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    _ = sender.send(saved);
+    receiver
 }
 
 /// The scheme and path a model is keyed by; the authority of a non-file URI leads its path as `//authority`,
