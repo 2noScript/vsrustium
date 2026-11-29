@@ -76,7 +76,8 @@ Ledger wording:
 - [ ] debug_service.rs session_ended removes the session at once; debugModel.ts `addSession` keeps it inactive until a session with the same configuration starts, so the Debug Console picker still lists it with its output and Clear Console hides it (`sessionsToIgnore`) (contrib/debug) M
 - [ ] Disassembly view (contrib/debug) L
 - [ ] extensionHost launch type (contrib/debug) L
-- [ ] Debug notes: configurationResolver "not merged", hover/inline values "wait m13", Testing badge "waits m11": likely class 1, prove
+- [ ] Debug hover and inline values: debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) are not ported (contrib/debug) L
+- [ ] Testing view count badge: testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) is not ported (contrib/testing) M
 - [ ] testing_service.rs:235 workspace trust prompt (contrib/testing) S
 - [ ] task_service.rs:394 Tasks output channel; :601 `${selectedText}` (contrib/tasks, configurationResolver) S
 - [ ] timeline_view.rs:354 pageSize from view height (contrib/timeline) S

@@ -151,3 +151,32 @@ fn a_task_asks_for_its_command_line_or_its_custom_definition() {
     let replaced = super::task_with_variables(shell, &[("${input:a}".into(), "1".into()), ("${command:b}".into(), "2".into())]);
     assert_eq!(replaced.execution, Some(json!({ "command": "echo 1", "args": ["2"] })));
 }
+
+#[gpui::test]
+fn a_launch_configuration_resolves_its_command_variables_through_the_shared_resolver(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.commands.register("test.program", |_, _, _, _| crate::commands::Outcome::Ready(Ok(json!("main.js"))));
+        workbench.debug.adapter_types.push("mock".into());
+        let config = json!({ "type": "mock", "request": "launch", "name": "Mock", "program": "${command:test.program}" });
+        drop(workbench.start_debugging(None, config, json!({}), crate::workbench::debug_task_runner::DebugTasks::PreLaunch, window, cx));
+    });
+    let mut programs = Vec::new();
+    for _ in 0..10 {
+        cx.run_until_parked();
+        for message in host.try_iter() {
+            programs.extend(message.args.iter().filter_map(|arg| arg["program"].as_str().or(arg["configuration"]["program"].as_str())).map(|program| format!("{}: {program}", message.method)));
+            let answer = match message.method {
+                "$substituteVariables" => message.args[1].clone(),
+                _ => serde_json::Value::Null,
+            };
+            if let Some(reply) = message.reply {
+                let _ = reply.send(Ok(answer));
+            }
+        }
+    }
+    assert!(programs.iter().any(|program| program.ends_with(": main.js")), "{programs:?}");
+}
