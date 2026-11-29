@@ -632,7 +632,10 @@ fn a_merged_view_title_is_the_tab_stop_before_its_body(cx: &mut TestAppContext) 
     assert_eq!(bar, Some("workbench.view.search"), "Shift+Tab from the body");
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();
-    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_input(window)), Some(InputId::Search(SearchField::Query)), "Tab from the title");
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.toggle_replace_focus.is_focused(window)), "Tab from the title");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_input(window)), Some(InputId::Search(SearchField::Query)), "Tab from the Toggle Replace button");
 }
 
 /// multiEditorTabsControl.ts: the active tab is the group title's tab stop before the editor; the arrows, Home and
@@ -743,13 +746,13 @@ fn the_tab_close_actions_and_the_editor_actions_toolbar_are_tab_stops(cx: &mut T
         cx.simulate_keystrokes("shift-tab");
         backwards.push(focused(cx));
     }
-    assert_eq!(backwards, ["actions 0", "close 2", "close 1", "tab", "close 0", "close 0"], "Shift+Tab from the editor");
+    assert_eq!(backwards, ["actions 0", "close 2", "close 1", "tab", "close 0", "elsewhere"], "Shift+Tab from the editor, only the active tab a stop");
     let mut forwards = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         cx.simulate_keystrokes("tab");
         forwards.push(focused(cx));
     }
-    assert_eq!(forwards, ["tab", "close 1", "close 2", "actions 0", "editor"], "Tab from the first close action");
+    assert_eq!(forwards, ["close 0", "tab", "close 1", "close 2", "actions 0", "editor"], "Tab from before the group");
 
     cx.simulate_keystrokes("shift-tab left");
     assert_eq!(focused(cx), "actions last", "Left from the first action loops to the last");
@@ -816,12 +819,19 @@ fn the_title_bar_toolbars_are_tab_stops_in_the_dom_order(cx: &mut TestAppContext
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     cx.run_until_parked();
     assert_eq!(side_bar(cx), !visible, "Enter runs the layout control");
-    cx.simulate_keystrokes("shift-tab");
-    assert_eq!(bar(cx), Some("title-command-center"), "Shift+Tab goes on to the command center without the update entry");
-    cx.simulate_keystrokes("shift-tab");
-    assert_eq!(bar(cx), Some("title-command-center"), "the command center is the first tab stop");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(bar(cx), Some("title-actions"));
-    cx.simulate_keystrokes("tab");
-    assert_eq!(bar(cx), Some("activity"));
+    let item = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| {
+            let handles = workbench.action_bars.handles.borrow();
+            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
+        })
+    };
+    let mut stops = Vec::new();
+    for keys in ["shift-tab", "shift-tab", "tab", "tab", "tab"] {
+        cx.simulate_keystrokes(keys);
+        stops.push(item(cx).unwrap_or_default());
+    }
+    let layout = "title-actions:workbench.action.toggleSidebarVisibility";
+    // The command center's center is a nested toolbar: a tab stop after the navigation buttons', without the update entry.
+    assert_eq!(stops, ["title-command-center:center", "title-command-center:back", "title-command-center:center", layout, "activity:workbench.view.explorer"]);
 }

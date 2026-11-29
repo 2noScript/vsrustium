@@ -1,5 +1,6 @@
 //! actionbar.ts keyboard navigation: each bar's items take the focus one at a time, the arrows of the bar's
 //! orientation, Home and End move it, Enter and Space press the focused item, and showHover shows its hover.
+//! A bar is one tab stop (roving tabindex): the item it last focused, else its first.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,17 +15,12 @@ pub(super) struct ActionBars {
     pub(super) handles: RefCell<HashMap<(&'static str, String), FocusHandle>>,
     /// Each bar's items in the last frame's order, with their bounds.
     drawn: Rc<RefCell<HashMap<&'static str, Vec<DrawnItem>>>>,
+    /// Each bar's items from the last frame that drew any, for the roving tab stop of a bar cleared before its items.
+    previous: RefCell<HashMap<&'static str, Vec<DrawnItem>>>,
     /// actionbar.ts `focusedItem`: the item the bar gives the focus back to.
     last: HashMap<&'static str, FocusHandle>,
     /// The names of an editor window's own bars, by the main window's name and the window's part.
     part_bars: RefCell<HashMap<(&'static str, u32), &'static str>>,
-}
-
-/// The bars Tab and Shift+Tab reach from a bar, nearest first: the first with an item drawn takes the focus.
-#[derive(Default)]
-pub(super) struct TabOrder {
-    pub previous: Vec<&'static str>,
-    pub next: Vec<&'static str>,
 }
 
 struct DrawnItem {
@@ -33,32 +29,27 @@ struct DrawnItem {
 }
 
 impl Workbench {
-    /// The bar's container with its key handler; rendering it forgets the items the last frame drew. Tab and
-    /// Shift+Tab go to the bars around it in the DOM order, each bar one tab stop.
-    pub(super) fn action_bar(&self, bar: &'static str, vertical: bool, tab_order: TabOrder, container: Div, cx: &mut Context<Self>) -> Div {
-        self.action_bars.drawn.borrow_mut().insert(bar, Vec::new());
-        container.on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
-            let keystroke = &event.keystroke;
-            let tab_to = match (keystroke.key.as_str(), keystroke.modifiers.shift) {
-                ("tab", false) => &tab_order.next,
-                ("tab", true) => &tab_order.previous,
-                _ => return workbench.action_bar_key(bar, vertical, event, window, cx),
-            };
-            if tab_to.iter().any(|tab_to| workbench.focus_action_bar(tab_to, window, cx)) {
-                cx.stop_propagation();
-            }
-        }))
+    /// The bar's container with its key handler; rendering it forgets the items the last frame drew.
+    pub(super) fn action_bar(&self, bar: &'static str, vertical: bool, container: Div, cx: &mut Context<Self>) -> Div {
+        self.forget_action_bar_items(bar);
+        container.on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| workbench.action_bar_key(bar, vertical, event, window, cx)))
     }
 
     /// One item of the bar: it takes the focus, keeps a mouse press from taking it (actionViewItems.ts stops the
-    /// mouse down), and draws the focused label's 1px `focusBorder` outline (workbench.css) inside it.
+    /// mouse down), and draws the focused label's 1px `focusBorder` outline (workbench.css) inside it. `own_tab_stop`:
+    /// the item is a tab stop of its own, as each tab's close actions (one action bar per tab).
     pub(super) fn action_bar_item(&self, bar: &'static str, key: &str, item: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        self.action_bar_item_with_tab_stop(bar, key, false, item, cx)
+    }
+
+    pub(super) fn action_bar_item_with_tab_stop(&self, bar: &'static str, key: &str, own_tab_stop: bool, item: Stateful<Div>, cx: &App) -> Stateful<Div> {
         let focus = self.action_bar_focus(bar, key, cx);
+        let tab_stop = own_tab_stop || self.is_roving_tab_stop(bar, &focus);
         let drawn = self.action_bars.drawn.clone();
         let border = self.theme.color("focusBorder");
         let painted = focus.clone();
         item.relative()
-            .track_focus(&focus)
+            .track_focus(&focus.clone().tab_stop(tab_stop))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
                 canvas(move |bounds, _, _| drawn.borrow_mut().entry(bar).or_default().push(DrawnItem { focus, bounds }), move |bounds, _, window, _| {
@@ -69,6 +60,16 @@ impl Workbench {
                 .absolute()
                 .size_full(),
             )
+    }
+
+    /// actionbar.ts `setFocusable`/`focus`: the item with `tabIndex = 0`, the bar's `focusedItem`, else its first item.
+    /// A bar not drawn yet makes every item a stop for its first frame.
+    fn is_roving_tab_stop(&self, bar: &'static str, focus: &FocusHandle) -> bool {
+        let drawn = self.action_bars.drawn.borrow();
+        let previous = self.action_bars.previous.borrow();
+        let Some(items) = drawn.get(bar).filter(|items| !items.is_empty()).or_else(|| previous.get(bar)) else { return true };
+        let last = self.action_bars.last.get(bar).filter(|last| items.iter().any(|item| &item.focus == *last));
+        last.unwrap_or(&items[0].focus) == focus
     }
 
     pub(super) fn action_bar_focus(&self, bar: &'static str, key: &str, cx: &App) -> FocusHandle {
@@ -83,10 +84,14 @@ impl Workbench {
 
     /// Forgets the items the last frame drew in a bar drawn without `action_bar`'s container.
     pub(super) fn forget_action_bar_items(&self, bar: &'static str) {
-        self.action_bars.drawn.borrow_mut().insert(bar, Vec::new());
+        let drawn = self.action_bars.drawn.borrow_mut().insert(bar, Vec::new());
+        if let Some(drawn) = drawn.filter(|items| !items.is_empty()) {
+            self.action_bars.previous.borrow_mut().insert(bar, drawn);
+        }
     }
 
     /// The bar's items the last frame drew, in their order.
+    #[cfg(test)]
     pub(super) fn drawn_action_bar_items(&self, bar: &'static str) -> Vec<FocusHandle> {
         self.action_bars.drawn.borrow().get(bar).map(|items| items.iter().map(|item| item.focus.clone()).collect()).unwrap_or_default()
     }

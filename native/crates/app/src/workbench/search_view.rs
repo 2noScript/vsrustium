@@ -145,12 +145,12 @@ pub struct SearchView {
 
 impl SearchView {
     pub fn new(cx: &mut Context<Workbench>) -> Self {
-        let input = || SearchInput { value: InputBox::default(), history: HistoryNavigator::new(Vec::new(), HISTORY_LIMIT), view: InputView::default(), focus: cx.focus_handle() };
+        let input = || SearchInput { value: InputBox::default(), history: HistoryNavigator::new(Vec::new(), HISTORY_LIMIT), view: InputView::default(), focus: cx.focus_handle().tab_stop(true) };
         let inputs = [input(), input(), input(), input(), input()];
         SearchView {
             inputs,
-            focus: cx.focus_handle(),
-            toggle_replace_focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
+            toggle_replace_focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             // searchView.ts: `showReplace` without a stored state is true.
             replace_active: true,

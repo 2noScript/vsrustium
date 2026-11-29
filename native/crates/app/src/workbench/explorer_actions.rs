@@ -73,7 +73,7 @@ pub struct RootDrop {
 
 impl ExplorerState {
     pub fn new(cx: &mut gpui::App) -> Self {
-        ExplorerState { focus: cx.focus_handle(), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, root_drop: None, expand_timer: None, scroll: ScrollHandle::new(), find: ExplorerFind::new(cx), type_navigation: Default::default() }
+        ExplorerState { focus: cx.focus_handle().tab_stop(true), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, root_drop: None, expand_timer: None, scroll: ScrollHandle::new(), find: ExplorerFind::new(cx), type_navigation: Default::default() }
     }
 }
 
@@ -221,7 +221,7 @@ impl Workbench {
             });
             bar = bar.child(self.action_bar_item(super::view_panes::FILE_VIEW, command, action.child(self.action_hover(title, command, HoverOptions::action_item())), cx));
         }
-        self.action_bar(super::view_panes::FILE_VIEW, false, Default::default(), bar, cx)
+        self.action_bar(super::view_panes::FILE_VIEW, false, bar, cx)
     }
 
     /// Shown without a hover: the focus is in the pane, its header or its actions, or `workbench.view.alwaysShowHeaderActions` is on.

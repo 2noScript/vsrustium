@@ -435,7 +435,7 @@ impl Workbench {
     /// activates `onView:<id>` (`TreeView.activate`) and fetches the roots.
     pub(super) fn sync_tree_views(&mut self, cx: &mut Context<Self>) {
         for id in self.tree_views.views.iter().map(|view| view.id).collect::<Vec<_>>() {
-            self.tree_views.focus.entry(id.to_owned()).or_insert_with(|| cx.focus_handle());
+            self.tree_views.focus.entry(id.to_owned()).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let shown: Vec<&'static str> = self.tree_views.views.iter().map(|view| view.id).filter(|&id| self.tree_view_body_visible(id)).collect();
         for id in shown.iter().copied().chain(self.tree_views.visible.iter().map(|id| static_id(id)).collect::<Vec<_>>()) {

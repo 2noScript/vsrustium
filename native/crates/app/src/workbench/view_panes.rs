@@ -421,7 +421,7 @@ impl Workbench {
     pub(super) fn layout_panes(&mut self, container: PaneContainer, height: f32, mut descriptors: Vec<(&'static str, bool)>, horizontal: bool, cx: &mut Context<Self>) {
         let panes = self.panes_mut(container);
         for &(id, _) in &descriptors {
-            panes.focus.entry(id).or_insert_with(|| cx.focus_handle());
+            panes.focus.entry(id).or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         let laid_out = panes.view.as_ref().is_some_and(|view| view.horizontal == horizontal && view.ids().len() == descriptors.len() && descriptors.iter().all(|(id, _)| view.ids().contains(id)));
         if laid_out {
@@ -551,40 +551,19 @@ impl Workbench {
             };
             let more = (!pane.draws_more && self.has_view_toggle(container.key())).then(|| self.container_title_more(container, id, cx));
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
-            let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, Default::default(), div().flex().flex_none().child(actions), cx))).children(more);
-            // The title's actions are the tab stop before the view's content.
-            let title = title.on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "tab" && !event.keystroke.modifiers.shift {
-                    cx.stop_propagation();
-                    drop(workbench.execute_command(&format!("{id}.focus"), Vec::new(), window, cx));
-                }
-            }));
-            let body = div().flex_1().min_h_0().flex().flex_col().child(pane.body).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "tab" && event.keystroke.modifiers.shift && workbench.focus_action_bar(id, window, cx) {
-                    cx.stop_propagation();
-                }
-            }));
+            let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, div().flex().flex_none().child(actions), cx))).children(more);
+            let body = div().flex_1().min_h_0().flex().flex_col().child(pane.body);
             return frame.child(title).child(body);
         }
         let bar = container.key();
-        // The title's "..." is the tab stop before the first pane header.
-        let title = self.side_bar_title_text(crate::nls::localize_in(container.container_id(), title).into_owned()).child(self.container_title_more(container, bar, cx)).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key != "tab" || event.keystroke.modifiers.shift {
-                return;
-            }
-            let first = workbench.panes(container).view.as_ref().and_then(|view| view.ids().first().copied());
-            if let Some(focus) = first.and_then(|first| workbench.panes(container).focus.get(first).cloned()) {
-                cx.stop_propagation();
-                window.focus(&focus, cx);
-            }
-        }));
+        let title = self.side_bar_title_text(crate::nls::localize_in(container.container_id(), title).into_owned()).child(self.container_title_more(container, bar, cx));
         frame.child(title).child(self.pane_view_element(container, ordered, window, cx))
     }
 
     /// The container title's "..." as the one item of the title's action bar `bar`.
     fn container_title_more(&self, container: PaneContainer, bar: &'static str, cx: &mut Context<Self>) -> Div {
         let more = self.view_container_more_actions(container.key(), cx);
-        self.action_bar(bar, false, Default::default(), div().flex().flex_none().child(self.action_bar_item(bar, "more", more, cx)), cx)
+        self.action_bar(bar, false, div().flex().flex_none().child(self.action_bar_item(bar, "more", more, cx)), cx)
     }
 
     /// The panes in the pane view's order: the given ones, the moved views' (`prepare_moved_view_panes`), else a
@@ -656,18 +635,7 @@ impl Workbench {
             .when(!collapsed_column, |pane| pane.flex_col())
             .overflow_hidden()
             .child(header)
-            .when_some(body, |pane, body| {
-                // Shift+Tab out of the body reaches the header's actions, else the header: the tab stops before it.
-                pane.child(div().flex_1().min_h_0().flex().flex_col().child(body).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key != "tab" || !event.keystroke.modifiers.shift {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    if !workbench.focus_action_bar(id, window, cx) {
-                        window.focus(&workbench.panes(container).focus[id].clone(), cx);
-                    }
-                })))
-            })
+            .when_some(body, |pane, body| pane.child(div().flex_1().min_h_0().flex().flex_col().child(body)))
             .child(canvas(move |bounds, _, _| _ = tracked.borrow_mut().insert(id, bounds), |_, _, _, _| ()).absolute().inset_0())
             .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
             .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedPane>, _, cx| {
@@ -717,6 +685,7 @@ impl Workbench {
     }
 
     /// A pane header focused by the keyboard, so it draws its focus outline.
+    #[cfg(test)]
     pub(super) fn focus_pane_header(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.explorer_panes.pointer_focused = None;
         window.focus(&self.explorer_panes.focus[id].clone(), cx);
@@ -793,7 +762,7 @@ impl Workbench {
                 .when(id == SCM_HISTORY_VIEW, |header| header.children(self.scm_graph_outdated_badge()))
                 .children(actions.filter(|_| expanded).map(|actions| {
                     let bar = div().flex_none().ml_auto().mr(px(4.)).invisible().when(show_actions || self.pane_hovered(container, id, window), |actions| actions.visible()).child(actions);
-                    self.action_bar(id, false, Default::default(), bar, cx)
+                    self.action_bar(id, false, bar, cx)
                 }))
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
                 .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
@@ -810,40 +779,14 @@ impl Workbench {
                     if workbench.panes_mut(container).pointer_focused.take().is_some() {
                         cx.notify();
                     }
-                    let shift = event.keystroke.modifiers.shift;
-                    // Keys bubbling up from the header's toolbar: Shift+Tab goes back to the header, Tab on to the view.
+                    // Keys bubbling up from the header's toolbar.
                     if !workbench.panes(container).focus[id].is_focused(window) {
-                        if event.keystroke.key == "tab" {
-                            cx.stop_propagation();
-                            match shift {
-                                true => window.focus(&workbench.panes(container).focus[id].clone(), cx),
-                                false => drop(workbench.execute_command(&format!("{id}.focus"), Vec::new(), window, cx)),
-                            }
-                        }
                         return;
                     }
                     let neighbour = match event.keystroke.key.as_str() {
                         // Enter and Space reach `on_click`: gpui clicks a focused element on its activation keys.
                         "left" => return workbench.set_pane_expanded(container, index, false, cx),
                         "right" => return workbench.set_pane_expanded(container, index, true, cx),
-                        // The header's toolbar is the next tab stop.
-                        "tab" if id == TIMELINE_VIEW && expanded && !shift => {
-                            cx.stop_propagation();
-                            return workbench.focus_timeline_toolbar(window, cx);
-                        }
-                        "tab" if expanded && !shift => {
-                            if workbench.focus_action_bar(id, window, cx) {
-                                cx.stop_propagation();
-                            }
-                            return;
-                        }
-                        // The container title's "..." is the tab stop before the first header.
-                        "tab" if shift && index == 0 => {
-                            if workbench.focus_action_bar(container.key(), window, cx) {
-                                cx.stop_propagation();
-                            }
-                            return;
-                        }
                         "up" if index > 0 => index - 1,
                         "down" if index + 1 < count => index + 1,
                         _ => return,

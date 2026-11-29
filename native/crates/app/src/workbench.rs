@@ -688,6 +688,7 @@ impl Render for Workbench {
             .text_color(self.color("foreground"))
             .text_size(px(13.))
             .capture_key_up(cx.listener(|workbench, _: &gpui::KeyUpEvent, _, cx| workbench.reset_keybinding_hold_mode(cx)))
+            .on_key_down(cx.listener(Self::tab_key_down))
             .child(grid)
             .children(self.debug_toolbar(window, cx))
             .children(self.breadcrumbs_picker_widget(window, cx))
@@ -802,7 +803,7 @@ impl Workbench {
             document_symbols: Default::default(),
             references_peek: references_peek::ReferencesPeek::new(cx),
             outline_pane: outline_pane::OutlinePane::new(cx),
-            open_editors_focus: cx.focus_handle(),
+            open_editors_focus: cx.focus_handle().tab_stop(true),
             open_editors_focused_row: None,
             open_editors_scroll: Default::default(),
             hierarchy_peek: hierarchy_peek::HierarchyPeek::new(cx),
@@ -837,12 +838,12 @@ impl Workbench {
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
             file_system_providers: HashSet::new(),
-            editor_focus: cx.focus_handle(),
+            editor_focus: cx.focus_handle().tab_stop(true),
             multi_diff_file_list_focus: cx.focus_handle(),
-            editor_tab_focus: cx.focus_handle(),
+            editor_tab_focus: cx.focus_handle().tab_stop(true),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),
-            status_bar_focus: cx.focus_handle(),
+            status_bar_focus: cx.focus_handle().tab_stop(true),
             content_hover_focus: cx.focus_handle(),
             debug_hover_focus: cx.focus_handle(),
             standalone_color_picker_focus: cx.focus_handle(),
@@ -932,7 +933,7 @@ impl Workbench {
             locked_scroll_panes: Vec::new(),
             session_pins: HashMap::new(),
             comments: comments::Comments::new(cx),
-            problems_focus: cx.focus_handle(),
+            problems_focus: cx.focus_handle().tab_stop(true),
             refactor_preview: Default::default(),
             breakpoint_widget: None,
             testing: Default::default(),
@@ -1330,8 +1331,9 @@ impl Workbench {
         for bar in toolbars {
             self.forget_action_bar_items(bar);
         }
-        let title_item = |bar: &'static str, key: &str, item: Stateful<Div>, cx: &gpui::App| self.action_bar_item(bar, key, item, cx).into_any_element();
-        let title_bar_toolbar = |bar: &'static str, toolbar: Div, cx: &mut Context<Self>| self.action_bar(bar, false, self.title_bar_tab_order(bar, toolbars, auxiliary), toolbar, cx);
+        // commandCenterControl.ts: the center is a nested toolbar, a tab stop of its own after the navigation buttons'.
+        let title_item = |bar: &'static str, key: &str, item: Stateful<Div>, cx: &gpui::App| self.action_bar_item_with_tab_stop(bar, key, key == "center", item, cx).into_any_element();
+        let title_bar_toolbar = |bar: &'static str, toolbar: Div, cx: &mut Context<Self>| self.action_bar(bar, false, toolbar, cx);
         let title = div().id("window-title").flex().items_center().map(|title| match command_center_visible {
             // commandCenterControl.ts: the navigation buttons and the center are `MenuId.CommandCenter`'s toolbar.
             true => {
@@ -1456,7 +1458,7 @@ impl Workbench {
             .flex()
             .gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!compact, |right| right.children(self.update_title_bar_entry(update_bar, self.title_bar_tab_order(update_bar, toolbars, auxiliary), !auxiliary, cx)))
+            .when(!compact, |right| right.children(self.update_title_bar_entry(update_bar, !auxiliary, cx)))
             .child(title_bar_toolbar(actions_bar, div().flex().gap(px(4.)).children(actions), cx));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
@@ -1483,14 +1485,6 @@ impl Workbench {
             Some(part) => TITLE_BAR_TOOLBARS.map(|bar| self.part_action_bar(bar, part)),
             None => TITLE_BAR_TOOLBARS,
         }
-    }
-
-    /// titlebarPart.ts's toolbars in the DOM order, each one tab stop, before the activity bar in the main window;
-    /// an editor window's editor part comes after them (`move_tab_focus`).
-    fn title_bar_tab_order(&self, bar: &'static str, toolbars: [&'static str; 3], auxiliary: bool) -> action_bar::TabOrder {
-        let at = toolbars.iter().position(|toolbar| *toolbar == bar).expect("a title bar toolbar");
-        let after = if auxiliary { None } else { Some("activity") };
-        action_bar::TabOrder { previous: toolbars[..at].iter().rev().copied().collect(), next: toolbars[at + 1..].iter().copied().chain(after).collect() }
     }
 
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
@@ -1592,7 +1586,6 @@ impl Workbench {
             .child(self.action_bar(
                 "activity",
                 true,
-                action_bar::TabOrder { previous: TITLE_BAR_TOOLBARS.iter().rev().copied().collect(), next: vec!["global-activity"] },
                 div()
                     .flex()
                     .flex_col()
@@ -1606,7 +1599,7 @@ impl Workbench {
             // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
             .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
-            .child(self.action_bar("global-activity", true, action_bar::TabOrder { previous: vec!["activity"], next: Vec::new() }, div().child(self.action_bar_item("global-activity", "manage",
+            .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .id("manage")
                     .role(gpui::Role::Button)
