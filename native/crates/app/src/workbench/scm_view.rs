@@ -596,7 +596,7 @@ impl Workbench {
     }
 
     /// The `ISCMResource` argument a resource menu action gets, as `MainThreadSCMResource.toJSON`.
-    fn resource_arg(provider: &Provider, group: &Group, resource: &Resource) -> Value {
+    pub(super) fn resource_arg(provider: &Provider, group: &Group, resource: &Resource) -> Value {
         json!({ "$mid": 3, "sourceControlHandle": provider.handle, "groupHandle": group.handle, "handle": resource.handle })
     }
 
@@ -678,7 +678,7 @@ impl Workbench {
             let tree = self.scm_tree_mode();
             for row in self.scm_rows(&root, &group.resources, &collapsed) {
                 rows.push(match row {
-                    TreeRow::Folder { path, label, depth } => self.scm_folder_row(provider, group, path, label, depth + level, cx).into_any_element(),
+                    TreeRow::Folder { path, label, depth } => self.scm_folder_row(provider, group, path, label, depth + level, window, cx).into_any_element(),
                     TreeRow::Resource { index, depth } => self.scm_resource_row(provider, group, &group.resources[index], tree.then_some(depth), level, window, cx).into_any_element(),
                 });
             }

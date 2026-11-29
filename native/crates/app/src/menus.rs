@@ -75,6 +75,8 @@ pub enum MenuId {
     ScmTitle,
     ScmResourceGroupContext,
     ScmResourceStateContext,
+    /// `MenuId.SCMResourceFolderContext`: a tree mode folder row's actions and context menu.
+    ScmResourceFolderContext,
     ScmInputBox,
     /// `MenuId.SCMSourceControl`: a repository row's context menu.
     ScmSourceControl,
@@ -874,7 +876,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 44] = [
+const API_MENUS: [(&str, MenuId); 45] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -883,6 +885,7 @@ const API_MENUS: [(&str, MenuId); 44] = [
     ("scm/title", MenuId::ScmTitle),
     ("scm/resourceGroup/context", MenuId::ScmResourceGroupContext),
     ("scm/resourceState/context", MenuId::ScmResourceStateContext),
+    ("scm/resourceFolder/context", MenuId::ScmResourceFolderContext),
     ("scm/inputBox", MenuId::ScmInputBox),
     ("scm/change/title", MenuId::ScmChangeContext),
     ("diffEditor/gutter/hunk", MenuId::DiffEditorHunkToolbar),
