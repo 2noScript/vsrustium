@@ -80,7 +80,7 @@ impl Workbench {
 
     /// The tabs of one bar of the active group, `upper` for the sticky tabs' own bar: the sticky ones that stay in
     /// place, then the scrolled ones with their scrollbar.
-    pub(super) fn tab_bar_tabs(&self, tabs: Range<usize>, upper: bool, height: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn tab_bar_tabs(&self, tabs: Range<usize>, upper: bool, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let group = self.editors.id;
         let scroll = self.tab_scroll(group, upper);
         let active = self.editors.active_index().expect("tab bars are drawn only with an editor open");
@@ -117,7 +117,7 @@ impl Workbench {
             .flex()
             .child(canvas(move |bounds, _, _| measured.area_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
-            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.tab(index, index == active, row(index), cx))))
+            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.tab(index, index == active, row(index), window, cx))))
             // The tabs' overflow also clips vertically in GPUI, so the scrolled box reaches into the part's top
             // border row, where the active tab's fill starts.
             .child(
@@ -133,7 +133,7 @@ impl Workbench {
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&scroll.handle)
-                    .children(scrolled.map(|index| self.tab(index, index == active, row(index), cx))),
+                    .children(scrolled.map(|index| self.tab(index, index == active, row(index), window, cx))),
             )
             .child(self.list_scroll_layer(ListId::EditorTabs { group, upper }, cx))
             // After the tabs' prepaint: their bounds are this frame's.

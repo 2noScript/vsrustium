@@ -604,7 +604,7 @@ impl Workbench {
     }
 
     /// The merge editor's `navigation` actions of the editor title: Open File, previous and next unhandled conflict.
-    pub(in crate::workbench) fn merge_title_actions(&self, cx: &mut Context<Self>) -> Vec<(f64, gpui::AnyElement)> {
+    pub(in crate::workbench) fn merge_title_actions(&self, cx: &mut Context<Self>) -> Vec<(f64, gpui::Stateful<Div>)> {
         if self.editors.active_merge().is_none() {
             return Vec::new();
         }
@@ -615,7 +615,7 @@ impl Workbench {
         ];
         actions
             .into_iter()
-            .map(|(order, command, icon, title)| (order, self.merge_toolbar_button(command, icon, title, cx).into_any_element()))
+            .map(|(order, command, icon, title)| (order, self.merge_toolbar_button(command, icon, title, cx)))
             .collect()
     }
 

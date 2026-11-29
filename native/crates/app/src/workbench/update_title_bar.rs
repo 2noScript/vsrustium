@@ -165,7 +165,7 @@ impl Workbench {
                 .size_full(),
             );
         // titlebarPart.ts: `MenuId.TitleBarUpdate` is a toolbar of its own, one tab stop.
-        Some(self.action_bar(TOOLBAR, false, super::action_bar::TabOrder { previous: Vec::new(), next: vec!["activity"] }, div().child(entry), cx))
+        Some(self.action_bar(TOOLBAR, false, self.title_bar_tab_order(TOOLBAR), div().child(entry), cx))
     }
 
     /// updateTitleBarEntry.ts: `workbench.action.showHover` on the focused entry shows its tooltip focused
