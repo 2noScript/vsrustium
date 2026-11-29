@@ -371,6 +371,7 @@ pub struct Workbench {
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
     auto_save: auto_save::AutoSave,
     text_files: text_files::TextFiles,
+    settings_watcher: configuration::SettingsWatcher,
     find: find_widget::FindWidget,
     /// The line and whether on its folding control a press may toggle a fold (folding.ts `mouseDownInfo`).
     fold_mouse_down: Option<(usize, bool)>,
@@ -729,6 +730,7 @@ impl Workbench {
             unusual_line_terminators: Default::default(),
             auto_save: Default::default(),
             text_files: Default::default(),
+            settings_watcher: Default::default(),
             find: find_widget::FindWidget::new(cx),
             fold_mouse_down: None,
             text_area_left: Rc::default(),
@@ -2080,7 +2082,7 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2120,7 +2122,7 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2152,7 +2154,7 @@ mod tests {
         std::fs::write(&file, "ab").unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench.watch_editor_focus(window, cx);
             workbench
@@ -2192,7 +2194,7 @@ mod tests {
         std::fs::write(&user_file, rules).unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user_file.clone(), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user_file.clone());
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2230,7 +2232,7 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2278,7 +2280,7 @@ mod tests {
         host.installed_extensions_registered = true;
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), host, cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("code-gpui-fold-cursor-keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("code-gpui-fold-cursor-keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2314,7 +2316,7 @@ mod tests {
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2395,7 +2397,7 @@ mod tests {
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[typescript]), crate::default_settings(), HostSync::new(sender), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2436,7 +2438,7 @@ mod tests {
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2467,7 +2469,7 @@ mod tests {
         std::fs::write(&file, "the cat\nand the dog\nthe end").unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });

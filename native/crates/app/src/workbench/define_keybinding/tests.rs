@@ -84,7 +84,7 @@ fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut Test
             cx,
         );
         workbench.set_command_palette_menu(crate::command_palette::menu(&[]));
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.clone(), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.clone());
         workbench
     });
     let resource = crate::editor::uri_string(files::user_data::SCHEME, &file);

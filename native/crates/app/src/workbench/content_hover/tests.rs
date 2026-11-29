@@ -422,7 +422,7 @@ fn the_keys_scroll_a_focused_hover(cx: &mut TestAppContext) {
     });
     assert!(max > 2. * height, "the hover overflows: {max} past {height}");
     let keybindings = dir.join("User/keybindings.json");
-    workbench.update(cx, |workbench, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings, cx));
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings));
     let mut tops = Vec::new();
     for keys in ["down", "pagedown", "right", "end", "up", "home", "up", "left"] {
         cx.simulate_keystrokes(keys);
@@ -547,7 +547,7 @@ fn the_accessible_view_reads_a_workbench_hover(cx: &mut TestAppContext) {
     assert_eq!(focus_keys(&workbench, cx), [false, false, false]);
     // With Escape bound, the hover's own keydown listener still hides it.
     std::fs::write(dir.join("keybindings.json"), r#"[{ "key": "escape", "command": "notifications.hideToasts" }]"#).unwrap();
-    workbench.update(cx, |workbench, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx));
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
     cx.simulate_keystrokes("escape");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)), None);
     assert!(accessible_view(&workbench, cx).is_none());

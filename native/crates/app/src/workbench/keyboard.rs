@@ -4,9 +4,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
+use files::watcher::{Change, Watcher};
 use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui::{Context, Keystroke, Task, Window};
 use serde_json::{Value, json};
 
@@ -25,6 +27,8 @@ pub struct Keybindings {
     overrides: Vec<Item>,
     /// `<user data>/User/keybindings.json`.
     pub(super) user_file: Option<PathBuf>,
+    watcher: Option<Watcher>,
+    reload: Option<Task<()>>,
     pub resolver: Resolver,
     /// Counts the resolver's rebuilds, so the Keyboard Shortcuts editor knows its rows are stale.
     pub(super) generation: u64,
@@ -38,48 +42,65 @@ pub struct Keybindings {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false }
     }
 }
 
 impl Workbench {
-    /// Sets the default and user keybindings, and reloads the user's file when it changes on disk.
-    pub fn load_keybindings(&mut self, defaults: Vec<Item>, user_file: PathBuf, cx: &mut Context<Self>) {
+    /// Sets the default and user keybindings.
+    pub fn load_keybindings(&mut self, defaults: Vec<Item>, user_file: PathBuf) {
         self.keybindings.user_file = Some(user_file.clone());
         self.set_default_keybindings(defaults);
         let menu = std::mem::take(&mut self.quick_access.menu);
         self.set_command_palette_menu(menu);
         self.set_user_keybindings(keybindings::user_keybindings(&user_file));
-        // shortcut: the file is polled once a second where the reference has a file watcher; no watcher crate is in the port.
+    }
+
+    /// Reloads the user's keybindings.json when it changes on disk. Apart from `load_keybindings`: the watcher's
+    /// thread wakes the window from outside the test scheduler.
+    pub fn start_keybindings_watcher(&mut self, cx: &mut Context<Self>) {
+        let (sender, mut receiver) = mpsc::unbounded::<Vec<Change>>();
+        let watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
+            Ok(watcher) => watcher,
+            Err(error) => return eprintln!("[Keybindings] {error}"),
+        };
+        self.keybindings.watcher = Some(watcher);
+        self.watch_user_keybindings();
         cx.spawn(async move |workbench, cx| {
-            let modified = |path: &PathBuf| std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
-            let mut watched = user_file;
-            let mut seen: Option<SystemTime> = modified(&watched);
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                // A profile switch moves the file; its change was applied then.
-                let Ok(Some(user_file)) = workbench.read_with(cx, |workbench, _| workbench.keybindings.user_file.clone()) else { return };
-                if user_file != watched {
-                    seen = modified(&user_file);
-                    watched = user_file;
-                    continue;
-                }
-                let now = modified(&user_file);
-                if now == seen {
-                    continue;
-                }
-                seen = now;
-                let overrides = keybindings::user_keybindings(&user_file);
-                let updated = workbench.update(cx, |workbench, cx| {
-                    workbench.set_user_keybindings(overrides);
-                    cx.notify();
-                });
-                if updated.is_err() {
+            while let Some(changes) = receiver.next().await {
+                if workbench.update(cx, |workbench, cx| workbench.user_keybindings_changed(&changes, cx)).is_err() {
                     return;
                 }
             }
         })
         .detach();
+    }
+
+    /// keybindingService.ts `UserKeybindings.watch`: the folder of the profile's keybindings.json, which may not exist
+    /// yet; a profile switch watches the new one.
+    pub(super) fn watch_user_keybindings(&mut self) {
+        let (Some(watcher), Some(user_file)) = (self.keybindings.watcher.as_mut(), &self.keybindings.user_file) else { return };
+        watcher.unwatch(0);
+        let folder = user_file.parent().expect("keybindings.json has a folder");
+        if let Err(error) = watcher.watch(0, folder, false, &[]) {
+            eprintln!("[Keybindings] {}: {error}", folder.display());
+        }
+    }
+
+    /// `reloadConfigurationScheduler`: a change of the file reads it again 50 ms after the last one.
+    fn user_keybindings_changed(&mut self, changes: &[Change], cx: &mut Context<Self>) {
+        let Some(user_file) = self.keybindings.user_file.clone() else { return };
+        if !changes.iter().any(|change| change.path == user_file) {
+            return;
+        }
+        self.keybindings.reload = Some(cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let overrides = keybindings::user_keybindings(&user_file);
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.set_user_keybindings(overrides);
+                cx.notify();
+            });
+        }));
     }
 
     /// The keybindings the core and extensions contribute; `set_user_keybindings` puts them in the resolver.
@@ -170,9 +191,9 @@ impl Workbench {
         if self.keybindings.logging {
             let m = &keystroke.modifiers;
             let modifiers: Vec<&str> = [(m.control, "ctrl"), (m.shift, "shift"), (m.alt, "alt"), (m.platform, "meta")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
-            // shortcut: GPUI keystrokes carry no DOM keyCode (`e.keyCode` of printKeyboardEvent), so it is left out.
             let code = native_event.map_or("", |event| event.code);
-            self.log_keybinding(&format!("/ Received  keydown event - modifiers: [{}], code: {code}, key: {}", modifiers.join(","), keystroke.key));
+            let key_code = crate::keybindings::key_codes::EVENT_KEY_CODES[chord.key];
+            self.log_keybinding(&format!("/ Received  keydown event - modifiers: [{}], code: {code}, keyCode: {key_code}, key: {}", modifiers.join(","), keystroke.key));
             self.log_keybinding(&format!("| Converted keydown event - modifiers: [{}], code: {code}, keyCode: {} ('{}')", modifiers.join(","), chord.key, crate::keybindings::key_codes::KEY_CODES[chord.key].0));
         }
         // isKeyInComposition: the IME owns the keys while it composes.

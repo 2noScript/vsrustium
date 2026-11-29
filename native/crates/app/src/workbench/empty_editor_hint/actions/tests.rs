@@ -22,9 +22,9 @@ fn labels(groups: Vec<Vec<Entry>>) -> Vec<String> {
 fn the_actions_hint_offers_the_last_picked_editor_first_and_escape_closes_it(cx: &mut TestAppContext) {
     let (workbench, cx, _, _) = open(cx, "empty-hint-actions", "text");
     let hex = json!({ "displayName": "Hex", "contributes": { "customEditors": [{ "viewType": "hexEditor.hexedit", "displayName": "Hex Editor", "priority": "option", "selector": [{ "filenamePattern": "*" }] }] } });
-    workbench.update(cx, |workbench, cx| {
+    workbench.update(cx, |workbench, _| {
         let app_root = workbench.app_root.clone();
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
         workbench.extensions.push(ScannedExtension { id: "ms-vscode.hexeditor".into(), location: std::path::PathBuf::new(), description: hex });
         workbench.update_setting(ACTIONS_SETTING, json!(true));
     });

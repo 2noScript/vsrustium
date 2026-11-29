@@ -687,7 +687,7 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[rust]), crate::default_settings(), HostSync::new(sender), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });

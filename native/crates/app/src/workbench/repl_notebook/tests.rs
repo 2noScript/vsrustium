@@ -66,7 +66,7 @@ fn a_notebook_shown_as_repl_executes_its_last_cell(cx: &mut TestAppContext) {
 
     let hint = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.input_hint_keybinding().map(|chord| chord.key_caps()));
     assert_eq!(hint(cx), None, "no keybindings loaded yet");
-    workbench.update(cx, |workbench, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"), cx));
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
     assert_eq!(hint(cx), Some(vec!["Enter".to_owned()]));
     workbench.update(cx, |workbench, _| workbench.update_setting("interactiveWindow.executeWithShiftEnter", json!(true)));
     assert_eq!(hint(cx), Some(vec!["⇧".to_owned(), "Enter".to_owned()]));
