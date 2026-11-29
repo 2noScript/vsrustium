@@ -357,6 +357,45 @@ fn progress_at_a_view_container_badges_its_activity_bar_item(cx: &mut TestAppCon
     assert!(!badges(window_cx).contains(&Badge::Progress));
 }
 
+/// compositeBarActions.ts `CompositeBarActionViewItem` click: Source Control, Run and Debug and Extensions open their views.
+#[gpui::test]
+fn the_source_control_run_and_debug_and_extensions_items_open_their_views(cx: &mut TestAppContext) {
+    use crate::workbench::search_view::SideBarView;
+    let dir = std::env::temp_dir().join(format!("code-gpui-activity-clicks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, window_cx) = open(Some(dir.clone()), &stores(), cx);
+    for (container, view) in [("workbench.view.scm", SideBarView::Scm), ("workbench.view.debug", SideBarView::Debug), ("workbench.view.extensions", SideBarView::Extensions)] {
+        window_cx.run_until_parked();
+        let center = window_cx.debug_bounds(container).unwrap_or_else(|| panic!("the {container} item")).center();
+        window_cx.simulate_click(center, Modifiers::none());
+        assert!(workbench.read_with(window_cx, |workbench, _| workbench.side_bar_view == view), "{container} opens its view");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// scm/browser/activity.ts `SCMActiveRepositoryController` count badge and extensionsViewlet.ts `StatusUpdater`: the
+/// Source Control item counts the changes, the Extensions item the extensions that need a restart.
+#[gpui::test]
+fn the_source_control_and_extensions_items_badge_their_counts(cx: &mut TestAppContext) {
+    use super::super::activity::Badge;
+    use serde_json::{Value, json};
+    let (workbench, window_cx) = open(None, &stores(), cx);
+    let badges = |container: &'static str, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.container_badges(container));
+    assert!(!badges("workbench.view.scm", window_cx).iter().any(|badge| matches!(badge, Badge::Number(1..))));
+    assert!(!badges("workbench.view.extensions", window_cx).iter().any(|badge| matches!(badge, Badge::Number(1..))));
+
+    let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, json!(false), input];
+    workbench.update_in(window_cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register, window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 3 })], window, cx));
+        let location = std::path::PathBuf::from("/pub.a");
+        workbench.extensions_viewlet.installed = vec![exthost::scan::ScannedExtension { id: "pub.a".into(), location, description: json!({ "name": "a", "isBuiltin": false }) }];
+    });
+    assert!(badges("workbench.view.scm", window_cx).contains(&Badge::Number(3)));
+    assert!(badges("workbench.view.extensions", window_cx).contains(&Badge::Number(1)));
+}
+
 /// progressService.ts `withCompositeProgress`: the Explorer's progress bar along its title's bottom after
 /// `options.delay`, infinite until an increment makes it worked of 100, gone at the end; a view location's progress
 /// is the view's own bar.

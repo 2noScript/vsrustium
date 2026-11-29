@@ -63,6 +63,10 @@ const TAB_STRIP_HEIGHT: f32 = 32.;
 const SINGLE_TAB_TITLE_HEIGHT: f32 = 35.;
 /// The sticky tabs' own bar above the strip (`pinnedTabsOnSeparateRow`), measured in the reference.
 const UPPER_TAB_BAR_HEIGHT: f32 = 30.;
+/// multiEditorTabsControl.ts `createTab`: each tab's ActionBar with its close action, one tab stop per tab.
+pub(super) const TAB_ACTIONS: &str = "editor-tab-actions";
+/// The group title's editor actions toolbar (editorTabsControl.ts `createEditorActionsToolBar`).
+pub(super) const EDITOR_ACTIONS: &str = "editor-actions";
 
 #[derive(Clone, Copy, PartialEq)]
 enum TabRow {
@@ -86,6 +90,8 @@ impl Workbench {
         let editor = self.editors.pane_editor().expect("text editor part is drawn only with an editor open");
         if !self.editor_groups.drawing_inactive {
             self.schedule_unusual_line_terminators_check(editor, window, cx);
+            self.forget_action_bar_items(TAB_ACTIONS);
+            self.forget_action_bar_items(EDITOR_ACTIONS);
         }
         // A compact part has NoEditorTabsControl as `showTabs: none` has.
         let show_tabs = if self.drawing_compact_part() { "none" } else { self.editor_show_tabs() };
@@ -185,7 +191,7 @@ impl Workbench {
             .bg(self.tab_strip_background())
             .when(!two_bars, |lower| self.clip_to_part_corners(lower))
             .child(bottom_line)
-            .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, cx))
+            .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, window, cx))
             .children(actions);
         if !two_bars {
             return lower;
@@ -199,39 +205,56 @@ impl Workbench {
             .pl(px(2.))
             .flex()
             .bg(self.tab_strip_background())
-            .child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., cx));
+            .child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., window, cx));
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
     }
 
     /// The editor actions toolbar of a group title (`MenuId.EditorTitle`, Split Editor, lock, more), drawn only with
-    /// `workbench.editor.editorActionsLocation: default` and tabs (editorTabsControl.ts `editorActionsEnabled`).
+    /// `workbench.editor.editorActionsLocation: default` and tabs (editorTabsControl.ts `editorActionsEnabled`). The
+    /// active group's is a tab stop.
     fn editor_title_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if self.editor_actions_location() != "default" {
             return None;
         }
         let icon_color = self.color("icon.foreground");
-        Some(div().flex_none().flex().items_center().children(self.editor_title_primary_actions(icon_color, window, cx)).child(self.editor_title_more_button(icon_color, false, cx)))
+        let bar = (!self.editor_groups.drawing_inactive).then_some(EDITOR_ACTIONS);
+        let more = self.title_action(bar, "more", self.editor_title_more_button(icon_color, false, cx), cx);
+        let toolbar = div().flex_none().flex().items_center().children(self.editor_title_primary_actions(bar, icon_color, window, cx)).child(more);
+        Some(match bar {
+            Some(bar) => self.action_bar(bar, false, Default::default(), toolbar, cx),
+            None => toolbar,
+        })
+    }
+
+    /// An editor title action, an item of `bar` when the toolbar is one.
+    pub(super) fn title_action(&self, bar: Option<&'static str>, key: &str, action: gpui::Stateful<Div>, cx: &gpui::App) -> gpui::AnyElement {
+        match bar {
+            Some(bar) => self.action_bar_item(bar, key, action, cx).into_any_element(),
+            None => action.into_any_element(),
+        }
     }
 
     /// The editor title toolbar's primary actions; the title bar shows them in `color` when the editor actions are there.
-    pub(super) fn editor_title_primary_actions(&self, color: gpui::Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn editor_title_primary_actions(&self, bar: Option<&'static str>, color: gpui::Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut actions = Vec::new();
         // searchEditor.contribution.ts: Rerun Search sits in the editor title of a search editor.
         if self.active_search_editor().is_some() {
-            actions.push(self.icon("refresh", 22., 16., color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+            let rerun = self.icon("refresh", 22., 16., color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
                 workbench.execute_command("rerunSearchEditorSearch", Vec::new(), window, cx);
-            })).into_any_element());
+            }));
+            actions.push(self.title_action(bar, "rerun", rerun, cx));
         }
         // A group that is not active shows only the overflow menu.
         if self.editor_groups.drawing_inactive {
             return actions;
         }
-        actions.extend(self.editor_title_actions(window, cx));
-        actions.push(self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+        actions.extend(self.editor_title_actions(bar, window, cx));
+        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
             workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
-        })).into_any_element());
-        actions.extend(self.lock_group_action(self.editors.id, cx));
-        actions.extend(self.editor_title_close_action(color, cx).map(IntoElement::into_any_element));
+        }));
+        actions.push(self.title_action(bar, "split", split, cx));
+        actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
+        actions.extend(self.editor_title_close_action(color, cx).map(|close| self.title_action(bar, "close", close, cx)));
         actions
     }
 
@@ -366,8 +389,8 @@ impl Workbench {
 
     /// The `navigation` group of `MenuId.EditorTitle` by order: the diff editor's built-in actions and the
     /// extensions' `editor/title` items, run with the active editor's resource.
-    fn editor_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut actions = self.diff_title_actions(cx);
+    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut items = self.diff_title_actions(cx);
         let mut context = self.key_context(window);
         // A notebook's cell editors keep `editorLangId` in their own scoped context, which the title does not see.
         if self.active_notebook_editor().is_some() {
@@ -377,9 +400,11 @@ impl Workbench {
         if let Some(editor) = self.editors.pane_editor().filter(|_| self.editors.active().is_some_and(is_comment_input)) {
             context.insert("editorLangId".into(), json!(editor.document().language_id));
         }
-        actions.extend(self.multi_diff_title_actions(&context, cx));
-        actions.extend(self.merge_title_actions(cx));
-        actions.extend(self.terminal_editor_title_action(cx).map(|action| (0., action)));
+        items.extend(self.multi_diff_title_actions(&context, cx));
+        items.extend(self.merge_title_actions(cx));
+        // Keyed by their place: actionbar.ts keeps the focused item's index when the actions change.
+        let mut actions: Vec<_> = items.into_iter().enumerate().map(|(key, (order, action))| (order, self.title_action(bar, &key.to_string(), action, cx))).collect();
+        actions.extend(self.terminal_editor_title_action(bar, cx).map(|action| (0., action)));
         let resource = self.editors.pane_editor().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
         // preferences.contribution.ts `_workbench.openUserSettingsEditor` (order 1) on a user settings.json outside a
@@ -389,15 +414,19 @@ impl Workbench {
         for (order, icon, title, command, shown) in [(1., "go-to-file", "Open Settings (UI)", "workbench.action.openSettings2", settings_file), (f64::MAX, "editor-layout", "Toggle Layout", "workbench.action.toggleSplitEditorInGroupLayout", side_by_side)] {
             if shown {
                 let button = self.icon(icon, 22., 16., foreground).id(title).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
-                actions.push((order, button.into_any_element()));
+                actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
             }
         }
         for item in self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
             match &item.entry {
-                crate::menus::Entry::Command { id, .. } => actions.push((item.order, self.command_button(id, item.title.clone(), resource.clone(), foreground, cx).into_any_element())),
+                crate::menus::Entry::Command { id, .. } => {
+                    let button = self.command_button(id, item.title.clone(), resource.clone(), foreground, cx);
+                    actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
+                }
                 // layoutActions.ts: the only workbench submenu here, with its `Codicon.gear` icon.
                 crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::NotebookEditorLayoutConfigure, .. } => {
-                    actions.push((item.order, self.submenu_button(*submenu, "gear", item.title.clone(), foreground, cx).into_any_element()));
+                    let button = self.submenu_button(*submenu, "gear", item.title.clone(), foreground, cx);
+                    actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
                 crate::menus::Entry::Submenu { .. } => {}
             }
@@ -544,7 +573,7 @@ impl Workbench {
     }
 
     /// A tab sized to its label (tab.sizing fit): 8px before the label, 30.5px after it for the close action.
-    fn tab(&self, index: usize, active: bool, row: TabRow, cx: &mut Context<Self>) -> Div {
+    fn tab(&self, index: usize, active: bool, row: TabRow, window: &Window, cx: &mut Context<Self>) -> Div {
         let editor = &self.editors.editors[index];
         let upper = row == TabRow::Upper;
         // connectedEditorTabs.css: the upper bar's tabs are 28px high, their label and icon 2px from the top.
@@ -630,6 +659,10 @@ impl Workbench {
                     false => drop(workbench.close_editors(vec![index], window, cx)),
                 }
             }));
+        // Each tab's ActionBar is a tab stop of the active group, its action shown while focused.
+        let action_bar = !self.editor_groups.drawing_inactive;
+        let close = if action_bar { self.action_bar_item(TAB_ACTIONS, &index.to_string(), close, cx) } else { close };
+        let close_focused = action_bar && self.action_bar_focus(TAB_ACTIONS, &index.to_string(), cx).is_focused(window);
         let tab = div()
             .id(("tab", index))
             .relative()
@@ -675,7 +708,7 @@ impl Workbench {
             .group(tab_group.clone())
             .when(!compact, |tab| {
                 let close_top = if upper { 4. } else { 5.5 };
-                tab.child(div().absolute().top(px(close_top)).right(px(6.5)).when(!(active || dirty || sticky), |close| close.invisible().group_hover(tab_group, |close| close.visible())).child(close))
+                tab.child(div().absolute().top(px(close_top)).right(px(6.5)).when(!(active || dirty || sticky || close_focused), |close| close.invisible().group_hover(tab_group, |close| close.visible())).child(close))
             });
         if !active {
             return div().h_full().flex_none().child(tab);

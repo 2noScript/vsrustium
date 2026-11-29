@@ -8,7 +8,7 @@ use config::configuration::Overrides;
 use config::indentation::creation_options;
 use config::service::Target;
 use files::encoding::{self, SUPPORTED_ENCODINGS};
-use gpui::{Context, PromptLevel, Window};
+use gpui::{App, Context, FocusHandle, PromptLevel, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -551,10 +551,11 @@ impl Workbench {
             return true;
         }
         if self.editor_focus.is_focused(window) && self.tab_focus_mode() {
-            // The DOM order puts the group's title, with its active tab, before the editor.
             match backwards {
-                true if self.editor_show_tabs() == "multiple" && !self.drawing_compact_part() => window.focus(&self.editor_tab_focus, cx),
-                true => {}
+                true => {
+                    let stops = self.group_title_tab_stops(cx);
+                    self.focus_group_title_stop(stops.len(), backwards, &stops, window, cx);
+                }
                 false => {
                     self.status_entry_focus.remove(&window.window_handle().window_id());
                     window.focus(&self.status_bar_focus, cx);
@@ -562,10 +563,13 @@ impl Workbench {
             }
             return true;
         }
-        if self.editor_tab_focus.is_focused(window) {
-            if !backwards {
-                window.focus(&self.editor_focus, cx);
-            }
+        let stops = self.group_title_tab_stops(cx);
+        let current = match self.focused_action_bar(window) == Some(super::editor_view::EDITOR_ACTIONS) {
+            true => stops.iter().position(Option::is_none),
+            false => stops.iter().position(|stop| stop.as_ref().is_some_and(|stop| stop.is_focused(window))),
+        };
+        if let Some(current) = current {
+            self.focus_group_title_stop(current, backwards, &stops, window, cx);
             return true;
         }
         if self.status_bar_focus.is_focused(window) {
@@ -575,6 +579,41 @@ impl Workbench {
             return true;
         }
         false
+    }
+
+    /// The active group title's tab stops in the DOM order: the active tab, each tab's close action, then the
+    /// editor actions toolbar (`None`).
+    fn group_title_tab_stops(&self, cx: &App) -> Vec<Option<FocusHandle>> {
+        let closes = self.drawn_action_bar_items(super::editor_view::TAB_ACTIONS);
+        let tabs_drawn = self.editor_show_tabs() == "multiple" && !self.drawing_compact_part();
+        let mut stops = Vec::new();
+        for index in 0..self.editors.editors.len() {
+            if tabs_drawn && self.editors.active_index() == Some(index) {
+                stops.push(Some(self.editor_tab_focus.clone()));
+            }
+            let close = self.action_bar_focus(super::editor_view::TAB_ACTIONS, &index.to_string(), cx);
+            if closes.contains(&close) {
+                stops.push(Some(close));
+            }
+        }
+        if !self.drawn_action_bar_items(super::editor_view::EDITOR_ACTIONS).is_empty() {
+            stops.push(None);
+        }
+        stops
+    }
+
+    /// Moves the focus from the stop at `current` (`stops.len()` is the editor) to the one before or after it.
+    fn focus_group_title_stop(&mut self, current: usize, backwards: bool, stops: &[Option<FocusHandle>], window: &mut Window, cx: &mut Context<Self>) {
+        let target = match backwards {
+            true if current == 0 => return,
+            true => current - 1,
+            false => current + 1,
+        };
+        match stops.get(target) {
+            Some(Some(stop)) => window.focus(stop, cx),
+            Some(None) => drop(self.focus_action_bar(super::editor_view::EDITOR_ACTIONS, window, cx)),
+            None => window.focus(&self.editor_focus, cx),
+        }
     }
 }
 

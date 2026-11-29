@@ -648,8 +648,10 @@ impl Workbench {
     }
 
     /// `runStepCommand`: `command:` links run with their JSON arguments, other links go to the opener.
-    // shortcut: `command:toSide:` runs in the one editor group; side groups come with editor splits (milestone 11).
     fn run_step_command(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if href.starts_with("command:toSide:") {
+            self.focus_side_editor_group(window, cx);
+        }
         let Some(command) = href.strip_prefix("command:") else {
             drop(self.open_link(Target::Text(href.to_owned()), OpenOptions { allow_commands: true, ..OpenOptions::default() }, window, cx));
             if href.starts_with("https://") || href.starts_with("http://") {
@@ -664,6 +666,22 @@ impl Workbench {
             self.store_walkthrough_to_restore();
         }
         drop(self.execute_command(&id, args, window, cx));
+    }
+
+    /// `focusSideEditorGroup`: on a page wider than 950px a lone group gets a group beside it, then the most recently
+    /// active group that does not show the Welcome page takes the focus.
+    fn focus_side_editor_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if f32::from(self.welcome.size.get().width) <= 950. {
+            return;
+        }
+        if self.groups_in_grid_order().len() == 1 {
+            let side = self.add_group_beside(self.side_by_side_direction());
+            self.activate_group(side);
+        }
+        let shows_page = |workbench: &Self, group: u32| workbench.editors.group_active_tab(group).is_some_and(|editor| editor.document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH)));
+        if let Some(group) = self.editors.group_ids_mru().into_iter().find(|group| !shows_page(self, *group)) {
+            self.focus_group(group, window, cx);
+        }
     }
 
     /// An empty window's step that opens a folder, with steps left after it: the walkthrough continues there.
@@ -1429,9 +1447,12 @@ impl Workbench {
                 }
             }
             "did-click-link" => {
-                // shortcut: `command:toSide:` opens in the one editor group; side groups come with editor splits (milestone 11).
-                let link = event.data["uri"].as_str().unwrap_or_default().replacen("command:toSide:", "command:", 1);
+                let link = event.data["uri"].as_str().unwrap_or_default();
                 if ["https:", "http:", "command:"].iter().any(|scheme| link.starts_with(scheme)) {
+                    if link.starts_with("command:toSide:") {
+                        self.focus_side_editor_group(window, cx);
+                    }
+                    let link = link.replacen("command:toSide:", "command:", 1);
                     drop(self.open_link(Target::Text(link), OpenOptions { allow_commands: true, ..OpenOptions::default() }, window, cx));
                 }
             }
@@ -1674,6 +1695,28 @@ mod tests {
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("codicon-github").is_some());
+    }
+
+    /// gettingStarted.ts `focusSideEditorGroup`: a `command:toSide:` step on a wide page runs in a new group beside
+    /// the page, on a narrow one in the page's group.
+    #[gpui::test]
+    fn a_to_side_step_command_runs_in_a_group_beside_the_page(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let run = |width: f32, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.open_welcome_page(false, window, cx);
+                workbench.welcome.size.set(gpui::size(px(width), px(800.)));
+                workbench.run_step_command("command:toSide:workbench.action.files.newUntitledFile", window, cx);
+            });
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| (workbench.groups_in_grid_order().len(), workbench.welcome_page_active()))
+        };
+        assert_eq!(run(900., cx), (1, false), "narrow: the page's own group");
+        assert_eq!(run(1200., cx), (2, false), "wide: a group beside the page");
+        let page_group = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order()[0]);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.editors.group_active_tab(page_group).unwrap().document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH))));
     }
 
     #[gpui::test]

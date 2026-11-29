@@ -50,7 +50,7 @@ impl Workbench {
             None => path_label(&workspace.folders[0].path, None),
             Some(file) => format!("{} (Workspace)", path_label(&file.with_extension(""), None)),
         };
-        // shortcut: no productService.nameShort " Dev" suffix, the port names itself as a release build does.
+        // No productService.nameShort " Dev" suffix: the port names itself as a release build (port/notes.md Branding).
         let details = vec![
             format!("{} provides features that may automatically execute files in this {target}.", crate::product::name_short()),
             "If you don't trust the authors of these files, we recommend to continue in restricted mode as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more.".into(),

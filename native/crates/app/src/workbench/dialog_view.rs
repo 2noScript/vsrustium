@@ -282,7 +282,7 @@ impl Workbench {
             let _ = weak.update(cx, |workbench, cx| workbench.open_notification_link(&href, window, cx));
         });
         match icon {
-            // shortcut: GPUI's StyledText holds no inline elements, so the icon sits beside the text; wraps under it differ.
+            // GPUI's StyledText holds no inline elements, so the icon sits beside the text; wraps under it differ.
             Some(icon) => div().flex().items_center().child(self.icon(&icon, 16., 14., self.color("editorWidget.foreground"))).child(text).into_any_element(),
             None => text.into_any_element(),
         }

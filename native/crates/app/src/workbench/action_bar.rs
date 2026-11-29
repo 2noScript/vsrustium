@@ -69,8 +69,18 @@ impl Workbench {
             )
     }
 
-    fn action_bar_focus(&self, bar: &'static str, key: &str, cx: &App) -> FocusHandle {
+    pub(super) fn action_bar_focus(&self, bar: &'static str, key: &str, cx: &App) -> FocusHandle {
         self.action_bars.handles.borrow_mut().entry((bar, key.to_owned())).or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    /// Forgets the items the last frame drew in a bar drawn without `action_bar`'s container.
+    pub(super) fn forget_action_bar_items(&self, bar: &'static str) {
+        self.action_bars.drawn.borrow_mut().insert(bar, Vec::new());
+    }
+
+    /// The bar's items the last frame drew, in their order.
+    pub(super) fn drawn_action_bar_items(&self, bar: &'static str) -> Vec<FocusHandle> {
+        self.action_bars.drawn.borrow().get(bar).map(|items| items.iter().map(|item| item.focus.clone()).collect()).unwrap_or_default()
     }
 
     /// actionbar.ts `focus()`: the item that last had the focus, else the first.

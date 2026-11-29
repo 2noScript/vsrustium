@@ -417,7 +417,7 @@ impl Workbench {
         if frosted || self.is_motion_reduced() {
             return interactive.then(|| widget.into_any_element());
         }
-        // shortcut: GPUI has no element transforms, so the open (250ms) and close (150ms) animations fade without their 0.97/0.99 scale.
+        // GPUI has no element transforms, so the open (250ms) and close (150ms) animations fade without their 0.97/0.99 scale.
         let ease = |t: f32| 1. - (1. - t).powi(4);
         let element = if interactive {
             widget.with_animation(("quick-input-open", self.quick_inputs.opened), Animation::new(Duration::from_millis(250)).with_easing(ease), |widget, delta| widget.opacity(delta)).into_any_element()
@@ -925,7 +925,7 @@ impl Workbench {
             });
         let background = if focused { self.theme.color("quickInputList.focusBackground") } else if hovered { self.theme.color("list.hoverBackground") } else { None };
         // listWidget.ts: the focused row of the unfocused list gets a 1px dotted listInactiveFocusOutline (activeContrastBorder).
-        // shortcut: dashed, GPUI has no dotted border.
+        // Dashed: GPUI has no dotted border.
         // quickInput.ts `update`: with the input box hidden the list has the DOM focus, and quickInput.css outlines
         // its focused row 1px solid list.focusOutline, inside the row.
         let list_focused = input.hide_input && self.quick_inputs.focus.is_focused(window);
