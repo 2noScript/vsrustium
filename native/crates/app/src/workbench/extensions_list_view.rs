@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::input_box_view::{InputId, InputLook};
-use super::extensions_view::Pane;
+use super::extensions_view::{Pane, SEARCH_HEADER_HEIGHT};
+use super::view_panes::{PaneContainer, ViewPane};
 use crate::extension_enablement::EnablementState;
 use crate::extensions_model::{Extension, ExtensionState};
 use crate::menus::MenuAction;
@@ -77,26 +78,60 @@ impl Workbench {
         .collect()
     }
 
-    /// The viewlet's body: the search header and the views.
+    /// The viewlet's body: the search header, then the views as the panes of its `ViewPaneContainer`. A single view
+    /// merges with the container (`mergeViewWithContainerWhenSingleView`): no header, always expanded.
     pub(super) fn extensions_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let panes = &self.extensions_viewlet.panes;
         let list_focused = self.extensions_viewlet.list_focus.is_focused(window);
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(self.extensions_search_header(window, cx))
-            .child(
-                div()
-                    .id("extensions-panes")
-                    .track_focus(&self.extensions_viewlet.list_focus)
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .children(panes.iter().enumerate().map(|(index, pane)| self.extensions_pane(index, pane, panes.len() == 1, list_focused, cx))),
-            )
+        let body = div().id("extensions-panes").track_focus(&self.extensions_viewlet.list_focus).flex_1().min_h_0().flex().flex_col();
+        let body = match panes.as_slice() {
+            [] => body,
+            [pane] => body.children(self.extensions_pane_body(0, pane, list_focused, cx)),
+            _ => {
+                let view_panes = panes.iter().enumerate().map(|(index, pane)| ViewPane {
+                    id: pane.descriptor.id,
+                    title: pane.descriptor.title.to_owned(),
+                    description: None,
+                    actions: self.extensions_pane_actions(pane, cx),
+                    draws_more: false,
+                    // extensionsViews.ts: `showActions: ViewPaneShowActions.Always`.
+                    show_actions: true,
+                    body: self.extensions_pane_body(index, pane, list_focused, cx).unwrap_or_else(|| div().into_any_element()),
+                });
+                let ids = self.panes(PaneContainer::Extensions).view.as_ref().expect("panes are laid out before they draw").ids().to_vec();
+                let ordered = self.ordered_panes(&ids, view_panes.collect(), window, cx);
+                body.child(self.pane_view_element(PaneContainer::Extensions, ordered, window, cx))
+            }
+        };
+        div().flex_1().min_h_0().flex().flex_col().child(self.extensions_search_header(window, cx)).child(body)
+    }
+
+    /// The view's `view/title` navigation actions (extensions.contribution.ts): Update All Extensions while there are
+    /// updates (the `.disabled` item is `display: none`), Install and Configure for the workspace recommendations.
+    fn extensions_pane_actions(&self, pane: &Pane, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match pane.descriptor.id {
+            "workbench.views.extensions.searchOutdated" if !pane.extensions.is_empty() => {
+                let command = "workbench.extensions.action.updateAllExtensions";
+                // actionbar.css `.action-label` of an action without an icon: its title, 11px, 3px padding.
+                let label = div().id(command).px(px(3.)).rounded(px(5.)).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child("Update All Extensions").on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    drop(workbench.execute_command(command, Vec::new(), window, cx));
+                }));
+                Some(div().flex().child(label).into_any_element())
+            }
+            "workbench.views.extensions.workspaceRecommendations" => {
+                let install = self.search_action("cloud-download", "workbench.extensions.action.installWorkspaceRecommendedExtensions", true, cx);
+                let configure = self.search_action("edit", "workbench.extensions.action.configureWorkspaceFolderRecommendedExtensions", true, cx);
+                Some(div().flex().child(install).child(configure).into_any_element())
+            }
+            _ => None,
+        }
+    }
+
+    /// The count badge after a view's header title, except Popular's (`hideBadge`).
+    pub(super) fn extensions_view_badge(&self, id: &str) -> Option<Div> {
+        let pane = self.extensions_viewlet.panes.iter().find(|pane| pane.descriptor.id == id)?;
+        (id != "workbench.views.extensions.popular").then(|| self.count_badge(pane.extensions.len()))
     }
 
     /// extensionsViewlet.css `.header`: 41px, the 28px search box with its clear and filter actions inside.
@@ -130,45 +165,20 @@ impl Workbench {
             .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(InputId::ExtensionsSearch, InputLook { password: false, placeholder, focused }, cx)))
             .child(div().flex().gap(px(2.)).child(clear).child(filter));
         // Modern UI padding.css: 4px 8px around the 28px box.
-        div().h(px(41.)).flex_none().py(px(4.)).px(px(8.)).child(input)
+        div().h(px(SEARCH_HEADER_HEIGHT)).flex_none().py(px(4.)).px(px(8.)).child(input)
     }
 
-    /// A view: its header, then its list, its message or nothing. A single view merges with the container
-    /// (`mergeViewWithContainerWhenSingleView`): no header, always expanded.
-    fn extensions_pane(&self, index: usize, pane: &Pane, single: bool, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let expanded = pane.expanded || single;
-        // ExtensionsListView `updateSize`: a flexible view without results takes no height.
-        let flexible = matches!(pane.descriptor.id, "workbench.views.extensions.installed" | "extensions.recommendedList");
-        let badge = (pane.descriptor.id != "workbench.views.extensions.popular").then(|| self.count_badge(pane.extensions.len()));
-        let header = self
-            .section_header(&crate::nls::localize_in(pane.descriptor.id, pane.descriptor.title), expanded, index > 0)
-            .id(("extensions-pane-header", index))
-            .child(div().flex_1())
-            .children(badge)
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
-                let pane = &mut workbench.extensions_viewlet.panes[index];
-                pane.expanded = !pane.expanded;
-                let (id, expanded) = (pane.descriptor.id, pane.expanded);
-                workbench.extensions_viewlet.expansion.insert(id, expanded);
-                cx.notify();
-            }));
-        let body: Option<AnyElement> = match () {
-            _ if !expanded => None,
-            _ if !pane.extensions.is_empty() => Some(self.extensions_list(index, pane, list_focused, cx)),
-            _ if flexible => None,
-            _ if pane.loading => None,
-            _ => pane.message.as_ref().map(|(_, message)| {
-                div().flex_1().child(div().pt(px(5.)).pr(px(9.)).pb(px(5.)).pl(px(20.)).cursor_default().text_color(self.foreground_or("sideBar.foreground")).child(message.clone())).into_any_element()
-            }),
-        };
-        let grows = body.is_some();
-        div()
-            .flex()
-            .flex_col()
-            .when(grows, |pane| pane.flex_1().min_h_0())
-            .when(!single, |pane| pane.child(header))
-            .children(body)
-            .into_any_element()
+    /// A view's body: its list, its message or nothing while it loads.
+    fn extensions_pane_body(&self, index: usize, pane: &Pane, list_focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !pane.extensions.is_empty() {
+            return Some(self.extensions_list(index, pane, list_focused, cx));
+        }
+        if pane.loading {
+            return None;
+        }
+        pane.message.as_ref().map(|(_, message)| {
+            div().flex_1().child(div().pt(px(5.)).pr(px(9.)).pb(px(5.)).pl(px(20.)).cursor_default().text_color(self.foreground_or("sideBar.foreground")).child(message.clone())).into_any_element()
+        })
     }
 
     /// countBadge.ts under Modern UI (padding.css, roundedCorners.css, fontRamp.css): 19px circle, 10px text.
@@ -577,7 +587,7 @@ impl Workbench {
 
     /// Up, Down, Home, End and Enter in the focused list (listWidget.ts), across the views.
     pub(super) fn move_extensions_focus(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let rows: Vec<(usize, usize)> = self.extensions_viewlet.panes.iter().enumerate().filter(|(_, pane)| pane.expanded).flat_map(|(index, pane)| (0..pane.extensions.len()).map(move |row| (index, row))).collect();
+        let rows: Vec<(usize, usize)> = self.extensions_viewlet.panes.iter().enumerate().filter(|(_, pane)| self.view_pane_expanded(PaneContainer::Extensions, pane.descriptor.id)).flat_map(|(index, pane)| (0..pane.extensions.len()).map(move |row| (index, row))).collect();
         if rows.is_empty() {
             return;
         }

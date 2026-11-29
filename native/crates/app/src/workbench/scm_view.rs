@@ -111,30 +111,6 @@ impl ScmView {
 }
 
 impl Workbench {
-    // shortcut: the Extensions view headers are drawn here, not as panes of view_panes.rs; the viewlet moves there
-    // with a `PaneContainer` variant.
-    pub(super) fn section_header(&self, title: &str, expanded: bool, separated: bool) -> Div {
-        let foreground = self.foreground_or("sideBarSectionHeader.foreground");
-        let border = self.theme.color("sideBarSectionHeader.border").or(self.theme.color("surface.border")).filter(|_| separated);
-        div()
-            .relative()
-            .h(px(28.))
-            // paneview.css: .pane-header is cursor: pointer.
-            .cursor_pointer()
-            .flex_none()
-            .mx(px(4.))
-            .pl(px(4.))
-            .flex()
-            .items_center()
-            .rounded(px(4.))
-            .bg(self.color("sideBar.background"))
-            .hover(|header| header.bg(self.color("list.hoverBackground")))
-            .text_color(foreground)
-            .when_some(border, |header, border| header.child(div().absolute().top_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(border)))
-            .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 16., 16., foreground).mx(px(2.)))
-            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_string()))
-    }
-
     pub(in crate::workbench) fn register_scm_commands(&mut self) {
         self.commands.register("workbench.view.scm", |workbench, _, window, cx| {
             workbench.side_bar_view = super::search_view::SideBarView::Scm;

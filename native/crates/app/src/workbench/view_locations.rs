@@ -636,6 +636,7 @@ pub(super) fn pane_container(container: &'static str) -> PaneContainer {
         SCM_CONTAINER => PaneContainer::Scm,
         SEARCH_CONTAINER => PaneContainer::Search,
         DEBUG_CONTAINER => PaneContainer::Debug,
+        super::extensions_view::VIEWLET_ID => PaneContainer::Extensions,
         other => PaneContainer::Generated(other),
     }
 }
