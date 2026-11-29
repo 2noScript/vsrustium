@@ -212,6 +212,31 @@ fn the_marker_hover_asks_for_the_markers_quick_fixes(cx: &mut TestAppContext) {
     });
 }
 
+/// markersTreeViewer.ts `getModel(waitForModel)`: a Problems row of a file without a model gets its fixes once the
+/// file opens.
+#[gpui::test]
+fn a_problems_marker_gets_its_quick_fixes_once_its_file_opens(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    answer(&receiver, json!([]), cx);
+    let path = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("b.ts");
+    std::fs::write(&path, "let y\n").unwrap();
+    let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
+    let marker = json!({ "severity": 8, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+    let marker = workbench.update_in(cx, |workbench, _, cx| {
+        workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
+        let marker = workbench.diagnostics.service.read(crate::markers::ReadOptions::default()).into_iter().find(|marker| marker.resource.ends_with("b.ts")).unwrap();
+        workbench.problems_marker_hovered(&marker, cx);
+        marker
+    });
+    cx.run_until_parked();
+    assert!(answer(&receiver, json!([]), cx).is_empty(), "no model, no request");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.clone(), true, window, cx));
+    cx.run_until_parked();
+    let contexts = answer(&receiver, json!([edit_action("Fix", "f")]), cx);
+    assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": INVOKE })), "{contexts:?}");
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.problems_quick_fix_icon(&marker), Some("lightbulb")));
+}
+
 #[gpui::test]
 fn a_kind_command_applies_a_single_action_and_reports_none(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);

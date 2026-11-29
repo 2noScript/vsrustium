@@ -193,7 +193,7 @@ impl Workbench {
                 }
                 filters.push(MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: self.setting(setting) == true, alt: None });
             }
-            let filter = self.outline_menu_button("filter", "Filter Entries".into(), filters, context.clone(), cx);
+            let filter = self.outline_menu_button("filter", "Filter Entries".into(), filters, context.clone(), false, cx);
             bar = bar.child(self.action_bar_item(OUTLINE_VIEW, "filter", filter, cx));
         }
         // Keyed by slot: Collapse All and Expand All take turns.
@@ -207,24 +207,28 @@ impl Workbench {
             bar = bar.child(self.action_bar_item(OUTLINE_VIEW, &slot.to_string(), button, cx));
         }
         let secondary_actions = menu_actions(&secondary, MenuId::ViewTitle, &context);
-        let more = self.outline_menu_button("ellipsis", "More Actions...".into(), secondary_actions, context, cx);
+        let more = self.outline_menu_button("ellipsis", "More Actions...".into(), secondary_actions, context, true, cx);
         bar.child(self.action_bar_item(OUTLINE_VIEW, "more", more, cx))
     }
 
-    /// A button opening `actions` where the mouse went down, or below the button for Enter and Space.
-    fn outline_menu_button(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    /// A button opening `actions` where the mouse went down, or below the button for Enter and Space; the view's "..."
+    /// when `more`.
+    fn outline_menu_button(&self, icon: &'static str, title: String, actions: Vec<MenuAction>, context: HashMap<String, Value>, more: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (pressed_actions, pressed_context) = (actions.clone(), context.clone());
+        let menu = move |workbench: &mut Workbench, actions: Vec<MenuAction>| if more { workbench.view_secondary_actions(OUTLINE_VIEW, actions) } else { actions };
         self.outline_action_button(icon, title)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_context_menu_actions(pressed_actions.clone(), &pressed_context, Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
+                    let actions = menu(workbench, pressed_actions.clone());
+                    workbench.show_context_menu_actions(actions, &pressed_context, Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
                 }),
             )
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 if event.is_keyboard() {
-                    workbench.show_context_menu_actions(actions.clone(), &context, Bounds::new(event.position(), Default::default()), Vec::new(), window, cx);
+                    let actions = menu(workbench, actions.clone());
+                    workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position(), Default::default()), Vec::new(), window, cx);
                 }
             }))
     }

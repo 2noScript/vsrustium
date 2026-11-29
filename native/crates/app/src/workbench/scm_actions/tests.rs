@@ -165,6 +165,38 @@ fn the_more_actions_menu_shows_view_and_sort(cx: &mut TestAppContext) {
     assert_eq!(context["scmViewAreAllRepositoriesCollapsed"], json!(true));
 }
 
+/// panecomposite.ts `getSecondaryActions`: Changes alone in Source Control (Graph hidden) puts the Views submenu and
+/// a separator before its own "..." actions.
+#[gpui::test]
+fn a_merged_changes_view_shows_the_views_submenu_in_its_more_actions(cx: &mut TestAppContext) {
+    use crate::workbench::view_panes::{PaneContainer, SCM_CHANGES_VIEW, SCM_HISTORY_VIEW};
+    let (workbench, _receiver, cx) = workbench_in("scm-merged-more", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.toggle_view_visibility("scm", SCM_HISTORY_VIEW, cx);
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.panes(PaneContainer::Scm).view.as_ref().unwrap().ids(), [SCM_CHANGES_VIEW]);
+        let more = workbench.action_bar_focus(SCM_CHANGES_VIEW, "more", cx);
+        assert!(workbench.drawn_action_bar_items(SCM_CHANGES_VIEW).contains(&more), "the view's \"...\" draws");
+        window.focus(&more, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].actions.clone());
+    let MenuAction::Submenu { title, actions, .. } = &menu[0] else { panic!("the Views submenu comes first: {menu:?}") };
+    assert_eq!(title, "Views");
+    assert!(actions.iter().any(|action| matches!(action, MenuAction::Command { title, enabled: true, checked: false, .. } if title == "Graph")), "{actions:?}");
+    assert!(matches!(menu[1], MenuAction::Separator));
+    assert!(matches!(&menu[2], MenuAction::Command { id, .. } if id == "workbench.scm.action.setListViewMode"), "{menu:?}");
+}
+
 #[gpui::test]
 fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-graph-ref-changes", cx);
