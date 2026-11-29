@@ -9,6 +9,7 @@ use gpui::{ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, 
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::call_stack_menu::CallStackItem;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
 use crate::debug::session::{State, Variable};
@@ -491,6 +492,7 @@ impl Workbench {
 
     fn call_stack_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut rows = Vec::new();
+        let call_stack_menu = |item: CallStackItem| cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_call_stack_menu(&item, gpui::Bounds::new(event.position, Default::default()), window, cx));
         let several = self.debug.sessions.iter().filter(|session| session.parent.is_none() || session.options["compact"] != true).count() > 1;
         let label_background = self.color("debugView.stateLabelBackground");
         let label_foreground = self.color("debugView.stateLabelForeground");
@@ -505,13 +507,15 @@ impl Workbench {
                     State::Initializing => "Initializing".into(),
                     State::Inactive => String::new(),
                 };
-                rows.push(self.debug_row(format!("session/{}", session.id), 0, Some(true)).child(self.icon("debug-alt-small", 16., 16., self.foreground_or("icon.foreground"))).child(session.name.clone()).child(state_label(state)).into_any_element());
+                let item = CallStackItem::Session(session.id.clone());
+                rows.push(self.debug_row(format!("session/{}", session.id), 0, Some(true)).child(self.icon("debug-alt-small", 16., 16., self.foreground_or("icon.foreground"))).child(session.name.clone()).child(state_label(state)).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
             }
             for thread in &session.threads {
                 let thread_key = format!("thread/{}/{}", session.id, thread.id);
                 let show_thread = session.threads.len() > 1 || several;
                 if show_thread {
-                    rows.push(self.debug_row(thread_key.clone(), depth, Some(true)).child(thread.name.clone()).child(state_label(thread.state_label())).into_any_element());
+                    let item = CallStackItem::Thread(session.id.clone(), thread.id);
+                    rows.push(self.debug_row(thread_key.clone(), depth, Some(true)).child(thread.name.clone()).child(state_label(thread.state_label())).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
                 }
                 let frame_depth = depth + usize::from(show_thread);
                 let frames = &thread.frames;
@@ -538,8 +542,9 @@ impl Workbench {
                         index += run - 1;
                         continue;
                     }
+                    let frame_menu = call_stack_menu(CallStackItem::Frame(session.id.clone(), thread.id, index - 1));
                     if frame.presentation_hint.as_deref() == Some("label") {
-                        rows.push(self.debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None).justify_center().italic().text_color(self.color("descriptionForeground")).child(frame.name.clone()).into_any_element());
+                        rows.push(self.debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None).justify_center().italic().text_color(self.color("descriptionForeground")).child(frame.name.clone()).on_mouse_down(MouseButton::Right, frame_menu).into_any_element());
                         continue;
                     }
                     let focused = self.debug.focus.session.as_deref() == Some(session.id.as_str()) && self.debug.focus.frame == Some(frame.id);
@@ -551,6 +556,7 @@ impl Workbench {
                         .when(frame.deemphasized(), |row| row.opacity(0.7))
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(frame.name.clone()))
                         .child(div().flex_none().mr(px(8.)).text_size(px(11.)).text_color(description).child(file))
+                        .on_mouse_down(MouseButton::Right, frame_menu)
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             let focus = super::debug_service::DebugFocus { session: Some(session_id.clone()), thread: Some(thread_id), frame: Some(frame_id) };
                             workbench.set_debug_focus(focus, super::debug_service::Reveal::PreservingFocus, window, cx);

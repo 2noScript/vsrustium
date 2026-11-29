@@ -42,17 +42,15 @@ impl Workbench {
             workbench.show_debug_view(cx);
             Outcome::done()
         });
-        // debugCommands.ts STOP_ID: the focused session, the root of a child its parent manages; with none, all.
-        self.commands.register("workbench.action.debug.stop", |workbench, _, window, cx| {
-            let session = workbench.debug.focus.session.clone();
-            Outcome::Pending(workbench.stop_session(session, false, window, cx))
-        });
-        self.commands.register("workbench.action.debug.disconnect", |workbench, _, window, cx| {
-            let session = workbench.debug.focus.session.clone();
-            Outcome::Pending(workbench.stop_session(session, true, window, cx))
-        });
+        // debugCommands.ts `stopHandler`: the context's or the focused session, the root of a child its parent manages; with none, all.
+        for (id, disconnect, suspend) in [("workbench.action.debug.stop", false, false), ("workbench.action.debug.disconnect", true, false), ("workbench.action.debug.disconnectAndSuspend", true, true)] {
+            self.commands.register(id, move |workbench, args, window, cx| {
+                let session = workbench.context_session(&args);
+                Outcome::Pending(workbench.stop_session(session, disconnect, suspend, window, cx))
+            });
+        }
         self.commands.register("workbench.action.debug.restart", move |workbench, args, window, cx| {
-            let Some(mut session_id) = workbench.debug.focus.session.clone() else { return start(false)(workbench, args, window, cx) };
+            let Some(mut session_id) = workbench.context_session(&args) else { return start(false)(workbench, args, window, cx) };
             // The restart goes to the root parent unless the toolbar shows sub-sessions.
             let show_sub_sessions = workbench.setting("debug.showSubSessionsInToolBar") == true;
             while !show_sub_sessions
@@ -73,15 +71,31 @@ impl Workbench {
             ("workbench.action.debug.stepBack", "stepBack", true),
             ("workbench.action.debug.reverseContinue", "reverseContinue", false),
         ] {
-            self.commands.register(id, move |workbench, _, window, cx| workbench.run_thread_command(command, step, window, cx));
+            self.commands.register(id, move |workbench, args, _, cx| {
+                let Some((session, thread)) = workbench.context_thread(&args) else { return Outcome::done() };
+                workbench.thread_command(&session, thread, command, step, cx)
+            });
         }
-        self.commands.register("workbench.action.debug.pause", |workbench, _, window, cx| {
-            let (Some(session), thread) = (workbench.debug.focus.session.clone(), workbench.debug.focus.thread) else { return Outcome::done() };
-            let thread = thread.or_else(|| workbench.debug.session(&session).and_then(|session| session.threads.first()).map(|thread| thread.id));
+        self.commands.register("workbench.action.debug.pause", |workbench, args, _, cx| {
+            let Some((session, thread)) = workbench.context_thread(&args) else { return Outcome::done() };
             let reply = workbench.dap_request(&session, "pause", json!({ "threadId": thread }));
-            let _ = window;
             cx.notify();
             Outcome::Pending(reply)
+        });
+        // debugModel.ts `Thread.terminate`.
+        self.commands.register("workbench.action.debug.terminateThread", |workbench, args, _, _| {
+            let Some((session, thread)) = workbench.context_thread(&args) else { return Outcome::done() };
+            Outcome::Pending(workbench.dap_request(&session, "terminateThreads", json!({ "threadIds": [thread] })))
+        });
+        self.commands.register("workbench.action.debug.restartFrame", |workbench, args, _, cx| {
+            let Some((session, thread, frame)) = workbench.context_frame(&args).map(|(session, thread, frame)| (session.id.clone(), thread.id, frame.id)) else { return Outcome::done() };
+            workbench.resume_thread(&session, thread, "restartFrame", json!({ "frameId": frame }), cx)
+        });
+        self.commands.register("debug.copyStackTrace", |workbench, args, _, cx| {
+            let Some((_, thread, _)) = workbench.context_frame(&args) else { return Outcome::done() };
+            let text = thread.frames.iter().map(super::call_stack_menu::stack_frame_label).collect::<Vec<_>>().join("\n");
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            Outcome::done()
         });
         self.commands.register("editor.debug.action.toggleBreakpoint", |workbench, _, _, cx| {
             let Some(editor) = workbench.editors.active() else { return Outcome::done() };
@@ -231,13 +245,7 @@ impl Workbench {
         (folders.first().cloned(), None)
     }
 
-    /// Continue and the step commands on the focused thread (debugSession.ts `next`, `stepIn`, `stepOut`):
-    /// the thread runs again at once, before the adapter's `continued` event.
-    fn run_thread_command(&mut self, command: &str, step: bool, _window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let (Some(session_id), Some(thread)) = (self.debug.focus.session.clone(), self.debug.focus.thread) else { return Outcome::done() };
-        self.thread_command(&session_id, thread, command, step, cx)
-    }
-
+    /// Continue and the step commands (debugSession.ts `next`, `stepIn`, `stepOut`).
     fn thread_command(&mut self, session_id: &str, thread: i64, command: &str, step: bool, cx: &mut Context<Self>) -> Outcome {
         let mut arguments = json!({ "threadId": thread });
         // debugCommands.ts: a step from the disassembly view steps one instruction.
@@ -250,6 +258,11 @@ impl Workbench {
         {
             thread.last_stepping_granularity = granularity;
         }
+        self.resume_thread(session_id, thread, command, arguments, cx)
+    }
+
+    /// A request that runs the thread on: it runs again at once, before the adapter's `continued` event.
+    fn resume_thread(&mut self, session_id: &str, thread: i64, command: &str, arguments: Value, cx: &mut Context<Self>) -> Outcome {
         let wait = self.debug.session(session_id).and_then(|session| session.wait_to_resume.clone());
         let reply = match wait {
             None => self.dap_request(session_id, command, arguments),
@@ -485,13 +498,17 @@ impl Workbench {
         context.insert("debuggersAvailable".into(), json!(!self.debug.debuggers.is_empty()));
         context.insert("debugType".into(), json!(focused.map(|session| session.session_type()).unwrap_or_default()));
         context.insert("focusedSessionIsAttach".into(), json!(focused.is_some_and(|session| session.configuration["request"] == "attach")));
+        context.insert("focusedSessionIsNoDebug".into(), json!(focused.is_some_and(|session| session.configuration["noDebug"] == true)));
+        for (key, capability) in [("terminateDebuggeeSupported", "supportTerminateDebuggee"), ("suspendDebuggeeSupported", "supportSuspendDebuggee"), ("terminateThreadsSupported", "supportsTerminateThreadsRequest")] {
+            context.insert(key.into(), json!(focused.is_some_and(|session| session.capabilities[capability] == true)));
+        }
         context.insert("breakpointsExist".into(), json!(!self.debug.model.breakpoints.is_empty()));
         context.insert("watchExpressionsExist".into(), json!(!self.debug.model.watch_expressions.is_empty()));
         context.insert("loadedScriptsSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsLoadedSourcesRequest"] == true)));
         context.insert("stepBackSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsStepBack"] == true)));
         context.insert("restartFrameSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsRestartFrame"] == true)));
         let thread = focused.zip(self.debug.focus.thread).and_then(|(session, id)| session.thread(id));
-        context.insert("threadHasMultipleStackFrames".into(), json!(thread.is_some_and(|thread| thread.frames.len() > 1 || thread.total_frames.is_some())));
+        context.insert("threadHasMultipleStackFrames".into(), json!(thread.is_some_and(super::call_stack_menu::has_multiple_stack_frames)));
         context.insert("disassembleRequestSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsDisassembleRequest"] == true)));
         context.insert("focusedStackFrameHasInstructionReference".into(), json!(self.debug.focused_frame().is_some_and(|frame| frame.instruction_pointer_reference.is_some())));
         context.insert("disassemblyViewFocus".into(), json!(self.disassembly_view_active()));
@@ -650,7 +667,7 @@ mod tests {
         let sent = requests(&host);
         let set = sent.iter().find(|request| request["command"] == "setBreakpoints").expect("the file is sent again").clone();
         assert_eq!(set["arguments"]["lines"], json!([2, 5]));
-        workbench.update_in(cx, |workbench, window, cx| drop(workbench.run_thread_command("continue", false, window, cx)));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.continue", Vec::new(), window, cx)));
         cx.run_until_parked();
         assert!(!requests(&host).iter().any(|request| request["command"] == "continue"), "continue waits for the dependent breakpoints");
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(respond(&set, json!({ "breakpoints": [] })), window, cx)));
@@ -692,7 +709,7 @@ mod tests {
             workbench.debug.focus.thread = Some(1);
         });
         let step = |cx: &mut gpui::VisualTestContext| {
-            workbench.update_in(cx, |workbench, window, cx| drop(workbench.run_thread_command("next", true, window, cx)));
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.stepOver", Vec::new(), window, cx)));
             cx.run_until_parked();
             host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).find(|request| request["command"] == "next").unwrap()["arguments"]["granularity"].clone()
         };

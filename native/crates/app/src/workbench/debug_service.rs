@@ -23,6 +23,14 @@ use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 
 type Reply = oneshot::Receiver<Result<Value, Value>>;
 
+/// The DAP `disconnect` request's `terminateDebuggee` and `suspendDebuggee`.
+#[derive(Clone, Copy, PartialEq)]
+enum Debuggee {
+    Terminate,
+    Keep,
+    Suspend,
+}
+
 /// debugStorage.ts `DEBUG_CHOSEN_ENVIRONMENTS_KEY`, and debugConfigurationManager.ts's selected launch.
 const CHOSEN_ENVIRONMENTS_KEY: &str = "debug.chosenenvironment";
 const SELECTED_CONFIG_KEY: &str = "debug.selectedconfigname";
@@ -229,7 +237,7 @@ impl Workbench {
                 }
                 return Outcome::Pending(self.start_debugging(folder, arg(1), options, DebugTasks::PreLaunch, window, cx));
             }
-            "$stopDebugging" => return Outcome::Pending(self.stop_session(arg(0).as_str().map(str::to_owned), false, window, cx)),
+            "$stopDebugging" => return Outcome::Pending(self.stop_session(arg(0).as_str().map(str::to_owned), false, false, window, cx)),
             "$setDebugSessionName" => {
                 let id = arg(0).as_str().unwrap_or_default().to_owned();
                 let name = arg(1).as_str().unwrap_or_default().to_owned();
@@ -517,7 +525,7 @@ impl Workbench {
                     drop(self.restart_session(session_id.to_owned(), Some(body["restart"].clone()), window, cx));
                 } else {
                     // debugSession.ts `onDidTerminateDebugee`: the session disconnects itself, whoever manages its lifecycle.
-                    drop(self.raw_disconnect(session_id.to_owned(), false, false, window, cx));
+                    drop(self.raw_disconnect(session_id.to_owned(), false, Debuggee::Keep, window, cx));
                 }
             }
             "loadedSource" => {
@@ -1052,7 +1060,7 @@ impl Workbench {
     }
 
     /// debugService.ts `stopSession`: terminate one session, or all.
-    pub(crate) fn stop_session(&mut self, session_id: Option<String>, disconnect: bool, window: &mut Window, cx: &mut Context<Self>) -> Reply {
+    pub(crate) fn stop_session(&mut self, session_id: Option<String>, disconnect: bool, suspend: bool, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         let ids: Vec<String> = match session_id {
             Some(id) => vec![id],
             None => self.debug.sessions.iter().map(|session| session.id.clone()).collect(),
@@ -1061,7 +1069,7 @@ impl Workbench {
             self.cancel_debug_tasks();
         }
         let (sender, receiver) = oneshot::channel();
-        let stops: Vec<Reply> = ids.into_iter().map(|id| if disconnect { self.disconnect_session(id, false, false, window, cx) } else { self.terminate_session(id, false, window, cx) }).collect();
+        let stops: Vec<Reply> = ids.into_iter().map(|id| if disconnect { self.disconnect_session(id, false, if suspend { Debuggee::Suspend } else { Debuggee::Keep }, window, cx) } else { self.terminate_session(id, false, window, cx) }).collect();
         cx.background_executor()
             .spawn(async move {
                 for stop in stops {
@@ -1086,7 +1094,7 @@ impl Workbench {
         }
         let terminate = session.capabilities["supportsTerminateRequest"] == true && session.configuration["request"] == "launch" && !session.terminated;
         if !terminate {
-            return self.disconnect_session(session_id, restart, true, window, cx);
+            return self.disconnect_session(session_id, restart, Debuggee::Terminate, window, cx);
         }
         if let Some(session) = self.debug.session_mut(&session_id) {
             session.terminated = true;
@@ -1096,7 +1104,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             // rawDebugSession.ts `terminate`: a failed terminate falls back to disconnect.
             if answer(reply).await.is_err() {
-                let disconnect = on_workbench(&this, cx, |workbench, window, cx| workbench.disconnect_session(session_id, restart, true, window, cx));
+                let disconnect = on_workbench(&this, cx, |workbench, window, cx| workbench.disconnect_session(session_id, restart, Debuggee::Terminate, window, cx));
                 if let Ok(disconnect) = disconnect {
                     let _ = disconnect.await;
                 }
@@ -1108,20 +1116,24 @@ impl Workbench {
     }
 
     /// rawDebugSession.ts `disconnect` then `stopAdapter`: the adapter has 2 s to answer, then it is stopped.
-    fn disconnect_session(&mut self, session_id: String, restart: bool, terminate_debuggee: bool, window: &mut Window, cx: &mut Context<Self>) -> Reply {
+    fn disconnect_session(&mut self, session_id: String, restart: bool, debuggee: Debuggee, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         let Some(session) = self.debug.session(&session_id) else { return ready(Value::Null) };
         if session.options["lifecycleManagedByParent"] == true && let Some(parent) = session.parent.clone() {
-            return self.disconnect_session(parent, restart, terminate_debuggee, window, cx);
+            return self.disconnect_session(parent, restart, debuggee, window, cx);
         }
-        self.raw_disconnect(session_id, restart, terminate_debuggee, window, cx)
+        self.raw_disconnect(session_id, restart, debuggee, window, cx)
     }
 
     /// rawDebugSession.ts `disconnect`, then the adapter stops and the session ends.
-    fn raw_disconnect(&mut self, session_id: String, restart: bool, terminate_debuggee: bool, window: &mut Window, cx: &mut Context<Self>) -> Reply {
+    fn raw_disconnect(&mut self, session_id: String, restart: bool, debuggee: Debuggee, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         let Some(session) = self.debug.session_mut(&session_id) else { return ready(Value::Null) };
         session.terminated = true;
         let handle = session.handle;
-        let reply = self.dap_request(&session_id, "disconnect", json!({ "restart": restart, "terminateDebuggee": terminate_debuggee }));
+        let mut arguments = json!({ "restart": restart, "terminateDebuggee": debuggee == Debuggee::Terminate });
+        if debuggee == Debuggee::Suspend {
+            arguments["suspendDebuggee"] = json!(true);
+        }
+        let reply = self.dap_request(&session_id, "disconnect", arguments);
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |this, cx| {
             let timer = cx.background_executor().timer(std::time::Duration::from_secs(2));
@@ -1160,7 +1172,7 @@ impl Workbench {
     }
 
     /// debugUtils.ts `getExtensionHostDebugSession`: the session or its nearest parent that debugs an extension host.
-    fn extension_host_debug_session(&self, session_id: &str) -> Option<&Session> {
+    pub(super) fn extension_host_debug_session(&self, session_id: &str) -> Option<&Session> {
         let mut session = self.debug.session(session_id)?;
         loop {
             let debug_type = session.configuration["type"].as_str()?;
@@ -1208,7 +1220,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let Err((message, show_user)) = launch_or_attach(&this, cx, &session_id).await else { return };
             let _ = on_workbench(&this, cx, |workbench, window, cx| {
-                drop(workbench.disconnect_session(session_id, false, true, window, cx));
+                drop(workbench.disconnect_session(session_id, false, Debuggee::Terminate, window, cx));
                 if show_user {
                     workbench.notify_error(message);
                 }
@@ -1698,7 +1710,7 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         }
         Err(error) => {
             on_workbench(this, cx, |workbench, window, cx| {
-                drop(workbench.disconnect_session(session_id.clone(), false, true, window, cx));
+                drop(workbench.disconnect_session(session_id.clone(), false, Debuggee::Terminate, window, cx));
                 if error.1 {
                     workbench.notify_error(error.0);
                 }
@@ -1785,7 +1797,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     let should_focus = on_workbench(this, cx, |workbench, _, _| workbench.debug.focus.session.as_deref() == Some(session_id))?;
     // #55064: an automatic restart disconnects, a restart by the user terminates.
     let stop = on_workbench(this, cx, |workbench, window, cx| match restart_data {
-        Some(_) => workbench.disconnect_session(session_id.to_owned(), true, false, window, cx),
+        Some(_) => workbench.disconnect_session(session_id.to_owned(), true, Debuggee::Keep, window, cx),
         None => workbench.terminate_session(session_id.to_owned(), true, window, cx),
     })?;
     let _ = stop.await;
@@ -1796,7 +1808,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     on_workbench(this, cx, |workbench, window, cx| workbench.relaunch_session(session_id, window, cx))?;
     if let Err((message, show_user)) = launch_or_attach(this, cx, session_id).await {
         return on_workbench(this, cx, |workbench, window, cx| {
-            drop(workbench.disconnect_session(session_id.to_owned(), false, true, window, cx));
+            drop(workbench.disconnect_session(session_id.to_owned(), false, Debuggee::Terminate, window, cx));
             if show_user {
                 workbench.notify_error(message);
             }
