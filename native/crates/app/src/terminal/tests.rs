@@ -162,6 +162,21 @@ fn clear_keeps_the_cursor_line_as_the_first_line() {
     assert_eq!(instance.term.grid().cursor.point, Point::new(Line(0), Column(4)));
 }
 
+/// terminalInstance.ts `_onProcessExit`: after the launch, an exit alert shows with `showExitAlert` unless the last
+/// input was Ctrl+D (xtermTerminal.ts `lastInputEvent`).
+#[test]
+fn a_ctrl_d_exit_shows_no_exit_alert() {
+    let launch = ShellLaunchConfig { executable: "/bin/cat".into(), cwd: std::env::temp_dir(), ..Default::default() };
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
+    instance.launched = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    instance.input("a");
+    assert_eq!((instance.shows_exit_alert(true), instance.shows_exit_alert(false)), (true, false));
+    instance.input("\x04");
+    assert!(!instance.shows_exit_alert(true), "Ctrl+D ended the process");
+    instance.launched = std::time::Instant::now();
+    assert!(instance.shows_exit_alert(false), "a failed launch always alerts");
+}
+
 #[test]
 fn exit_messages_follow_parse_exit_result() {
     let launch = ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into(), "-i".into()], cwd: std::env::temp_dir(), ..Default::default() };
