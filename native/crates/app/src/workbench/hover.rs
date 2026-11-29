@@ -749,7 +749,7 @@ fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
 
 /// The spans of each link (`<a>`) in the order markdown_view draws them; the styled parts of one link are adjacent
 /// spans with its `link_index`.
-fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
+pub(super) fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
     let mut links: Vec<Vec<&mut Span>> = Vec::new();
     for block in blocks {
         match block {

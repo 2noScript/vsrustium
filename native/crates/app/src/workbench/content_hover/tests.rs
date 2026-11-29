@@ -380,6 +380,49 @@ fn focused_part(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestCo
     workbench.update_in(cx, |workbench, window, _| workbench.focused_hover_part_index(window))
 }
 
+/// The focused part and the element inside it that has the focus.
+fn focused_stop(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<(usize, Option<PartStop>)> {
+    workbench.update_in(cx, |workbench, window, _| {
+        let index = workbench.focused_hover_part_index(window)?;
+        Some((index, workbench.focused_hover_stop(window).map(|(_, stop)| stop)))
+    })
+}
+
+/// Enter and Space on the elements inside a part: a link runs its command (markdownRenderer.ts `activateLink`), the
+/// copy button copies (`SimpleButton`), + asks for a more verbose hover and focuses its part (`KeyDownAction`), and
+/// the disabled - does nothing.
+#[gpui::test]
+fn enter_and_space_activate_the_focused_element_of_a_part(cx: &mut TestAppContext) {
+    use PartStop::{Copy, Link, Verbosity};
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "part-stops");
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
+    cx.run_until_parked();
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    let contents = json!([{ "value": "see [docs](command:editor.action.hideHover) and [more](command:editor.action.hideHover)", "isTrusted": true }]);
+    answer_hovers(&messages, json!({ "id": 0, "contents": contents, "range": range, "canIncreaseVerbosity": true }), cx);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![json!({ "focus": true })], window, cx));
+    cx.run_until_parked();
+    let mut stops = Vec::new();
+    for _ in 0..5 {
+        cx.simulate_keystrokes("tab");
+        stops.push(focused_stop(&workbench, cx).and_then(|(_, stop)| stop));
+    }
+    assert_eq!(stops, [Some(Verbosity(1)), Some(Verbosity(-1)), Some(Link(0)), Some(Link(1)), Some(Copy)]);
+    cx.simulate_keystrokes("space");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("see docs and more"));
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab enter");
+    assert_eq!(focused_stop(&workbench, cx), Some((0, Some(Verbosity(-1)))), "the disabled - does nothing");
+    cx.simulate_keystrokes("shift-tab enter");
+    cx.run_until_parked();
+    assert_eq!(focused_stop(&workbench, cx), Some((0, None)), "+ focuses its part");
+    let request = json!({ "verbosityRequest": { "verbosityDelta": 1, "previousHover": { "id": 0 } } });
+    assert_eq!(answer_hovers(&messages, json!({ "id": 1, "contents": contents, "range": range }), cx), [request]);
+    cx.simulate_keystrokes("tab tab enter");
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "the link runs editor.action.hideHover");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// contentHoverWidgetWrapper.ts `focus`: Show or Focus Hover on a hover of one part focuses that part.
 #[gpui::test]
 fn focusing_a_hover_of_one_part_focuses_the_part(cx: &mut TestAppContext) {
@@ -391,8 +434,9 @@ fn focusing_a_hover_of_one_part_focuses_the_part(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// contentHoverRendered.ts: every part is focusable after the container, Tab and Shift+Tab move through them, and
-/// the verbosity actions act on the focused part (`focusedHoverPartIndex`); a click on + focuses its part.
+/// contentHoverRendered.ts: every part is focusable after the container, Tab and Shift+Tab move through them and the
+/// verbosity actions and copy button inside each (DOM order), and the verbosity actions act on the focused part
+/// (`focusedHoverPartIndex`); a click on + focuses its part.
 #[gpui::test]
 fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
     let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-parts");
@@ -409,11 +453,17 @@ fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
     assert_eq!(focused_part(&workbench, cx), None, "a hover of two parts focuses its container");
     assert_eq!(focus_keys(&workbench, cx), [true, true, false]);
     let mut moves = Vec::new();
-    for keys in ["tab", "tab", "tab", "shift-tab", "shift-tab", "tab", "tab"] {
+    for keys in ["tab"; 9].into_iter().chain(["shift-tab"; 9]) {
         cx.simulate_keystrokes(keys);
-        moves.push(focused_part(&workbench, cx));
+        moves.push(focused_stop(&workbench, cx));
     }
-    assert_eq!(moves, [Some(0), Some(1), Some(1), Some(0), None, Some(0), Some(1)]);
+    use PartStop::{Copy, Verbosity};
+    let part = |index: usize| [Some((index, None)), Some((index, Some(Verbosity(1)))), Some((index, Some(Verbosity(-1)))), Some((index, Some(Copy)))];
+    let forward: Vec<_> = part(0).into_iter().chain(part(1)).chain([Some((1, Some(Copy)))]).collect();
+    let backward: Vec<_> = forward[..7].iter().rev().copied().chain([None, None]).collect();
+    assert_eq!(moves, [forward, backward].concat());
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    assert_eq!(focused_part(&workbench, cx), Some(1));
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.increaseHoverVerbosityLevel", vec![], window, cx));
     cx.run_until_parked();
     assert_eq!(answer_hover_handles(&messages, hover.clone(), cx), [rendered_part_handle(&workbench, 1, cx)]);
@@ -492,7 +542,8 @@ fn the_accessible_view_reads_the_focused_hover_part(cx: &mut TestAppContext) {
     let (workbench, cx, dir, messages) = open_with_provider(cx, "accessible-part");
     workbench.update(cx, |workbench, _| workbench.update_user_setting("editor.hover.sticky", json!(false)));
     let hover = focused_two_part_hover(&workbench, &messages, cx);
-    cx.simulate_keystrokes("tab tab");
+    // The first part, its +, - and copy button, then the second part.
+    cx.simulate_keystrokes("tab tab tab tab tab");
     assert_eq!(focused_part(&workbench, cx), Some(1));
     run_command(&workbench, "editor.action.accessibleView", cx);
     let (provider, help, lines, toolbar) = accessible_view(&workbench, cx).expect("the view shows");
