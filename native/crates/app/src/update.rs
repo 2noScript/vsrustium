@@ -438,6 +438,11 @@ impl UpdateService {
         true
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_state_for_tests(&mut self, state: State, cx: &mut Context<Self>) {
+        self.set_state(state, cx);
+    }
+
     pub fn cancel_restart(&mut self, cx: &mut Context<Self>) {
         if let State::Restarting { update, app } = &self.state {
             let state = State::Ready { update: update.clone(), app: app.clone() };

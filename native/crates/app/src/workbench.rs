@@ -338,7 +338,6 @@ pub struct Workbench {
     /// When the window finished restoring (`LifecyclePhase.Restored`).
     pub restored_at: Option<std::time::Instant>,
     /// The blockers `can_restart_unattended` logged last.
-    #[expect(dead_code, reason = "the unattended restart scheduler, the next step of the lifecycle row's unattendedRestart gap, calls it")]
     unattended_restart_logged: String,
     /// The group and path of each editor `release_closed_wait_files` saw last, to tell a close from a move.
     wait_shown: Vec<(u32, PathBuf)>,

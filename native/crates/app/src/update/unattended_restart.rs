@@ -4,8 +4,6 @@
 //! `keep_awake_until` is ahead. No telemetry is sent (port/notes.md Privacy), so with `update.restartWhenIdle` off
 //! nothing runs, as upstream's does at telemetry level NONE, and the outcomes upstream reports are not kept.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "the next step of the lifecycle row's unattendedRestart gap wires the scheduler to the power events and the update service"))]
-
 use std::time::{Duration, Instant};
 
 use crate::workbench::unattended_restart::{Readiness, describe_blockers};
@@ -172,6 +170,11 @@ impl Scheduler {
     /// While this is ahead, the machine must not go to sleep (`powerSaveBlocker` `prevent-app-suspension`).
     pub fn keep_awake_until(&self) -> Option<Instant> {
         self.keep_awake_since.map(|since| since + KEEP_AWAKE_LIMIT)
+    }
+
+    /// `keepAwakeLimit`: the caller's timer at `keep_awake_until`.
+    pub fn keep_awake_limit_reached(&mut self) {
+        self.allow_sleep("the restart did not happen in time");
     }
 
     /// `getBlockers` past the windows' answers, which the caller already put in `readiness`.

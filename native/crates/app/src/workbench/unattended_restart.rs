@@ -1,12 +1,18 @@
 //! `UnattendedRestartService` (workbench/services/lifecycle/common/unattendedRestart.ts) with its participants
 //! (contrib/update/browser/unattendedRestartParticipants.ts and the ones other areas register), called directly.
 
-#![expect(dead_code, reason = "the unattended restart scheduler, the next step of the lifecycle row's unattendedRestart gap, calls it")]
-
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use futures::channel::mpsc::unbounded;
+use gpui::{AppContext, Context, Entity, Global, Task, Window, WindowHandle};
+use serde_json::Value;
 
 use super::Workbench;
+use crate::update::State;
+use crate::update::unattended_restart::{Checks, Scheduler, Step};
+use crate::windows_state;
 use crate::terminal::TerminalInstance;
 use crate::terminal::prompt_input::PromptInputState;
 
@@ -173,9 +179,196 @@ fn changed_log(last_logged: &mut String, readiness: &Readiness) -> Option<String
     Some(message)
 }
 
+/// unattendedRestartScheduler.ts's host, one for the app: the power events, the windows' blur and the update service's
+/// state go to the scheduler; it runs the evaluations the scheduler asks for and keeps the machine awake meanwhile.
+struct UnattendedRestart {
+    scheduler: Scheduler,
+    evaluation: Task<()>,
+    /// The `prevent-app-suspension` blocker and the timer of `KEEP_AWAKE_LIMIT`.
+    keep_awake: Option<(i64, Task<()>)>,
+}
+
+struct GlobalUnattendedRestart(Entity<UnattendedRestart>);
+
+impl Global for GlobalUnattendedRestart {}
+
+impl Workbench {
+    /// Starts the scheduler with the first window, on macOS only (`isUnattendedRestartSupported`).
+    pub(super) fn start_unattended_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active()
+                && let Some(global) = cx.try_global::<GlobalUnattendedRestart>()
+            {
+                global.0.clone().update(cx, |this, _| this.scheduler.window_blurred(Instant::now()));
+            }
+        })
+        .detach();
+        if !cfg!(target_os = "macos") || cx.has_global::<GlobalUnattendedRestart>() {
+            return;
+        }
+        let service = crate::update::service(cx);
+        let entity = cx.new(|cx: &mut Context<UnattendedRestart>| {
+            let (sender, mut events) = unbounded();
+            crate::power::watch(sender);
+            cx.spawn(async move |this, cx| {
+                while let Some((method, args)) = events.next().await {
+                    if this.update(cx, |this, cx| this.power_event(method, &args, cx)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+            cx.subscribe(&service, |this, _, state, cx| {
+                let step = this.scheduler.update_state_changed(Instant::now(), matches!(state, State::Ready { .. }), matches!(state, State::Restarting { .. }));
+                this.follow(step, cx);
+            })
+            .detach();
+            UnattendedRestart { scheduler: Scheduler::new(None), evaluation: Task::ready(()), keep_awake: None }
+        });
+        cx.set_global(GlobalUnattendedRestart(entity));
+    }
+}
+
+impl UnattendedRestart {
+    fn power_event(&mut self, method: &str, args: &[Value], cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let step = match method {
+            "$onDidLockScreen" => self.scheduler.screen_locked(now, cx.active_window().is_some()),
+            "$onDidUnlockScreen" => {
+                self.evaluation = Task::ready(());
+                self.scheduler.screen_unlocked();
+                Step::Nothing
+            }
+            "$onDidSuspend" => {
+                self.evaluation = Task::ready(());
+                self.scheduler.suspended();
+                Step::Nothing
+            }
+            "$onDidResume" => self.scheduler.resumed(now),
+            "$onDidChangeOnBatteryPower" if args.first() == Some(&Value::Bool(true)) => {
+                self.scheduler.power_changed(true, crate::power::thermal_state());
+                Step::Nothing
+            }
+            "$onDidChangeThermalState" => {
+                self.scheduler.power_changed(false, args.first().and_then(Value::as_str).unwrap_or_default());
+                Step::Nothing
+            }
+            _ => return,
+        };
+        self.follow(step, cx);
+    }
+
+    fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
+        match step {
+            Step::Nothing => {}
+            Step::EvaluateAt(at) => {
+                self.evaluation = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                    let _ = this.update(cx, |this, cx| this.evaluate(cx));
+                });
+            }
+            Step::Restart { .. } => self.restart(cx),
+        }
+        // `cancelRestart`: no pending restart, no exact restore.
+        if self.scheduler.pending.is_none() {
+            windows_state::restore_exactly_on_next_startup(false, cx);
+        }
+        self.sync_keep_awake(cx);
+    }
+
+    /// `getBlockers`' window part: every window's readiness, and `update.restartWhenIdle` on in all of them.
+    fn evaluate(&mut self, cx: &mut Context<Self>) {
+        let windows: Vec<WindowHandle<Workbench>> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect();
+        let mut blockers = Vec::new();
+        let mut enabled = !windows.is_empty();
+        for handle in windows {
+            let _ = handle.update(cx, |workbench, _, _| {
+                let mut window = workbench.can_restart_unattended();
+                blockers.extend(window.blockers.into_iter().map(|id| (id, window.details.remove(id))));
+                enabled &= workbench.setting("update.restartWhenIdle") == true;
+            });
+        }
+        let update = match crate::update::service(cx).read(cx).state() {
+            State::Ready { update, .. } => Some(update.version.clone()),
+            _ => None,
+        };
+        let checks = Checks { readiness: readiness(blockers), idle_state: crate::power::system_idle_state(60), on_battery: crate::power::on_battery_power(), thermal_state: crate::power::thermal_state() };
+        let step = self.scheduler.evaluate(Instant::now(), update.as_deref(), enabled, checks);
+        self.follow(step, cx);
+    }
+
+    /// `restoreExactlyOnNextStartup(true)`, then `quitAndInstall` from a window; the shutdown is under way when the
+    /// update service is Restarting. `unattended` and `token` only matter to the overwrite check, which the port does
+    /// not reach (port/notes.md Update service); relaunchInBackground is not passed on, as updateService.darwin.ts does not.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        windows_state::restore_exactly_on_next_startup(true, cx);
+        let first = cx.windows().into_iter().find_map(|handle| handle.downcast::<Workbench>());
+        if let Some(handle) = first {
+            let _ = handle.update(cx, |_, window, cx| super::update::quit_and_install(window, cx));
+        }
+        let restarting = matches!(crate::update::service(cx).read(cx).state(), State::Restarting { .. });
+        self.scheduler.restart_returned(restarting);
+    }
+
+    fn sync_keep_awake(&mut self, cx: &mut Context<Self>) {
+        match (self.scheduler.keep_awake_until(), &self.keep_awake) {
+            (Some(until), None) => {
+                let id = crate::power::BLOCKERS.lock().unwrap().start("prevent-app-suspension");
+                let limit = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(until.saturating_duration_since(Instant::now())).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.scheduler.keep_awake_limit_reached();
+                        this.sync_keep_awake(cx);
+                    });
+                });
+                self.keep_awake = Some((id, limit));
+            }
+            (None, Some(_)) => {
+                let (id, _) = self.keep_awake.take().expect("matched above");
+                crate::power::BLOCKERS.lock().unwrap().stop(id);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn workbench(cx: &mut gpui::TestAppContext) -> (Entity<Workbench>, &mut gpui::VisualTestContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-unattended-restart-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
+        cx.run_until_parked();
+        (workbench, cx)
+    }
+
+    /// The host feeds the lock to the scheduler and runs its first evaluation, which keeps the machine awake while
+    /// every window could be restored; the unlock lets it sleep again.
+    #[gpui::test]
+    fn a_locked_screen_keeps_the_machine_awake_until_it_is_unlocked(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        let update = crate::update::Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.restored_at = Some(Instant::now() - 2 * EVENTUALLY);
+            workbench.settings.lock().unwrap().update_value("update.restartWhenIdle", Some(&serde_json::json!(true)), config::service::Target::User, None, &[]).unwrap();
+            workbench.register_update_actions(window, cx);
+            crate::update::service(cx).update(cx, |service, cx| service.set_state_for_tests(State::Ready { update, app: "/tmp/VSRustium.app".into() }, cx));
+        });
+        let host = cx.update(|_, cx| cx.global::<GlobalUnattendedRestart>().0.clone());
+        let keeps_awake = |cx: &mut gpui::VisualTestContext| host.read_with(cx, |host, _| host.keep_awake.is_some());
+        host.update(cx, |host, cx| host.power_event("$onDidLockScreen", &[], cx));
+        cx.run_until_parked();
+        assert!(keeps_awake(cx));
+        host.update(cx, |host, cx| host.power_event("$onDidUnlockScreen", &[], cx));
+        assert!(!keeps_awake(cx));
+    }
 
     /// unattendedRestart.test.ts "aggregates blockers, treats failures as blockers and forgets disposed participants",
     /// without the failing participant: the port's checks are calls that cannot fail or time out.

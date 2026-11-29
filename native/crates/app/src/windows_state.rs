@@ -10,6 +10,7 @@ use storage::state::FileStorage;
 use crate::uri::Uri;
 
 const WINDOWS_STATE_KEY: &str = "windowsState";
+const EXACT_RESTORE_KEY: &str = "windowsExactRestore";
 
 /// `WindowMode`.
 pub const MAXIMIZED: u64 = 0;
@@ -34,7 +35,23 @@ pub struct UiState {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// Only recorded and restored when the app restores the windows exactly.
+    pub minimized: bool,
 }
+
+/// `IExactRestoreState`: the next start restores the windows exactly as they were, minimized ones minimized, after
+/// the app restarted while the user was away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExactRestore {
+    /// macOS: hide the app again after showing its windows.
+    pub hide_application: bool,
+}
+
+/// windowsStateHandler.ts `nextExactRestore`, written as the app quits without a veto (`setNextExactRestore`).
+#[derive(Default)]
+pub struct NextExactRestore(pub Option<ExactRestore>);
+
+impl gpui::Global for NextExactRestore {}
 
 /// windowsStateHandler.ts `lastClosedState`: the last window closed, the last active one of a quit without windows;
 /// forgotten once another window opens.
@@ -74,14 +91,40 @@ pub fn load(user_data: &Path) -> (Option<WindowState>, Vec<WindowState>) {
     (state.get("lastActiveWindow").filter(|window| window.is_object()).map(parse), opened)
 }
 
-/// `getWindowsStateStoreData` written as the app quits.
-pub fn save(user_data: &Path, last_active: Option<&WindowState>, opened: &[WindowState]) {
+/// `getWindowsStateStoreData` written as the app quits, with `nextExactRestore` (`onWillShutdown`).
+pub fn save(user_data: &Path, last_active: Option<&WindowState>, opened: &[WindowState], exact: Option<ExactRestore>) {
     let mut storage = FileStorage::open(&storage_file(user_data));
     let mut state = json!({ "openedWindows": opened.iter().map(serialize).collect::<Vec<_>>() });
     if let Some(last_active) = last_active {
         state["lastActiveWindow"] = serialize(last_active);
     }
     storage.set_item(WINDOWS_STATE_KEY, Some(state));
+    if let Some(exact) = exact {
+        storage.set_item(EXACT_RESTORE_KEY, Some(json!({ "hideApplication": exact.hide_application })));
+    }
+}
+
+/// windowsMainService.ts `restoreExactlyOnNextStartup`: the app hidden now is hidden again then.
+pub fn restore_exactly_on_next_startup(restore: bool, cx: &mut App) {
+    let next = restore.then(|| ExactRestore { hide_application: app_hidden() });
+    cx.set_global(NextExactRestore(next));
+}
+
+/// `app.isHidden()`; tests run off the main thread, without an NSApplication.
+fn app_hidden() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2::MainThreadMarker::new().is_some_and(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).isHidden());
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// `takeExactRestore`: the exact restore the last quit asked for, which applies to this start only.
+pub fn take_exact_restore(user_data: &Path) -> Option<ExactRestore> {
+    let mut storage = FileStorage::open(&storage_file(user_data));
+    let hide_application = storage.get_item(EXACT_RESTORE_KEY)?["hideApplication"].as_bool();
+    storage.set_item(EXACT_RESTORE_KEY, None);
+    eprintln!("[WindowsStateHandler] restoring windows exactly");
+    Some(ExactRestore { hide_application: hide_application? })
 }
 
 /// `doGetPathsFromLastSession`: `none` nothing, `one` the last active window, `folders` the opened windows and the
@@ -120,7 +163,15 @@ pub fn ui_state(window: &Window, cx: &App) -> UiState {
     };
     let display = window.display(cx).map(|display| u64::from(display.id()));
     let points = |pixels: Pixels| f64::from(f32::from(pixels));
-    UiState { mode, display, x: points(bounds.origin.x), y: points(bounds.origin.y), width: points(bounds.size.width), height: points(bounds.size.height) }
+    UiState { mode, display, x: points(bounds.origin.x), y: points(bounds.origin.y), width: points(bounds.size.width), height: points(bounds.size.height), minimized: false }
+}
+
+/// `isMinimized`; none on GPUI's test platform.
+pub fn is_minimized(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::dialog::app_kit_window(window).is_some_and(|window| window.isMiniaturized());
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// `validateWindowState`: the display and bounds to open a restored window with, none when its display is gone or
@@ -148,7 +199,7 @@ fn parse(window: &Value) -> WindowState {
     let ui = &window["uiState"];
     let number = |key: &str| ui[key].as_f64();
     let ui = match (number("x"), number("y"), number("width"), number("height")) {
-        (Some(x), Some(y), Some(width), Some(height)) => Some(UiState { mode: ui["mode"].as_u64().unwrap_or(NORMAL), display: ui["display"].as_u64(), x, y, width, height }),
+        (Some(x), Some(y), Some(width), Some(height)) => Some(UiState { mode: ui["mode"].as_u64().unwrap_or(NORMAL), display: ui["display"].as_u64(), x, y, width, height, minimized: ui["minimized"] == true }),
         _ => None,
     };
     WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder: path(&window["folder"]), backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
@@ -169,6 +220,9 @@ fn serialize(window: &WindowState) -> Value {
     }
     if let Some(ui) = window.ui {
         state["uiState"] = json!({ "mode": ui.mode, "display": ui.display, "x": ui.x, "y": ui.y, "width": ui.width, "height": ui.height });
+        if ui.minimized {
+            state["uiState"]["minimized"] = json!(true);
+        }
     }
     state
 }
@@ -188,11 +242,22 @@ mod tests {
     #[test]
     fn the_state_round_trips_through_storage_json() {
         let dir = scratch("save");
-        let ui = Some(UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 1024., height: 768. });
+        let ui = Some(UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 1024., height: 768., minimized: true });
         let folder = WindowState { folder: Some(dir.join("folder")), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() };
         let empty = WindowState { backup_path: Some(dir.join("Backups/123")), ..WindowState::default() };
-        save(&dir, Some(&folder), &[empty.clone(), folder.clone()]);
+        save(&dir, Some(&folder), &[empty.clone(), folder.clone()], None);
         assert_eq!(load(&dir), (Some(folder), vec![empty, WindowState { folder: Some(dir.join("folder")), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() }]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_exact_restore_applies_to_the_next_start_only() {
+        let dir = scratch("exact");
+        save(&dir, None, &[], None);
+        assert_eq!(take_exact_restore(&dir), None);
+        save(&dir, None, &[], Some(ExactRestore { hide_application: true }));
+        assert_eq!(take_exact_restore(&dir), Some(ExactRestore { hide_application: true }));
+        assert_eq!(take_exact_restore(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
