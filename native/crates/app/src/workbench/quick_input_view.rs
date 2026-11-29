@@ -15,6 +15,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Workbench;
+use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
@@ -198,6 +199,8 @@ impl Workbench {
             });
         });
         self.quick_inputs.closing = Some((closing, close));
+        // An item's hover lives in the list's hover host and goes with it.
+        self.dismiss_hover(cx);
         self.quick_inputs.input.reset();
         let previous = self.quick_inputs.previous_focus.take();
         if restore_focus && self.quick_inputs.focus.contains_focused(window, cx) {
@@ -837,6 +840,8 @@ impl Workbench {
         let highlight = self.color(if focused { "quickInputList.focusHighlightForeground" } else { "list.highlightForeground" });
         // terminalIcon.ts `createColorStyleElement`: the color class wins over the focused row's color (`!important`).
         let label_icon_color = row.item.icon_color.as_deref().and_then(|key| self.theme.color(key)).unwrap_or(icon_color);
+        // quickInputList.ts: an item's tooltip is the row's hover; without one the description and the detail each have theirs.
+        let text_hovers = interactive && row.item.tooltip.is_none();
         let label_box = div()
             .flex_1()
             .min_w_0()
@@ -872,10 +877,12 @@ impl Workbench {
                     .children(row.item.description.as_ref().filter(|description| !description.is_empty()).map(|description| {
                         // monaco-icon-label: .label-description at 0.9em, 0.7 opacity, 0.5em of its own 11.7px after the name.
                         super::icon_label::label_description().debug_selector(|| "quick-input-description".into()).min_w_0().overflow_hidden().when(row.item.strikethrough, |label| label.line_through()).when(row.item.italic, |label| label.italic()).opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(description, &row.description_highlights, highlight, 14., icon_color))
+                            .when(text_hovers, |label| label.relative().child(self.hover_target(("quick-input-description-hover", row_index), HoverContent::Text(description.clone()), HoverOptions::quick_input())))
                     })),
             )
             .children(row.item.detail.as_ref().filter(|detail| !detail.is_empty()).map(|detail| {
                 div().h(px(ROW_HEIGHT)).flex().items_center().whitespace_nowrap().opacity(if focused { 1. } else { 0.7 }).child(self.highlighted_label(detail, &row.detail_highlights, highlight, 14., icon_color))
+                    .when(text_hovers, |line| line.relative().child(self.hover_target(("quick-input-detail-hover", row_index), HoverContent::Text(detail.clone()), HoverOptions::quick_input())))
             }));
         let separator = row.separator.clone().filter(|label| !label.is_empty());
         // quickInput.css: `.quick-input-list-entry .quick-input-list-separator` outranks the controller's pickerGroup.foreground rule.
@@ -934,6 +941,8 @@ impl Workbench {
             false => self.theme.color("contrastActiveBorder").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(3.)).border_1().border_dashed().border_color(color)),
         };
         let header = row.header.clone();
+        // quickInputList.ts `focusInsideSeparator`: the separator's buttons also show while an item of its section is active or under the pointer.
+        let focus_inside = [input.focused, self.quick_inputs.hovered].into_iter().flatten().any(|other| input.rows[other].section == row.section);
         let row_element = div()
             .id(("quick-input-row", row_index))
             .relative()
@@ -944,6 +953,7 @@ impl Workbench {
             .when_some(foreground, |row, color| row.text_color(color))
             .child(entry)
             .children(outline)
+            .when_some(row.item.tooltip.clone().filter(|_| interactive), |row, tooltip| row.child(self.hover_target(("quick-input-item-hover", row_index), HoverContent::Text(tooltip), HoverOptions::quick_input_item())))
             .when(interactive, |row| {
                 row.on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                     let inputs = &mut workbench.quick_inputs;
@@ -959,16 +969,16 @@ impl Workbench {
                 }))
             });
         match header {
-            Some(header) => div().flex().flex_col().child(self.quick_input_separator_row(header, position, row_index, cx)).child(row_element).into_any_element(),
+            Some(header) => div().flex().flex_col().child(self.quick_input_separator_row(header, position, row_index, focus_inside, cx)).child(row_element).into_any_element(),
             None => row_element.into_any_element(),
         }
     }
 
     /// `QuickPickSeparatorElementRenderer` (`.quick-input-list-separator-as-item`): the label in semibold, its
-    /// description, and the separator's buttons while the pointer is over it.
-    fn quick_input_separator_row(&self, header: Header, position: usize, row_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// description, and the separator's buttons while it or its section is active or under the pointer.
+    fn quick_input_separator_row(&self, header: Header, position: usize, row_index: usize, focus_inside: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let color = self.color("descriptionForeground");
-        let hovered = self.quick_inputs.hovered_header == Some(row_index);
+        let buttons_shown = focus_inside || self.quick_inputs.hovered_header == Some(row_index);
         let handle = header.handle;
         div()
             .id(("quick-input-header", row_index))
@@ -992,10 +1002,11 @@ impl Workbench {
             .child(div().font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(header.label))
             .children(header.description.map(|description| div().ml(px(5.4)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(10.8)).child(description)))
             .child(div().flex_1())
-            .when(hovered, |row| {
+            .when(buttons_shown, |row| {
                 row.children(header.buttons.iter().enumerate().map(|(index, button)| {
                     self.icon(button.codicon.as_deref().unwrap_or("blank"), 20., 16., self.foreground_or("icon.foreground"))
                         .id(("quick-input-header-button", index))
+                        .debug_selector(|| "quick-input-header-button".into())
                         .mr(px(2.))
                         .rounded(px(4.))
                         .cursor_pointer()

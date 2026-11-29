@@ -118,6 +118,8 @@ pub struct Item {
     pub italic: bool,
     /// `iconClasses` of terminalIcon.ts `getColorClass`: the theme color that paints the label's first codicon.
     pub icon_color: Option<String>,
+    /// `tooltip`: the row's hover, in place of the description's and the detail's.
+    pub tooltip: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -142,7 +144,7 @@ pub struct Header {
 pub struct Row {
     pub item: Item,
     /// The section the separators of the input put the item in, and that section's label.
-    section: usize,
+    pub section: usize,
     section_label: Option<String>,
     /// The separator drawn above the row, on the first visible row of a section; its label may be empty.
     pub separator: Option<String>,

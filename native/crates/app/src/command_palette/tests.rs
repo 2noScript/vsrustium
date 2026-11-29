@@ -118,6 +118,8 @@ fn tf_idf_reads_the_description() {
     let commands = vec![described, command("b", "Reopen Closed Editor", None), command("c", "Close Window", None)];
     let entries = command_picks(&commands, "trapping", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH));
     assert_eq!(labels(&entries), ["--similar commands", "Toggle Tab Key Moves Focus"]);
+    let PaletteEntry::Pick(pick) = &entries[1] else { panic!("a pick") };
+    assert_eq!(pick.tooltip.as_deref(), Some("Moves focus around the workbench, also called tab trapping."), "toCommandPick: the description is the row's hover");
 }
 
 #[test]

@@ -302,8 +302,8 @@ impl Workbench {
                 }
             }
             // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets; a sticky hover
-            // registers no key listener.
-            _ if self.hovers.is_sticky() => {}
+            // registers no key listener; QuickInputHoverDelegate turns hideOnKeyDown off.
+            _ if self.hovers.stays_on_key_down() => {}
             _ => self.hide_hover_on_key_down(window, cx),
         }
     }
