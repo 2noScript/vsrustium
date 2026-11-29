@@ -1105,7 +1105,8 @@ impl Workbench {
                 }
             }))
             .on_modifiers_changed(cx.listener(Self::sticky_modifiers_changed))
-            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, _, cx| {
+            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
+                workbench.debug_hover_modifiers_changed(event.modifiers, window, cx);
                 workbench.text_drag_modifiers_changed(event.modifiers, cx);
                 workbench.content_hover_modifiers_changed(event.modifiers, cx);
                 workbench.inline_completions_modifiers_changed(event.modifiers.shift, cx);
@@ -1119,6 +1120,7 @@ impl Workbench {
                     true => workbench.reveal_scrollbars(cx),
                     false => {
                         workbench.hide_scrollbars(cx);
+                        workbench.debug_hover_mouse_left(window.mouse_position(), window, cx);
                         workbench.content_hover_mouse_left(window.mouse_position(), window, cx);
                         workbench.definition_link_mouse_left();
                         workbench.commenting_hover_moved(None, cx);
@@ -1133,6 +1135,7 @@ impl Workbench {
                     Some((line, visible)) => super::content_hover::MouseTarget::Text { line, visible },
                     None => super::content_hover::MouseTarget::Other,
                 };
+                workbench.debug_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
                 workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
             }))
             .capture_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -1140,6 +1143,7 @@ impl Workbench {
                     workbench.focus_code_editor(id, window, cx);
                 }
                 workbench.hide_content_hover(cx);
+                workbench.debug_hover_mouse_down(event.position, window, cx);
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
                 }
@@ -1276,6 +1280,7 @@ impl Workbench {
                     .children(self.sticky_scroll_widget(editor, metrics, window, cx))
                     // Messages and the overlay widgets are the focused editor's; the hover is any code editor's.
                     .children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
+                    .children(self.debug_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .when(!inactive, |shifted| {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -1925,6 +1930,7 @@ impl Workbench {
                     content = content.child(highlight);
                 }
                 content = content.children(self.content_hover_highlight(editor, index, char_width));
+                content = content.children(self.debug_hover_highlight(editor, index, char_width));
                 content = content.children(self.code_action_highlights(editor, index, char_width));
                 content = content.children(self.snippet_placeholder_highlights(editor, index, char_width));
                 content = content.children(self.symbol_highlight(editor, index, char_width));

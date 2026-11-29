@@ -173,7 +173,7 @@ fn error_message(error: &Value) -> String {
     error["message"].as_str().map(str::to_owned).unwrap_or_else(|| error.to_string())
 }
 
-async fn answer(reply: Reply) -> Result<Value, String> {
+pub(super) async fn answer(reply: Reply) -> Result<Value, String> {
     match reply.await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(error_message(&error)),
