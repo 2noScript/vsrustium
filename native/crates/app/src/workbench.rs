@@ -545,7 +545,7 @@ pub struct Workbench {
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
-    part_views: HashMap<layout::Part, gpui::Entity<part_view::PartView>>,
+    part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
     centered_layout: centered_layout::CenteredLayout,
@@ -652,10 +652,9 @@ impl Render for Workbench {
         self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
-        // The title and the status bar's editor items follow the main part's active editor (windowTitle.ts and
-        // editorStatus.ts are scoped to the window's part).
+        // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
-        let status_bar = self.is_status_bar_visible().then(|| self.with_group(main_group, |workbench| workbench.status_bar(window, cx)));
+        let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let grid = div()
             .absolute()
             .left(px(inset))
@@ -664,7 +663,7 @@ impl Render for Workbench {
             .h(viewport.height)
             .flex()
             .flex_col()
-            .child(self.with_group(main_group, |workbench| workbench.title_bar(f32::from(viewport.width), window, None, cx)))
+            .child(self.part_view(part_view::CachedPart::TitleBar, cx))
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, window, cx))
             .children(status_bar);
@@ -689,6 +688,7 @@ impl Render for Workbench {
             .text_color(self.color("foreground"))
             .text_size(px(13.))
             .capture_key_up(cx.listener(|workbench, _: &gpui::KeyUpEvent, _, cx| workbench.reset_keybinding_hold_mode(cx)))
+            .on_key_down(cx.listener(Self::tab_key_down))
             .child(grid)
             .children(self.debug_toolbar(window, cx))
             .children(self.breadcrumbs_picker_widget(window, cx))
@@ -803,7 +803,7 @@ impl Workbench {
             document_symbols: Default::default(),
             references_peek: references_peek::ReferencesPeek::new(cx),
             outline_pane: outline_pane::OutlinePane::new(cx),
-            open_editors_focus: cx.focus_handle(),
+            open_editors_focus: cx.focus_handle().tab_stop(true),
             open_editors_focused_row: None,
             open_editors_scroll: Default::default(),
             hierarchy_peek: hierarchy_peek::HierarchyPeek::new(cx),
@@ -838,12 +838,12 @@ impl Workbench {
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
             file_system_providers: HashSet::new(),
-            editor_focus: cx.focus_handle(),
+            editor_focus: cx.focus_handle().tab_stop(true),
             multi_diff_file_list_focus: cx.focus_handle(),
-            editor_tab_focus: cx.focus_handle(),
+            editor_tab_focus: cx.focus_handle().tab_stop(true),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),
-            status_bar_focus: cx.focus_handle(),
+            status_bar_focus: cx.focus_handle().tab_stop(true),
             content_hover_focus: cx.focus_handle(),
             debug_hover_focus: cx.focus_handle(),
             standalone_color_picker_focus: cx.focus_handle(),
@@ -934,7 +934,7 @@ impl Workbench {
             locked_scroll_panes: Vec::new(),
             session_pins: HashMap::new(),
             comments: comments::Comments::new(cx),
-            problems_focus: cx.focus_handle(),
+            problems_focus: cx.focus_handle().tab_stop(true),
             refactor_preview: Default::default(),
             breakpoint_widget: None,
             testing: Default::default(),
@@ -1286,6 +1286,16 @@ impl Workbench {
 
     /// The window's title bar; an editor window's has its compact mode and always on top toggles in place of the
     /// layout controls, and its border. A compact one has no command center and shows the editor actions.
+    /// NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
+    fn title_bar_height(&self, compact: bool) -> f32 {
+        let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
+        match (command_center_visible, is_tahoe_or_newer()) {
+            (true, _) => 35.,
+            (false, true) => 32.,
+            (false, false) => 28.,
+        }
+    }
+
     fn title_bar(&self, viewport_width: f32, window: &Window, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
         let active = window.is_window_active();
         let auxiliary = editor_window.is_some();
@@ -1332,8 +1342,9 @@ impl Workbench {
         for bar in toolbars {
             self.forget_action_bar_items(bar);
         }
-        let title_item = |bar: &'static str, key: &str, item: Stateful<Div>, cx: &gpui::App| self.action_bar_item(bar, key, item, cx).into_any_element();
-        let title_bar_toolbar = |bar: &'static str, toolbar: Div, cx: &mut Context<Self>| self.action_bar(bar, false, self.title_bar_tab_order(bar, toolbars, auxiliary), toolbar, cx);
+        // commandCenterControl.ts: the center is a nested toolbar, a tab stop of its own after the navigation buttons'.
+        let title_item = |bar: &'static str, key: &str, item: Stateful<Div>, cx: &gpui::App| self.action_bar_item_with_tab_stop(bar, key, key == "center", item, cx).into_any_element();
+        let title_bar_toolbar = |bar: &'static str, toolbar: Div, cx: &mut Context<Self>| self.action_bar(bar, false, toolbar, cx);
         let title = div().id("window-title").flex().items_center().map(|title| match command_center_visible {
             // commandCenterControl.ts: the navigation buttons and the center are `MenuId.CommandCenter`'s toolbar.
             true => {
@@ -1364,12 +1375,7 @@ impl Workbench {
                     workbench.show_title_bar_context_menu(MenuId::TitleBarTitleContext, event.position, window, cx);
                 }
             }));
-        // NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
-        let height = match (command_center_visible, is_tahoe_or_newer()) {
-            (true, _) => 35.,
-            (false, true) => 32.,
-            (false, false) => 28.,
-        };
+        let height = self.title_bar_height(compact);
         // titlebarpart.css: the items center in the bar above its 1px border, 1.5px higher in a 32px bar than in a 35px one;
         // the plain window title is a 22px line, 0.5px higher than the 24px command center's middle.
         let lift = (35. - height) / 2.;
@@ -1458,7 +1464,7 @@ impl Workbench {
             .flex()
             .gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!compact, |right| right.children(self.update_title_bar_entry(update_bar, self.title_bar_tab_order(update_bar, toolbars, auxiliary), !auxiliary, cx)))
+            .when(!compact, |right| right.children(self.update_title_bar_entry(update_bar, !auxiliary, cx)))
             .child(title_bar_toolbar(actions_bar, div().flex().gap(px(4.)).children(actions), cx));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
@@ -1485,14 +1491,6 @@ impl Workbench {
             Some(part) => TITLE_BAR_TOOLBARS.map(|bar| self.part_action_bar(bar, part)),
             None => TITLE_BAR_TOOLBARS,
         }
-    }
-
-    /// titlebarPart.ts's toolbars in the DOM order, each one tab stop, before the activity bar in the main window;
-    /// an editor window's editor part comes after them (`move_tab_focus`).
-    fn title_bar_tab_order(&self, bar: &'static str, toolbars: [&'static str; 3], auxiliary: bool) -> action_bar::TabOrder {
-        let at = toolbars.iter().position(|toolbar| *toolbar == bar).expect("a title bar toolbar");
-        let after = if auxiliary { None } else { Some("activity") };
-        action_bar::TabOrder { previous: toolbars[..at].iter().rev().copied().collect(), next: toolbars[at + 1..].iter().copied().chain(after).collect() }
     }
 
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
@@ -1594,7 +1592,6 @@ impl Workbench {
             .child(self.action_bar(
                 "activity",
                 true,
-                action_bar::TabOrder { previous: TITLE_BAR_TOOLBARS.iter().rev().copied().collect(), next: vec!["global-activity"] },
                 div()
                     .flex()
                     .flex_col()
@@ -1610,7 +1607,7 @@ impl Workbench {
             // compositeBar.ts `CompositeDragAndDrop.drop` of a composite from another bar: it moves here and opens.
             .on_drop(cx.listener(|workbench, dragged: &panel::DraggedComposite, window, cx| workbench.move_view_container(dragged.id, layout::Part::SideBar, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
-            .child(self.action_bar("global-activity", true, action_bar::TabOrder { previous: vec!["activity"], next: Vec::new() }, div().child(self.action_bar_item("global-activity", "manage",
+            .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
                     .id("manage")
                     .role(gpui::Role::Button)
@@ -1644,13 +1641,13 @@ impl Workbench {
 
     /// The Testing container shows while it has a view (`hideIfEmpty`).
     fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        if !self.testing_container_shown() || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
+        if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
         let icon = if active { self.active_view_icon("beaker") } else { self.icon("beaker", 36., 24., inactive) };
         let command = "workbench.view.testing";
-        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, "Testing", cx).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
+        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, "Testing", cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast
@@ -1932,7 +1929,7 @@ impl Workbench {
         // listView.ts renders only the rows in the viewport, which the window's height bounds; padding stands for the rest.
         let first = ((-f32::from(self.explorer.scroll.offset().y) / 22.) as usize).min(tree_rows.len());
         let last = (first + (f32::from(window.viewport_size().height) / 22.) as usize + 2).min(tree_rows.len());
-        let (above, below) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.));
+        let (above, below, height) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.), px(tree_rows.len() as f32 * 22.));
         let rows: Vec<_> = tree_rows.into_iter().enumerate().skip(first).take(last - first).map(|row| render_row(row, false)).collect();
         let sticky_elements = sticky_rows.into_iter().map(|row| render_row(row, true).into_any_element()).collect();
         let sticky_container = self.tree_sticky_container(list_scroll::ListId::Explorer, &sticky, sticky_elements, cx);
@@ -1958,7 +1955,12 @@ impl Workbench {
                     // abstractTree.ts `AbstractFindController.open`: `paddingTop: 30` while the find widget shows.
                     .when(self.explorer.find.is_open(), |tree| tree.pt(px(30.)))
                     // `horizontalScrolling`: unwrapped rows as wide as the widest rendered one, at least the view.
-                    .child(div().flex_none().flex().flex_col().pt(above).pb(below).when(horizontal, |rows| rows.self_start().min_w_full().whitespace_nowrap()).children(rows))
+                    // listView.ts: rows are absolutely placed 22px boxes, so the tree's layout never measures them; with
+                    // `horizontalScrolling` they stay in flow, the list as wide as the widest rendered row.
+                    .child(match horizontal {
+                        true => div().flex_none().flex().flex_col().pt(above).pb(below).self_start().min_w_full().whitespace_nowrap().children(rows),
+                        false => div().flex_none().relative().h(height).children(rows.into_iter().zip(first..).map(|(row, index)| div().absolute().top(px(index as f32 * 22.)).left_0().right_0().h(px(22.)).flex().flex_col().child(row))),
+                    })
                     .child(self.explorer_empty_area(cx)),
                 ).child(self.list_scroll_layer(list_scroll::ListId::Explorer, cx)).children(sticky_container).children(self.high_contrast_list_outline(tree_focused, tree.focused.is_some())).children(self.explorer_find_widget(window, cx)).into_any_element() }
     }

@@ -77,7 +77,7 @@ impl BackupTracker {
 }
 
 /// What the window's backup folder is: its workspace, its folder, or an empty window's folder.
-enum BackupWorkspace<'a> {
+pub(super) enum BackupWorkspace<'a> {
     Workspace { id: &'a str, config: &'a Path },
     Folder { id: &'a str, folder: &'a Path },
     /// An empty window takes its restored backup folder, else the first empty window backup of the last session,
@@ -87,7 +87,7 @@ enum BackupWorkspace<'a> {
 
 /// `registerWorkspaceBackup`, `registerFolderBackup` and `registerEmptyWindowBackup`: the backup folder of the
 /// window, registered in `Backups/workspaces.json`.
-fn backup_home(user_data: &Path, workspace: BackupWorkspace) -> PathBuf {
+pub(super) fn backup_home(user_data: &Path, workspace: BackupWorkspace) -> PathBuf {
     let (key, entry, folder) = match workspace {
         BackupWorkspace::Workspace { id, config } => ("rootURIWorkspaces", json!({ "workspace": { "id": id, "configURIPath": file_uri(config) } }), id.to_owned()),
         BackupWorkspace::Folder { id, folder } => ("folders", json!({ "folderUri": file_uri(folder) }), id.to_owned()),

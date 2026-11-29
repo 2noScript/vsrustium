@@ -195,7 +195,7 @@ pub enum TerminalInput {
 impl TerminalView {
     pub fn new(cx: &mut gpui::App) -> Self {
         TerminalView {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             instances: Vec::new(),
             groups: Vec::new(),
             active_group: 0,

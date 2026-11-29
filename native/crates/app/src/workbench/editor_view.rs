@@ -224,7 +224,7 @@ impl Workbench {
         let more = self.title_action(bar, "more", self.editor_title_more_button(icon_color, false, cx), cx);
         let toolbar = div().flex_none().flex().items_center().children(self.editor_title_primary_actions(bar, icon_color, window, cx)).child(more);
         Some(match bar {
-            Some(bar) => self.action_bar(bar, false, Default::default(), toolbar, cx),
+            Some(bar) => self.action_bar(bar, false, toolbar, cx),
             None => toolbar,
         })
     }
@@ -659,7 +659,7 @@ impl Workbench {
             }));
         // Each tab's ActionBar is a tab stop of the active group, its action shown while focused.
         let action_bar = !self.editor_groups.drawing_inactive;
-        let close = if action_bar { self.action_bar_item(TAB_ACTIONS, &index.to_string(), close, cx) } else { close };
+        let close = if action_bar { self.action_bar_item_with_tab_stop(TAB_ACTIONS, &index.to_string(), true, close, cx) } else { close };
         let close_focused = action_bar && self.action_bar_focus(TAB_ACTIONS, &index.to_string(), cx).is_focused(window);
         let tab = div()
             .id(("tab", index))
@@ -701,11 +701,11 @@ impl Workbench {
             }))
             .child(self.tab_hover(index))
             .when(active && !self.editor_groups.drawing_inactive, |tab| self.focusable_editor_tab(tab, cx))
-            // connectedEditorTabs.css: an inactive tab's close action is transparent until the tab is hovered.
+            // connectedEditorTabs.css: an inactive tab's close action is `opacity: 0` until the tab is hovered, still a tab stop.
             .group(tab_group.clone())
             .when(!compact, |tab| {
                 let close_top = if upper { 4. } else { 5.5 };
-                tab.child(div().absolute().top(px(close_top)).right(px(6.5)).when(!(active || dirty || sticky || close_focused), |close| close.invisible().group_hover(tab_group, |close| close.visible())).child(close))
+                tab.child(div().absolute().top(px(close_top)).right(px(6.5)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group, |close| close.opacity(1.))).child(close))
             });
         if !active {
             return div().h_full().flex_none().child(tab);

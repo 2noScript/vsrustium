@@ -7,13 +7,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div,
+    AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div,
     prelude::FluentBuilder, px,
 };
 use serde_json::json;
 
 use super::Workbench;
-use super::action_bar::TabOrder;
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{Alignment, Part, Position};
 use super::view_locations::{is_generated_container, location_code};
@@ -187,9 +186,6 @@ impl Workbench {
     /// `moveViewContainerToLocation` and `openViewContainer(id, true)` of a container moved to `part`. Only moved
     /// containers keep an entry (`saveViewCustomizations` skips the default location).
     pub(super) fn move_view_container(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_move_container(id) {
-            return;
-        }
         let at_default = part == self.default_container_location(id) && !is_generated_container(id);
         let mut customizations = self.view_customizations();
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
@@ -340,6 +336,13 @@ impl Workbench {
                 tabs.push(CompositeTab { id, title: super::tree_view::static_id(title), view: view.id });
             }
         }
+        // The side bar's Extensions and Testing moved here.
+        if self.container_location(super::extensions_view::VIEWLET_ID) == part {
+            tabs.push(CompositeTab { id: super::extensions_view::VIEWLET_ID, title: "Extensions", view: super::extensions_view::VIEW_IDS[0] });
+        }
+        if self.testing_container_shown() && self.container_location(super::view_locations::TESTING_CONTAINER) == part {
+            tabs.push(CompositeTab { id: super::view_locations::TESTING_CONTAINER, title: "Testing", view: super::testing_view::TESTING_VIEW });
+        }
         for id in self.generated_containers_in(part) {
             let view = self.generated_container_view(id).expect("a container with a view");
             tabs.push(CompositeTab { id, title: super::tree_view::static_id(&self.container_title(id)), view: view.id });
@@ -455,28 +458,21 @@ impl Workbench {
             }))
             .child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx).on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
                 workbench.drop_view_on_location(dragged.id, part, cx);
-            })).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
-                // Tab past the global actions reaches the content, the next in the DOM order.
-                if event.keystroke.key == "tab" && !event.keystroke.modifiers.shift {
-                    cx.stop_propagation();
-                    workbench.focus_pane_composite(part, window, cx);
-                }
             })))
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars).on_key_down(cx.listener(
-                move |workbench, event: &KeyDownEvent, window, cx| {
-                    // Shift+Tab out of the content reaches the title's last action bar.
-                    let [tabs_bar, global_bar] = title_bars(part);
-                    if event.keystroke.key == "tab" && event.keystroke.modifiers.shift && [global_bar, merged_view.unwrap_or(global_bar), tabs_bar].into_iter().any(|bar| workbench.focus_action_bar(bar, window, cx)) {
-                        cx.stop_propagation();
-                    }
-                },
-            )))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars))
     }
 
     /// The container's content and title actions: a single view merged into it (its body, its actions in the
     /// composite title), several as panes with the container's "..." (`MenuId.ViewContainerTitle`).
     fn panel_container_content(&mut self, container: &'static str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
-        let views: Vec<&'static str> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).map(|view| view.id).collect();
+        if container == super::extensions_view::VIEWLET_ID {
+            return (self.extensions_view(window, cx).into_any_element(), Some(self.extensions_title_actions(cx).into_any_element()));
+        }
+        let mut views: Vec<&'static str> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).map(|view| view.id).collect();
+        // testing.contribution.ts: the Test Explorer comes first while `testing.providerCount > 0`.
+        if container == super::view_locations::TESTING_CONTAINER && !self.testing.controllers.is_empty() {
+            views.insert(0, super::testing_view::TESTING_VIEW);
+        }
         if let [view] = views[..] {
             let pane = self.movable_view_pane(view, window, cx);
             return (pane.body, pane.actions);
@@ -511,11 +507,9 @@ impl Workbench {
     }
 
     /// `.composite.title`: the tab strip's background with its bottom line, tabs on the left, then the active view's
-    /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right; Tab walks the three
-    /// action bars in that order.
+    /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right: three tab stops.
     fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
         let [tabs_bar, global_bar] = title_bars(part);
-        let view_bar = view_actions.as_ref().map(|(view, _)| *view);
         let foreground = self.color("icon.foreground");
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.color("surface.border"));
         let bar = self.composite_bar(part);
@@ -533,13 +527,12 @@ impl Workbench {
             .when(!self.compact_density(), |title| title.rounded_t(px(8.)))
             .child(bottom_line)
             .child(size_tracker(bar.title_bounds.clone()))
-            .child(self.action_bar(tabs_bar, false, TabOrder { previous: Vec::new(), next: view_bar.into_iter().chain([global_bar]).collect() }, div().h_full().flex().children(tabs), cx))
+            .child(self.action_bar(tabs_bar, false, div().h_full().flex().children(tabs), cx))
             // The actions keep their width: the tab layout measures them, so they must not shrink for tabs that overflow.
             .child(div().relative().flex_none().ml_auto().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
-                let tab_order = TabOrder { previous: vec![tabs_bar], next: vec![global_bar] };
                 // The bar's 4px gap is the separator's right margin.
-                bar.child(self.action_bar(view, false, tab_order, div().flex().items_center().child(view_actions), cx)).child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground")))
-            }).child(self.action_bar(global_bar, false, TabOrder { previous: view_bar.into_iter().chain([tabs_bar]).collect(), next: Vec::new() }, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
+                bar.child(self.action_bar(view, false, div().flex().items_center().child(view_actions), cx)).child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground")))
+            }).child(self.action_bar(global_bar, false, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
                 let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
                 let action = self.icon(icon, 22., 16., foreground).id(command).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
                     move |workbench, _, window, cx| {
@@ -837,9 +830,9 @@ fn fitting_tabs(tabs: &[(&'static str, f32)], active: Option<&'static str>, limi
 /// Records the painted bounds and draws again when the size changed, so a layout reading them catches up at once.
 fn size_tracker(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     gpui::canvas(
-        move |painted, window, _| {
+        move |painted, window, cx| {
             if bounds.get().size != painted.size {
-                window.refresh();
+                super::part_view::redraw_after_frame(window, cx);
             }
             bounds.set(painted);
         },

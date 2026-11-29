@@ -178,6 +178,24 @@ fn extension_menu_items() {
     assert_eq!(ids(&menu_actions(&items, MenuId::ExplorerContext, &no_context())), ["a.alt"]);
 }
 
+/// menusExtensionPoint.ts `apiMenus`: the keys of the menus a view of the port shows.
+#[test]
+fn api_menu_keys_reach_their_menus() {
+    let keys = [
+        ("terminal/context", MenuId::TerminalInstanceContext),
+        ("terminal/title/context", MenuId::TerminalTabContext),
+        ("scm/resourceFolder/context", MenuId::ScmResourceFolderContext),
+        ("debug/callstack/context", MenuId::DebugCallStackContext),
+        ("debug/variables/context", MenuId::DebugVariablesContext),
+        ("debug/watch/context", MenuId::DebugWatchContext),
+    ];
+    for (key, menu) in keys {
+        let items = extension_menus(&[extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [{ "command": "k.run" }] } }))]);
+        let reached: Vec<_> = items.iter().map(|item| item.menu).collect();
+        assert_eq!(reached, [menu], "{key}");
+    }
+}
+
 /// `isValidItems`: one invalid item drops the whole menu of that extension.
 #[test]
 fn an_invalid_item_drops_its_menu() {

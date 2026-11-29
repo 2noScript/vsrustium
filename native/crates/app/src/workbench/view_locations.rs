@@ -220,12 +220,6 @@ impl Workbench {
         own.into_iter().chain(moved_in).chain(self.generated_containers()).filter(|id| self.container_location(id) == part).collect()
     }
 
-    /// Whether Move To and a composite drop move the container. shortcut: the Extensions and Testing containers draw
-    /// views the port does not move (ledger gap of workbench/services/views); upgrade with movable views of their own.
-    pub(super) fn can_move_container(&self, container: &str) -> bool {
-        container != super::extensions_view::VIEWLET_ID && container != TESTING_CONTAINER
-    }
-
     /// The movable views in the container, in the movable views' order.
     // Upstream sorts a container's views by descriptor `order` (none last); the movable views' order matches it for
     // the Explorer's views moved beside a panel view (move-view.json), not in general (port/notes.md).
@@ -323,7 +317,8 @@ impl Workbench {
     /// A side bar whose container moved to a panel shows the first container left in it, as paneCompositePart.ts
     /// opens the default one when the active one is removed.
     pub(super) fn leave_moved_side_bar_container(&mut self) {
-        if self.side_bar_container().is_none_or(|container| self.container_location(container) == Part::SideBar) {
+        let container = if self.side_bar_view == SideBarView::Extensions { Some(super::extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
+        if container.is_none_or(|container| self.container_location(container) == Part::SideBar) {
             return;
         }
         self.side_bar_view = self.containers_in(Part::SideBar).first().map_or(SideBarView::Extensions, |container| side_bar_view_of(container));
@@ -409,6 +404,7 @@ impl Workbench {
             TIMELINE_VIEW => self.timeline_pane(window, cx),
             SEARCH_VIEW => self.search_view_pane(window, cx),
             SCM_REPOSITORIES_VIEW => self.scm_repositories_pane(window, cx),
+            super::testing_view::TESTING_VIEW => self.testing_view_pane(window, cx),
             SCM_CHANGES_VIEW => self.scm_changes_pane(window, cx),
             SCM_HISTORY_VIEW => {
                 let provider = self.active_scm_provider().expect("Graph shows with a history provider");

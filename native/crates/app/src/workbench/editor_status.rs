@@ -8,7 +8,7 @@ use config::configuration::Overrides;
 use config::indentation::creation_options;
 use config::service::Target;
 use files::encoding::{self, SUPPORTED_ENCODINGS};
-use gpui::{App, Context, FocusHandle, PromptLevel, Window};
+use gpui::{Context, PromptLevel, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -568,101 +568,34 @@ impl Workbench {
         }
     }
 
-    /// The browser's Tab and Shift+Tab where nothing handles them: with tab focus mode on, Tab leaves the editor's
-    /// text for the status bar, the next focusable part of the workbench, and Shift+Tab comes back.
+    /// The browser's Tab and Shift+Tab where nothing handles them: the focus goes to the next or previous tab stop in
+    /// the DOM order, the order the workbench paints its focusable elements in, from the last back to the first.
+    /// The content hover keeps its own order, between the editor's text and what follows the editor (view.ts appends
+    /// the overflowing content widgets after the editor's text); the quick input keeps the focus.
     pub(super) fn move_tab_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.content_hover_focused(window) {
-            self.tab_in_content_hover(backwards, window, cx);
-            return true;
-        }
-        if self.editor_focus.is_focused(window) && self.tab_focus_mode() {
-            match backwards {
-                true => {
-                    let stops = self.group_title_tab_stops(cx);
-                    self.focus_group_title_stop(stops.len(), backwards, &stops, window, cx);
-                }
-                false => {
-                    self.status_entry_focus.remove(&window.window_handle().window_id());
-                    window.focus(&self.status_bar_focus, cx);
-                }
+            if self.tab_in_content_hover(backwards, window, cx) {
+                return true;
             }
-            return true;
-        }
-        let stops = self.group_title_tab_stops(cx);
-        // An editor window's title bar toolbars come right before its editor part in the DOM order.
-        let title_bars = self.title_bar_toolbars(window);
-        if !backwards && self.auxiliary_part_of_window(window).is_some() && self.focused_action_bar(window).is_some_and(|bar| title_bars.contains(&bar)) {
-            self.focus_group_title_stop_at(0, &stops, window, cx);
-            return true;
-        }
-        let current = match self.focused_action_bar(window) == Some(super::editor_view::EDITOR_ACTIONS) {
-            true => stops.iter().position(Option::is_none),
-            false => stops.iter().position(|stop| stop.as_ref().is_some_and(|stop| stop.is_focused(window))),
-        };
-        if let Some(current) = current {
-            self.focus_group_title_stop(current, backwards, &stops, window, cx);
-            return true;
-        }
-        // shortcut: Tab on the status bar stays, where the browser moves on in the DOM order; port with the workbench's Tab order.
-        if self.status_bar_focus.is_focused(window) {
+            window.focus(&self.editor_focus, cx);
             if backwards {
-                window.focus(&self.editor_focus, cx);
+                return true;
             }
+        } else if self.quick_inputs.focus.is_focused(window) {
+            return false;
+        }
+        match backwards {
+            true => window.focus_prev(cx),
+            false => window.focus_next(cx),
+        }
+        if backwards && self.editor_focus.is_focused(window) && self.tab_in_content_hover(true, window, cx) {
             return true;
         }
-        false
-    }
-
-    /// The active group title's tab stops in the DOM order: the active tab, each tab's close action, then the
-    /// editor actions toolbar (`None`).
-    fn group_title_tab_stops(&self, cx: &App) -> Vec<Option<FocusHandle>> {
-        let closes = self.drawn_action_bar_items(super::editor_view::TAB_ACTIONS);
-        let tabs_drawn = self.editor_show_tabs() == "multiple" && !self.drawing_compact_part();
-        let mut stops = Vec::new();
-        for index in 0..self.editors.editors.len() {
-            if tabs_drawn && self.editors.active_index() == Some(index) {
-                stops.push(Some(self.editor_tab_focus.clone()));
-            }
-            let close = self.action_bar_focus(super::editor_view::TAB_ACTIONS, &index.to_string(), cx);
-            if closes.contains(&close) {
-                stops.push(Some(close));
-            }
+        if self.status_bar_focus.is_focused(window) {
+            self.status_entry_focus.remove(&window.window_handle().window_id());
         }
-        if !self.drawn_action_bar_items(super::editor_view::EDITOR_ACTIONS).is_empty() {
-            stops.push(None);
-        }
-        stops
-    }
-
-    /// Moves the focus from the stop at `current` (`stops.len()` is the editor) to the one before or after it.
-    fn focus_group_title_stop(&mut self, current: usize, backwards: bool, stops: &[Option<FocusHandle>], window: &mut Window, cx: &mut Context<Self>) {
-        let target = match backwards {
-            true if current == 0 => return self.focus_editor_window_title_bar(window, cx),
-            true => current - 1,
-            false => current + 1,
-        };
-        self.focus_group_title_stop_at(target, stops, window, cx);
-    }
-
-    /// Shift+Tab from an editor window's first group title stop reaches its title bar's last toolbar.
-    fn focus_editor_window_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.auxiliary_part_of_window(window).is_none() {
-            return;
-        }
-        for bar in self.title_bar_toolbars(window).into_iter().rev() {
-            if self.focus_action_bar(bar, window, cx) {
-                return;
-            }
-        }
-    }
-
-    /// The stop at `target`, the editor past the last one.
-    fn focus_group_title_stop_at(&mut self, target: usize, stops: &[Option<FocusHandle>], window: &mut Window, cx: &mut Context<Self>) {
-        match stops.get(target) {
-            Some(Some(stop)) => window.focus(stop, cx),
-            Some(None) => drop(self.focus_action_bar(super::editor_view::EDITOR_ACTIONS, window, cx)),
-            None => window.focus(&self.editor_focus, cx),
-        }
+        self.timeline_toolbar_tabbed_into(window, cx);
+        true
     }
 }
 

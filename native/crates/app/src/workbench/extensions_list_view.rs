@@ -83,7 +83,7 @@ impl Workbench {
     pub(super) fn extensions_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let panes = &self.extensions_viewlet.panes;
         let list_focused = self.extensions_viewlet.list_focus.is_focused(window);
-        let body = div().id("extensions-panes").track_focus(&self.extensions_viewlet.list_focus).flex_1().min_h_0().flex().flex_col();
+        let body = div().id("extensions-panes").debug_selector(|| "extensions-panes".into()).track_focus(&self.extensions_viewlet.list_focus).flex_1().min_h_0().flex().flex_col();
         let body = match panes.as_slice() {
             [] => body,
             [pane] => body.children(self.extensions_pane_body(0, pane, list_focused, cx)),
