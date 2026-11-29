@@ -7,7 +7,7 @@ Not a fork of VS Code's TypeScript: this repository holds the port only. Upstrea
 ## Coverage
 
 <!-- coverage:start -->
-Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). Verified means 1:1 with a named check; ported means written, with gaps listed in [port/roadmap.md](port/roadmap.md#open-work).
+Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.
 
 ```mermaid
 pie showData
@@ -70,8 +70,7 @@ cd native && cargo run --release -p app -- <folder>
 | `native/crates/app` | the app: workbench, editor, services, the main-thread side of the extension API |
 | `native/crates/exthost` | the extension host seam: framing, RPC and handshake with VS Code's host |
 | `native/crates/{config,diff,files,search,storage,textmate,pixeldiff}` | configuration, diff, file system, search, storage, TextMate grammars, pixel comparison |
-| `port/ledger.md` | one row per unit of VS Code 1.147.0 with its status and the check behind it |
-| `port/roadmap.md` | the open work, then the milestones and their done-when checks |
+| `port/ledger.md` | the port's state in one file: the work (decisions, milestones and their done-when checks) and one row per unit of VS Code 1.147.0 with its milestone, status, open gaps and the check behind it |
 | `port/notes.md` | design notes and accepted platform differences |
 | `port/tools` | build, packaging and the checks against the reference: api-tests, pixel-check, ui-pair, settings-check |
 
