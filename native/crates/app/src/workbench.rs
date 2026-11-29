@@ -60,7 +60,7 @@ pub mod editor_status;
 mod editor_view;
 mod explorer_actions;
 pub(crate) mod extension_bisect;
-mod extension_management;
+pub(crate) mod extension_management;
 pub(crate) mod extension_host_restart;
 mod user_data_profile;
 mod profiles_editor_view;

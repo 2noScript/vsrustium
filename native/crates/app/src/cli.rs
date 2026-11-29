@@ -1,6 +1,7 @@
 //! code/node/cli.ts, run when `bin/<applicationName>` starts the app binary with `ELECTRON_RUN_AS_NODE=1` (the port of
 //! resources/darwin/bin/code.sh): help and version, `-` reads stdin into a file, `--wait` waits for a marker file
-//! the app deletes once the editors close, and every other command line goes to the app.
+//! the app deletes once the editors close, the extension commands run in this process (cli_process.rs), and every
+//! other command line goes to the app.
 
 use std::io::{IsTerminal, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -13,7 +14,7 @@ use crate::argv::{self, OPTIONS};
 use crate::product;
 
 /// `main(argv)`: the process exit code. As cli.js the arguments start after the binary and code.sh's `$CLI`.
-pub fn main(process_args: Vec<String>) -> i32 {
+pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path) -> i32 {
     let args = process_args.get(2..).unwrap_or_default();
     let (parsed, warnings) = match argv::parse_and_validate(args) {
         Ok(parsed) => parsed,
@@ -39,6 +40,15 @@ pub fn main(process_args: Vec<String>) -> i32 {
     if parsed.flag("version") {
         println!("{}", argv::build_version_message(product("version"), product("commit")));
         return 0;
+    }
+    if crate::cli_process::handles(&parsed) {
+        return match crate::cli_process::run(&parsed, user_data, working_dir) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error:#}");
+                1
+            }
+        };
     }
     let mut argv = args.to_vec();
     let reads_stdin = parsed.positional.iter().any(|arg| arg == "-");
@@ -258,5 +268,23 @@ mod tests {
         super::copy_stdin(&[b'G', 0xFC, b'n'][..], file, "iso88591");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Gün");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn uninstall_extension_runs_in_the_cli_without_the_app() {
+        let root = std::env::temp_dir().join(format!("vsrustium-cli-uninstall-{}", std::process::id()));
+        let extensions = root.join("extensions");
+        std::fs::create_dir_all(extensions.join("port.sample-1.0.0")).unwrap();
+        let manifest = serde_json::json!({ "name": "sample", "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" } });
+        std::fs::write(extensions.join("port.sample-1.0.0/package.json"), manifest.to_string()).unwrap();
+        let entries = serde_json::json!([{ "identifier": { "id": "port.sample" }, "version": "1.0.0", "relativeLocation": "port.sample-1.0.0" }]);
+        std::fs::write(extensions.join("extensions.json"), entries.to_string()).unwrap();
+
+        let args = ["vsrustium", "cli.js", "--uninstall-extension", "port.sample"].map(String::from).to_vec();
+        assert_eq!(super::main(args, &root, &root), 0);
+
+        let profile = std::fs::read_to_string(extensions.join("extensions.json")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(profile, "[]", "the extension is uninstalled before the CLI exits");
     }
 }
