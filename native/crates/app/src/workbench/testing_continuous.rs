@@ -271,7 +271,8 @@ impl Workbench {
     /// `$startContinuousRun`, whose errors show as a notification.
     fn start_continuous_request(&mut self, test_id: &str, (controller, profile_id): &ProfileKey, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let target = if test_id.is_empty() { controller.as_str() } else { test_id };
-        let request = json!([{ "excludeExtIds": [], "profileId": profile_id, "controllerId": controller, "testIds": [target] }]);
+        let exclude: Vec<&String> = self.testing.excluded.iter().filter(|id| *id != target).collect();
+        let request = json!([{ "excludeExtIds": exclude, "profileId": profile_id, "controllerId": controller, "testIds": [target] }]);
         let trust = self.request_workspace_trust(&json!({ "message": "Running tests may execute code in your workspace." }), window, cx);
         cx.spawn(async move |this, cx| {
             let trusted = match trust {

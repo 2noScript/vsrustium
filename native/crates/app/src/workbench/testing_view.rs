@@ -326,6 +326,10 @@ impl Workbench {
         if let Some(description) = item.item["description"].as_str() {
             row = row.child(div().ml(px(6.)).text_size(px(12.)).opacity(0.7).whitespace_nowrap().child(description.to_owned()));
         }
+        // testing.css `.test-is-hidden`: dimmed, with `testing-hidden` beside it unless the row is hovered.
+        if self.testing.excluded.iter().any(|excluded| excluded == id) {
+            row = row.opacity(0.8).child(self.icon("eye-closed", 16., 16., twistie_color).ml_auto().mr(px(9.)).group_hover("testing-row", |icon| icon.invisible()));
+        }
         row = row.child(actions).on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
             workbench.show_test_item_menu(&menu_id, gpui::Bounds::new(event.position, Default::default()), window, cx);
         }));

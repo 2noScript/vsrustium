@@ -186,7 +186,8 @@ impl Workbench {
     pub(super) fn testing_filtered_tests(&self) -> Option<(HashSet<String>, Vec<String>)> {
         let state = &self.testing_view.filter.state;
         let by_location = state.is_filtering_for(CURRENT_DOC) || state.is_filtering_for(OPENED_FILES);
-        if state.terms.is_empty() && state.globs.is_empty() && state.include_tags.is_empty() && state.exclude_tags.is_empty() {
+        let hides_excluded = !self.testing.excluded.is_empty() && !state.is_filtering_for(HIDDEN);
+        if !hides_excluded && state.terms.is_empty() && state.globs.is_empty() && state.include_tags.is_empty() && state.exclude_tags.is_empty() {
             return None;
         }
         let documents = if by_location { self.testing_filter_documents() } else { Vec::new() };
@@ -210,6 +211,9 @@ impl Workbench {
     fn filter_test(&self, id: &str, documents: &[String], visible: &mut HashSet<String>, included: &mut Vec<String>) -> bool {
         let Some(item) = self.testing.collection.items.get(id) else { return false };
         let state = &self.testing_view.filter.state;
+        if !state.is_filtering_for(HIDDEN) && self.testing.excluded.iter().any(|excluded| excluded == id) {
+            return false;
+        }
         let tags: Vec<&str> = item.item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let tags = match state.include_tags.is_empty() && state.exclude_tags.is_empty() {
             true => FilterResult::Include,
@@ -417,11 +421,15 @@ impl Workbench {
         let filter = &self.testing_view.filter;
         let focused = filter.focus.is_focused(window);
         let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(gpui::transparent_black().into()) };
-        // `updateFilterActiveState`: checked while a test is hidden, which needs testExclusions.ts.
-        let foreground = self.foreground_or("icon.foreground");
+        // `updateFilterActiveState`: checked while a test is hidden.
+        let checked = !self.testing.excluded.is_empty();
+        let foreground = if checked { self.foreground_or("inputOption.activeForeground") } else { self.foreground_or("icon.foreground") };
         let bounds = filter.menu_bounds.clone();
-        let more_filters = self
-            .icon("filter", 22., 16., foreground)
+        let mut more_filters = self.icon("filter", 22., 16., foreground);
+        if checked {
+            more_filters = more_filters.bg(self.color("inputOption.activeBackground"));
+        }
+        let more_filters = more_filters
             .id("testing-filter-menu")
             .rounded(px(4.))
             .cursor_pointer()
@@ -460,9 +468,9 @@ impl Workbench {
         actions.push(MenuAction::Separator);
         actions.push(item("testing.filters.toggleFuzzy".into(), "Fuzzy Match", state.fuzzy, true));
         actions.push(MenuAction::Separator);
-        // `excluded.hasAny` enables these; nothing is hidden until testExclusions.ts is ported.
-        actions.push(item(format!("testing.filters.toggle{HIDDEN}"), TERMS[4].1, state.is_filtering_for(HIDDEN), false));
-        actions.push(item("testing.filters.unhideAll".into(), "Unhide All Tests", false, false));
+        let any_hidden = !self.testing.excluded.is_empty();
+        actions.push(item(format!("testing.filters.toggle{HIDDEN}"), TERMS[4].1, state.is_filtering_for(HIDDEN), any_hidden));
+        actions.push(item("testing.unhideAllTests".into(), "Unhide All Tests", false, any_hidden));
         let context = self.key_context(window);
         self.show_dropdown_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }
