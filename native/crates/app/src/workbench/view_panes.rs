@@ -389,7 +389,8 @@ impl Workbench {
         let mut testing = if self.testing.controllers.is_empty() { Vec::new() } else { vec![(TESTING_VIEW, false)] };
         testing.extend(self.contributed_panes("test"));
         self.layout_container(PaneContainer::Contributed(TESTING_CONTAINER), height, testing, cx);
-        let containers: Vec<_> = self.tree_views.containers.iter().map(|container| (container.id, self.contributed_panes(&container.key))).collect();
+        let side_bar = self.tree_views.containers.iter().filter(|container| container.location == super::layout::Part::SideBar);
+        let containers: Vec<_> = side_bar.map(|container| (container.id, self.contributed_panes(&container.key))).collect();
         for (container, own) in containers {
             self.layout_container(PaneContainer::Contributed(container), height, own, cx);
         }

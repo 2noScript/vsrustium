@@ -332,11 +332,23 @@ impl Workbench {
                 tabs.push(CompositeTab { id: view.id, title: view.title, view: view.view_id });
             }
         }
+        // viewsExtensionPoint.ts: an extension's panel containers order after the built-in ones and `hideIfEmpty`.
+        for id in self.contributed_panel_containers() {
+            if self.view_container_part(id) == part && let Some(view) = self.views_in(id).into_iter().find(|view| self.view_when_holds(view)) {
+                let title = self.tree_views.containers.iter().find(|container| container.id == id).expect("a contributed container").title.as_str();
+                tabs.push(CompositeTab { id, title: super::tree_view::static_id(title), view: view.id });
+            }
+        }
         for id in self.generated_containers_in(part) {
             let view = self.generated_container_view(id).expect("a container with a view");
             tabs.push(CompositeTab { id, title: view.name, view: view.id });
         }
         tabs
+    }
+
+    /// The extensions' `viewsContainers.panel` containers.
+    pub(super) fn contributed_panel_containers(&self) -> Vec<&'static str> {
+        self.tree_views.containers.iter().filter(|container| container.location == Part::Panel).map(|container| container.id).collect()
     }
 
     /// The part's last active view, else its default: Terminal in the panel (terminal.contribution.ts registers it
@@ -423,7 +435,7 @@ impl Workbench {
             _ => None,
         });
         let progress_bars = active.into_iter().chain(merged_view).filter_map(|scope| self.scoped_progress_bar(scope)).map(|bar| bar.top(px(-2.)));
-        let view_actions = merged_view.zip(view_actions);
+        let view_actions = merged_view.or(active).zip(view_actions);
         self.pane_composite_card(part, background)
             .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
                 let over = event.bounds.contains(&event.event.position);
@@ -458,7 +470,7 @@ impl Workbench {
     }
 
     /// The container's content and title actions: a single view merged into it (its body, its actions in the
-    /// composite title), several as panes.
+    /// composite title), several as panes with the container's "..." (`MenuId.ViewContainerTitle`).
     fn panel_container_content(&mut self, container: &'static str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let views: Vec<&'static str> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).map(|view| view.id).collect();
         if let [view] = views[..] {
@@ -470,11 +482,12 @@ impl Workbench {
         let horizontal = part == Part::Panel && self.arrangement().panel.is_horizontal();
         let content = self.composite_bar(part).content_bounds.get().size;
         let size = f32::from(if horizontal { content.width } else { content.height });
-        let generated = super::view_panes::PaneContainer::Generated(container);
-        self.layout_panes(generated, size, views.iter().map(|&view| (view, false)).collect(), horizontal, cx);
+        let panes_of = super::view_locations::pane_container(container);
+        self.layout_panes(panes_of, size, views.iter().map(|&view| (view, false)).collect(), horizontal, cx);
         let panes = views.into_iter().map(|view| self.movable_view_pane(view, window, cx)).collect();
-        let ordered = self.ordered_panes(&self.panes(generated).view.as_ref().expect("laid out above").ids(), panes, window, cx);
-        (self.pane_view_element(generated, ordered, window, cx).into_any_element(), None)
+        let ordered = self.ordered_panes(&self.panes(panes_of).view.as_ref().expect("laid out above").ids(), panes, window, cx);
+        let more = self.has_view_toggle(panes_of.key()).then(|| self.action_bar_item(container, "more", self.view_container_more_actions(panes_of.key(), cx), cx).into_any_element());
+        (self.pane_view_element(panes_of, ordered, window, cx).into_any_element(), more)
     }
 
     fn composite_bar(&self, part: Part) -> &CompositeBar {

@@ -10,6 +10,7 @@ use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::layout::Part;
 use crate::workbench::view_panes::{OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
 
 #[gpui::test]
@@ -211,4 +212,57 @@ fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppCont
     let labels = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().rows.iter().map(|row| row.item.label.clone()).collect::<Vec<_>>());
     // set_tree_views runs twice, as after an install: the entry is not doubled.
     assert_eq!(labels.iter().filter(|label| *label == "View: Show Port Panes").count(), 1, "{labels:?}");
+    // viewsService.ts `registerFocusViewAction`, categorized by the view's container.
+    for label in ["Port Panes: Focus on First View", "Port Panel: Focus on Panel First View", "Testing: Focus on Test Sample View"] {
+        assert_eq!(labels.iter().filter(|shown| *shown == label).count(), 1, "{label}: {labels:?}");
+    }
+}
+
+/// viewsExtensionPoint.ts `viewsContainers.panel`: the container is a panel tab, not an activity bar item, its views
+/// draw as panes under the container's "...", and viewsService.ts `OpenViewContainerAction` "View: Toggle <title>"
+/// opens it, then closes it from inside the panel.
+#[gpui::test]
+fn an_extension_panel_container_is_a_panel_tab(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
+    let extension = scan_extension(&fixture, false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench
+    });
+    let container = "workbench.view.extension.portPanel";
+    workbench.read_with(cx, |workbench, _| {
+        let tab = workbench.part_tabs(Part::Panel).into_iter().find(|tab| tab.id == container).expect("a panel tab");
+        assert_eq!((tab.title, tab.view), ("Port Panel", "portPanel.first"));
+        assert!(workbench.activity_bar_containers().iter().all(|(id, _)| *id != container));
+        assert_eq!(workbench.container_location(container), Part::Panel);
+    });
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let labels = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().rows.iter().map(|row| row.item.label.clone()).collect::<Vec<_>>());
+    assert!(labels.iter().any(|label| label == "View: Toggle Port Panel"), "{labels:?}");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx)));
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(container, Vec::new(), window, cx)));
+    cx.update(|window, cx| {
+        window.activate_window();
+        drop(window.draw(cx));
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.active_panel_id(), Some(container));
+        assert!(workbench.is_view_visible("portPanel.first") && workbench.is_view_visible("portPanel.second"));
+        assert!(workbench.tree_view_body_visible("portPanel.first"));
+    });
+    workbench.update(cx, |workbench, cx| {
+        let more = workbench.action_bar_focus(container, "more", cx);
+        assert!(workbench.drawn_action_bar_items(container).contains(&more), "the container's \"...\" draws in the panel title");
+    });
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(container, Vec::new(), window, cx)));
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
 }

@@ -1,7 +1,7 @@
-//! The view containers extensions contribute (viewsExtensionPoint.ts `viewsContainers.activitybar`) and the tree
-//! views of every container (viewsService.ts): the activity bar items of containers with an active view, their side
-//! bar, and the `<view id>.focus` and `workbench.view.extension.<id>` commands.
-// Not ported yet: `viewsContainers.panel` (port/ledger.md, workbench/services/views).
+//! The view containers extensions contribute (viewsExtensionPoint.ts `viewsContainers.activitybar` and `panel`) and
+//! the tree views of every container (viewsService.ts): the activity bar items of side bar containers with an active
+//! view, their side bar, the panel tabs of panel containers (panel.rs), and the `<view id>.focus` and
+//! `workbench.view.extension.<id>` commands.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,6 +27,8 @@ pub(super) struct ViewContainer {
     pub key: String,
     pub title: String,
     pub icon: ContainerIcon,
+    /// The contributed location: `Part::SideBar` for `activitybar`, `Part::Panel` for `panel`.
+    pub location: Part,
 }
 
 pub(super) enum ContainerIcon {
@@ -34,18 +36,21 @@ pub(super) enum ContainerIcon {
     File(PathBuf),
 }
 
-/// `registerCustomViewContainers` for the activity bar, in extension order.
+/// `registerCustomViewContainers` for the activity bar and the panel, in extension order.
 pub(super) fn contributed_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ViewContainer> {
     let mut containers = Vec::new();
     for (extension, location, descriptor) in valid_view_containers(extensions) {
-        if location == "activitybar" {
-            let (Some(key), Some(title), Some(icon)) = (descriptor["id"].as_str(), descriptor["title"].as_str(), descriptor["icon"].as_str()) else { continue };
-            let icon = match icon.strip_prefix("$(").and_then(|name| name.strip_suffix(')')) {
-                Some(name) => ContainerIcon::Codicon(name.to_owned()),
-                None => ContainerIcon::File(extension.location.join(icon)),
-            };
-            containers.push(ViewContainer { id: static_id(&format!("workbench.view.extension.{key}")), key: key.to_owned(), title: title.to_owned(), icon });
-        }
+        let location = match location {
+            "activitybar" => Part::SideBar,
+            "panel" => Part::Panel,
+            _ => continue,
+        };
+        let (Some(key), Some(title), Some(icon)) = (descriptor["id"].as_str(), descriptor["title"].as_str(), descriptor["icon"].as_str()) else { continue };
+        let icon = match icon.strip_prefix("$(").and_then(|name| name.strip_suffix(')')) {
+            Some(name) => ContainerIcon::Codicon(name.to_owned()),
+            None => ContainerIcon::File(extension.location.join(icon)),
+        };
+        containers.push(ViewContainer { id: static_id(&format!("workbench.view.extension.{key}")), key: key.to_owned(), title: title.to_owned(), icon, location });
     }
     containers
 }
@@ -100,20 +105,25 @@ impl Workbench {
                     Outcome::done()
                 });
             }
-            // viewsService.ts `registerOpenViewContainerAction`, f1: "Show <title>" in the side bar.
+            // viewsService.ts `registerOpenViewContainerAction`, f1: "Show <title>" in the side bar, else "Toggle <title>".
             let enabled = Expr::deserialize(&format!("viewContainer.{id}.enabled"));
-            let title = format!("Show {}", container.title);
+            let verb = if container.location == Part::SideBar { "Show" } else { "Toggle" };
+            let title = format!("{verb} {}", container.title);
             self.quick_access.menu.push(MenuItem { id: id.into(), title, category: Some("View".into()), description: None, when: enabled.clone(), precondition: enabled, source: None });
         }
         for view in &self.tree_views.views {
             let id = view.id;
             let command = format!("{id}.focus");
             if self.commands.get(&command).is_none() {
-                self.commands.register(command, move |workbench, _, window, cx| {
+                self.commands.register(command.clone(), move |workbench, _, window, cx| {
                     workbench.open_tree_view(id, true, window, cx);
                     Outcome::done()
                 });
             }
+            // viewsService.ts `registerFocusViewAction`: "Focus on <name> View", its default container's title as category.
+            let category = self.tree_view_default_container(&view.container).map(|(container, _)| self.container_title(container));
+            let title = format!("Focus on {} View", view.name);
+            self.quick_access.menu.push(MenuItem { id: command, title, category, description: None, when: view.when.clone(), precondition: None, source: None });
         }
     }
 
@@ -177,10 +187,24 @@ impl Workbench {
         }
     }
 
-    /// `openViewContainer(id, true)` of a contributed container.
+    /// `openViewContainer(id, true)` of a contributed container; a panel one that shows with the focus in the panel
+    /// closes (`OpenViewContainerAction.run`).
     fn open_view_container(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        self.side_bar_view = SideBarView::Contributed(id);
-        self.set_part_hidden(Part::SideBar, false, cx);
+        let part = self.container_location(id);
+        if part != Part::SideBar {
+            let focused = match self.focused_part(window, cx) {
+                Some(super::part_navigation::FocusPart::Panel) => Part::Panel,
+                Some(super::part_navigation::FocusPart::AuxiliaryBar) => Part::AuxiliaryBar,
+                _ => Part::SideBar,
+            };
+            if self.panel_view_visible(id) && focused == part {
+                return self.close_panel_view(id, cx);
+            }
+            self.show_panel_container(id, cx);
+        } else {
+            self.side_bar_view = SideBarView::Contributed(id);
+            self.set_part_hidden(Part::SideBar, false, cx);
+        }
         if let Some(first) = self.container_views(id).first().copied() {
             self.focus_tree_view(first, window, cx);
         }
@@ -218,8 +242,12 @@ impl Workbench {
             }
             key => {
                 let Some(container) = self.tree_views.containers.iter().find(|container| container.key == key).map(|container| container.id) else { return };
-                self.side_bar_view = SideBarView::Contributed(container);
-                self.set_part_hidden(Part::SideBar, false, cx);
+                if self.container_location(container) == Part::SideBar {
+                    self.side_bar_view = SideBarView::Contributed(container);
+                    self.set_part_hidden(Part::SideBar, false, cx);
+                } else {
+                    self.show_panel_container(container, cx);
+                }
                 self.expand_pane(PaneContainer::Contributed(container), id, cx);
             }
         }
@@ -244,10 +272,11 @@ impl Workbench {
         self.shown_views_of(&container.key).into_iter().filter(|view| self.stays_in(view, id)).collect()
     }
 
-    /// Whether a contributed view's tree shows: its container in the visible side bar and the view expanded.
+    /// Whether a contributed view's tree shows: its container visible and the view expanded.
     pub(super) fn tree_view_body_visible(&self, id: &'static str) -> bool {
         let Some(view) = self.tree_views.views.iter().find(|view| view.id == id) else { return false };
-        if self.movable_view(id).is_some_and(|movable| self.view_container(&movable) != movable.default_container) {
+        let container = self.movable_view(id).map(|movable| (self.view_container(&movable), movable.default_container));
+        if container.is_some_and(|(current, default)| current != default || self.container_location(current) != Part::SideBar) {
             return self.is_view_visible(id);
         }
         if !self.is_part_visible(Part::SideBar) || !self.shown_views_of(&view.container).contains(&id) {
@@ -284,7 +313,7 @@ impl Workbench {
         let mut items = Vec::new();
         let unpinned = self.unpinned_containers();
         for container in &self.tree_views.containers {
-            if self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
+            if container.location != Part::SideBar || self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
                 continue;
             }
             let id = container.id;

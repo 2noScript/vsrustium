@@ -27,7 +27,7 @@ impl Workbench {
             containers.push(("workbench.view.testing", "Testing"));
         }
         for container in &self.tree_views.containers {
-            if !self.shown_views_of(&container.key).is_empty() {
+            if container.location == super::layout::Part::SideBar && !self.shown_views_of(&container.key).is_empty() {
                 containers.push((container.id, super::tree_view::static_id(&container.title)));
             }
         }
