@@ -85,7 +85,7 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | Disassembly view | not ported | contrib/debug | 3 | L |
 | extensionHost launch type | not ported | contrib/debug | 3 | L |
 | debug hover, inline values | debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) | contrib/debug | 3 | L |
-| Testing view count badge | testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) | contrib/testing | 3 | M |
+| Testing continuous run | not ported: testingContinuousRunService.ts with its activity badge icon (`renderActivityBadge` `testingContinuousIsOn`) | contrib/testing | 3 | M |
 | local_history_actions.rs:133 | extension FS provider resources | contrib/localHistory | 3 | M |
 | webview_views.rs:76, :204, workbench.rs:1545 | badge; other view containers and `when`; webview views in view_panes | contrib/webviewView | 3 | L |
 | Files m12, explorer.rs:664, files/operations.rs:111 | unreadable folder error in the tree, non-file workspace folders, Finder file paste, reorder folders by drag, revert dirty editors on move, screen reader compact check | contrib/files | 3 | M |
