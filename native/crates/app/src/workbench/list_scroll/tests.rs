@@ -154,3 +154,15 @@ fn scrolling_hides_the_rows_hover(cx: &mut TestAppContext) {
     assert_eq!(hover(cx), None);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// listView.ts renders the rows in the viewport only: 201 rows paint the first screen, and the last after a scroll.
+#[gpui::test]
+fn the_explorer_paints_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("virtual", cx);
+    let painted = |index: usize, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.painted_hover_bounds(&("explorer-hover", index).into()).is_some());
+    assert!(painted(1, cx) && !painted(150, cx));
+    workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Explorer, point(0., 3300.), cx));
+    cx.run_until_parked();
+    assert!(painted(150, cx) && !painted(1, cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}

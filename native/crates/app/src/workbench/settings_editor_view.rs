@@ -87,7 +87,7 @@ pub struct SettingsEditor {
     toc: Vec<TocRow>,
     expanded: HashSet<String>,
     /// `viewState.categoryFilter`: the TOC entry whose settings the tree shows.
-    category: Option<String>,
+    pub(super) category: Option<String>,
     toc_focused: Option<usize>,
     focused: Option<usize>,
     hovered: Option<usize>,
@@ -502,7 +502,7 @@ impl Workbench {
     }
 
     /// `triggerSearch` and `renderTree`: the results of the query, then the rows of the tree and the TOC.
-    fn render_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) {
         let languages = &self.languages;
         let editor = &mut self.settings_editor;
         let raw_query = editor.search.value.trim().replace('\u{203A}', " ");
