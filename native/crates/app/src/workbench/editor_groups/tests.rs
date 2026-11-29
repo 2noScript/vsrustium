@@ -284,6 +284,36 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// dnd.ts `handleWorkspaceDrop`: two folders dropped on the editor enter one untitled workspace with both.
+#[gpui::test]
+fn folders_dropped_from_outside_enter_an_untitled_workspace(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("folders-drop", &[], cx);
+    let folders = [dir.join("a"), dir.join("b")];
+    for folder in &folders {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let user_data = dir.join("user-data");
+    cx.update(|_, cx| {
+        let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
+        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+    });
+    // A session that never ends holds back the new window, which needs the profiles service and an extension host.
+    let (session, ended) = futures::channel::oneshot::channel::<()>();
+    std::mem::forget(session);
+    let target = workbench.update(cx, |workbench, _| {
+        workbench.lifecycle.session_ended = Some(ended);
+        workbench.editor_group_id()
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.drop_external_paths(folders.to_vec(), target, window, cx));
+    let untitled: Vec<PathBuf> = std::fs::read_dir(user_data.join("Workspaces")).unwrap().map(|entry| entry.unwrap().path().join("workspace.json")).collect();
+    assert_eq!(untitled.len(), 1);
+    let content = std::fs::read_to_string(&untitled[0]).unwrap();
+    for folder in &folders {
+        assert!(content.contains(&*folder.to_string_lossy()), "{content}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// editorGroupFinder.ts: a locked group keeps its editors; others open in the most recent unlocked group, or a new
 /// group beside the active one when every group is locked. The lock is stored with the group.
 #[gpui::test]

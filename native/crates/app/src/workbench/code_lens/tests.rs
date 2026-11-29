@@ -123,3 +123,99 @@ fn the_execute_command_sends_cancellable_requests(cx: &mut TestAppContext) {
     let resolve = receiver.try_iter().find(|message| message.method == "$resolveCodeLens").unwrap();
     assert!(resolve.cancellable);
 }
+
+/// codelensController.ts `_updateLensStyle` and codelensWidget.ts `withCommands`: `editor.codeLensFontFamily` sets the
+/// lens font, and only commands that arrive with a resolve fade in.
+#[gpui::test]
+fn lenses_take_their_font_setting_and_fade_in_when_resolved(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    let lenses = json!({ "cacheId": 5, "lenses": [lens(1, 1, Some("1 reference")), lens(2, 3, None)] });
+    reply(&receiver, "$provideCodeLenses", |_| lenses.clone(), cx);
+    assert!(cx.debug_bounds("code-lens .SystemUIFont").is_some());
+    assert!(cx.debug_bounds("code-lens fadein").is_none());
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value("editor.codeLensFontFamily", Some(&json!("Courier")), config::service::Target::User, None, &[]).unwrap();
+        cx.notify();
+    });
+    cx.executor().advance_clock(DELAY);
+    cx.run_until_parked();
+    reply(&receiver, "$resolveCodeLens", |args| {
+        let mut symbol = args[1].clone();
+        symbol["command"] = json!({ "id": "", "title": "resolved" });
+        symbol
+    }, cx);
+    assert!(cx.debug_bounds("code-lens Courier").is_some());
+    assert!(cx.debug_bounds("code-lens fadein").is_some());
+}
+
+/// codelensController.ts: the editor text's focus asks the providers again, a blur within the delay cancels that.
+#[gpui::test]
+fn the_editor_focus_asks_for_lenses_again(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    cx.update(|window, _| window.activate_window());
+    reply(&receiver, "$provideCodeLenses", |_| json!({ "lenses": [] }), cx);
+    let refocus = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |_, window, cx| window.blur(cx));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+        cx.run_until_parked();
+    };
+    refocus(cx);
+    cx.executor().advance_clock(DELAY);
+    cx.run_until_parked();
+    assert_eq!(reply(&receiver, "$provideCodeLenses", |_| json!({ "lenses": [] }), cx), 1);
+    refocus(cx);
+    workbench.update_in(cx, |_, window, cx| window.blur(cx));
+    cx.executor().advance_clock(DELAY);
+    cx.run_until_parked();
+    assert_eq!(reply(&receiver, "$provideCodeLenses", |_| json!({ "lenses": [] }), cx), 0);
+}
+
+/// codeLensCache.ts: a model shown again draws its last lenses before its providers answer, the titles without
+/// command ids; on shutdown the lines go to the workspace storage and come back as empty lenses.
+#[gpui::test]
+fn a_model_shown_again_draws_its_cached_lenses_at_once(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    let lenses = json!({ "cacheId": 6, "lenses": [lens(1, 1, Some("1 reference")), lens(3, 1, Some("run"))] });
+    reply(&receiver, "$provideCodeLenses", |_| lenses.clone(), cx);
+    let (a, b) = workbench.read_with(cx, |workbench, _| {
+        let a = workbench.editors.active().unwrap().document().path.clone();
+        (a.clone(), a.with_file_name("b.ts"))
+    });
+    std::fs::write(&b, "b\n").unwrap();
+    let show = |path: &std::path::Path, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.to_path_buf(), true, window, cx));
+        cx.run_until_parked();
+    };
+    let titles = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let groups = workbench.code_lenses.groups.iter();
+            groups.map(|group| group.shown.iter().flatten().flatten().map(|symbol| format!("{}:{}", symbol["command"]["id"], symbol["command"]["title"])).collect::<String>()).collect::<Vec<_>>()
+        })
+    };
+    show(&b, cx);
+    show(&a, cx);
+    assert_eq!(titles(cx), ["\"\":\"1 reference\"", "\"\":\"run\""]);
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(super::super::lifecycle::ShutdownReason::Quit, window, cx, |_, _, _| {}));
+    cx.run_until_parked();
+    let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("codelens/cache2").map(str::to_owned)).unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    let a_uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri_string());
+    assert_eq!(stored[&a_uri], json!({ "lineCount": 4, "lines": [1, 3] }));
+    workbench.update(cx, |workbench, _| workbench.code_lenses.cache = None);
+    show(&b, cx);
+    show(&a, cx);
+    let lines = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        workbench.code_lenses.groups.iter().map(|group| (editor.view_zone(group.zone_id).unwrap().anchor.unwrap().line, group.shown.is_none())).collect::<Vec<_>>()
+    });
+    assert_eq!(lines, [(0, true), (2, true)]);
+    // Without a provider the cached lenses show, then go after 30 seconds.
+    workbench.update(cx, |workbench, _| drop(workbench.language_features.unregister(3)));
+    show(&b, cx);
+    show(&a, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.code_lenses.groups.len()), 2);
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.code_lenses.groups.len()), 0);
+}

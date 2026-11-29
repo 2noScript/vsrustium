@@ -1043,14 +1043,19 @@ impl Workbench {
     }
 
     /// dnd.ts `ResourcesDropHandler.handleDrop` for files from outside the window: a workspace file or a single folder
-    /// opens in a new window (`handleWorkspaceDrop`), the files open pinned in the target group and join the recently
-    /// opened list.
+    /// opens in a new window, several folders enter an untitled workspace (`handleWorkspaceDrop`), the files open
+    /// pinned in the target group and join the recently opened list.
     pub(super) fn drop_external_paths(&mut self, paths: Vec<PathBuf>, target: u32, window: &mut Window, cx: &mut Context<Self>) {
         let workspaces: Vec<&PathBuf> = paths.iter().filter(|path| path.is_dir() || path.extension().is_some_and(|extension| extension == "code-workspace")).collect();
         if !workspaces.is_empty() {
-            // shortcut: several folders open a window each; upstream enters an untitled multi-root workspace, which the port has not.
-            for path in workspaces {
-                super::host::open_new_window(Some(path.clone()), cx);
+            let folders: Vec<super::workspace_editing::FolderToAdd> = workspaces.iter().filter(|path| path.is_dir()).map(|path| ((*path).clone(), None)).collect();
+            // Upstream's `isTemporaryWorkspace` branch is left out: the port has no `tmp:` workspaces.
+            if workspaces.len() > folders.len() || folders.len() == 1 {
+                for path in workspaces {
+                    super::host::open_new_window(Some(path.clone()), cx);
+                }
+            } else {
+                self.create_and_enter_workspace(folders, None, window, cx);
             }
             return;
         }

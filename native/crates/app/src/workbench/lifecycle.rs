@@ -119,6 +119,7 @@ impl Workbench {
                     // storageService's `onWillSaveState` on shutdown: a webview's state changes without an editor change.
                     workbench.save_editor_part_state();
                     workbench.save_suggest_memory();
+                    workbench.save_code_lens_cache();
                     then(workbench, window, cx)
                 });
             }
