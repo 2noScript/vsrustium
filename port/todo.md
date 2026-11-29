@@ -149,17 +149,11 @@ Class 3:
 - [ ] cli.rs:167 stdin terminal encoding (platform/environment) S
 - [ ] keybindings_editor.rs:213 command args metadata (workbench/services/keybinding) M
 - [ ] settings_editor.rs:935 `@lang:` value M (workbench/contrib/preferences)
-- [ ] explorer/nesting.rs:126 second `*` (workbench/contrib/files) S
-- [ ] walkthroughs.rs:643 `featuredFor` (workbench/contrib/welcomeGettingStarted) S
 - [ ] webview.rs:398 non-file resources (workbench/contrib/webview) M
 - [ ] output.rs:265 logger group and `when` (workbench/services/output) M
-- [ ] terminal/completion_service.rs:348 readdir order (workbench/contrib/terminalContrib) S
-- [ ] notebook.rs:690 compressOutputItemStreams (workbench/contrib/notebook) S
 - [ ] main.rs:583 custom editors memento (workbench/contrib/customEditor) S
 - [ ] snippets.rs:29 SnippetBodyInsights (workbench/contrib/snippets) M
 - [ ] main_thread_commands.rs:111 two MainThreadUrls modules, cleanup (MainThreadUrls) S
-- [ ] languages.rs:309 glob syntax in `files.associations` (workbench/services/language) S
-- [ ] tf_idf.rs:150 `\p{Letter}` through `regex` (platform/quickinput) S
 - [ ] output/filter.rs:100 hidden areas (workbench/contrib/output) M: last, after the editor audit lands hidden areas; report if it never does
 
 

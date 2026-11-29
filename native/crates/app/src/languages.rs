@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use exthost::scan::ScannedExtension;
+use files::glob::{self, Glob};
 use serde_json::Value;
 
 use crate::brackets::LanguageBrackets;
@@ -20,7 +21,7 @@ struct Association {
     id: String,
     filename: Option<String>,
     extension: Option<String>,
-    filepattern: Option<String>,
+    filepattern: Option<(String, Glob)>,
 }
 
 /// `ICommentsConfiguration`: the line comment token, whether it goes in the first column, the block comment tokens.
@@ -77,7 +78,8 @@ impl Languages {
             self.associations.push(association(Some(filename), None, None));
         }
         for pattern in strings("filenamePatterns") {
-            self.associations.push(association(None, None, Some(pattern)));
+            let parsed = glob::parse(&pattern, IGNORE_CASE);
+            self.associations.push(association(None, None, Some((pattern, parsed))));
         }
         if !self.ids.iter().any(|known| known == id) {
             self.ids.push(id.into());
@@ -156,10 +158,10 @@ impl Languages {
             if association.filename.as_ref().is_some_and(|name| name.to_lowercase() == filename) {
                 return Some(&association.id);
             }
-            if let Some(pattern) = &association.filepattern {
-                let longer = pattern_match.is_none_or(|best| pattern.len() > best.filepattern.as_ref().unwrap().len());
+            if let Some((pattern, parsed)) = &association.filepattern {
+                let longer = pattern_match.is_none_or(|best| pattern.len() > best.filepattern.as_ref().unwrap().0.len());
                 let target = if pattern.contains('/') { path.as_str() } else { filename };
-                if longer && glob_matches(&pattern.to_lowercase(), target) {
+                if longer && parsed.matches(target, None, None).is_some() {
                     pattern_match = Some(association);
                 }
             }
@@ -188,7 +190,7 @@ impl Languages {
         for (pattern, id) in associations.as_object()? {
             let Some(id) = id.as_str() else { continue };
             let target = if pattern.contains('/') { path.as_str() } else { filename };
-            if best.is_none_or(|(longest, _)| pattern.len() > longest.len()) && glob_matches(&pattern.to_lowercase(), target) {
+            if best.is_none_or(|(longest, _)| pattern.len() > longest.len()) && glob::match_pattern(pattern, target, IGNORE_CASE) {
                 best = Some((pattern, id));
             }
         }
@@ -305,25 +307,8 @@ pub(crate) fn marker_pattern(value: &Value) -> Option<(&str, &str)> {
     }
 }
 
-/// The glob forms the built-in `filenamePatterns` use: `*` within a path segment, `**` across segments.
-/// shortcut: no `?`, `[...]` or `{a,b}`; built-in extensions use none, user `files.associations` would.
-fn glob_matches(pattern: &str, text: &str) -> bool {
-    if let Some(rest) = pattern.strip_prefix("**/") {
-        return glob_matches(rest, text) || text.char_indices().any(|(i, c)| c == '/' && glob_matches(rest, &text[i + 1..]));
-    }
-    if let Some(rest) = pattern.strip_prefix("**") {
-        return (0..=text.len()).filter(|&i| text.is_char_boundary(i)).any(|i| glob_matches(rest, &text[i..]));
-    }
-    if let Some(rest) = pattern.strip_prefix('*') {
-        let segment_end = text.find('/').unwrap_or(text.len());
-        return (0..=segment_end).filter(|&i| text.is_char_boundary(i)).any(|i| glob_matches(rest, &text[i..]));
-    }
-    match (pattern.chars().next(), text.chars().next()) {
-        (None, None) => true,
-        (Some(p), Some(t)) if p == t => glob_matches(&pattern[p.len_utf8()..], &text[t.len_utf8()..]),
-        _ => false,
-    }
-}
+/// languagesAssociations.ts parses `filepattern` with `{ ignoreCase: true }`.
+const IGNORE_CASE: glob::Options = glob::Options { trim_for_exclusions: false, ignore_case: true };
 
 #[cfg(test)]
 mod tests {
@@ -376,11 +361,14 @@ mod tests {
     }
 
     #[test]
-    fn globs_match_within_and_across_segments() {
-        assert!(glob_matches("*docker*compose*.yml", "my-docker-compose.yml"));
-        assert!(glob_matches("**/.git/config", "/a/b/.git/config"));
-        assert!(glob_matches("**/user/snippets/*.json", "/x/user/snippets/a.json"));
-        assert!(!glob_matches("**/user/snippets/*.json", "/x/user/snippets/a/b.json"));
-        assert!(!glob_matches("tsconfig.*.json", "tsconfig.json"));
+    fn file_patterns_take_the_whole_glob_dialect() {
+        let associations = serde_json::json!({ "*docker*compose*.yml": "dockercompose", "**/user/snippets/*.json": "snippets", "build.{gradle,kts}": "groovy", "data?.[ct]sv": "csv" });
+        let language = |path: &str| Languages::configured_language(&associations, Path::new(path));
+        assert_eq!(language("/w/my-docker-compose.yml").as_deref(), Some("dockercompose"));
+        assert_eq!(language("/x/user/snippets/a.json").as_deref(), Some("snippets"));
+        assert_eq!(language("/x/user/snippets/a/b.json"), None);
+        assert_eq!(language("/w/Build.KTS").as_deref(), Some("groovy"));
+        assert_eq!(language("/w/data1.tsv").as_deref(), Some("csv"));
+        assert_eq!(language("/w/data12.tsv"), None);
     }
 }

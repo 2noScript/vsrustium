@@ -986,3 +986,4 @@ Scope as in port/roadmap.md section 19.
 GPUI or Rust std limits Artur accepted as differences from 1.147.0; one line each.
 - Terminal persistence serializes the alternate screen when one is active, not the normal buffer: alacritty_terminal keeps `Term::inactive_grid` private (terminal/serialize.rs).
 - No ICU collation in Rust std: `localeCompare` (command palette, terminal suggest `ignorePunctuation`) and `compareFileNames` follow a few ASCII rules; non-ASCII punctuation and accents sort by code point.
+- A GPUI text run has no font size of its own: inline code in setting descriptions keeps the paragraph's 13px where settingsEditor2.css sets 11px (workbench/settings_editor_view.rs).
