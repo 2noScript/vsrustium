@@ -350,6 +350,10 @@ async function rebuildNativeModule(file: string) {
 	nodeGyp ??= await installNodeGyp();
 	await Bun.$`${nodeGyp} rebuild --arch=${arch}`.cwd(packageDir).quiet();
 	cpSync(join(nodeModules, ...rest), file);
+	// kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
+	if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
+		await Bun.$`lipo ${file} -thin ${machOArch} -output ${file}`;
+	}
 	rmSync(scratch, { recursive: true, force: true });
 	console.log(`rebuilt ${relative(app, file)} for ${arch}`);
 }
