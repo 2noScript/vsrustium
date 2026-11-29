@@ -440,6 +440,10 @@ impl Workbench {
 
     /// webviewElement.ts `on(...)` handlers, with mainThreadWebviews.ts forwarding to the extension host.
     fn handle_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(read) = event.read {
+            let bytes = self.host.read_file(read.resource);
+            return cx.spawn(async move |_, _| (read.respond)(bytes.await.ok().and_then(Result::ok))).detach();
+        }
         if event.id.starts_with("extension-editor-") {
             return self.handle_extension_editor_event(&event.id, &event.channel, &event.data, window, cx);
         }
@@ -789,10 +793,9 @@ impl WebviewPanel {
     }
 }
 
-/// The `file` paths of `localResourceRoots`; the extension host already put in the defaults.
-pub(super) fn local_resource_roots(options: &Value) -> Vec<PathBuf> {
-    let roots = options["localResourceRoots"].as_array().into_iter().flatten();
-    roots.filter(|root| root["scheme"] == "file").filter_map(|root| root["path"].as_str()).map(PathBuf::from).collect()
+/// `localResourceRoots`; the extension host already put in the defaults.
+pub(super) fn local_resource_roots(options: &Value) -> Vec<files::Resource> {
+    options["localResourceRoots"].as_array().into_iter().flatten().map(exthost::main_thread_files::resource).collect()
 }
 
 /// A UUID-shaped origin that stays the same for a view type of an extension, as the stored one upstream does.
@@ -885,6 +888,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn webview_resource_reads_answer_with_the_file_service_bytes(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-webview-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.css"), "body {}").unwrap();
+        // With no extension host the file service's reads run on the disk.
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let read = |name: &str, cx: &mut gpui::VisualTestContext| {
+            let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let respond = Box::new({
+                let answer = answer.clone();
+                move |bytes: Option<Vec<u8>>| *answer.borrow_mut() = Some(bytes)
+            });
+            let read = crate::webview::ResourceRead { resource: files::Resource::file(dir.join(name).to_string_lossy()), respond };
+            let events = workbench.update_in(cx, |workbench, window, cx| workbench.webview_events(window, cx));
+            events.unbounded_send(WebviewEvent { id: "h1".into(), channel: "load-resource".into(), data: Value::Null, read: Some(read) }).unwrap();
+            cx.run_until_parked();
+            answer.take()
+        };
+        assert_eq!(read("a.css", cx), Some(Some(b"body {}".to_vec())));
+        assert_eq!(read("missing.css", cx), Some(None), "a failed read answers, so the load gets its 404");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn panels_with_a_serializer_are_restored_from_the_editor_state(cx: &mut gpui::TestAppContext) {
         const EDITOR_PART_KEY: &str = "memento/workbench.parts.editor";
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -939,9 +969,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_file_roots_and_stable_origins() {
-        let options = json!({ "localResourceRoots": [{ "scheme": "file", "path": "/a" }, { "scheme": "vscode-vfs", "path": "/b" }] });
-        assert_eq!(local_resource_roots(&options), vec![PathBuf::from("/a")]);
+    fn reads_resource_roots_and_stable_origins() {
+        let options = json!({ "localResourceRoots": [{ "scheme": "file", "path": "/a" }, { "scheme": "vscode-vfs", "authority": "github", "path": "/b" }] });
+        let roots = local_resource_roots(&options);
+        assert_eq!(roots.iter().map(|root| (root.scheme.as_str(), root.authority.as_str(), root.path.as_str())).collect::<Vec<_>>(), [("file", "", "/a"), ("vscode-vfs", "github", "/b")]);
         assert_eq!(webview_origin("t", "e"), webview_origin("t", "e"));
         assert_ne!(webview_origin("t", "e"), webview_origin("u", "e"));
         assert_eq!(webview_origin("t", "e").len(), 36);

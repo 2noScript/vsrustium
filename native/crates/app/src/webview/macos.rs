@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -22,11 +22,11 @@ use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler,
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 
-use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, MESSAGE_HANDLER, PARENT_ORIGIN, RESOURCE_AUTHORITY, WebviewEvent, byte_range, is_contained, mime_type, parent_origin_hash, query_escape, resource_path};
+use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, MESSAGE_HANDLER, PARENT_ORIGIN, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, byte_range, is_contained, mime_type, parent_origin_hash, query_escape, resource_uri};
 
 pub struct Webview {
     view: Retained<WKWebView>,
-    roots: Rc<RefCell<Vec<PathBuf>>>,
+    roots: Rc<RefCell<Vec<files::Resource>>>,
     /// Messages for the host page before it posted `webview-ready`, sent in order once it has.
     pending: Option<Vec<String>>,
 }
@@ -38,12 +38,12 @@ pub fn supported() -> bool {
 
 impl Webview {
     /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
-    pub fn new(window: &Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<PathBuf>, events: UnboundedSender<WebviewEvent>) -> Self {
+    pub fn new(window: &Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
         let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
         allow_https_scheme_handler();
         let roots = Rc::new(RefCell::new(roots));
         let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
-        let handler = SchemeHandler::new(mtm, SchemeState { pre_dir, roots: roots.clone(), tasks: RefCell::default(), session: OnceLock::new() });
+        let handler = SchemeHandler::new(mtm, SchemeState { id: id.to_string(), pre_dir, roots: roots.clone(), events: events.clone(), tasks: RefCell::default(), session: OnceLock::new() });
         unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
         // WebKit blocks an http frame in the https host page as mixed content, loopback included, where Chromium lets
         // http://localhost load (the Simple Browser's dev servers). SAFETY: WKProcessPoolPrivate.h, macOS 10.13+.
@@ -106,7 +106,7 @@ impl Webview {
         }
     }
 
-    pub fn set_local_resource_roots(&self, roots: Vec<PathBuf>) {
+    pub fn set_local_resource_roots(&self, roots: Vec<files::Resource>) {
         *self.roots.borrow_mut() = roots;
     }
 
@@ -376,7 +376,7 @@ define_class!(
             let state = self.ivars();
             let channel = message.remove("channel").and_then(|channel| channel.as_str().map(str::to_string)).unwrap_or_default();
             let data = message.remove("data").unwrap_or(Value::Null);
-            let _ = state.events.unbounded_send(WebviewEvent { id: state.id.clone(), channel, data });
+            let _ = state.events.unbounded_send(WebviewEvent { id: state.id.clone(), channel, data, read: None });
         }
     }
 );
@@ -389,10 +389,13 @@ impl MessageHandler {
 }
 
 struct SchemeState {
+    id: String,
     /// src/vs/workbench/contrib/webview/browser/pre, the host page's files.
     pre_dir: PathBuf,
-    roots: Rc<RefCell<Vec<PathBuf>>>,
-    /// Network loads in flight; a task WebKit stopped is dropped here and must get no more callbacks.
+    roots: Rc<RefCell<Vec<files::Resource>>>,
+    /// Where resources of extension file system providers are asked for.
+    events: UnboundedSender<WebviewEvent>,
+    /// Loads in flight; a task WebKit stopped is dropped here and must get no more callbacks.
     tasks: RefCell<HashMap<usize, Retained<ProtocolObject<dyn WKURLSchemeTask>>>>,
     session: OnceLock<Retained<NSURLSession>>,
 }
@@ -441,9 +444,33 @@ impl SchemeHandler {
         }
         if host.ends_with(RESOURCE_AUTHORITY) {
             let range = request.valueForHTTPHeaderField(&NSString::from_str("Range")).map(|range| range.to_string());
-            return load_resource(task, &host, &path, &state.roots.borrow(), range.as_deref());
+            let query = url.query().map(|query| crate::uri::percent_decode(&query.to_string())).unwrap_or_default();
+            return self.load_resource(task, &host, &path, &query, range);
         }
         self.fetch(task);
+    }
+
+    /// webviewElement.ts `loadResource` with resourceLoading.ts `loadLocalResource`: a `file` resource is read here,
+    /// another scheme's through the workbench's file service, where extension file system providers answer.
+    fn load_resource(&self, task: &ProtocolObject<dyn WKURLSchemeTask>, host: &str, path: &str, query: &str, range: Option<String>) {
+        let state = self.ivars();
+        let Some(resource) = resource_uri(host, path, query) else { return respond(task, 404, &[], Vec::new()) };
+        if !is_contained(&resource, &state.roots.borrow()) {
+            return respond(task, 401, &[], Vec::new());
+        }
+        if resource.scheme == "file" {
+            return respond_with_resource(task, &resource.path, std::fs::read(&resource.path).ok(), range.as_deref());
+        }
+        let key = task as *const _ as usize;
+        state.tasks.borrow_mut().insert(key, task.retain());
+        let this = self.retain();
+        let path = resource.path.clone();
+        let respond = Box::new(move |bytes: Option<Vec<u8>>| {
+            let Some(task) = this.ivars().tasks.borrow_mut().remove(&key) else { return };
+            respond_with_resource(&task, &path, bytes, range.as_deref());
+        });
+        let read = ResourceRead { resource, respond };
+        let _ = state.events.unbounded_send(WebviewEvent { id: state.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
     }
 
     /// Requests to the network, which the service worker leaves to the browser upstream.
@@ -478,13 +505,10 @@ impl SchemeHandler {
     }
 }
 
-fn load_resource(task: &ProtocolObject<dyn WKURLSchemeTask>, host: &str, path: &str, roots: &[PathBuf], range: Option<&str>) {
-    let Some(file) = resource_path(host, path) else { return respond(task, 404, &[], Vec::new()) };
-    if !is_contained(&file, roots) {
-        return respond(task, 401, &[], Vec::new());
-    }
-    let Ok(bytes) = std::fs::read(&file) else { return respond(task, 404, &[], Vec::new()) };
-    let mime = mime_type(&file);
+/// The answer to a resource load: 404 when the read failed, else the bytes or the byte range asked for.
+fn respond_with_resource(task: &ProtocolObject<dyn WKURLSchemeTask>, path: &str, bytes: Option<Vec<u8>>, range: Option<&str>) {
+    let Some(bytes) = bytes else { return respond(task, 404, &[], Vec::new()) };
+    let mime = mime_type(Path::new(path));
     // service-worker.js answers with these headers; media elements ask for byte ranges.
     let headers = [("Content-Type", mime), ("Access-Control-Allow-Origin", "*"), ("Cache-Control", "no-cache")];
     let Some((start, end)) = range.and_then(|range| byte_range(range, bytes.len() as u64)) else {

@@ -48,12 +48,13 @@ pub type Activation = Shared<oneshot::Receiver<Result<Value, Value>>>;
 pub type ExtensionsReply = oneshot::Sender<Result<Vec<ScannedExtension>, String>>;
 
 /// Explorer file edits (`IExplorerService.applyBulkEdit`), the undo or redo of earlier ones, or the write of a
-/// saved model of an extension's file system provider.
+/// saved model of an extension's file system provider, or the read of a resource a webview asked for.
 pub enum FileJob {
     /// The edits in the given undo group, else a new one.
     Apply(Vec<FileEdit>, Option<u64>),
     Reverse(FileUndo),
     Write(files::Resource, Vec<u8>),
+    Read(files::Resource, oneshot::Sender<files::Result<Vec<u8>>>),
 }
 
 pub struct FileWork {
@@ -74,6 +75,10 @@ impl FileWork {
             FileJob::Apply(edits, undo_group) => operations::apply(fs, edits, undo_group),
             FileJob::Reverse(mut undo) => undo.reverse(fs).map(|()| undo),
             FileJob::Write(resource, bytes) => files::write_file(fs, &resource, &bytes).map(|()| FileUndo::default()),
+            FileJob::Read(resource, bytes) => {
+                let _ = bytes.send(files::read_file(fs, &resource));
+                Ok(FileUndo::default())
+            }
         };
         let _ = self.reply.send(result);
     }
@@ -498,6 +503,13 @@ impl HostSync {
         if let Err(unsent) = self.sender.send(message) {
             unsent.0.files.expect("the message carries file work").run(&mut files::disk::Disk);
         }
+        receiver
+    }
+
+    /// `fileService.readFile` on the host thread, where the extensions' file system providers answer.
+    pub fn read_file(&self, resource: files::Resource) -> oneshot::Receiver<files::Result<Vec<u8>>> {
+        let (reply, receiver) = oneshot::channel();
+        drop(self.run_files(FileJob::Read(resource, reply)));
         receiver
     }
 

@@ -63,7 +63,7 @@ pub struct TerminalView {
     pub(super) instances: Vec<TerminalInstance>,
     /// terminalGroupService.ts groups: each holds instance ids, laid out side by side.
     pub(super) groups: Vec<Group>,
-    active_group: usize,
+    pub(super) active_group: usize,
     /// terminalEditorService.ts instances: the terminals the editor area shows, in no group.
     pub(super) editor_instances: Vec<u32>,
     /// The restored terminal editors whose process starts once a window is there (`reviveInput`).
@@ -128,8 +128,8 @@ pub(super) struct HostTerminals {
 }
 
 pub(super) struct Group {
-    instances: Vec<u32>,
-    active: usize,
+    pub(super) instances: Vec<u32>,
+    pub(super) active: usize,
 }
 
 /// terminal.ts `TerminalLocation`: a new instance joins a group of the panel, or the editor area opens it.
