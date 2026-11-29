@@ -532,17 +532,18 @@ impl Workbench {
     /// `visibleViewDescriptors`: a panel view whose `when` does not hold (Test Results without results) is left out.
     pub(super) fn movable_view_shown(&self, view: &MovableView) -> bool {
         let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
+        // viewContainerModel.ts: a view's hidden state is in the state of the container it is in now.
+        let container = pane_container(self.view_container(view)).key();
         match view.id {
             FILE_VIEW => has_folder,
             EMPTY_VIEW => !has_folder,
-            // shortcut: their hidden state stays under the Explorer's key after a move, upstream keys it by the container.
-            OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW => !self.view_hidden("explorer", view.id),
+            OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW => !self.view_hidden(container, view.id),
             SCM_HISTORY_VIEW => self.active_scm_provider().is_some_and(|provider| provider.has_history_provider),
-            SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty() && !self.view_hidden("scm", view.id),
+            SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty() && !self.view_hidden(container, view.id),
             VARIABLES_VIEW | WATCH_VIEW | CALL_STACK_VIEW | LOADED_SCRIPTS_VIEW | BREAKPOINTS_VIEW => self.debug_views().iter().any(|(id, _)| *id == view.id),
             id => match (self.panel.views.iter().find(|panel_view| panel_view.view_id == id), self.tree_views.views.iter().find(|tree_view| tree_view.id == id)) {
                 (Some(panel_view), _) => (panel_view.visible)(self),
-                (None, Some(tree_view)) => self.shown_views_of(&tree_view.container).contains(&id),
+                (None, Some(tree_view)) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) && !self.view_hidden(container, id),
                 (None, None) => true,
             },
         }
