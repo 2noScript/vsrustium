@@ -143,8 +143,19 @@ impl Workbench {
             }
             // codelensController.ts: `codeLensProvider.onDidChange` asks for the lenses again.
             ("MainThreadLanguageFeatures", "$unregister") => {
-                if let Some(method) = self.language_features.unregister(arg(0).as_u64().unwrap_or_default()) {
+                let handle = arg(0).as_u64().unwrap_or_default();
+                if let Some(method) = self.language_features.unregister(handle) {
                     self.language_providers_changed(&method, cx);
+                }
+                if let Some(language) = self.languages.remove_extension_configuration(handle) {
+                    self.language_configuration_changed(&language, cx);
+                }
+                Outcome::done()
+            }
+            ("MainThreadLanguageFeatures", "$setLanguageConfiguration") => {
+                let language = arg(1).as_str().unwrap_or_default().to_owned();
+                if self.languages.set_extension_configuration(arg(0).as_u64().unwrap_or_default(), &language, &arg(2)) {
+                    self.language_configuration_changed(&language, cx);
                 }
                 Outcome::done()
             }
@@ -176,6 +187,17 @@ impl Workbench {
             ("MainThreadCommands", "$getCommands") => Outcome::Ready(Ok(json!(self.commands.ids().collect::<Vec<_>>()))),
             _ => Outcome::done(),
         }
+    }
+
+    /// `LanguageConfigurationService.onDidChange`: the open models of the language read its configuration again.
+    fn language_configuration_changed(&mut self, language: &str, cx: &mut Context<Self>) {
+        for editor in self.editors.all_editors() {
+            let document = &mut editor.model.borrow_mut().document;
+            if document.language_id == language {
+                document.read_language_configuration(&self.languages);
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -226,3 +248,6 @@ fn command_markdown(description: &Value) -> String {
     parts.push("\n\n".into());
     parts.concat()
 }
+
+#[cfg(test)]
+mod tests;
