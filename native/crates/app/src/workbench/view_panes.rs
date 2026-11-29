@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::extensions_view::VIEWLET_ID as EXTENSIONS_CONTAINER;
 use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
-use super::view_locations::{EXPLORER_CONTAINER, SCM_CONTAINER, SEARCH_CONTAINER, SEARCH_VIEW};
+use super::testing_view::TESTING_VIEW;
+use super::view_locations::{EXPLORER_CONTAINER, SCM_CONTAINER, SEARCH_CONTAINER, SEARCH_VIEW, TESTING_CONTAINER};
 use super::view_visibility::container_storage_id;
 use crate::split_view::{SashState, SplitView, View};
 
@@ -49,6 +50,8 @@ pub(super) enum PaneContainer {
     Extensions,
     /// A container generated for moved views (view_locations.rs), by its id.
     Generated(&'static str),
+    /// Testing or an extension's `viewsContainers.activitybar` container, by its `workbench.view.extension.<key>` id.
+    Contributed(&'static str),
 }
 
 impl PaneContainer {
@@ -61,6 +64,7 @@ impl PaneContainer {
             PaneContainer::Debug => "debug",
             PaneContainer::Extensions => EXTENSIONS_CONTAINER,
             PaneContainer::Generated(id) => id,
+            PaneContainer::Contributed(id) => id.strip_prefix("workbench.view.extension.").expect("an extension container id"),
         }
     }
 
@@ -71,7 +75,7 @@ impl PaneContainer {
             PaneContainer::Search => SEARCH_CONTAINER,
             PaneContainer::Debug => DEBUG_CONTAINER,
             PaneContainer::Extensions => EXTENSIONS_CONTAINER,
-            PaneContainer::Generated(id) => id,
+            PaneContainer::Generated(id) | PaneContainer::Contributed(id) => id,
         }
     }
 }
@@ -97,6 +101,7 @@ fn view_weight(id: &str) -> f32 {
         "workbench.views.extensions.installed" => 100.,
         "workbench.views.extensions.popular" => 60.,
         VARIABLES_VIEW | SCM_CHANGES_VIEW | SCM_HISTORY_VIEW | "extensions.recommendedList" => 40.,
+        TESTING_VIEW => 80.,
         OUTLINE_VIEW | TIMELINE_VIEW | CALL_STACK_VIEW => 30.,
         WATCH_VIEW => 10.,
         LOADED_SCRIPTS_VIEW => 5.,
@@ -380,6 +385,14 @@ impl Workbench {
         debug.extend(self.shown_views_of("debug").into_iter().map(|id| (id, true)));
         self.layout_container(PaneContainer::Debug, height, debug, cx);
         self.layout_extensions_panes(height, cx);
+        // testing.contribution.ts: the Test Explorer's `when` is `testing.providerCount > 0`.
+        let mut testing = if self.testing.controllers.is_empty() { Vec::new() } else { vec![(TESTING_VIEW, false)] };
+        testing.extend(self.contributed_panes("test"));
+        self.layout_container(PaneContainer::Contributed(TESTING_CONTAINER), height, testing, cx);
+        let containers: Vec<_> = self.tree_views.containers.iter().map(|container| (container.id, self.contributed_panes(&container.key))).collect();
+        for (container, own) in containers {
+            self.layout_container(PaneContainer::Contributed(container), height, own, cx);
+        }
     }
 
     /// The container's own views still in it, then the views moved into it.
@@ -523,6 +536,8 @@ impl Workbench {
                 _ if id == SCM_CHANGES_VIEW => crate::nls::localize_in(id, "Source Control").into_owned(),
                 _ if id == SCM_HISTORY_VIEW => crate::nls::localize_in(id, "Source Control Graph").into_owned(),
                 _ if id == SCM_REPOSITORIES_VIEW => crate::nls::localize_in(id, "Source Control Repositories").into_owned(),
+                // The reference titles Testing with a single view "Testing" (ui-pair contributed-panes.json).
+                _ if container == PaneContainer::Contributed(TESTING_CONTAINER) => container_title.into_owned(),
                 pane_title if pane_title.is_empty() => container_title.into_owned(),
                 pane_title if pane_title == container_title => pane_title.into_owned(),
                 pane_title => format!("{container_title}: {pane_title}"),

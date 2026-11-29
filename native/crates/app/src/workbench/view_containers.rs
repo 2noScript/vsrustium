@@ -1,13 +1,12 @@
 //! The view containers extensions contribute (viewsExtensionPoint.ts `viewsContainers.activitybar`) and the tree
 //! views of every container (viewsService.ts): the activity bar items of containers with an active view, their side
-//! bar, the contributed views appended to the Source Control, Run and Debug and Testing side bars, and the
-//! `<view id>.focus` and `workbench.view.extension.<id>` commands.
+//! bar, and the `<view id>.focus` and `workbench.view.extension.<id>` commands.
 // Not ported yet: `viewsContainers.panel` (port/ledger.md, workbench/services/views).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg};
+use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px, svg};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -15,7 +14,7 @@ use super::hover::HoverOptions;
 use super::layout::Part;
 use super::search_view::SideBarView;
 use super::tree_view::static_id;
-use super::view_panes::{FILE_VIEW, HEADER_SIZE, OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
+use super::view_panes::{FILE_VIEW, OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
 use crate::commands::Outcome;
 use crate::notifications::Severity;
 
@@ -207,14 +206,17 @@ impl Workbench {
                 drop(self.execute_command("workbench.view.debug", Vec::new(), window, cx));
                 self.expand_pane(PaneContainer::Debug, id, cx);
             }
-            "test" => drop(self.execute_command("workbench.view.testing", Vec::new(), window, cx)),
+            "test" => {
+                drop(self.execute_command("workbench.view.testing", Vec::new(), window, cx));
+                self.expand_pane(PaneContainer::Contributed(super::view_locations::TESTING_CONTAINER), id, cx);
+            }
             key => {
-                let Some(container) = self.tree_views.containers.iter().find(|container| container.key == key) else { return };
-                self.side_bar_view = SideBarView::Contributed(container.id);
+                let Some(container) = self.tree_views.containers.iter().find(|container| container.key == key).map(|container| container.id) else { return };
+                self.side_bar_view = SideBarView::Contributed(container);
                 self.set_part_hidden(Part::SideBar, false, cx);
+                self.expand_pane(PaneContainer::Contributed(container), id, cx);
             }
         }
-        self.tree_views.collapsed.remove(id);
         if focus {
             self.focus_tree_view(id, window, cx);
         }
@@ -245,17 +247,17 @@ impl Workbench {
         if !self.is_part_visible(Part::SideBar) || !self.shown_views_of(&view.container).contains(&id) {
             return false;
         }
-        let shown_container = match view.container.as_str() {
-            "explorer" => return self.side_bar_view == SideBarView::Explorer && self.view_pane_expanded(PaneContainer::Explorer, id),
-            "scm" => return self.side_bar_view == SideBarView::Scm && self.view_pane_expanded(PaneContainer::Scm, id),
-            "debug" => return self.side_bar_view == SideBarView::Debug && self.view_pane_expanded(PaneContainer::Debug, id),
-            "test" => SideBarView::Testing,
+        let (shown_container, panes) = match view.container.as_str() {
+            "explorer" => (SideBarView::Explorer, PaneContainer::Explorer),
+            "scm" => (SideBarView::Scm, PaneContainer::Scm),
+            "debug" => (SideBarView::Debug, PaneContainer::Debug),
+            "test" => (SideBarView::Testing, PaneContainer::Contributed(super::view_locations::TESTING_CONTAINER)),
             key => match self.tree_views.containers.iter().find(|container| container.key == key) {
-                Some(container) => SideBarView::Contributed(container.id),
+                Some(container) => (SideBarView::Contributed(container.id), PaneContainer::Contributed(container.id)),
                 None => return false,
             },
         };
-        self.side_bar_view == shown_container && !self.tree_views.collapsed.contains(id)
+        self.side_bar_view == shown_container && self.view_pane_expanded(panes, id)
     }
 
     /// viewDescriptorService.ts `<view id>.active` of the contributed views.
@@ -291,60 +293,16 @@ impl Workbench {
         items
     }
 
-    /// A contributed container's side bar: with one view the view merged into the container (no header, the title
-    /// "<container>: <view>"), else a section per view.
+    /// A contributed container's side bar: its views as panes (`view_pane_container`).
     pub(super) fn contributed_side_bar(&self, id: &'static str, window: &Window, cx: &mut Context<Self>) -> Div {
-        let foreground = self.foreground_or("sideBar.foreground");
-        let container_title = self.tree_views.containers.iter().find(|container| container.id == id).map(|container| container.title.clone()).unwrap_or_default();
-        let views = self.container_views(id);
-        let frame = self.side_bar_frame().text_color(foreground);
-        if let [view] = views.as_slice() {
-            let pane = self.tree_view_pane(view, window, cx);
-            let title = if pane.title == container_title || pane.title.is_empty() { container_title } else { format!("{container_title}: {}", pane.title) };
-            let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(view).map(|bar| bar.bottom_0())).children(pane.actions.map(|actions| self.action_bar(view, false, Default::default(), div().flex_none().pl(px(8.)).child(actions), cx)));
-            return frame.child(title).child(div().flex_1().min_h_0().flex().flex_col().child(pane.body));
-        }
-        frame.child(self.side_bar_title_text(container_title)).child(div().flex_1().min_h_0().flex().flex_col().children(self.contributed_view_sections(&views, window, cx)))
+        let title = self.tree_views.containers.iter().find(|container| container.id == id).expect("a contributed container").title.clone();
+        self.view_pane_container(PaneContainer::Contributed(id), &title, Vec::new(), window, cx).child(div().h(px(5.)).flex_none())
     }
 
-    /// The contributed views of Testing as sections below its own view.
-    pub(super) fn testing_contributed_sections(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let views: Vec<_> = self.shown_views_of("test").into_iter().filter(|view| self.stays_in(view, super::view_locations::TESTING_CONTAINER)).collect();
-        self.contributed_view_sections(&views, window, cx)
-    }
-
-    /// paneview.ts panes: a 28px header (chevron, title, description, actions while expanded) over the body.
-    fn contributed_view_sections(&self, views: &[&'static str], window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let foreground = self.foreground_or("sideBarSectionHeader.foreground");
-        let border = self.theme.color("sideBarSectionHeader.border");
-        let mut sections = Vec::new();
-        for &id in views {
-            let pane = self.tree_view_pane(id, window, cx);
-            let expanded = !self.tree_views.collapsed.contains(id);
-            let header = div()
-                .id(gpui::SharedString::from(format!("view-header-{id}")))
-                .h(px(HEADER_SIZE))
-                .flex_none()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .text_color(foreground)
-                .when_some(self.theme.color("sideBarSectionHeader.background"), |header, background| header.bg(background))
-                .when_some(border, |header, border| header.border_t_1().border_color(border))
-                .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 20., 16., foreground))
-                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).child(pane.title.to_uppercase()))
-                .children(pane.description.map(|description| div().ml(px(4.)).text_size(px(11.)).opacity(0.6).truncate().child(description)))
-                .child(div().ml_auto().when(expanded, |actions| actions.children(pane.actions)))
-                .on_click(cx.listener(move |workbench, _, _, cx| {
-                    if !workbench.tree_views.collapsed.remove(id) {
-                        workbench.tree_views.collapsed.insert(id);
-                    }
-                    workbench.sync_tree_views(cx);
-                    cx.notify();
-                }));
-            sections.push(div().flex().flex_col().when(expanded, |section| section.flex_1().min_h_0()).child(header).when(expanded, |section| section.child(div().flex_1().min_h_0().flex().flex_col().child(pane.body))).into_any_element());
-        }
-        sections
+    /// The shown views of a `contributes.views` key, each with whether it starts collapsed (`"visibility": "collapsed"`).
+    pub(super) fn contributed_panes(&self, key: &str) -> Vec<(&'static str, bool)> {
+        let collapsed = |id: &str| self.tree_views.views.iter().any(|view| view.id == id && view.collapsed);
+        self.shown_views_of(key).into_iter().map(|id| (id, collapsed(id))).collect()
     }
 }
 

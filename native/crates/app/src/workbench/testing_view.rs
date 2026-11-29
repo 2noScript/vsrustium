@@ -17,6 +17,8 @@ use crate::testing::{ExpandState, GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Result
 
 /// testing.contribution.ts `Testing.ResultsPanelId`, the panel container of the Test Results view.
 pub const TEST_RESULTS_VIEW_ID: &str = "workbench.panel.testResults";
+/// `Testing.ExplorerViewId`, the Test Explorer view in the Testing container.
+pub(super) const TESTING_VIEW: &str = "workbench.view.testing";
 const ROW_HEIGHT: f32 = 22.;
 
 /// The view state of the explorer and the results editor.
@@ -228,9 +230,14 @@ impl Workbench {
         });
     }
 
-    /// The Testing side bar: the welcome without controllers, else the tests tree with the view's actions.
-    pub(super) fn testing_side_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let foreground = self.foreground_or("sideBar.foreground");
+    /// Whether Testing has a view: the Test Explorer once a controller registers (its `when` is
+    /// `testing.providerCount > 0`), or a view contributed to `test`.
+    pub(super) fn testing_container_shown(&self) -> bool {
+        !self.testing.controllers.is_empty() || self.shown_views_of("test").iter().any(|view| self.stays_in(view, super::view_locations::TESTING_CONTAINER))
+    }
+
+    /// The Test Explorer pane: the welcome while no test is found, else the tests tree with the view's actions.
+    pub(super) fn testing_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
         let running = self.testing.is_running();
         let has_tests = !self.testing.collection.roots.is_empty();
         let mut actions = div().flex().gap(px(2.)).mr(px(4.));
@@ -253,10 +260,9 @@ impl Workbench {
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
         }
-        let title = self.side_bar_title(super::view_locations::TESTING_CONTAINER, "Testing").child(actions);
         let mut body = div().id("testing-tree").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
         if !has_tests {
-            // testingExplorerView.ts `testingViewWelcome`, for a workspace without a test provider.
+            // testing.contribution.ts `registerViewWelcomeContent` of the Test Explorer.
             body = body.child(div().px(px(20.)).py(px(13.)).text_size(px(13.)).child("No tests have been found in this workspace yet."));
             body = body.child(div().px(px(20.)).child(self.testing_button("Install Additional Test Extensions...", "testing.searchForTestExtension", cx)));
         } else {
@@ -268,7 +274,8 @@ impl Workbench {
             body = body.children(rows);
         }
         let filter = has_tests.then(|| self.testing_filter_box(window, cx));
-        self.side_bar_frame().text_color(foreground).child(title).children(filter).child(body)
+        let body = div().flex_1().min_h_0().flex().flex_col().children(filter).child(body).into_any_element();
+        super::view_panes::ViewPane { id: TESTING_VIEW, title: "Test Explorer".into(), description: None, actions: has_tests.then(|| actions.into_any_element()), draws_more: false, show_actions: false, body }
     }
 
     fn testing_button(&self, label: &str, command: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {

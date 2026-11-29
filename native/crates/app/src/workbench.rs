@@ -1628,9 +1628,9 @@ impl Workbench {
         self.show_context_menu_beside(actions, &context, self.manage_bounds.get(), window, cx);
     }
 
-    /// The Testing container shows once a controller registers (testing.contribution.ts `TestingContextKeys.providerCount`).
+    /// The Testing container shows while it has a view (`hideIfEmpty`).
     fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        if self.testing.controllers.is_empty() || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
+        if !self.testing_container_shown() || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
@@ -1684,7 +1684,8 @@ impl Workbench {
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {
-            return self.testing_side_bar(window, cx).children(self.testing_contributed_sections(window, cx));
+            let testing = self.testing_view_pane(window, cx);
+            return self.view_pane_container(view_panes::PaneContainer::Contributed(view_locations::TESTING_CONTAINER), "Testing", vec![testing], window, cx).child(div().h(px(5.)).flex_none());
         }
         self.explorer_view_container(window, cx)
             // The pane view is laid out 5px shorter than the side bar content.

@@ -45,8 +45,6 @@ pub(super) struct ContributedView {
 pub(super) struct TreeViews {
     pub views: Vec<ContributedView>,
     pub containers: Vec<super::view_containers::ViewContainer>,
-    /// Collapsed views of containers other than the Explorer, which keeps its own pane state.
-    pub collapsed: HashSet<&'static str>,
     trees: HashMap<String, CustomTree>,
     /// Views whose tree shows, as last told to the host (`$setVisible`).
     visible: HashSet<String>,
@@ -194,8 +192,6 @@ pub(super) fn accessibility_help_content(extension: &exthost::scan::ScannedExten
 impl Workbench {
     pub(crate) fn set_tree_views(&mut self, extensions: &[exthost::scan::ScannedExtension]) {
         self.tree_views.views = contributed_views(extensions);
-        // viewsExtensionPoint.ts `showCollapsed`: the scm and debug containers start every contributed view collapsed.
-        self.tree_views.collapsed = self.tree_views.views.iter().filter(|view| view.collapsed || view.container == "scm" || view.container == "debug").map(|view| view.id).collect();
         self.tree_views.containers = super::view_containers::contributed_view_containers(extensions);
         self.register_view_container_commands();
     }
@@ -476,7 +472,9 @@ impl Workbench {
         let collapse_all = tree.show_collapse_all.then(|| self.action_bar_item(id, "collapse-all", self.search_action("collapse-all", static_id(&format!("workbench.actions.treeView.{id}.collapseAll")), true, cx), cx));
         // paneCompositePart.css: 4px after each title action.
         let actions = div().flex().gap(px(4.)).child(self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), foreground, cx).gap(px(4.))).children(collapse_all).into_any_element();
-        let message = tree.message.as_ref().map(|message| self.tree_view_message(id, message, &context, cx));
+        // treeView.ts `updateMessage`: `noDataProviderMessage` until the extension registers a provider.
+        let no_provider = (!tree.has_provider).then(|| json!("There is no data provider registered that can provide view data."));
+        let message = tree.message.as_ref().filter(|message| *message != "").or(no_provider.as_ref()).map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
         let tree_rows = tree.rows();
         let depths: Vec<usize> = tree_rows.iter().map(|(_, depth)| depth + 1).collect();
@@ -501,9 +499,10 @@ impl Workbench {
 
     /// treeView.ts `showMessage` in views.css `.message`: a string as text, a markdown string by `processMessage`.
     fn tree_view_message(&self, id: &str, message: &Value, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Div {
-        let container = div().flex().pt(px(4.)).pb(px(4.)).pl(px(18.)).pr(px(12.)).line_height(px(18.2));
+        let selector = format!("tree-message-{id}");
+        let container = div().debug_selector(move || selector).flex().pt(px(4.)).pb(px(4.)).pl(px(18.)).pr(px(12.)).line_height(px(18.2));
         if let Some(text) = message.as_str() {
-            return container.child(text.to_owned());
+            return container.child(div().flex_1().min_w_0().child(text.to_owned()));
         }
         let markdown = MarkdownString::from_value(message);
         let enablements = crate::keybindings::command_enablements(&self.extensions);

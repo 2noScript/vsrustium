@@ -637,6 +637,7 @@ pub(super) fn pane_container(container: &'static str) -> PaneContainer {
         SEARCH_CONTAINER => PaneContainer::Search,
         DEBUG_CONTAINER => PaneContainer::Debug,
         super::extensions_view::VIEWLET_ID => PaneContainer::Extensions,
+        other if other.starts_with("workbench.view.extension.") => PaneContainer::Contributed(other),
         other => PaneContainer::Generated(other),
     }
 }
