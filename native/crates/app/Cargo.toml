@@ -55,6 +55,7 @@ regex = "1"
 serde_json.workspace = true
 
 [dev-dependencies]
+exthost = { path = "../exthost", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
 

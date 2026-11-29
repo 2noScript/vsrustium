@@ -95,13 +95,71 @@ impl Workbench {
     }
 
     /// `extensionsWorkbenchService.install(vsix)` for each file; `notify` shows the result as INSTALL_FROM_VSIX does.
+    /// `installExtensions`: the gallery dependencies and pack members of each VSIX install first, off the UI thread; a
+    /// VSIX whose lookup fails installs without them.
     fn install_vsixs(&mut self, vsixs: Vec<PathBuf>, notify: bool, cx: &mut Context<Self>) -> Outcome {
         let done = match (notify, vsixs.len()) {
             (false, _) => None,
             (true, 1) => Some("Completed installing extension."),
             (true, _) => Some("Completed installing extensions."),
         };
-        self.run_extension_jobs(vsixs.into_iter().map(Job::InstallVsix).collect(), done, cx, |error| error)
+        let (downloads, verify_signature) = self.download_settings();
+        let gallery = self.gallery();
+        let installed = self.extensions.clone();
+        let prepare = cx.background_executor().spawn(async move {
+            let mut jobs = Vec::new();
+            let mut queued: Vec<String> = Vec::new();
+            for vsix in &vsixs {
+                // A VSIX without a readable manifest fails in its own install job, with its error.
+                let Ok(manifest) = exthost::extension_management::vsix_manifest(vsix) else { continue };
+                let id = exthost::extension_management::gallery_extension_id(&manifest);
+                let dependencies = crate::cli_process::string_list(&manifest["extensionDependencies"]);
+                let pack = crate::cli_process::string_list(&manifest["extensionPack"]);
+                let others = match gallery.dependencies_and_packs(&id, &dependencies, &pack, &installed, false) {
+                    Ok(others) => others,
+                    Err(error) => {
+                        eprintln!("[extensions] Cannot install dependencies and packed extensions of extension: {id} {error:#}");
+                        continue;
+                    }
+                };
+                for other in others {
+                    if queued.contains(&other.id.to_lowercase()) {
+                        continue;
+                    }
+                    queued.push(other.id.to_lowercase());
+                    jobs.push(Job::InstallGallery(gallery.download(&other, Operation::Install, &downloads, verify_signature)?, Box::new(other)));
+                }
+            }
+            jobs.extend(vsixs.into_iter().map(Job::InstallVsix));
+            anyhow::Ok(jobs)
+        });
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn(async move |workbench, cx| {
+            let installed = match prepare.await {
+                Ok(jobs) => workbench.update(cx, |workbench, cx| workbench.run_extension_jobs(jobs, done, cx, |error| error)),
+                Err(error) => workbench.update(cx, |workbench, _| {
+                    let error = format!("{error:#}");
+                    workbench.notify_error(error.clone());
+                    Outcome::Ready(Err(serialized_error(&error)))
+                }),
+            };
+            let result = match installed {
+                Ok(Outcome::Ready(result)) => result,
+                Ok(Outcome::Pending(pending)) => pending.await.unwrap_or(Ok(Value::Null)),
+                Err(_) => Ok(Value::Null),
+            };
+            let _ = sender.send(result);
+        })
+        .detach();
+        Outcome::Pending(receiver)
+    }
+
+    /// Where gallery downloads go (`<user data>/CachedExtensionVSIXs`) and whether their signatures are checked.
+    fn download_settings(&self) -> (PathBuf, bool) {
+        let settings = self.settings.lock().unwrap();
+        let downloads = settings.user_home().parent().expect("the user home is <user data>/User").join("CachedExtensionVSIXs");
+        let verify_signature = settings.get_value(Some("extensions.verifySignature"), &Overrides::default()) != Some(Value::Bool(false));
+        (downloads, verify_signature)
     }
 
     /// `extensionsWorkbenchService.installExtension` with `justification`: asks "Would you like to install ..." with the
@@ -143,10 +201,7 @@ impl Workbench {
         let installed = self.extensions.iter().find(|extension| extension.id.eq_ignore_ascii_case(&id));
         let builtin = installed.is_some_and(|extension| extension.description["isBuiltin"] == true);
         let operation = if installed.is_some() { Operation::Update } else { Operation::Install };
-        let settings = self.settings.lock().unwrap();
-        let downloads = settings.user_home().parent().expect("the user home is <user data>/User").join("CachedExtensionVSIXs");
-        let verify_signature = settings.get_value(Some("extensions.verifySignature"), &Overrides::default()) != Some(Value::Bool(false));
-        drop(settings);
+        let (downloads, verify_signature) = self.download_settings();
         let lower = id.to_lowercase();
         if !self.extensions_viewlet.installing.contains(&lower) {
             self.extensions_viewlet.installing.push(lower.clone());
@@ -432,3 +487,6 @@ fn id_and_version_splits_a_version_suffix() {
     assert_eq!(id_and_version("redhat.vscode-yaml@prerelease"), ("redhat.vscode-yaml".into(), Some("prerelease".into())));
     assert_eq!(id_and_version("redhat.vscode-yaml@latest"), ("redhat.vscode-yaml@latest".into(), None));
 }
+
+#[cfg(test)]
+mod tests;

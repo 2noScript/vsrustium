@@ -1023,5 +1023,7 @@ fn to_extension(raw: &Value, version: &Value, all_target_platforms: &[&'static s
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
 mod tests;
