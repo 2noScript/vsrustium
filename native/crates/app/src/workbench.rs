@@ -651,8 +651,7 @@ impl Render for Workbench {
         self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
-        // The title and the status bar's editor items follow the main part's active editor (windowTitle.ts and
-        // editorStatus.ts are scoped to the window's part).
+        // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
         let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let grid = div()
@@ -663,7 +662,7 @@ impl Render for Workbench {
             .h(viewport.height)
             .flex()
             .flex_col()
-            .child(self.with_group(main_group, |workbench| workbench.title_bar(f32::from(viewport.width), window, None, cx)))
+            .child(self.part_view(part_view::CachedPart::TitleBar, cx))
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, window, cx))
             .children(status_bar);
@@ -1285,6 +1284,16 @@ impl Workbench {
 
     /// The window's title bar; an editor window's has its compact mode and always on top toggles in place of the
     /// layout controls, and its border. A compact one has no command center and shows the editor actions.
+    /// NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
+    fn title_bar_height(&self, compact: bool) -> f32 {
+        let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
+        match (command_center_visible, is_tahoe_or_newer()) {
+            (true, _) => 35.,
+            (false, true) => 32.,
+            (false, false) => 28.,
+        }
+    }
+
     fn title_bar(&self, viewport_width: f32, window: &Window, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
         let active = window.is_window_active();
         let auxiliary = editor_window.is_some();
@@ -1363,12 +1372,7 @@ impl Workbench {
                     workbench.show_title_bar_context_menu(MenuId::TitleBarTitleContext, event.position, window, cx);
                 }
             }));
-        // NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
-        let height = match (command_center_visible, is_tahoe_or_newer()) {
-            (true, _) => 35.,
-            (false, true) => 32.,
-            (false, false) => 28.,
-        };
+        let height = self.title_bar_height(compact);
         // titlebarpart.css: the items center in the bar above its 1px border, 1.5px higher in a 32px bar than in a 35px one;
         // the plain window title is a 22px line, 0.5px higher than the 24px command center's middle.
         let lift = (35. - height) / 2.;

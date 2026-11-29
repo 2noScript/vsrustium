@@ -515,7 +515,7 @@ impl Workbench {
         for &(part, rect) in &parts {
             let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
             let content = match part {
-                Part::ActivityBar => self.activity_bar(window, cx).into_any_element(),
+                Part::ActivityBar => self.part_view(CachedPart::Grid(Part::ActivityBar), cx),
                 Part::SideBar => self.part_view(CachedPart::Grid(Part::SideBar), cx),
                 Part::Editor => self.part_view(CachedPart::Grid(Part::Editor), cx),
                 Part::Panel => self.part_view(CachedPart::Grid(Part::Panel), cx),

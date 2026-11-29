@@ -152,9 +152,9 @@ impl Workbench {
         // A new place redraws once more, so the tooltip shown with it points at the entry.
         let entry = entry.when(track_bounds, |entry| entry.child(
                 canvas(
-                    move |painted, window, _| {
+                    move |painted, window, cx| {
                         if bounds.replace(painted) != painted {
-                            window.refresh();
+                            super::part_view::redraw_after_frame(window, cx);
                         }
                     },
                     |_, _, _, _| {},
