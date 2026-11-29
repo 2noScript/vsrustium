@@ -718,7 +718,7 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request("$updateCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), json!({ "canReply": true })], window, cx)));
         assert_eq!(menu(cx), reply(true));
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("comments.reply", vec![marshalled_thread(1, 7)], window, cx)));
-        let state = workbench.read_with(cx, |workbench, _| (workbench.comments.controllers[0].threads[0].collapse_state, workbench.comments.reply.as_ref().map(|reply| reply.thread)));
+        let state = workbench.read_with(cx, |workbench, _| (workbench.comments.controllers[0].threads[0].collapse_state, workbench.comments.forms.first().map(|form| form.thread)));
         assert_eq!(state, (1, Some(7)));
     }
 
