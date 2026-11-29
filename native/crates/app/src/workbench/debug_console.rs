@@ -22,6 +22,7 @@ pub const DEBUG_PANEL_ID: &str = "workbench.panel.repl";
 const REPL_VIEW_ID: &str = "workbench.panel.repl.view";
 
 /// repl.ts workspace storage keys.
+const HISTORY_STORAGE_KEY: &str = "debug.repl.history";
 const FILTER_HISTORY_STORAGE_KEY: &str = "debug.repl.filterHistory";
 const FILTER_VALUE_STORAGE_KEY: &str = "debug.repl.filterValue";
 
@@ -30,9 +31,8 @@ pub struct DebugConsole {
     pub input_focus: FocusHandle,
     pub input: InputBox,
     pub input_view: InputView,
-    /// `HistoryNavigator` of the evaluated inputs, newest last, and the position Up and Down walk.
-    pub history: Vec<String>,
-    history_index: Option<usize>,
+    /// The evaluated inputs, newest last, stored in the workspace for the next window.
+    history: HistoryNavigator,
     pub filter: InputBox,
     pub filter_view: InputView,
     pub filter_focus: FocusHandle,
@@ -53,8 +53,7 @@ impl DebugConsole {
             input_focus: cx.focus_handle(),
             input: InputBox::default(),
             input_view: InputView::default(),
-            history: Vec::new(),
-            history_index: None,
+            history: HistoryNavigator::new(Vec::new(), 100),
             filter: InputBox::default(),
             filter_view: InputView::default(),
             filter_focus: cx.focus_handle(),
@@ -92,13 +91,15 @@ impl Workbench {
         });
     }
 
-    /// The Repl view's constructor: the filter text and its history from workspace storage.
+    /// The Repl view's constructor: the input history, the filter text and its history from workspace storage.
     pub(super) fn restore_debug_console_state(&mut self) {
         let storage = self.workspace_storage.lock().unwrap();
+        let input_history = storage.get(HISTORY_STORAGE_KEY).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
         let filter_text = storage.get(FILTER_VALUE_STORAGE_KEY).unwrap_or_default().to_owned();
         let history = storage.get(FILTER_HISTORY_STORAGE_KEY).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
         drop(storage);
         let console = &mut self.debug_console;
+        console.history = HistoryNavigator::new(input_history, 100);
         console.filter = InputBox::default();
         console.filter.set_value(filter_text.clone());
         console.filter_query = filter_text;
@@ -333,9 +334,10 @@ impl Workbench {
             if expression.trim().is_empty() {
                 return Outcome::done();
             }
-            workbench.debug_console.history.retain(|entry| *entry != expression);
-            workbench.debug_console.history.push(expression.clone());
-            workbench.debug_console.history_index = None;
+            workbench.debug_console.history.add(&expression);
+            // Upstream stores in `saveState`; the port stores at once, as the app can exit without a shutdown phase.
+            let history = json!(workbench.debug_console.history.elements()).to_string();
+            workbench.workspace_storage.lock().unwrap().set(HISTORY_STORAGE_KEY, history);
             workbench.evaluate_in_repl(expression, window, cx);
             Outcome::done()
         });
@@ -344,19 +346,11 @@ impl Workbench {
     /// repl.ts `navigateHistory`, through `history.showPrevious` and `history.showNext`.
     pub(super) fn walk_repl_history(&mut self, back: bool, cx: &mut Context<Self>) {
         let console = &mut self.debug_console;
-        if console.history.is_empty() {
-            return;
-        }
-        let last = console.history.len() - 1;
-        let next = match (console.history_index, back) {
-            (None, true) => Some(last),
-            (None, false) => return,
-            (Some(index), true) => Some(index.saturating_sub(1)),
-            (Some(index), false) if index < last => Some(index + 1),
-            (Some(_), false) => None,
+        let value = match back {
+            true => console.history.previous().or_else(|| console.history.first()),
+            false => console.history.next(),
         };
-        console.history_index = next;
-        let value = next.map(|index| console.history[index].clone()).unwrap_or_default();
+        let value = value.unwrap_or_default();
         console.input = InputBox::default();
         console.input.set_value(value);
         cx.notify();
@@ -641,6 +635,26 @@ mod tests {
             workbench.restore_debug_console_state();
             assert_eq!(workbench.debug_console.filter.value, "server");
             assert_eq!(workbench.debug_console.filter_query, "server");
+        });
+    }
+
+    #[gpui::test]
+    fn the_input_history_is_stored_in_the_workspace_and_walked_after_a_restore(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            for expression in ["a", "b", "a"] {
+                workbench.debug_console.input.set_value(expression.into());
+                drop(workbench.execute_command("repl.action.acceptInput", Vec::new(), window, cx));
+            }
+            assert_eq!(workbench.workspace_storage.lock().unwrap().get(HISTORY_STORAGE_KEY), Some(r#"["b","a"]"#));
+            workbench.debug_console.history = HistoryNavigator::new(Vec::new(), 100);
+            workbench.restore_debug_console_state();
+            let mut walked = Vec::new();
+            for back in [true, true, true, false, false] {
+                workbench.walk_repl_history(back, cx);
+                walked.push(workbench.debug_console.input.value.clone());
+            }
+            assert_eq!(walked, ["a", "b", "b", "a", ""]);
         });
     }
 
