@@ -27,6 +27,8 @@ pub struct TestingService {
     /// Newest first, as testResultService.ts keeps them.
     pub results: Vec<TestResult>,
     pub continuous: Vec<super::testing_continuous::ContinuousRun>,
+    /// testExclusions.ts: the hidden tests' ids, in the order they were hidden.
+    pub excluded: Vec<String>,
     subscribed: bool,
     next_run: u64,
 }
@@ -236,7 +238,10 @@ impl Workbench {
 
     /// `runResolvedTests`: a live result, the workspace trust request, then `$runControllerTests` for each
     /// controller; the result completes when every controller answers, or at once without trust.
-    pub(super) fn run_resolved_tests(&mut self, request: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
+    pub(super) fn run_resolved_tests(&mut self, mut request: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
+        if request.get("exclude").is_none() {
+            request["exclude"] = json!(self.testing.excluded);
+        }
         let run = self.testing.create_result(None, request.clone());
         self.show_test_results_on_start(&run, cx);
         let trust = match self.request_workspace_trust(&json!({ "message": "Running tests may execute code in your workspace." }), window, cx) {
