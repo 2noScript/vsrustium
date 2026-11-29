@@ -91,8 +91,9 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
     // breadcrumbsControl.ts: the control is computed per group when its active editor changes. An editor opened before
     // the extensions registered (the command line's file) on a first start keeps none; a split's new group computes its own.
     let shown = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, _, cx| workbench.editor_type_picker(cx).is_some());
-    let editors_known = workbench.update(cx, |workbench, _| workbench.custom_editors_known_at_startup());
+    let editors_known = workbench.update(cx, |workbench, _| workbench.restore_custom_editors_memento());
     assert!(!editors_known);
+    workbench.update(cx, |workbench, _| workbench.store_custom_editors_memento());
     workbench.update_in(cx, |workbench, window, cx| workbench.open_startup_file(b.clone(), &[], editors_known, window, cx));
     assert!(!shown(cx));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx)));
@@ -102,13 +103,30 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
 
     // contributedCustomEditors.ts: the next start reads the registered editors from the memento, so its control shows.
     workbench.update(cx, |workbench, _| {
+        let contributes = json!({ "notebooks": [{ "type": "txt-notebook", "displayName": "Text Notebook", "priority": "option", "selector": [{ "filenamePattern": "*.txt" }] }] });
+        let description = json!({ "displayName": "Notebooks", "contributes": contributes });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "pub.notebooks".into(), location: dir.clone(), description });
         workbench.store_custom_editors_memento();
         workbench.editor_type_controls.borrow_mut().clear();
     });
-    let editors_known = workbench.update(cx, |workbench, _| workbench.custom_editors_known_at_startup());
+    let editors_known = workbench.update(cx, |workbench, _| workbench.restore_custom_editors_memento());
     assert!(editors_known);
     workbench.update_in(cx, |workbench, window, cx| workbench.open_startup_file(b.clone(), &[], editors_known, window, cx));
     assert!(shown(cx));
+
+    // Until the extensions register, the control lists the memento's editors, not the installed ones.
+    workbench.update(cx, |workbench, _| {
+        workbench.extensions.clear();
+        workbench.editor_type_controls.borrow_mut().clear();
+    });
+    let (_, actions) = menu(cx);
+    assert!(actions.iter().any(|action| action == "Markdown Editor"), "{actions:?}");
+    assert!(actions.iter().any(|action| action == "Text Notebook - Notebooks"), "notebookServiceImpl.ts: notebook types come from their own memento: {actions:?}");
+    workbench.update(cx, |workbench, _| {
+        workbench.store_custom_editors_memento();
+        workbench.editor_type_controls.borrow_mut().clear();
+    });
+    assert!(!shown(cx));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

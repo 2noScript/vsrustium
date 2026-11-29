@@ -458,6 +458,8 @@ pub struct Workbench {
     /// breadcrumbsControl.ts `_updateEditorTypeControl` per group: computed when the group's active editor (or the
     /// two settings) changes, keyed by that state, never when extensions register editors afterwards.
     editor_type_controls: std::cell::RefCell<HashMap<u32, (String, Option<editor_type_picker::EditorTypes>)>>,
+    /// The previous session's custom editors (contributedCustomEditors.ts memento) until the extensions register theirs.
+    memento_custom_editors: Option<Vec<custom_editors::Contribution>>,
     pub scm: scm_view::ScmView,
     timeline: timeline_view::TimelineView,
     scm_graph: scm_graph_view::ScmGraph,
@@ -792,6 +794,7 @@ impl Workbench {
             webview_panels: Default::default(),
             notebook_views: notebook_editor::NotebookViews::new(cx),
             editor_type_controls: Default::default(),
+            memento_custom_editors: None,
             scm: scm_view::ScmView::new(cx),
             timeline: timeline_view::TimelineView::new(cx),
             scm_graph: Default::default(),

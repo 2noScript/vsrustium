@@ -36,6 +36,8 @@ const RANK_TEXT_EDITOR: u8 = 2;
 const RANK_OPTION: u8 = 1;
 const RESOLVER_CACHE_KEY: &str = "editorOverrideService.cache";
 const CUSTOM_EDITORS_MEMENTO_KEY: &str = "memento/customEditors";
+/// NotebookProviderInfoStore's `CUSTOM_EDITORS_STORAGE_ID`.
+const NOTEBOOK_EDITORS_MEMENTO_KEY: &str = "memento/notebookEditors";
 
 #[derive(Default)]
 pub struct CustomEditors {
@@ -160,7 +162,8 @@ impl Workbench {
 
     /// contributedCustomEditors.ts `update` once the extensions registered: the custom editors go to the profile
     /// memento, which the next start's resolver reads before the extensions register again.
-    pub fn store_custom_editors_memento(&self) {
+    pub fn store_custom_editors_memento(&mut self) {
+        self.memento_custom_editors = None;
         let mut editors = Vec::new();
         for extension in &self.extensions {
             let is_builtin = extension.description["isBuiltin"] == true;
@@ -181,15 +184,34 @@ impl Workbench {
                 }));
             }
         }
-        self.profile_storage.lock().unwrap().set(CUSTOM_EDITORS_MEMENTO_KEY, json!({ "editors": editors }).to_string());
+        let notebooks: Vec<Value> = notebook_contributions(&self.extensions)
+            .into_iter()
+            .map(|notebook| {
+                let priority = if notebook.rank == RANK_DEFAULT { "default" } else { "option" };
+                let selectors: Vec<Value> = notebook.patterns.iter().map(|pattern| json!({ "filenamePattern": pattern })).collect();
+                json!({ "id": notebook.view_type, "displayName": notebook.display_name, "providerDisplayName": notebook.provider, "selectors": selectors, "priority": priority })
+            })
+            .collect();
+        let mut storage = self.profile_storage.lock().unwrap();
+        storage.set(CUSTOM_EDITORS_MEMENTO_KEY, json!({ "editors": editors }).to_string());
+        storage.set(NOTEBOOK_EDITORS_MEMENTO_KEY, json!({ "editors": notebooks }).to_string());
     }
 
-    /// ContributedCustomEditors' constructor: the previous session's memento registers its custom editors before the
-    /// extensions do, so a restored editor's control lists them from the start.
-    pub fn custom_editors_known_at_startup(&self) -> bool {
+    /// ContributedCustomEditors' and NotebookProviderInfoStore's constructors: the previous session's mementos register
+    /// their editors before the extensions do, so a restored editor's control lists them from the start. Whether they
+    /// held any.
+    pub fn restore_custom_editors_memento(&mut self) -> bool {
         let storage = self.profile_storage.lock().unwrap();
-        let memento: Option<Value> = storage.get(CUSTOM_EDITORS_MEMENTO_KEY).and_then(|raw| serde_json::from_str(raw).ok());
-        memento.is_some_and(|memento| memento["editors"].as_array().is_some_and(|editors| !editors.is_empty()))
+        let memento = |key| storage.get(key).and_then(|raw| serde_json::from_str::<Value>(raw).ok()).unwrap_or_default();
+        let mut editors = memento_contributions(&memento(CUSTOM_EDITORS_MEMENTO_KEY));
+        for notebook in memento(NOTEBOOK_EDITORS_MEMENTO_KEY)["editors"].as_array().into_iter().flatten() {
+            let provider = notebook["providerDisplayName"].as_str().unwrap_or_default();
+            editors.extend(notebook_contribution(notebook["id"].as_str(), notebook, &notebook["selectors"], provider));
+        }
+        drop(storage);
+        let known = !editors.is_empty();
+        self.memento_custom_editors = Some(editors);
+        known
     }
 
     /// The previous session's `editorOverrideService.cache`, read and removed on startup as the resolver does.
@@ -222,7 +244,10 @@ impl Workbench {
 
     /// The contributed custom editors, then the built-in media previews.
     fn editor_contributions(&self) -> Vec<Contribution> {
-        let mut contributions = custom_editor_contributions(&self.extensions);
+        let mut contributions = match &self.memento_custom_editors {
+            Some(memento) => memento.clone(),
+            None => custom_editor_contributions(&self.extensions),
+        };
         contributions.extend(media_preview_contributions());
         contributions
     }
@@ -710,6 +735,7 @@ pub(super) fn resource_matcher(scheme: &str, path: &Path) -> Option<impl Fn(&str
 }
 
 /// A `contributes.customEditors` entry as contributedCustomEditors.ts reads it.
+#[derive(Clone)]
 pub(super) struct Contribution {
     pub(super) view_type: String,
     pub(super) display_name: String,
@@ -752,6 +778,24 @@ fn stored_priority(priority: Option<&str>, is_builtin: bool) -> Option<&'static 
     }
 }
 
+/// `CustomEditorInfo` of each stored editor; the priorities were stored as `getSinglePriorityFromContribution` gave them.
+fn memento_contributions(memento: &Value) -> Vec<Contribution> {
+    let mut contributions = Vec::new();
+    for editor in memento["editors"].as_array().into_iter().flatten() {
+        let Some(view_type) = editor["id"].as_str() else { continue };
+        let selectors = editor["selector"].as_array().into_iter().flatten();
+        contributions.push(Contribution {
+            view_type: view_type.to_owned(),
+            display_name: editor["displayName"].as_str().unwrap_or_default().to_owned(),
+            provider: editor["providerDisplayName"].as_str().unwrap_or_default().to_owned(),
+            patterns: selectors.filter_map(|selector| selector["filenamePattern"].as_str()).map(str::to_owned).collect(),
+            rank: rank_of(editor["priority"]["editor"].as_str(), true),
+            diff_rank: rank_of(editor["priority"]["diff"].as_str(), true),
+        });
+    }
+    contributions
+}
+
 fn custom_editor_contributions(extensions: &[exthost::scan::ScannedExtension]) -> Vec<Contribution> {
     let mut contributions = Vec::new();
     for extension in extensions {
@@ -773,20 +817,36 @@ fn custom_editor_contributions(extensions: &[exthost::scan::ScannedExtension]) -
             let display_name = contribution["displayName"].as_str().unwrap_or_default().to_owned();
             contributions.push(Contribution { view_type: view_type.to_owned(), display_name, provider: provider.clone(), patterns, rank, diff_rank });
         }
-        // notebookServiceImpl.ts `_registerContributionPoint`: each notebook type is an editor, `default` unless it says otherwise.
+    }
+    contributions.extend(notebook_contributions(extensions));
+    contributions
+}
+
+/// notebookServiceImpl.ts `_registerContributionPoint`: each notebook type is an editor, `default` unless it says otherwise.
+fn notebook_contributions(extensions: &[exthost::scan::ScannedExtension]) -> Vec<Contribution> {
+    let mut contributions = Vec::new();
+    for extension in extensions {
+        let provider = match extension.description["isBuiltin"] == true {
+            true => "Built-in".to_owned(),
+            false => extension.description["displayName"].as_str().map_or(extension.id.clone(), str::to_owned),
+        };
         for contribution in extension.description["contributes"]["notebooks"].as_array().into_iter().flatten() {
-            let Some(view_type) = contribution["type"].as_str() else { continue };
-            let rank = match contribution["priority"].as_str() {
-                None | Some("default") => RANK_DEFAULT,
-                Some(_) => RANK_OPTION,
-            };
-            let selectors = contribution["selector"].as_array().into_iter().flatten();
-            let patterns = selectors.filter_map(|selector| selector["filenamePattern"].as_str().or(selector["filenamePattern"]["include"].as_str())).map(str::to_owned).collect();
-            let display_name = contribution["displayName"].as_str().unwrap_or_default().to_owned();
-            contributions.push(Contribution { view_type: view_type.to_owned(), display_name, provider: provider.clone(), patterns, rank, diff_rank: rank });
+            contributions.extend(notebook_contribution(contribution["type"].as_str(), contribution, &contribution["selector"], &provider));
         }
     }
     contributions
+}
+
+/// A notebook type, from its contribution or from the memento (`selector` there is `selectors`).
+fn notebook_contribution(view_type: Option<&str>, entry: &Value, selectors: &Value, provider: &str) -> Option<Contribution> {
+    let rank = match entry["priority"].as_str() {
+        None | Some("default") => RANK_DEFAULT,
+        Some(_) => RANK_OPTION,
+    };
+    let selectors = selectors.as_array().into_iter().flatten();
+    let patterns = selectors.filter_map(|selector| selector["filenamePattern"].as_str().or(selector["filenamePattern"]["include"].as_str())).map(str::to_owned).collect();
+    let display_name = entry["displayName"].as_str().unwrap_or_default().to_owned();
+    Some(Contribution { view_type: view_type?.to_owned(), display_name, provider: provider.to_owned(), patterns, rank, diff_rank: rank })
 }
 
 #[cfg(test)]

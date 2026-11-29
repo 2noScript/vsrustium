@@ -143,7 +143,6 @@ Class 3:
 - [ ] settings_editor.rs:935 `@lang:` value M (workbench/contrib/preferences)
 - [ ] webview.rs:398 non-file resources (workbench/contrib/webview) M
 - [ ] output.rs:265 logger group and `when` (workbench/services/output) M
-- [ ] main.rs:583 custom editors memento (workbench/contrib/customEditor) S
 - [ ] snippets.rs:29 SnippetBodyInsights (workbench/contrib/snippets) M
 - [ ] main_thread_commands.rs:111 two MainThreadUrls modules, cleanup (MainThreadUrls) S
 - [ ] output/filter.rs:100 hidden areas (workbench/contrib/output) M: last, after the editor audit lands hidden areas; report if it never does
