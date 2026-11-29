@@ -109,6 +109,31 @@ fn extension_channels_show_their_file_in_the_output_view(cx: &mut TestAppContext
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// output.contribution.ts `openActiveOutput`: the channel's `output:` resource opens pinned in a read-only text
+/// editor of the editor groups, with line numbers, and follows the channel after the Output view closes.
+#[gpui::test]
+fn open_output_in_editor_shows_the_channel_in_an_editor_group(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx);
+    let file = dir.join("1-hello.log");
+    std::fs::write(&file, "one\n").unwrap();
+    let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
+    request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, false]));
+    run(&workbench, cx, "workbench.action.openActiveLogOutputFile");
+    request(&workbench, cx, "MainThreadOutputService", "$close", json!([id]));
+    std::fs::write(&file, "one\ntwo").unwrap();
+    request(&workbench, cx, "MainThreadOutputService", "$update", json!([id, 1]));
+    let opened = workbench.update_in(cx, |workbench, _, _| {
+        let group = workbench.editor_group_id();
+        let (editors, active) = workbench.editors.group_tabs(group);
+        let editor = &editors[active.unwrap()];
+        let document = editor.document();
+        (group != crate::editor::PANEL_GROUP, document.scheme.clone(), document.path.to_string_lossy().into_owned(), document.lines.join("\n"), editor.preview, workbench.line_numbers(editor) != super::super::editor_view::LineNumbers::Off)
+    });
+    assert_eq!(opened, (true, OUTPUT_SCHEME.into(), id.as_str().unwrap().into(), "one\ntwo".into(), false, true));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_editor_readonly()), Some(crate::workbench::readonly::Readonly::Editor));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// mainThreadOutputService.ts `_showChannelQuietly`: a hidden Output view with `workbench.view.showQuietly` stays
 /// hidden and a status bar entry offers the channel.
 #[gpui::test]

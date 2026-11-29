@@ -565,7 +565,7 @@ impl Workbench {
         let docs = match &item.documentation {
             Value::String(text) => Some(div().px(px(5.)).py(px(4.)).when(detail.is_none(), |docs| docs.mr(px(24.))).whitespace_normal().child(text.clone())),
             Value::Object(_) => {
-                let style = super::markdown_view::MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None };
+                let style = super::markdown_view::MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None, code_foreground: None };
                 let blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(&item.documentation));
                 Some(div().px(px(5.)).py(px(4.)).child(self.markdown_blocks("suggest-details", &blocks, style, &editor.document().language_id, cx)))
             }

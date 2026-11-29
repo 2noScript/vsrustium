@@ -145,11 +145,8 @@ impl Workbench {
 
     /// `OutputService.showChannel`: the channel becomes the active one and the view opens with its text.
     pub fn show_output_channel(&mut self, id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(channel) = self.output.channel_mut(id) else { return };
-        let text = channel.read_all();
-        let language = channel.language().to_owned();
+        let Some(document) = self.output_document(id) else { return };
         let path = Path::new(id);
-        let document = TextDocument::from_text(OUTPUT_SCHEME, path, &text, "utf8".into(), Some(&language), &self.languages, &self.settings.lock().unwrap());
         self.output.active = Some(id.to_owned());
         self.editors.ensure_panel_group();
         self.with_group(PANEL_GROUP, |workbench| match workbench.editors.editors.first() {
@@ -166,6 +163,36 @@ impl Workbench {
         }
         self.sync_visible_output_channel();
         self.start_output_poll(cx);
+    }
+
+    /// `openActiveOutput`, `workbench.action.openLogFile`: `editorService.openEditor({ resource: channel.uri, options:
+    /// { pinned: true } })`, a read-only text editor in the editor groups sharing the Output view's model.
+    pub(super) fn open_output_resource(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.output_document(id) else { return };
+        let path = Path::new(id);
+        self.leave_panel_group();
+        self.leave_locked_group(OUTPUT_SCHEME, path);
+        match self.editors.editors.iter().position(|editor| editor.document().is(OUTPUT_SCHEME, path)) {
+            Some(index) => {
+                self.editors.activate(index);
+                self.editors.pin(index);
+            }
+            None => self.editors.open(document, false),
+        }
+        window.focus(&self.editor_focus, cx);
+        self.editors_changed(cx);
+        self.start_output_poll(cx);
+    }
+
+    /// `OutputChannel.uri`'s document; an open model of it is shared by the new editor, so the channel is read only
+    /// when there is none (`loadModel`).
+    fn output_document(&mut self, id: &str) -> Option<TextDocument> {
+        let path = Path::new(id);
+        let loaded = self.editors.model(OUTPUT_SCHEME, path).is_some();
+        let channel = self.output.channel_mut(id)?;
+        let text = if loaded { String::new() } else { channel.read_all() };
+        let language = channel.language().to_owned();
+        Some(TextDocument::from_text(OUTPUT_SCHEME, path, &text, "utf8".into(), Some(&language), &self.languages, &self.settings.lock().unwrap()))
     }
 
     /// `MainThreadOutputService.$reveal`: with `workbench.view.showQuietly` on for the Output view and the view
@@ -226,12 +253,12 @@ impl Workbench {
     /// `IOutputChannel.update`: an append reads what the file gained; a clear or a replace restarts the text at
     /// `till`, or at what was read without it.
     pub(crate) fn update_output_channel(&mut self, id: &str, mode: u64, till: Option<u64>, cx: &mut Context<Self>) {
-        let shown = self.output_editor_shows(id);
+        let loaded = self.editors.model(OUTPUT_SCHEME, Path::new(id)).is_some();
         let Some(channel) = self.output.channel_mut(id) else { return };
         if mode != 1 {
             channel.reset(till);
         }
-        if !shown {
+        if !loaded {
             return;
         }
         // OutputChannelUpdateMode: 1 Append, 2 Replace, 3 Clear.
@@ -268,9 +295,11 @@ impl Workbench {
                 self.output_links_reset(cx);
             }
         }
-        self.filter_output(id);
-        if !self.output_view.scroll_lock {
-            self.reveal_output_end();
+        if self.output_editor_shows(id) {
+            self.filter_output(id);
+            if !self.output_view.scroll_lock {
+                self.reveal_output_end();
+            }
         }
         cx.notify();
     }
@@ -285,22 +314,24 @@ impl Workbench {
         }
     }
 
-    /// `FilterController.filter`: the lines the filters hide are the output editor's hidden areas.
+    /// `FilterController.filter`: the lines the filters hide are the Output view editor's hidden areas.
     fn filter_output(&mut self, id: &str) {
-        let filters = &self.output.filters;
-        let filtered = !filters.include.is_empty() || !filters.exclude.is_empty() || filters.more_filters(Some(id));
-        let editor = self.editors.model_mut(OUTPUT_SCHEME, Path::new(id)).expect("the output editor shows the channel");
-        let (hidden, matches) = match filtered {
-            true => {
-                let lines = &editor.document().lines;
-                filters.compute(lines, &parse_log_entries(lines), id)
-            }
-            false => Default::default(),
-        };
-        editor.folding.set_hidden_areas(hidden);
-        editor.text_decorations.retain(|decoration| decoration.key != FILTER_MATCH_DECORATION);
-        let decorations = matches.into_iter().map(|range| TextDecoration { key: FILTER_MATCH_DECORATION.into(), start: range.start, end: range.end, render_options: None });
-        editor.text_decorations.extend(decorations);
+        self.with_group(PANEL_GROUP, |workbench| {
+            let filters = &workbench.output.filters;
+            let filtered = !filters.include.is_empty() || !filters.exclude.is_empty() || filters.more_filters(Some(id));
+            let editor = &mut workbench.editors.editors[0];
+            let (hidden, matches) = match filtered {
+                true => {
+                    let lines = &editor.document().lines;
+                    filters.compute(lines, &parse_log_entries(lines), id)
+                }
+                false => Default::default(),
+            };
+            editor.folding.set_hidden_areas(hidden);
+            editor.text_decorations.retain(|decoration| decoration.key != FILTER_MATCH_DECORATION);
+            let decorations = matches.into_iter().map(|range| TextDecoration { key: FILTER_MATCH_DECORATION.into(), start: range.start, end: range.end, render_options: None });
+            editor.text_decorations.extend(decorations);
+        });
     }
 
     /// The view's title actions in the panel title: the filter, the channel dropdown, Clear
@@ -437,16 +468,29 @@ impl Workbench {
         .detach();
     }
 
-    /// One `FileContentProvider.doWatch` of the shown channel; false once the view is hidden, which ends the poll.
+    /// One `FileContentProvider.doWatch` of the channels with a model: the one the visible view shows and those of
+    /// editors in the editor groups; false once there is none, which ends the poll.
     fn poll_output(&mut self, cx: &mut Context<Self>) -> bool {
         self.sync_visible_output_channel();
-        if !self.output_view_visible() {
+        let mut ids = Vec::new();
+        for group in self.editors.group_ids_mru() {
+            let (editors, _) = self.editors.group_tabs(group);
+            ids.extend(editors.iter().filter(|editor| editor.document().scheme == OUTPUT_SCHEME).map(|editor| editor.document().path.to_string_lossy().into_owned()));
+        }
+        if let Some(active) = self.output.active.clone().filter(|id| self.output_view_visible() && self.output_editor_shows(id)) {
+            ids.push(active);
+        }
+        if ids.is_empty() && !self.output_view_visible() {
             self.output_view.polling = false;
             return false;
         }
-        let Some(id) = self.output.active.clone().filter(|id| self.output_editor_shows(id)) else { return true };
-        let content = self.output.channel_mut(&id).expect("the active channel is registered").read_appended();
-        self.apply_output_content(&id, content, cx);
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let Some(channel) = self.output.channel_mut(&id) else { continue };
+            let content = channel.read_appended();
+            self.apply_output_content(&id, content, cx);
+        }
         true
     }
 
