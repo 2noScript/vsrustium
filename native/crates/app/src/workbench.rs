@@ -559,6 +559,7 @@ impl Render for Workbench {
         self.hovers.forget_painted_targets();
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
+        self.follow_inspect_tokens_cursor(cx);
         self.follow_marker_navigation_cursor();
         self.follow_references_peek_editor();
         self.follow_hierarchy_peek_editor(window, cx);
@@ -1093,9 +1094,9 @@ impl Workbench {
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
             return self.open_search_editor_file(path, pinned, window, cx);
         }
-        if let Some(view_type) = self.custom_editor_for(scheme, &path) {
+        if self.custom_editor_for(scheme, &path).is_some() {
             let options = serde_json::json!({ "pinned": pinned, "preserveFocus": !pinned });
-            drop(self.open_with_resolver(&crate::editor::uri_value(scheme, &path), Some(&view_type), options, window, cx));
+            drop(self.open_with_resolver(&crate::editor::uri_value(scheme, &path), None, options, window, cx));
             return;
         }
         self.open_text_file(scheme, path, pinned, window, cx);

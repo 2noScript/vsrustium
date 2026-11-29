@@ -15,10 +15,12 @@ permissions:
 
 jobs:
   linux-x64:
-    runs-on: ubuntu-latest
+    # The binary needs the glibc it was linked with: ubuntu-latest (26.04) asks for GLIBC_2.43, which Debian 13 and
+    # Ubuntu 24.04 lack; 24.04's 2.39 matches the arm64 build (port/tools/linux/Dockerfile).
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: System packages
         # port/tools/linux/Dockerfile's list, with libkrb5-dev and libxkbfile-dev for VS Code's native modules.
         run: |
@@ -26,13 +28,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config clang \
             libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
             libssl-dev libzstd-dev libdbus-1-dev libwebkit2gtk-4.1-dev libsecret-1-dev libkrb5-dev libxkbfile-dev file
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned by SHA, the action no longer reads the toolchain from its ref.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: VS Code 1.147.0
         run: |
           git clone --branch 1.147.0 --depth 1 https://github.com/microsoft/vscode upstream
@@ -45,7 +50,7 @@ jobs:
       - run: port/tools/package-linux
         env:
           PRERELEASE: ${{ inputs.prerelease && '1' || '' }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-x64
           path: |

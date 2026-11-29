@@ -31,7 +31,7 @@ fn assert_token_styles(theme: &SemanticTheme, expected: &[(&str, (Option<String>
 fn custom_theme(registry: TokenClassificationRegistry, semantic_rules: Value, textmate_rules: Value) -> SemanticTheme {
     let mut rules = Vec::new();
     read_semantic_token_customizations(&json!({ "enabled": true, "rules": semantic_rules }), None, &mut rules);
-    SemanticTheme::new(registry, ThemeKind::Dark, rules, textmate_rules.as_array().unwrap())
+    SemanticTheme::new(registry, ThemeKind::Dark, Vec::new(), rules, textmate_rules.as_array().unwrap())
 }
 
 fn app_root() -> std::path::PathBuf {
@@ -45,7 +45,7 @@ fn read_json(path: &Path) -> Value {
 #[test]
 fn color_defaults() {
     let theme_file = read_json(&app_root().join("src/vs/workbench/services/themes/test/node/color-theme.json"));
-    let theme = SemanticTheme::new(TokenClassificationRegistry::new(), ThemeKind::Dark, Vec::new(), theme_file["tokenColors"].as_array().unwrap());
+    let theme = SemanticTheme::new(TokenClassificationRegistry::new(), ThemeKind::Dark, Vec::new(), Vec::new(), theme_file["tokenColors"].as_array().unwrap());
     assert_token_styles(
         &theme,
         &[
@@ -182,9 +182,9 @@ fn theme_kind_default_resolves_a_classifier() {
     registry.register_token_style_default(parse_classifier_string("widget", None), defaults);
     let mut rules = Vec::new();
     read_semantic_token_rules(&json!({ "class": "#123" }), &mut rules);
-    let dark = SemanticTheme::new(registry.clone(), ThemeKind::Dark, rules.clone(), &[]);
+    let dark = SemanticTheme::new(registry.clone(), ThemeKind::Dark, rules.clone(), Vec::new(), &[]);
     assert_eq!(dark.get_token_style_metadata("widget", &[], "rust").foreground.as_deref(), Some("#112233"));
-    let light = SemanticTheme::new(registry, ThemeKind::Light, rules, &[]);
+    let light = SemanticTheme::new(registry, ThemeKind::Light, rules, Vec::new(), &[]);
     assert_eq!(summary(&light.get_token_style_metadata("widget", &[], "rust")), (None, [Some(true), None, None]));
 }
 
@@ -199,7 +199,7 @@ fn dark_plus_theme() {
         read_theme_file_semantics(&read_json(&directory.join(file)), &mut rules, &mut semantic_highlighting);
     }
     assert!(semantic_highlighting);
-    let theme = SemanticTheme::new(TokenClassificationRegistry::new(), loaded.kind, rules, loaded.tokens.rules());
+    let theme = SemanticTheme::new(TokenClassificationRegistry::new(), loaded.kind, rules, Vec::new(), loaded.tokens.rules());
     assert_eq!(theme.get_token_style_metadata("newOperator", &[], "cpp").foreground.as_deref(), Some("#C586C0"));
     assert_eq!(theme.get_token_style_metadata("function", &[], "typescript").foreground.as_deref(), Some("#DCDCAA"));
     assert_eq!(theme.get_token_style_metadata("unknownType", &[], "typescript"), TokenStyle::default());

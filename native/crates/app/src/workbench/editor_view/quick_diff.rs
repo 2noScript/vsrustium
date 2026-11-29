@@ -1,4 +1,4 @@
-//! The quick diff of the active editor (quickDiffService.ts, quickDiffModel.ts, quickDiffDecorator.ts): every quick
+//! The quick diff of each visible text file (quickDiffService.ts, quickDiffModel.ts, quickDiffDecorator.ts): every quick
 //! diff provider whose root holds the file names an original (the source controls' primary and secondary ones and
 //! the extensions' `registerQuickDiffProvider` ones of MainThreadQuickDiff); the diffs against them draw in the
 //! gutter, the overview ruler and the minimap.
@@ -107,6 +107,8 @@ pub struct QuickDiffs {
     contributed: Vec<(u64, Provider)>,
     /// `$createSourceControlDiffInformation`: the model each handle follows and the last state it heard of.
     diff_information: HashMap<u64, ((String, PathBuf), Option<Value>)>,
+    /// `$acceptEditorDiffInformation`: what each text editor the host has last heard of.
+    editor_diff_information: HashMap<String, Value>,
     /// `hiddenQuickDiffProviders`, read from profile storage once.
     hidden: Option<HashSet<String>>,
 }
@@ -164,6 +166,36 @@ fn compute_changes(quick_diffs: &[(QuickDiffKind, &[String])], modified: &[Strin
     (diffs, all)
 }
 
+/// diffEditorWidget.ts `toLineChanges` of one mapping: an `ILineChange`, an empty side as the line before it and 0.
+fn line_change(mapping: &diff::LineRangeMapping) -> Value {
+    let side = |range: diff::LineRange| if range.is_empty() { (range.start - 1, 0) } else { (range.start, range.end - 1) };
+    let ((original_start, original_end), (modified_start, modified_end)) = (side(mapping.original), side(mapping.modified));
+    let inner = mapping.inner_changes.as_ref().filter(|_| !mapping.original.is_empty() && !mapping.modified.is_empty());
+    let mut line_change = json!({
+        "originalStartLineNumber": original_start, "originalEndLineNumber": original_end,
+        "modifiedStartLineNumber": modified_start, "modifiedEndLineNumber": modified_end,
+    });
+    if let Some(inner) = inner {
+        let char_change = |change: &diff::RangeMapping| {
+            let (original, modified) = (change.original, change.modified);
+            json!({
+                "originalStartLineNumber": original.start.line, "originalStartColumn": original.start.column,
+                "originalEndLineNumber": original.end.line, "originalEndColumn": original.end.column,
+                "modifiedStartLineNumber": modified.start.line, "modifiedStartColumn": modified.start.column,
+                "modifiedEndLineNumber": modified.end.line, "modifiedEndColumn": modified.end.column,
+            })
+        };
+        line_change["charChanges"] = inner.iter().map(char_change).collect();
+    }
+    line_change
+}
+
+/// An `ITextEditorChange`: `[originalStart, originalEndExclusive, modifiedStart, modifiedEndExclusive]`.
+fn api_change(change: &QuickDiffChange) -> Value {
+    let original_start = change.original_start + usize::from(change.original_end == 0);
+    json!([original_start, original_start + original_len(change), change.modified.start, change.modified.end])
+}
+
 fn original_len(change: &QuickDiffChange) -> usize {
     if change.original_end == 0 { 0 } else { change.original_end - change.original_start + 1 }
 }
@@ -187,10 +219,6 @@ fn sort_providers(providers: &mut [Provider]) {
 }
 
 impl Workbench {
-    fn quick_diff_enabled(&self) -> bool {
-        self.setting("scm.diffDecorations") != json!("none")
-    }
-
     pub(in crate::workbench) fn register_quick_diff_visibility_commands(&mut self) {
         self.commands.register("_quickDiff.toggleProviderVisibility", |workbench, args, _, cx| {
             if let Some(id) = args.first().and_then(Value::as_str) {
@@ -252,18 +280,25 @@ impl Workbench {
         providers
     }
 
-    /// quickDiffModel.ts `triggerDiff` for the active editor: asks the providers for their originals once per
-    /// generation, then diffs the models whenever a version moves.
+    /// quickDiffModel.ts `triggerDiff` for every visible text file, which mainThreadEditors.ts holds a quick diff model
+    /// of whatever `scm.diffDecorations` says: asks the providers for their originals once per generation, then diffs
+    /// the models whenever a version moves.
     pub(in crate::workbench) fn update_quick_diff(&mut self, cx: &mut Context<Self>) {
         // Every group's tabs and models: a diff or merge editor's model is not the tab entry's own.
         let open: Vec<(String, PathBuf)> = self.editors.all_editors().map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
         let followed: Vec<(String, PathBuf)> = self.quick_diffs.diff_information.values().map(|(key, _)| key.clone()).collect();
         self.quick_diffs.entries.retain(|key, _| open.contains(key) || followed.contains(key));
         self.follow_quick_diff_widget(None, cx);
-        if !self.quick_diff_enabled() || self.editors.active_diff().is_some() {
-            return;
+        let mut keys = Vec::new();
+        for editor in self.visible_code_editors() {
+            let key = match self.diff_of_side(editor) {
+                Some(diff) => (diff.modified.scheme.clone(), diff.modified.path.clone()),
+                None => (editor.document().scheme.clone(), editor.document().path.clone()),
+            };
+            if crate::editor::on_disk(&key.0) && !keys.contains(&key) {
+                keys.push(key);
+            }
         }
-        let mut keys: Vec<(String, PathBuf)> = self.editors.active().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())).into_iter().collect();
         for key in followed {
             if !keys.contains(&key) {
                 keys.push(key);
@@ -272,6 +307,83 @@ impl Workbench {
         for key in keys {
             self.update_quick_diff_of(key, cx);
         }
+        self.send_editor_diff_information();
+    }
+
+    /// The code editor each editor group shows.
+    fn visible_code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.editors.column_ids().into_iter().filter_map(|id| self.editors.group_active(id).map(|(editor, _)| editor))
+    }
+
+    /// The diff editor (`listDiffEditors`) whose original or modified side `editor` is.
+    fn diff_of_side(&self, editor: &OpenEditor) -> Option<&crate::diff_editor::DiffInput> {
+        self.editors.diffs.values().find(|diff| [&diff.original_editor, &diff.modified_editor].into_iter().flatten().any(|side| side.model_id == editor.model_id))
+    }
+
+    /// mainThreadEditors.ts `handleTextEditorAdded`: each text editor's diff information, sent when it changed.
+    fn send_editor_diff_information(&mut self) {
+        let mut sent = HashMap::new();
+        for id in self.host.editor_ids() {
+            let information = self.editor_diff_information(id);
+            if self.quick_diffs.editor_diff_information.get(id) != Some(&information) {
+                self.host.send("ExtHostEditors", "$acceptEditorDiffInformation", vec![json!(id), information.clone()]);
+            }
+            sent.insert(id.clone(), information);
+        }
+        self.quick_diffs.editor_diff_information = sent;
+    }
+
+    /// mainThreadEditors.ts `_getTextEditorDiffInformation`: a diff editor's side has the diff editor's changes, then
+    /// the modified file's non-primary quick diffs; a text editor has every quick diff of its file; `null` for a model
+    /// that is not a text file (a cell, the Output view, an untitled file).
+    fn editor_diff_information(&self, id: &str) -> Value {
+        let Some(editor) = self.visible_code_editors().find(|editor| crate::host_sync::snapshot_id(editor) == id) else { return Value::Null };
+        let diff = self.diff_of_side(editor);
+        let (scheme, path) = match diff {
+            Some(diff) => (&diff.modified.scheme, &diff.modified.path),
+            None => (&editor.document().scheme, &editor.document().path),
+        };
+        if !crate::editor::on_disk(scheme) {
+            return Value::Null;
+        }
+        let modified = crate::editor::uri_value(scheme, path);
+        let entry = self.quick_diffs.entries.get(&(scheme.clone(), path.clone()));
+        let mut information = Vec::new();
+        if let Some(diff) = diff {
+            let version = diff.diff.as_ref().map(|computed| computed.versions.1);
+            let version = version.or_else(|| self.editors.model(scheme, path).map(|model| model.text_model().version_id)).unwrap_or_default();
+            let changes: Vec<Value> = diff.diff.iter().flat_map(|computed| &computed.diff.changes).map(|change| json!([change.original.start, change.original.end, change.modified.start, change.modified.end])).collect();
+            let original = crate::editor::uri_value(&diff.original.scheme, &diff.original.path);
+            information.push(json!({ "documentVersion": version, "original": original, "modified": modified, "changes": changes }));
+        }
+        let Some(entry) = entry else { return Value::Array(information) };
+        for (index, quick_diff) in entry.quick_diffs.iter().enumerate() {
+            if diff.is_some() && quick_diff.kind == QuickDiffKind::Primary {
+                continue;
+            }
+            let changes: Vec<Value> = entry.all_changes.iter().filter(|change| change.provider == index).map(api_change).collect();
+            let original = crate::editor::uri_value(&quick_diff.original.scheme, &quick_diff.original.path);
+            information.push(json!({ "documentVersion": entry.changes_version, "original": original, "modified": modified, "changes": changes }));
+        }
+        Value::Array(information)
+    }
+
+    /// mainThreadEditors.ts `$getDiffInformation`: a diff editor side's `getLineChanges`, else the primary quick diff's
+    /// changes of the editor's file, as `IChange`s.
+    pub(in crate::workbench) fn editor_line_changes(&self, id: &str) -> Result<Value, Value> {
+        let Some(editor) = self.visible_code_editors().find(|editor| crate::host_sync::snapshot_id(editor) == id) else {
+            // A cell or the Output view: a code editor without a text file's quick diff.
+            return match self.host.editor_ids().iter().any(|known| known == id) {
+                true => Ok(json!([])),
+                false => Err(exthost::main_thread::serialized_error("No such TextEditor")),
+            };
+        };
+        if let Some(diff) = self.diff_of_side(editor) {
+            return Ok(diff.diff.as_ref().map_or(json!([]), |computed| computed.diff.changes.iter().map(line_change).collect()));
+        }
+        let Some(entry) = self.quick_diffs.entries.get(&(editor.document().scheme.clone(), editor.document().path.clone())) else { return Ok(json!([])) };
+        let primary = entry.quick_diffs.iter().position(|quick_diff| quick_diff.kind == QuickDiffKind::Primary);
+        Ok(entry.changes.iter().filter(|change| Some(change.provider) == primary).map(super::quick_diff_widget::change_json).collect())
     }
 
     fn update_quick_diff_of(&mut self, key: (String, PathBuf), cx: &mut Context<Self>) {
@@ -378,15 +490,7 @@ impl Workbench {
             let entry = self.quick_diffs.entries.get(key);
             let primary = entry.and_then(|entry| entry.quick_diffs.iter().position(|quick_diff| quick_diff.kind == QuickDiffKind::Primary).map(|index| (entry, index)));
             let information = primary.map(|(entry, index)| {
-                let changes: Vec<Value> = entry
-                    .all_changes
-                    .iter()
-                    .filter(|change| change.provider == index)
-                    .map(|change| {
-                        let original_start = change.original_start + usize::from(change.original_end == 0);
-                        json!([original_start, original_start + original_len(change), change.modified.start, change.modified.end])
-                    })
-                    .collect();
+                let changes: Vec<Value> = entry.all_changes.iter().filter(|change| change.provider == index).map(api_change).collect();
                 let original = &entry.quick_diffs[index].original;
                 json!({ "documentVersion": entry.changes_version, "original": crate::editor::uri_value(&original.scheme, &original.path), "modified": crate::editor::uri_value(&key.0, &key.1), "changes": changes })
             });
@@ -425,8 +529,11 @@ impl Workbench {
         }
     }
 
-    /// The quick diff model of an editor's file.
+    /// The quick diff model of an editor's file; quickDiffDecorator.ts decorates no diff editor.
     pub(super) fn quick_diff_entry(&self, editor: &OpenEditor) -> Option<&Entry> {
+        if self.diff_of_side(editor).is_some() {
+            return None;
+        }
         self.quick_diffs.entries.get(&(editor.document().scheme.clone(), editor.document().path.clone()))
     }
 
@@ -651,10 +758,12 @@ mod tests {
         // Only the provider whose selector scores the file is asked.
         let mut sent: Vec<Value> = Vec::new();
         let mut asked: Vec<HostMessageArgs> = Vec::new();
+        let mut editor_sent: Vec<Value> = Vec::new();
         for message in receiver.try_iter() {
             match message.method {
                 "$provideOriginalResource" => asked.push((message.proxy, message.args, message.reply)),
                 "$acceptSourceControlDiffInformation" => sent.push(json!(message.args)),
+                "$acceptEditorDiffInformation" => editor_sent.push(json!(message.args)),
                 _ => {}
             }
         }
@@ -669,9 +778,22 @@ mod tests {
         }
         cx.run_until_parked();
         workbench.update_in(cx, |workbench, _, cx| workbench.update_quick_diff(cx));
-        sent.extend(receiver.try_iter().filter(|message| message.method == "$acceptSourceControlDiffInformation").map(|message| json!(message.args)));
+        for message in receiver.try_iter() {
+            match message.method {
+                "$acceptSourceControlDiffInformation" => sent.push(json!(message.args)),
+                "$acceptEditorDiffInformation" => editor_sent.push(json!(message.args)),
+                _ => {}
+            }
+        }
         // A contributed quick diff is not the primary one, so the information is undefined.
         assert_eq!(sent, [json!([3, null])]);
+        // The text editor hears of every quick diff of its file: none before the originals load, then the contributed one.
+        let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+        assert_eq!(editor_sent.first(), Some(&json!([id, []])));
+        let last = &editor_sent.last().unwrap()[1][0];
+        assert_eq!((&last["original"]["scheme"], &last["modified"]["scheme"], &last["changes"]), (&json!("ext"), &json!("file"), &json!([[2, 3, 2, 3]])));
+        let line_changes = workbench.read_with(cx, |workbench, _| (workbench.editor_line_changes(&id), workbench.editor_line_changes("unknown").is_err()));
+        assert_eq!(line_changes, (Ok(json!([])), true));
         let changes = workbench.read_with(cx, |workbench, _| workbench.quick_diff_changes(workbench.editors.active().unwrap()).iter().map(|change| (change.start, change.provider)).collect::<Vec<_>>());
         assert_eq!(changes, [(2, 0)]);
     }

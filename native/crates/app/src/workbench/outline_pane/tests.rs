@@ -304,3 +304,69 @@ fn the_detail_follows_the_name_s_exact_width(cx: &mut TestAppContext) {
     // NoopTextSystem shapes "Bb" 15.6px wide at 13px; 16 + 6 + 15.6 + 5.85 lands on 43.5 at 2x device px.
     assert_eq!(left("outline-detail", cx) - left("outline-row-contents-0", cx), 43.5);
 }
+
+/// mainThreadCustomEditors.ts `resolveCustomTextEditorNavigation`: a custom text editor has an outline only once its
+/// navigation resolved; the outline and breadcrumbs follow its selection, a selection the host reports while
+/// resolving wins, and the open's `options.selection` and a symbol's click reveal in the panel, not in the text editor.
+#[gpui::test]
+fn a_custom_text_editor_s_navigation_drives_the_outline(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, _) = open(cx, "custom-navigation", "class A {\n  run() {}\n}\nconst b = 1;\n");
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let resource = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]);
+        let args = [extension, json!("test.preview"), json!({}), json!({ "supportsMove": false, "supportsNavigation": true }), json!(false)];
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        let resource = workbench.editors.active().unwrap().document().uri();
+        let options = json!({ "selection": { "startLineNumber": 4, "startColumn": 7 } });
+        drop(workbench.open_with_resolver(&resource, Some("test.preview"), options, window, cx));
+        resource
+    });
+    cx.run_until_parked();
+    answer(&receiver, "$resolveCustomEditor", json!(null), cx);
+    let status_is_ready = |cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.refresh_outline_pane(cx);
+            matches!(workbench.outline_pane.status, Status::Ready { .. })
+        })
+    };
+    assert!(!status_is_ready(cx), "no outline before the navigation resolved");
+
+    let navigation = receiver.try_iter().find(|message| message.method == "$resolveCustomTextEditorNavigation").expect("the navigation asked for");
+    let handle = navigation.args[0].clone();
+    assert_eq!(navigation.args[1..], [json!("test.preview"), resource]);
+    let selection = |line: usize, column: usize| json!({ "selectionStartLineNumber": line, "selectionStartColumn": column, "positionLineNumber": line, "positionColumn": column });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_custom_editors_request("$onDidChangeCustomTextEditorSelection", &[handle.clone(), selection(2, 3)], window, cx)));
+    let _ = navigation.reply.unwrap().send(Ok(json!({ "selection": selection(1, 1) })));
+    cx.run_until_parked();
+
+    let messages: Vec<_> = receiver.try_iter().collect();
+    let reveal = messages.iter().find(|message| message.method == "$revealCustomTextEditorRange").expect("options.selection revealed");
+    let range = |start: (usize, usize), end: (usize, usize)| json!({ "startLineNumber": start.0, "startColumn": start.1, "endLineNumber": end.0, "endColumn": end.1 });
+    let ltr = |start: (usize, usize), end: (usize, usize)| json!({ "selectionStartLineNumber": start.0, "selectionStartColumn": start.1, "positionLineNumber": end.0, "positionColumn": end.1 });
+    assert_eq!(reveal.args, [handle.clone(), range((4, 7), (4, 7)), ltr((4, 7), (4, 7)), json!(false)]);
+    let head = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    assert_eq!((head.line, head.column), (0, 0), "options.selection leaves the text editor under the panel alone");
+    let symbols = messages.into_iter().find(|message| message.method == "$provideDocumentSymbols").expect("the outline asks once the navigation resolved");
+    let symbol_range = |start: usize, end: usize| json!({ "startLineNumber": start, "startColumn": 1, "endLineNumber": end, "endColumn": 20 });
+    let name = |line: usize, column: usize| json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column + 1 });
+    let _ = symbols.reply.unwrap().send(Ok(json!([
+        { "name": "b", "detail": "", "kind": 13, "range": symbol_range(4, 4), "selectionRange": name(4, 7), "children": [] },
+        { "name": "A", "detail": "", "kind": 4, "range": symbol_range(1, 3), "selectionRange": name(1, 7), "children": [
+            { "name": "run", "detail": "", "kind": 5, "range": symbol_range(2, 2), "selectionRange": name(2, 3), "children": [] },
+        ] },
+    ])));
+    cx.run_until_parked();
+    assert!(status_is_ready(cx));
+    let breadcrumbs = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.breadcrumb_symbols(workbench.editors.active().unwrap()));
+    assert_eq!(breadcrumbs(cx), [(Some(4), "A".to_string()), (Some(5), "run".to_string())], "the selection reported while resolving, not the text editor's cursor");
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_custom_editors_request("$onDidChangeCustomTextEditorSelection", &[handle.clone(), selection(4, 7)], window, cx)));
+    assert_eq!(breadcrumbs(cx), [(Some(13), "b".to_string())]);
+
+    let head = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    let before = head(cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.reveal_outline_symbol("root/provider_0/A", false, window, cx));
+    let reveal = receiver.try_iter().find(|message| message.method == "$revealCustomTextEditorRange").expect("a click reveals in the panel");
+    assert_eq!(reveal.args, [handle, range((1, 1), (3, 20)), ltr((1, 7), (1, 7)), json!(true)], "the symbol's range, its name's start selected");
+    assert_eq!(head(cx), before, "the text editor under the panel keeps its cursor");
+}
