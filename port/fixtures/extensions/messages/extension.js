@@ -35,6 +35,11 @@ const shows = {
 	},
 	openDialog: () => vscode.window.showOpenDialog({ canSelectMany: true, openLabel: 'Pick Files', filters: { 'JSON': ['json'] } }),
 	saveDialog: () => vscode.window.showSaveDialog({ saveLabel: 'Store', title: 'Save from an extension' }),
+	inlayHints: async () => {
+		vscode.languages.registerInlayHintsProvider({ pattern: '**/notes.txt' }, {
+			provideInlayHints: () => [Object.assign(new vscode.InlayHint(new vscode.Position(0, 10), 'a long hint label that wraps', vscode.InlayHintKind.Parameter), { paddingLeft: true, paddingRight: true })],
+		});
+	},
 	decorations: async () => {
 		vscode.window.registerFileDecorationProvider({
 			provideFileDecoration: uri => uri.path.endsWith('.json') ? { badge: 'P', tooltip: 'Port decoration', color: new vscode.ThemeColor('charts.red'), propagate: true } : undefined,

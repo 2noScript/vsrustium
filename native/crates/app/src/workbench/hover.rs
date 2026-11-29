@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, ElementId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
+    Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, ElementId, EntityId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
     Rgba, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
@@ -198,8 +198,8 @@ pub struct Hovers {
     mouse_in_hover: bool,
     /// hoverService.ts `_lastHoverOptions`.
     last: Option<HoverTarget>,
-    /// The targets the last frame painted, for `_showAndFocusHoverForActiveElement`.
-    painted: Rc<RefCell<HashMap<ElementId, HoverTarget>>>,
+    /// The targets the last frame painted and the view each was painted in, for `_showAndFocusHoverForActiveElement`.
+    painted: Rc<RefCell<HashMap<ElementId, (EntityId, HoverTarget)>>>,
 }
 
 impl Hovers {
@@ -227,9 +227,10 @@ impl Hovers {
         self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky || !shown.target.options.hide_on_key_down)
     }
 
-    /// Called as the workbench renders: the frame about to paint records its targets again.
-    pub fn forget_painted_targets(&self) {
-        self.painted.borrow_mut().clear();
+    /// Called as a view renders: the frame about to paint records the targets of the views `redrawn` takes again; a
+    /// cached part view that is not drawn again keeps its own.
+    pub fn forget_painted_targets(&self, redrawn: impl Fn(EntityId) -> bool) {
+        self.painted.borrow_mut().retain(|_, (painted_in, _)| !redrawn(*painted_in));
     }
 }
 
@@ -249,7 +250,7 @@ impl Workbench {
             move |bounds, hitbox, window, _| {
                 let bounds = placed_at.as_ref().and_then(|placed_at| placed_at.get()).unwrap_or(bounds);
                 let target = HoverTarget { id: id.clone(), content: content.clone(), options, bounds, mouse_x: None };
-                painted.borrow_mut().insert(id.clone(), target.clone());
+                painted.borrow_mut().insert(id.clone(), (window.current_view(), target.clone()));
                 let pressed = hitbox.clone();
                 // Capture phase, as the reference's listeners: a target's own handlers may stop the event.
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -412,7 +413,7 @@ impl Workbench {
             return;
         }
         let Some((id, managed)) = self.focused_hover_target(window) else { return };
-        let Some(target) = self.hovers.painted.borrow().get(&id).cloned() else { return };
+        let Some((_, target)) = self.hovers.painted.borrow().get(&id).cloned() else { return };
         if !managed && self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id == id) {
             return;
         }
@@ -433,13 +434,13 @@ impl Workbench {
     }
 
     pub(super) fn painted_hover_bounds(&self, id: &ElementId) -> Option<Bounds<Pixels>> {
-        self.hovers.painted.borrow().get(id).map(|target| target.bounds)
+        self.hovers.painted.borrow().get(id).map(|(_, target)| target.bounds)
     }
 
     /// The target the last frame painted inside `bounds`, the focused item's: the item's hover.
     pub(super) fn painted_hover_within(&self, bounds: Bounds<Pixels>) -> Option<ElementId> {
         let painted = self.hovers.painted.borrow();
-        painted.values().find(|target| bounds.contains(&target.bounds.center())).map(|target| target.id.clone())
+        painted.values().find(|(_, target)| bounds.contains(&target.bounds.center())).map(|(_, target)| target.id.clone())
     }
 
     /// The focused element's hover target and whether it is a managed hover. Only these targets take the focus

@@ -285,3 +285,96 @@ fn a_container_moves_between_the_side_bar_and_the_panel_and_keeps_its_location_o
     restarted.update_in(window_cx, |workbench, window, cx| workbench.move_view_container(EXPLORER_CONTAINER, Part::SideBar, window, cx));
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({ "workbench.panel.output": 0 }));
 }
+
+/// The open context menu's root: each command's title and id, and a submenu as "{title} >" with its titles.
+fn context_menu(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (Vec<(String, String)>, Vec<Value>) {
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("a context menu shows");
+        let items = menu.levels[0].actions.iter().map(|action| match action {
+            crate::menus::MenuAction::Command { id, title, .. } => (title.clone(), id.clone()),
+            crate::menus::MenuAction::Submenu { title, actions, .. } => {
+                let titles: Vec<_> = actions.iter().map(|action| match action {
+                    crate::menus::MenuAction::Command { title, .. } => title.clone(),
+                    _ => "---".into(),
+                }).collect();
+                (format!("{title} >"), titles.join(", "))
+            }
+            crate::menus::MenuAction::Separator => ("---".into(), String::new()),
+        });
+        (items.collect(), menu.args.clone())
+    })
+}
+
+fn right_click(selector: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let point = cx.debug_bounds(selector).unwrap().center();
+    cx.simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(point, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Runs the open menu's item `title` with the menu's arguments, as a click on it does.
+fn run_menu_item(workbench: &gpui::Entity<Workbench>, items: &[(String, String)], args: Vec<Value>, title: &str, cx: &mut VisualTestContext) {
+    let id = items.iter().find(|(item, _)| item == title).unwrap_or_else(|| panic!("{title} in {items:?}")).1.clone();
+    cx.simulate_keystrokes("escape");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&id, args, window, cx)));
+    cx.run_until_parked();
+}
+
+/// paneCompositeBar.ts `getContextMenuActionsForComposite`: an item's Move To lists the other locations, and Reset
+/// Location shows once its container left the default one.
+#[gpui::test]
+fn the_explorer_item_menu_moves_it_to_the_panel_and_its_tab_menu_resets_it(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile.clone(), cx);
+    right_click(EXPLORER_CONTAINER, cx);
+    let (items, args) = context_menu(&workbench, cx);
+    assert_eq!(items[0], ("Move To >".to_string(), "Secondary Side Bar, Panel".to_string()));
+    assert_eq!(items[1].0, "---", "no Reset Location at the default location, then the activity bar's menu");
+    assert_eq!(args, [json!(EXPLORER_CONTAINER)]);
+    let move_to_panel = format!("moveViewContainerTo{}", location_code(Part::Panel));
+    cx.simulate_keystrokes("escape");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&move_to_panel, args, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(stored(&profile)["viewContainerLocations"], json!({ EXPLORER_CONTAINER: 1 }));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::Panel)), Some(EXPLORER_CONTAINER));
+
+    right_click("active-composite-tab", cx);
+    let (items, args) = context_menu(&workbench, cx);
+    assert_eq!(items[..2], [("Move To >".to_string(), "Primary Side Bar, Secondary Side Bar".to_string()), ("Reset Location".to_string(), "resetLocationAction".to_string())]);
+    assert_eq!(items.len(), 2, "the panel's own menu is not ported");
+    workbench.update(cx, |workbench, cx| workbench.hide_panel(cx));
+    run_menu_item(&workbench, &items, args, "Reset Location", cx);
+    assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
+}
+
+fn drag(from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(from + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// compositeBar.ts `CompositeDragAndDrop.drop` of a `composite`: an activity item dropped on the secondary side bar
+/// moves its container there, and that bar's tab dropped on the activity bar moves it back.
+#[gpui::test]
+fn the_explorer_item_drags_to_the_secondary_side_bar_and_its_tab_back_to_the_activity_bar(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile.clone(), cx);
+    workbench.update(cx, |workbench, cx| workbench.set_part_hidden(Part::AuxiliaryBar, false, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let item = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
+    let title = cx.debug_bounds("pane-composite-title").unwrap().center();
+    drag(item, title, cx);
+    assert_eq!(stored(&profile)["viewContainerLocations"], json!({ EXPLORER_CONTAINER: 2 }));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::AuxiliaryBar)), Some(EXPLORER_CONTAINER));
+
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let tab = cx.debug_bounds("active-composite-tab").unwrap().center();
+    let search = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    drag(tab, search, cx);
+    assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
+}

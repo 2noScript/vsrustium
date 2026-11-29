@@ -141,6 +141,7 @@ pub(crate) use notebooks::notebook_cells;
 mod notifications_view;
 mod panel;
 mod part_grid;
+mod part_view;
 mod zen_mode;
 mod activity;
 mod centered_layout;
@@ -543,6 +544,7 @@ pub struct Workbench {
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
+    part_views: HashMap<layout::Part, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
     centered_layout: centered_layout::CenteredLayout,
@@ -596,7 +598,7 @@ pub struct Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
-        self.hovers.forget_painted_targets();
+        self.forget_painted_hover_targets();
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
         self.follow_inspect_tokens_cursor(cx);
@@ -900,6 +902,7 @@ impl Workbench {
             user_data_profiles: Default::default(),
             icon_select: Default::default(),
             part_grid: part_grid::PartGrid::default(),
+            part_views: HashMap::new(),
             zen_mode: Default::default(),
             activities: Default::default(),
             centered_layout: Default::default(),
@@ -1552,7 +1555,7 @@ impl Workbench {
         let items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let icon = if active { self.active_view_icon(icon) } else { self.icon(icon, 36., 24., inactive) };
-            self.action_bar_item("activity", command, icon.id(command), cx)
+            self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, title, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
                 .child(self.action_hover(title, command, hover))
@@ -1604,6 +1607,8 @@ impl Workbench {
             ))
             // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
             .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
+            // compositeBar.ts `CompositeDragAndDrop.drop` of a composite from another bar: it moves here and opens.
+            .on_drop(cx.listener(|workbench, dragged: &panel::DraggedComposite, window, cx| workbench.move_view_container(dragged.id, layout::Part::SideBar, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, action_bar::TabOrder { previous: vec!["activity"], next: Vec::new() }, div().child(self.action_bar_item("global-activity", "manage",
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)
@@ -1645,7 +1650,7 @@ impl Workbench {
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
         let icon = if active { self.active_view_icon("beaker") } else { self.icon("beaker", 36., 24., inactive) };
         let command = "workbench.view.testing";
-        Some(self.action_bar_item("activity", command, icon.id(command), cx).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
+        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, "Testing", cx).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast
