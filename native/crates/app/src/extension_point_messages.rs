@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use exthost::scan::ScannedExtension;
 use serde_json::Value;
 
+use crate::contextkey::truthy;
 use crate::notifications::Severity;
 
 /// Reports every point's messages for the running extensions.
@@ -14,6 +15,110 @@ pub fn report(extensions: &[ScannedExtension]) {
     json_validation_registry(extensions);
     colors(extensions);
     icons(extensions);
+    semantic_token_types_and_modifiers(extensions, "semanticTokenTypes", "semanticTokenType");
+    semantic_token_types_and_modifiers(extensions, "semanticTokenModifiers", "semanticTokenModifier");
+    semantic_token_scopes(extensions);
+    notebooks(extensions);
+}
+
+/// notebookServiceImpl.ts: the `notebooks` handler of `_setupHandler` (the first contribution of a type wins), and
+/// the `notebookRenderer` and `notebookPreload` handlers, the latter only with the `contribNotebookStaticPreloads` proposal.
+fn notebooks(extensions: &[ScannedExtension]) {
+    let mut types = Vec::new();
+    for extension in extensions {
+        let report = |message: String| crate::perf::extension_point_message(&extension.id, Severity::Error, message);
+        let contributes = &extension.description["contributes"];
+        for notebook in contributes["notebooks"].as_array().into_iter().flatten() {
+            if !truthy(notebook.get("type")) {
+                report("Notebook does not specify type-property".into());
+                continue;
+            }
+            let view_type = crate::contextkey::js_string(notebook.get("type"));
+            if types.contains(&view_type) {
+                report(format!("Notebook type '{view_type}' already used"));
+                continue;
+            }
+            types.push(view_type);
+        }
+        for renderer in contributes["notebookRenderer"].as_array().into_iter().flatten() {
+            if !truthy(renderer.get("entrypoint")) {
+                report("Notebook renderer does not specify entry point".into());
+            } else if !truthy(renderer.get("id")) {
+                report("Notebook renderer does not specify id-property".into());
+            }
+        }
+        if !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|proposal| proposal == "contribNotebookStaticPreloads")) {
+            continue;
+        }
+        for preload in contributes["notebookPreload"].as_array().into_iter().flatten() {
+            if !truthy(preload.get("entrypoint")) {
+                report("Notebook preload does not specify entry point".into());
+            } else if !truthy(preload.get("type")) {
+                report("Notebook preload does not specify type-property".into());
+            }
+        }
+    }
+}
+
+/// tokenClassificationExtensionPoint.ts `tokenTypeExtPoint` and `tokenModifierExtPoint` handlers with `validateTypeOrModifier`.
+fn semantic_token_types_and_modifiers(extensions: &[ScannedExtension], point: &str, name: &str) {
+    let id_pattern = regex::Regex::new("^[A-Za-z0-9_]+[-_A-Za-z0-9_+]*$").expect("valid");
+    for extension in extensions {
+        let Some(value) = extension.description["contributes"].get(point) else { continue };
+        let report = |message: String| crate::perf::extension_point_message(&extension.id, Severity::Error, message);
+        let Some(contributions) = value.as_array() else {
+            return report(format!("'configuration.{name}' must be an array"));
+        };
+        for contribution in contributions {
+            let Some(id) = contribution["id"].as_str().filter(|id| !id.is_empty()) else {
+                report(format!("'configuration.{name}.id' must be defined and can not be empty"));
+                continue;
+            };
+            if !id_pattern.is_match(id) {
+                report(format!("'configuration.{name}.id' must follow the pattern letterOrDigit[-_letterOrDigit]*"));
+                continue;
+            }
+            if contribution["superType"].as_str().is_some_and(|super_type| !super_type.is_empty() && !id_pattern.is_match(super_type)) {
+                report(format!("'configuration.{name}.superType' must follow the pattern letterOrDigit[-_letterOrDigit]*"));
+                continue;
+            }
+            if !contribution["description"].is_string() {
+                report(format!("'configuration.{name}.description' must be defined and can not be empty"));
+            }
+        }
+    }
+}
+
+/// tokenClassificationExtensionPoint.ts `tokenStyleDefaultsExtPoint` handler. Its selector message is unreachable:
+/// `parseTokenSelector` does not throw.
+fn semantic_token_scopes(extensions: &[ScannedExtension]) {
+    for extension in extensions {
+        let Some(value) = extension.description["contributes"].get("semanticTokenScopes") else { continue };
+        let report = |message: &str| crate::perf::extension_point_message(&extension.id, Severity::Error, message.into());
+        let Some(contributions) = value.as_array() else {
+            return report("'configuration.semanticTokenScopes' must be an array");
+        };
+        for contribution in contributions {
+            let language = &contribution["language"];
+            if truthy(Some(language)) && !language.is_string() {
+                report("'configuration.semanticTokenScopes.language' must be a string");
+                continue;
+            }
+            let scopes: Vec<&Value> = match &contribution["scopes"] {
+                Value::Object(map) => map.values().collect(),
+                Value::Array(items) => items.iter().collect(),
+                _ => {
+                    report("'configuration.semanticTokenScopes.scopes' must be defined as an object");
+                    continue;
+                }
+            };
+            for tm_scopes in scopes {
+                if !tm_scopes.as_array().is_some_and(|scopes| scopes.iter().all(Value::is_string)) {
+                    report("'configuration.semanticTokenScopes.scopes' values must be an array of strings");
+                }
+            }
+        }
+    }
 }
 
 /// colorExtensionPoint.ts handler; its `return`s end the handler, not the contribution.
@@ -40,7 +145,7 @@ fn colors(extensions: &[ScannedExtension]) {
                 return report("'configuration.colors.defaults' must be defined and must contain 'light' and 'dark'");
             };
             for (key, name) in [("highContrast", "configuration.colors.defaults.highContrast"), ("highContrastLight", "configuration.colors.defaults.highContrastLight")] {
-                if is_truthy(&defaults[key]) && !defaults[key].is_string() {
+                if truthy(Some(&defaults[key])) && !defaults[key].is_string() {
                     return report(&format!("If defined, '{name}' must be a string."));
                 }
             }
@@ -92,16 +197,6 @@ fn icons(extensions: &[ScannedExtension]) {
                 return report(Severity::Warning, format!("Expected `contributes.icons.default.fontPath` ({0}) to be included inside extension's folder ({0}).", location.display()));
             }
         }
-    }
-}
-
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
     }
 }
 
@@ -260,5 +355,64 @@ mod tests {
             "icons": { "my-icon": { "description": "d", "default": "gear" }, "my-font-icon": { "description": "d", "default": { "fontPath": "./f.woff2", "fontCharacter": "\\E001" } } },
         }))]);
         assert!(crate::perf::messages("test.theme-point-valid").is_empty());
+    }
+
+    #[test]
+    fn invalid_semantic_token_contributions_are_extension_messages() {
+        report(&[extension("test.semantic-tokens", json!({
+            "semanticTokenTypes": [
+                { "description": "d" },
+                { "id": "bad.id", "description": "d" },
+                { "id": "type", "superType": "bad super", "description": "d" },
+                { "id": "type" },
+                { "id": "good-type_1", "superType": "base", "description": "d" },
+            ],
+            "semanticTokenModifiers": [{ "id": "", "description": "d" }],
+            "semanticTokenScopes": [
+                { "language": 1, "scopes": {} },
+                { "scopes": "x" },
+                { "language": "rust", "scopes": { "type": ["a b"], "type.mod": "c", "other": [1] } },
+            ],
+        }))]);
+        report(&[extension("test.semantic-tokens-2", json!({ "semanticTokenModifiers": {}, "semanticTokenScopes": null }))]);
+        let messages = |id| crate::perf::messages(id).into_iter().map(|(_, message)| message).collect::<Vec<_>>();
+        assert_eq!(messages("test.semantic-tokens"), [
+            "'configuration.semanticTokenType.id' must be defined and can not be empty",
+            "'configuration.semanticTokenType.id' must follow the pattern letterOrDigit[-_letterOrDigit]*",
+            "'configuration.semanticTokenType.superType' must follow the pattern letterOrDigit[-_letterOrDigit]*",
+            "'configuration.semanticTokenType.description' must be defined and can not be empty",
+            "'configuration.semanticTokenModifier.id' must be defined and can not be empty",
+            "'configuration.semanticTokenScopes.language' must be a string",
+            "'configuration.semanticTokenScopes.scopes' must be defined as an object",
+            "'configuration.semanticTokenScopes.scopes' values must be an array of strings",
+        ]);
+        assert_eq!(messages("test.semantic-tokens-2"), [
+            "'configuration.semanticTokenModifier' must be an array",
+            "'configuration.semanticTokenScopes' must be an array",
+        ]);
+    }
+
+    #[test]
+    fn invalid_notebook_contributions_are_extension_messages() {
+        let mut preloads = extension("test.notebook-preloads", json!({ "notebookPreload": [{ "type": "a" }, { "entrypoint": "p.js" }, { "entrypoint": "p.js", "type": "a" }] }));
+        preloads.description["enabledApiProposals"] = json!(["contribNotebookStaticPreloads"]);
+        report(&[
+            extension("test.notebooks-first", json!({ "notebooks": [{ "type": "nb" }] })),
+            extension("test.notebooks", json!({
+                "notebooks": [{ "displayName": "x" }, { "type": "" }, { "type": "nb" }, { "type": "other" }],
+                "notebookRenderer": [{ "id": "r" }, { "entrypoint": "r.js" }, { "entrypoint": { "path": "r.js" }, "id": "r" }],
+                "notebookPreload": [{ "type": "a" }],
+            })),
+            preloads,
+        ]);
+        let messages = |id: &str| crate::perf::messages(id).into_iter().map(|(_, message)| message).collect::<Vec<_>>();
+        assert_eq!(messages("test.notebooks-first"), Vec::<String>::new());
+        assert_eq!(messages("test.notebooks"), [
+            "Notebook does not specify type-property",
+            "Notebook type 'nb' already used",
+            "Notebook renderer does not specify entry point",
+            "Notebook renderer does not specify id-property",
+        ]);
+        assert_eq!(messages("test.notebook-preloads"), ["Notebook preload does not specify entry point", "Notebook preload does not specify type-property"]);
     }
 }

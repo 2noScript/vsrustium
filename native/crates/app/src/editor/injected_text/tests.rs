@@ -82,9 +82,35 @@ fn cursor_moves_stop_after_an_inlay_hint() {
     editor.set_selections(vec![crate::editor::Selection::caret(Position::new(2, 2))]);
     editor.move_vertically(false, false);
     assert_eq!(head(&editor), (2, 0));
+    // `MoveOperations.vertical` counts the hint's chars of the view line "f(abc1);abc": down from "f(1|" keeps visible
+    // column 6, up from "abcd|" lands in the hint and goes before it.
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(1, 3))]);
+    editor.move_vertically(true, false);
+    assert_eq!(editor.selection().head, Position::new(2, 4));
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(2, 4))]);
+    editor.move_vertically(false, false);
+    assert_eq!(head(&editor), (2, 0));
     // End goes to the view line's max column, after a hint at the line's end.
     editor.move_to_line_edge(true, false);
     assert_eq!(head(&editor), (5, 1));
+}
+
+/// mouseTarget.ts hit test, then `normalizePosition` with `PositionAffinity.None`: a press past the middle of a hint's
+/// last char, or on the first half of the char after it, rests after the hint; a selection with its head there covers it.
+#[test]
+fn a_press_past_the_middle_of_a_hints_last_char_lands_after_it() {
+    let layout = LineLayout::new("abcd", 4, [(2, 3., "abc")]);
+    assert_eq!([1.6, 4.4, 4.6, 5.4, 5.6].map(|x| layout.position_at(x)), [(2, 0), (2, 0), (2, 1), (2, 1), (3, 0)]);
+    let mut editor = crate::editor::edit::tests::editor("abcd", "\n");
+    let hint = InjectedText { position: Position::new(0, 2), columns: 3., content: "abc".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::InlayHint, id: 0, at_range_start: true };
+    editor.set_injected_text(InjectionOwner::InlayHint, vec![hint]);
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(0, 2))]);
+    editor.click_past_injections(0, 4.6);
+    assert_eq!(editor.head_past_injections(0), 1, "the click lands after the hint");
+    // Shift+Right from "a|b" stops after the hint, so the selection of `b` covers it.
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(0, 1))]);
+    editor.move_horizontally(true, true);
+    assert_eq!(editor.selection_x(0, &editor.line_layout(0), 0, 1, 2), (1., 5.));
 }
 
 /// `normalizeOffsetInInputWithInjectionsAroundInjections` with `PositionAffinity.None`.
@@ -130,12 +156,13 @@ fn wrapping_counts_the_injected_width_and_breaks_before_it() {
 }
 
 /// monospaceLineBreaksComputer.ts measures a hint's label chars and its `paddingLeft` whitespace, not its padding
-/// box: "ab |_cccc |dddd_|xy" breaks inside the hint before `dddd`, 1 + 5 label chars of drawn width in.
+/// box: "ab |_[cccc |dddd]_|xy" breaks inside the hint before `dddd`, past the whitespace, the box's left side and 5
+/// label chars, as the hint draws them.
 #[test]
 fn wrapping_a_padded_inlay_hint_skips_its_padding_box() {
     let classifier = Classifier::new(BREAK_BEFORE, BREAK_AFTER);
-    let hint = injection(3, 13., "cccc dddd", WrapWidth::Hint { left: 1., right: 1. });
+    let hint = injection(3, 13., "cccc dddd", WrapWidth::Hint { left: 1., right: 1., padding: 1. });
     let breaks = line_breaks(&classifier, "ab xy", &wrap_options(), &[hint]).unwrap();
     assert_eq!(breaks.offsets, [3, 5]);
-    assert!((breaks.injected[0] - (1. + 5. * 11. / 9.)).abs() < 1e-4, "{:?}", breaks.injected);
+    assert!((breaks.injected[0] - 7.).abs() < 1e-4, "{:?}", breaks.injected);
 }
