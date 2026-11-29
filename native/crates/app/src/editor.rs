@@ -680,6 +680,7 @@ pub struct TextModel {
     pub(crate) edits: Vec<(u32, Position, Position, Position)>,
     /// The placeholder model of a custom document's webview editor: whether the document is dirty.
     pub custom_document_dirty: bool,
+    pub semantic_tokens: crate::semantic_tokens::ModelSemanticTokens,
 }
 
 /// One model shared by the editors of its resource in every group.
@@ -765,7 +766,7 @@ impl OpenEditor {
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, associated_file: false, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false };
+        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, associated_file: false, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 

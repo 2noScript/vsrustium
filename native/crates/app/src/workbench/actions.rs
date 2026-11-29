@@ -432,7 +432,7 @@ impl Workbench {
                 false
             }
             "untitled" => {
-                self.revert_untitled(&path);
+                self.revert_untitled(&path, cx);
                 true
             }
             super::webview_panels::WEBVIEW_PANEL_SCHEME => {

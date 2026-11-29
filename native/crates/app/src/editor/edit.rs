@@ -1180,6 +1180,7 @@ impl OpenEditor {
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
         self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
         model.document.tokens.invalidate_from(start.line);
+        model.semantic_tokens.accept_edit(&change);
         drop(model);
         change
     }

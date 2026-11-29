@@ -638,7 +638,7 @@ impl Workbench {
                 }
             }
             SearchField::Replace => {
-                self.update_replace_previews();
+                self.update_replace_previews(cx);
                 self.search.replace_history_update = Some(cx.spawn(async |workbench, cx| {
                     cx.background_executor().timer(Duration::from_millis(500)).await;
                     let _ = workbench.update(cx, |workbench, _| workbench.add_to_search_history(&[SearchField::Replace]));
@@ -982,7 +982,7 @@ impl Workbench {
             Err(_) => Default::default(),
         };
         let completed = !cancellation.is_cancelled();
-        self.update_replace_previews();
+        self.update_replace_previews(cx);
         if self.search.result.is_empty() {
             let (message, link) = no_results_message(completed, self.search.only_open_editors, include, exclude);
             self.search.message = Some(vec![MessagePart::Text(message), MessagePart::Link(link)]);
@@ -1215,7 +1215,7 @@ impl Workbench {
         {
             return eprintln!("replace preview of {}: {error}", path.display());
         }
-        if !self.write_replace_preview(path) {
+        if !self.write_replace_preview(path, cx) {
             return;
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -1226,16 +1226,16 @@ impl Workbench {
 
     /// `ReplacePreviewModel`'s `onReplaceTermChanged` and `fileMatch.onChange`: every open preview shows the file with
     /// the current replace string and the file's current matches.
-    pub(super) fn update_replace_previews(&mut self) {
+    pub(super) fn update_replace_previews(&mut self, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = self.search.result.files.iter().map(|file| file.path.clone()).filter(|path| self.editors.model("private", &replace_preview_path(path)).is_some()).collect();
         for path in paths {
-            self.write_replace_preview(&path);
+            self.write_replace_preview(&path, cx);
         }
     }
 
     /// replaceService.ts `updateReplacePreview`: a `private:` model of the file's text with every match of the file
     /// replaced; false when the file has no matches or no model.
-    fn write_replace_preview(&mut self, path: &Path) -> bool {
+    fn write_replace_preview(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         let Some(pattern) = self.search.replace_pattern() else { return false };
         let Some(file_match) = self.search.result.files.iter().find(|file| file.path == path) else { return false };
         let Some(source) = self.editors.model("file", path) else { return false };
@@ -1250,7 +1250,7 @@ impl Workbench {
         }
         let text = lines.join("\n");
         let preview_path = replace_preview_path(path);
-        if !self.revert_model("private", &preview_path, text.as_bytes()) {
+        if !self.revert_model("private", &preview_path, text.as_bytes(), cx) {
             let document = TextDocument::from_text("private", &preview_path, &text, "utf8".into(), Some(&language_id), &self.languages, &self.settings.lock().unwrap());
             self.editors.open_model(document);
         }
@@ -1294,7 +1294,7 @@ impl Workbench {
         let position = self.search.rows(&folders, Some(&self.collapse_results())).iter().position(|row| row.key == *key);
         let targets = self.search_row_targets(key);
         match action {
-            RowAction::Dismiss => self.dismiss_search_targets(&targets),
+            RowAction::Dismiss => self.dismiss_search_targets(&targets, cx),
             RowAction::Replace => {
                 if !self.search.replace_active {
                     return;
@@ -1302,7 +1302,7 @@ impl Workbench {
                 self.replace_search_targets(&targets, cx);
                 // A file or folder replaced leaves the results; a replaced match follows its model.
                 if !matches!(key, RowKey::Match(..)) {
-                    self.dismiss_search_targets(&targets);
+                    self.dismiss_search_targets(&targets, cx);
                 }
             }
         }
@@ -1315,14 +1315,14 @@ impl Workbench {
         cx.notify();
     }
 
-    fn dismiss_search_targets(&mut self, targets: &[(usize, Option<usize>)]) {
+    fn dismiss_search_targets(&mut self, targets: &[(usize, Option<usize>)], cx: &mut Context<Self>) {
         for &(file, index) in targets.iter().rev() {
             match index {
                 Some(index) => self.search.result.remove_match(file, index),
                 None => self.search.result.remove_file(file),
             }
         }
-        self.update_replace_previews();
+        self.update_replace_previews(cx);
     }
 
     /// `ReplaceService.replace`: one bulk edit of the matches' replace strings, then every edited model saves.

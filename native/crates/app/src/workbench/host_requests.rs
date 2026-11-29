@@ -91,7 +91,7 @@ impl Workbench {
             ("MainThreadLanguages", "$changeLanguage") => self.change_host_language(arg(0), arg(1), cx),
             ("MainThreadLanguages", "$tokensAtPosition") => uri_parts(arg(0)).map(|(scheme, path)| self.tokens_at_position(scheme, &path, arg(1))),
             ("MainThreadLanguages", "$computeFullSyntaxHighlighting") => Ok(self.full_syntax_highlighting(arg(0).as_str().unwrap_or_default(), arg(1).as_str().unwrap_or_default())),
-            ("workbench", "providerSaveText") => self.provider_save_bytes(arg(0)),
+            ("workbench", "providerSaveText") => self.provider_save_bytes(arg(0), cx),
             ("workbench", "providerSaved") => self.provider_saved(arg(0), cx),
             ("MainThreadTextEditors", "$tryShowTextDocument") => self.try_show_text_document(arg(0), arg(1), window, cx),
             ("MainThreadTextEditors", "$registerTextEditorDecorationType") => {
@@ -425,7 +425,7 @@ impl Workbench {
             model.mark_saved();
         }
         if let Some(change) = change {
-            self.send_model_edit(scheme, path, &change);
+            self.send_model_edit(scheme, path, &change, cx);
             // links.ts `onDidChangeModelContent` of the active editor's model, whatever edited it (a search editor's results).
             if self.editors.active().is_some_and(|editor| editor.document().is(scheme, path)) {
                 self.links_content_changed(&change, cx);
@@ -447,12 +447,12 @@ impl Workbench {
     }
 
     /// First half of `$trySaveDocument` through a provider: false without a model, true when clean, else the bytes to write.
-    fn provider_save_bytes(&mut self, uri: &Value) -> HostResult {
+    fn provider_save_bytes(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         match self.editors.model(scheme, path) {
             None => return Ok(json!(false)),
             Some(model) if !model.is_dirty() => return Ok(json!(true)),
-            Some(_) => self.run_save_participants(scheme, path, SaveReason::Explicit, super::text_input::SavePhase::All),
+            Some(_) => self.run_save_participants(scheme, path, SaveReason::Explicit, super::text_input::SavePhase::All, cx),
         }
         Ok(json!(self.editors.model(scheme, path).expect("participants keep the model").saved_bytes()))
     }

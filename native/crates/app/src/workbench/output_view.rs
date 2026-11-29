@@ -266,7 +266,7 @@ impl Workbench {
                 let change = model.execute_edits(vec![(end, end, text, false)], None, EditReason::ApplyEdits);
                 model.mark_saved();
                 if let Some(change) = change {
-                    self.send_model_edit(OUTPUT_SCHEME, path, &change);
+                    self.send_model_edit(OUTPUT_SCHEME, path, &change, cx);
                     if self.output_editor_active() {
                         self.links_content_changed(&change, cx);
                     }
