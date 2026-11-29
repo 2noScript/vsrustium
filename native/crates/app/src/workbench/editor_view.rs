@@ -147,7 +147,7 @@ impl Workbench {
     }
 
     /// breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider (untitled, a
-    /// terminal), nor for the merge editor, nor where another editor draws its own row (search editor, output).
+    /// terminal), nor where another editor draws its own row (search editor, output).
     fn editor_has_breadcrumbs(&self, editor: &OpenEditor) -> bool {
         let document = editor.document();
         let scheme = document.scheme.as_str();
@@ -156,7 +156,6 @@ impl Workbench {
             && !self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled")
             && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
             && self.editors.active_multi_diff().is_none()
-            && self.editors.active_merge().is_none()
     }
 
     /// The active tab reaches into the part's top border, which Chrome still draws over it. A compact editor paints
@@ -2842,10 +2841,14 @@ impl Workbench {
     /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff
     /// editor's modified side, also while its original side has the focus.
     fn active_text_editor_control(&self) -> Option<&OpenEditor> {
-        match self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
-            Some(modified) => Some(modified),
-            None => self.editors.pane_editor(),
+        if let Some(modified) = self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
+            return Some(modified);
         }
+        // mergeEditor.ts `getControl`: the result's editor, also while an input has the focus.
+        if self.editors.active_merge().is_some() {
+            return self.merge_result();
+        }
+        self.editors.pane_editor()
     }
 
     /// editorStatus.ts entries of the editor: text, tooltip, command and status bar id.
