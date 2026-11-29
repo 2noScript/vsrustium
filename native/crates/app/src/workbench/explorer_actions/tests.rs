@@ -390,6 +390,29 @@ fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// fileActions.ts `deleteFiles` confirms through `dialogService.confirm`, which `window.dialogStyle: custom` shows
+/// as the workbench's custom dialog with the warning codicon.
+#[gpui::test]
+fn a_delete_confirmation_follows_the_dialog_style(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("delete-dialog-style", cx);
+    let user = std::env::temp_dir().join(format!("code-gpui-delete-dialog-style-user-{}", std::process::id()));
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("settings.json"), r#"{ "window.dialogStyle": "custom" }"#).unwrap();
+    workbench.update(cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+    });
+    select(&workbench, &dir.join("a.txt"), cx);
+    run(&workbench, "deleteFile", cx);
+    let shown = workbench.read_with(cx, |workbench, _| workbench.dialogs.first().map(|shown| (shown.dialog.icon, shown.dialog.message.clone())));
+    assert_eq!(shown, Some(("warning", "Are you sure you want to permanently delete 'a.txt'?".to_owned())));
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert!(!dir.join("a.txt").exists(), "Delete deletes the file");
+    std::fs::remove_dir_all(user).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// explorerViewer.ts `handleExternalDrop`: a folder dropped on a workspace folder can be added to the workspace.
 #[gpui::test]
 fn a_folder_dropped_on_the_root_is_added_to_the_workspace(cx: &mut TestAppContext) {
@@ -415,6 +438,8 @@ fn a_folder_dropped_on_the_root_is_added_to_the_workspace(cx: &mut TestAppContex
     cx.simulate_event(gpui::FileDropEvent::Entered { position: below_rows, paths });
     cx.simulate_event(gpui::FileDropEvent::Pending { position: below_rows });
     cx.simulate_event(gpui::FileDropEvent::Submit { position: below_rows });
+    // The folder change restarts the file watcher, whose thread reports to the test scheduler.
+    cx.executor().allow_parking();
     cx.run_until_parked();
     let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
     assert_eq!(folders, ["a", "dropped"]);
@@ -828,7 +853,7 @@ fn tree_indent_is_clamped_and_defaults_to_8() {
 #[gpui::test]
 fn list_click_settings_change_what_clicks_do(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("list-click-settings", cx);
-    let user = dir.join("../list-click-settings-user");
+    let user = std::env::temp_dir().join(format!("code-gpui-list-click-settings-user-{}", std::process::id()));
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("settings.json"), r#"{ "workbench.list.openMode": "doubleClick", "workbench.tree.expandMode": "doubleClick", "workbench.list.multiSelectModifier": "alt" }"#).unwrap();
     workbench.update(cx, |workbench, _| {
