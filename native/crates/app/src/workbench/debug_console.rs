@@ -540,7 +540,7 @@ impl Workbench {
                 row.into_any_element()
             }
             ReplElement::Variable { variable, severity, .. } => {
-                let mut label = self.expression_label(variable, None);
+                let mut label = self.expression_label(variable, &[], None);
                 if variable.name.is_empty() {
                     label = label.text_color(severity_color(*severity));
                 }
@@ -551,7 +551,7 @@ impl Workbench {
                 let mut rows = div().flex().flex_col().child(div().flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(input.clone()));
                 if let Some(result) = result {
                     let shown = Variable { name: String::new(), ..result.clone() };
-                    rows = rows.child(div().flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label(&shown, None)));
+                    rows = rows.child(div().flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label(&shown, &[], None)));
                 }
                 rows.into_any_element()
             }

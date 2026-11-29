@@ -188,10 +188,11 @@ fn a_provider_range_without_an_expression_evaluates_the_range_text(cx: &mut Test
 /// most the hovered line's top less the 22px page padding unless the line is under the tree's top.
 #[test]
 fn the_tree_height_keeps_an_above_hover_off_the_hovered_line() {
-    assert_eq!(tree_height(600., 3, 400.), 64.);
-    assert_eq!(tree_height(600., 100, 400.), 330.);
-    assert_eq!(tree_height(600., 100, 200.), 178.);
-    assert_eq!(tree_height(600., 100, 19.), 330.);
+    assert_eq!(tree_height(600., 3, 0., 400.), 64.);
+    assert_eq!(tree_height(600., 3, 30., 400.), 94., "the open find widget's padding is content");
+    assert_eq!(tree_height(600., 100, 0., 400.), 330.);
+    assert_eq!(tree_height(600., 100, 0., 200.), 178.);
+    assert_eq!(tree_height(600., 100, 0., 19.), 330.);
 }
 
 /// mouseTarget.ts: the caret goes to the nearer edge of the character under the mouse, a tab's middle included.
@@ -308,6 +309,57 @@ fn alt_click_toggles_the_loaded_subtree(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.focused.clone()).as_deref(), Some("hover/alpha"));
     toggle("hover/alpha", 8, false, true, cx);
     assert!(expanded(cx).is_empty());
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// abstractTree.ts `FindController` on the hover's tree: `list.find` opens the widget in highlight mode, a pattern
+/// highlights the matching names and focuses the first, `list.find` again selects the pattern, the Filter toggle
+/// hides the rest but keeps a collapsed parent of a loaded match, a pattern nothing matches says so, and Escape
+/// hides the hover and closes the widget.
+#[gpui::test]
+fn the_find_widget_filters_the_hover_tree(cx: &mut TestAppContext) {
+    let file = temp_file("find", "function f(obj) {\n  return obj;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 10))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
+    let children = json!({ "variables": [{ "name": "alpha", "value": "Object", "variablesReference": 8 }, { "name": "beta", "value": "2" }, { "name": "gamma", "value": "3" }] });
+    respond(&workbench, &host, &[("variables", children)], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row("hover/alpha", "s", 8, true, false, window, cx));
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "bet", "value": "1" }] }))], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row("hover/alpha", "s", 8, false, false, window, cx));
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.parent().unwrap().join("keybindings.json")));
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_hover_focus, cx));
+    let rows = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let shown = workbench.debug_hover.shown.as_ref().unwrap();
+            workbench.debug_hover_tree_rows(shown).iter().map(|row| (row.key.clone(), row.highlights.clone())).collect::<Vec<_>>()
+        })
+    };
+    let row = |key: &str, highlights: Vec<Range<usize>>| (key.to_owned(), highlights);
+
+    cx.simulate_keystrokes("cmd-alt-f");
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.debug_hover.find.open && workbench.debug_hover.find.focus.is_focused(window)));
+    cx.simulate_input("bet");
+    assert_eq!(rows(cx), [row("hover/alpha", vec![]), row("hover/beta", vec![0..3]), row("hover/gamma", vec![])], "highlight mode keeps every row");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.focused.clone()).as_deref(), Some("hover/beta"));
+    cx.simulate_keystrokes("cmd-alt-f");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.find.input.selected_text()), "bet", "list.find again selects the pattern");
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("list.toggleFindMode", Vec::new(), window, cx)));
+    assert_eq!(rows(cx), [row("hover/alpha", vec![]), row("hover/beta", vec![0..3])], "the filter keeps the parent of the loaded match");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover_find_message()), None);
+    cx.simulate_input("z");
+    assert_eq!(rows(cx), []);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover_find_message()).as_deref(), Some("No results found."));
+
+    cx.simulate_keystrokes("escape");
+    assert!(shown(&workbench, cx).is_none());
+    assert!(workbench.read_with(cx, |workbench, _| !workbench.debug_hover.find.open && workbench.debug_hover.find.previous_pattern == "z"));
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
