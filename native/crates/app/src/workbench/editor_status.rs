@@ -556,7 +556,7 @@ impl Workbench {
                 true if self.editor_show_tabs() == "multiple" && !self.drawing_compact_part() => window.focus(&self.editor_tab_focus, cx),
                 true => {}
                 false => {
-                    self.status_entry_focus = None;
+                    self.status_entry_focus.remove(&window.window_handle().window_id());
                     window.focus(&self.status_bar_focus, cx);
                 }
             }

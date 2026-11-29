@@ -7,8 +7,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 ## Now
 
 Session e868a7f6 (worktree `gaps-workbench`, branch `port-gaps-workbench`), row `platform/hover` and `workbench/services/layout`:
-- [ ] F6 into an auxiliary window's status bar (`workbench/services/layout`)
-- [ ] Editor tab Shift+F10 context menu; tab close action and the editor actions toolbar as tab stops; other title bar toolbars (`platform/hover`)
+- [ ] Editor tab close action and the editor actions toolbar as tab stops; other title bar toolbars (`platform/hover`)
 
 ## Decisions waiting on Artur
 

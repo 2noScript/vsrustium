@@ -109,7 +109,8 @@ impl Workbench {
         let selector = format!("status-bar-entry-{id}");
         let drawn = self.status_entry_bounds.clone();
         let drawn_id = id.to_owned();
-        let focused = self.status_entry_focus.as_deref() == Some(id);
+        let focus = self.status_entry_focus.clone();
+        let focus_id = id.to_owned();
         let status_bar_focus = self.status_bar_focus.clone();
         let label_left = px(self.status_item_spacing().0);
         let border = self.theme.color("focusBorder");
@@ -125,7 +126,8 @@ impl Workbench {
             }))
             .child(element)
             // workbench.css: the focused label's 1px `focusBorder` outline, inside it.
-            .child(canvas(move |bounds, _, _| drawn.borrow_mut().push((drawn_id, bounds)), move |bounds, _, window, _| {
+            .child(canvas(move |bounds, window, _| drawn.borrow_mut().push((window.window_handle().window_id(), drawn_id, bounds)), move |bounds, _, window, _| {
+                let focused = focus.get(&window.window_handle().window_id()).is_some_and(|focused| *focused == focus_id);
                 if let Some(border) = border.filter(|_| focused && status_bar_focus.is_focused(window)) {
                     let label = Bounds::from_corners(point(bounds.left() + label_left, bounds.top()), bounds.bottom_right());
                     window.paint_quad(outline(label, border, BorderStyle::Solid));
@@ -173,19 +175,19 @@ impl Workbench {
     }
 
     pub(super) fn register_status_bar_focus_commands(&mut self) {
-        self.commands.register("workbench.statusBar.focusPrevious", |workbench, _, _, cx| workbench.focus_status_entry(-1, cx));
-        self.commands.register("workbench.statusBar.focusNext", |workbench, _, _, cx| workbench.focus_status_entry(1, cx));
-        self.commands.register("workbench.statusBar.focusFirst", |workbench, _, _, cx| {
-            workbench.status_entry_focus = None;
-            workbench.focus_status_entry(1, cx)
+        self.commands.register("workbench.statusBar.focusPrevious", |workbench, _, window, cx| workbench.focus_status_entry(-1, window, cx));
+        self.commands.register("workbench.statusBar.focusNext", |workbench, _, window, cx| workbench.focus_status_entry(1, window, cx));
+        self.commands.register("workbench.statusBar.focusFirst", |workbench, _, window, cx| {
+            workbench.status_entry_focus.remove(&window.window_handle().window_id());
+            workbench.focus_status_entry(1, window, cx)
         });
-        self.commands.register("workbench.statusBar.focusLast", |workbench, _, _, cx| {
-            workbench.status_entry_focus = None;
-            workbench.focus_status_entry(-1, cx)
+        self.commands.register("workbench.statusBar.focusLast", |workbench, _, window, cx| {
+            workbench.status_entry_focus.remove(&window.window_handle().window_id());
+            workbench.focus_status_entry(-1, window, cx)
         });
         // statusbarActions.ts `workbench.statusBar.clearFocus`: Escape leaves the entry for the bar, then the bar for the editor.
         self.commands.register("workbench.statusBar.clearFocus", |workbench, _, window, cx| {
-            if workbench.status_entry_focus.take().is_none() {
+            if workbench.status_entry_focus.remove(&window.window_handle().window_id()).is_none() {
                 window.focus(&workbench.editor_focus, cx);
             }
             cx.notify();
@@ -194,21 +196,26 @@ impl Workbench {
     }
 
     /// statusbarModel.ts `focusNextEntry` and `focusPreviousEntry`: the drawn entry beside the focused one, past the
-    /// last or before the first the first or the last.
-    fn focus_status_entry(&mut self, delta: isize, cx: &mut Context<Self>) -> Outcome {
-        let entries: Vec<String> = self.status_entry_bounds.borrow().iter().map(|(id, _)| id.clone()).collect();
-        let current = self.status_entry_focus.as_ref().and_then(|focused| entries.iter().position(|id| id == focused));
+    /// last or before the first the first or the last, in the window's own status bar.
+    fn focus_status_entry(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) -> Outcome {
+        let window_id = window.window_handle().window_id();
+        let entries: Vec<String> = self.status_entry_bounds.borrow().iter().filter(|(drawn_in, ..)| *drawn_in == window_id).map(|(_, id, _)| id.clone()).collect();
+        let current = self.status_entry_focus.get(&window_id).and_then(|focused| entries.iter().position(|id| id == focused));
         let restart = if delta > 0 { 0 } else { entries.len().wrapping_sub(1) };
         let next = current.and_then(|index| index.checked_add_signed(delta)).filter(|&index| index < entries.len()).unwrap_or(restart);
-        self.status_entry_focus = entries.get(next).cloned();
+        match entries.get(next) {
+            Some(entry) => self.status_entry_focus.insert(window_id, entry.clone()),
+            None => self.status_entry_focus.remove(&window_id),
+        };
         cx.notify();
         Outcome::done()
     }
 
     /// The focused entry's bounds as last drawn, while the status bar has the focus.
     pub(super) fn focused_status_entry_bounds(&self, window: &Window) -> Option<Bounds<Pixels>> {
-        let focused = self.status_entry_focus.as_ref().filter(|_| self.status_bar_focus.is_focused(window))?;
-        self.status_entry_bounds.borrow().iter().find(|(id, _)| id == focused).map(|(_, bounds)| *bounds)
+        let window_id = window.window_handle().window_id();
+        let focused = self.status_entry_focus.get(&window_id).filter(|_| self.status_bar_focus.is_focused(window))?;
+        self.status_entry_bounds.borrow().iter().find(|(drawn_in, id, _)| *drawn_in == window_id && id == focused).map(|(.., bounds)| *bounds)
     }
 
     fn register_status_entry_command(&mut self, command: &str, run: impl Fn(&mut Self, &mut Context<Self>) + 'static) {

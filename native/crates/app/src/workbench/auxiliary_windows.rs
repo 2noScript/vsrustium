@@ -489,9 +489,13 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
+        let window_id = window.window_handle().window_id();
+        self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
         div()
+            .relative()
             .h(px(22.))
             .flex_none()
+            .track_focus(&self.status_bar_focus)
             .flex()
             .justify_end()
             .items_center()
@@ -499,6 +503,11 @@ impl Workbench {
             .bg(background)
             .text_color(foreground)
             .text_size(px(12.))
+            // statusbarpart.css: the focused part's 1px `statusBar.focusBorder` outline, as in the main window.
+            .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
+                let radius = px(if super::is_tahoe_or_newer() { 16. } else { 10. });
+                bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
+            })
             .child(div().h(px(22.)).flex().child(self.editor_status_items(foreground, window, cx)))
     }
 
