@@ -17,6 +17,8 @@ pub enum InjectionOwner {
     DecorationContent,
     /// The room of the inline progress widget, which draws itself.
     InlineProgress,
+    /// A debug inline value after its line (debugEditorContribution.ts `createInlineValueDecoration`).
+    DebugInlineValue,
 }
 
 impl InjectionOwner {
@@ -26,7 +28,8 @@ impl InjectionOwner {
     fn cursor_stops(self) -> CursorStops {
         match self {
             InjectionOwner::InlayHint => CursorStops::Right,
-            InjectionOwner::GhostText | InjectionOwner::DecorationContent => CursorStops::Left,
+            // A debug inline value's `InjectedTextCursorStops.None` sits at the line's end, where Left is the one stop.
+            InjectionOwner::GhostText | InjectionOwner::DecorationContent | InjectionOwner::DebugInlineValue => CursorStops::Left,
             InjectionOwner::Color | InjectionOwner::InlineProgress => CursorStops::Both,
         }
     }

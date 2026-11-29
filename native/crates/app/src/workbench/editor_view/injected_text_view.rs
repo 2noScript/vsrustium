@@ -65,6 +65,7 @@ impl Workbench {
                 InjectionOwner::GhostText => self.ghost_text_element(injection.id, left, metrics.line_height),
                 InjectionOwner::DecorationContent => self.decoration_content_element(editor, injection.id, left, metrics.line_height),
                 InjectionOwner::InlineProgress => None,
+                InjectionOwner::DebugInlineValue => Some(self.debug_inline_value_element(&injection.content, left, metrics.line_height)),
             };
             elements.extend(element);
         }

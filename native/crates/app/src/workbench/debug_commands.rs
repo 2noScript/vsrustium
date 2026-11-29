@@ -244,6 +244,7 @@ impl Workbench {
         self.debug.focus.frame = None;
         self.debug.scopes.clear();
         self.debug.children.clear();
+        self.update_debug_inline_values(cx);
         cx.notify();
         Outcome::Pending(reply)
     }

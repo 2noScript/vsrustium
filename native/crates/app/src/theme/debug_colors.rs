@@ -1,5 +1,5 @@
 //! Registry defaults of the debug keys: debugColors.ts, breakpointEditorContribution.ts,
-//! callStackEditorContribution.ts, statusbarColorProvider.ts and testing/browser/theme.ts, as `registry_default` columns: dark, light,
+//! callStackEditorContribution.ts, debugEditorContribution.ts, statusbarColorProvider.ts and testing/browser/theme.ts, as `registry_default` columns: dark, light,
 //! high contrast, high contrast light.
 
 use super::ColorValue::{self, *};
@@ -34,6 +34,8 @@ pub(super) fn debug_default(key: &str) -> Option<[ColorValue; 4]> {
         "debugIcon.breakpointStackframeForeground" => [Hex("#89D185"), Hex("#89D185"), Hex("#89D185"), Hex("#89D185")],
         "editor.stackFrameHighlightBackground" => [Hex("#ffff0033"), Hex("#ffff6673"), Hex("#ffff0033"), Hex("#ffff6673")],
         "editor.focusedStackFrameHighlightBackground" => [Hex("#7abd7a4d"), Hex("#cee7ce73"), Hex("#7abd7a4d"), Hex("#cee7ce73")],
+        "editor.inlineValuesForeground" => [Hex("#ffffff80"), Hex("#00000080"), Hex("#ffffff80"), Hex("#00000080")],
+        "editor.inlineValuesBackground" => [Hex("#ffc80033"), Hex("#ffc80033"), Hex("#ffc80033"), Hex("#ffc80033")],
         "statusBar.debuggingBackground" => [Hex("#CC6633"), Hex("#CC6633"), Hex("#BA592C"), Hex("#B5200D")],
         "statusBar.debuggingForeground" => [Key("statusBar.foreground"), Key("statusBar.foreground"), Key("statusBar.foreground"), Hex("#FFFFFF")],
         "testing.iconFailed" | "testing.iconErrored" => [Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground")],
