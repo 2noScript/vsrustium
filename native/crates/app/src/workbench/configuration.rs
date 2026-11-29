@@ -171,7 +171,8 @@ impl Workbench {
         if let Some(editor) = self.editors.active()
             && (active_indentation != Some(editor.document().indentation) || affects(change, "editor.cursorStyle") || affects(change, "editor.lineNumbers"))
         {
-            self.host.send_options(editor, &self.settings.lock().unwrap());
+            let options = self.host_editor_options(editor);
+            self.host.send_options(editor, options);
         }
         if ["editor.folding", "editor.foldingStrategy", "editor.foldingMaximumRegions", "editor.defaultFoldingRangeProvider"].iter().any(|key| affects(change, key)) {
             self.trigger_folding_model_changed(cx);

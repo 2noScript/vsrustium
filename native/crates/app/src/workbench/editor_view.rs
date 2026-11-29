@@ -1002,6 +1002,23 @@ impl Workbench {
         }
     }
 
+    /// host_sync.rs `options` of `editor`, with the `RenderLineNumbersType` it draws.
+    pub(super) fn host_editor_options(&self, editor: &OpenEditor) -> Value {
+        let line_numbers = match self.line_numbers(editor) {
+            LineNumbers::Off => 0,
+            LineNumbers::On => 1,
+            LineNumbers::Relative => 2,
+            LineNumbers::Interval => 3,
+        };
+        crate::host_sync::options(editor, &self.settings.lock().unwrap(), line_numbers)
+    }
+
+    /// `HostSync::send_changes` with the options each text editor draws.
+    pub(super) fn send_host_changes(&mut self) {
+        let options: HashMap<String, Value> = self.host.text_editors(&self.editors).into_iter().map(|(_, editor, _)| (crate::host_sync::snapshot_id(editor), self.host_editor_options(editor))).collect();
+        self.host.send_changes(&self.editors, &|editor| options[&crate::host_sync::snapshot_id(editor)].clone());
+    }
+
     /// One of several live code editors stacked in one scrolling view (`EditorGroup::stacked_editors`, a notebook's
     /// cells): the group's code editor for the model it edits, the lines of the others; sized by its caller.
     pub(super) fn embedded_code_editor(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {

@@ -92,6 +92,8 @@ pub struct HostSync {
     editors: Vec<String>,
     /// mainThreadEditors.ts `_editorPositionData`: each visible text editor's view column, as last sent.
     editor_positions: serde_json::Map<String, Value>,
+    /// The options each visible text editor's host side has, as last sent.
+    editor_options: HashMap<String, Value>,
     /// The id of the active editor the host has.
     active_editor: Option<String>,
     /// The lines of the visible editor the host has as its `visibleRanges`.
@@ -131,7 +133,7 @@ const CODE_EDITOR_ID: &str = "vs.editor.ICodeEditor:1";
 
 impl HostSync {
     pub fn new(sender: Sender<HostMessage>) -> Self {
-        HostSync { sender, documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default() }
+        HostSync { sender, documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default() }
     }
 
     pub fn editor_ids(&self) -> &[String] {
@@ -139,13 +141,10 @@ impl HostSync {
     }
 
     /// Sends what changed in `group` since the last call: activation for new languages, the document
-    /// and editor delta, then the tab model.
-    pub fn send_changes(&mut self, group: &EditorGroup, settings: &Settings) {
-        // An editor placeholder resolved no text model (textFileEditor.ts `handleSetInputError`).
-        let is_entry = |editor: &&OpenEditor| {
-            matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || editor.document().open_error.is_some()
-        };
-        let is_text = |editor: &&OpenEditor| !self.webview_tabs.contains_key(&editor.document().path) && !is_entry(editor) && !is_not_host_editor(editor);
+    /// and editor delta, the options that changed, then the tab model. `options` are a text editor's
+    /// `ITextEditorConfiguration` as the workbench draws it (`options`).
+    pub fn send_changes(&mut self, group: &EditorGroup, options: &dyn Fn(&OpenEditor) -> Value) {
+        let is_entry = |editor: &&OpenEditor| is_entry(editor);
         // A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts).
         let is_document = |editor: &&OpenEditor| self.webview_tabs.get(&editor.document().path).is_none_or(|tab| tab.custom_text) && !is_entry(editor);
         let open: Vec<&OpenEditor> = group.all_editors().filter(is_document).collect();
@@ -177,38 +176,7 @@ impl HostSync {
         if !added.is_empty() {
             delta.insert("addedDocuments".into(), added.iter().map(|editor| model_added_data(editor)).collect());
         }
-        // mainThreadDocumentsAndEditors.ts: a text editor per group showing one, at its group's view column.
-        let visible: Vec<(usize, &OpenEditor, crate::editor::Viewport)> = group
-            .column_ids()
-            .into_iter()
-            .enumerate()
-            .flat_map(|(column, id)| {
-                let Some((editor, viewport)) = group.group_active(id) else { return Vec::new() };
-                // Every cell of a notebook editor is a code editor the host sees, the focused one first.
-                // shortcut: every cell, where the notebook list renders only the cells in view.
-                let mut cells = group.group_active_tab(id).map(|tab| crate::workbench::notebook_cells(&self.notebooks, group, tab)).unwrap_or_default();
-                // The playground's snippet editors too (walkThroughPart.ts `CodeEditorWidget`s).
-                if group.group_active_tab(id).is_some_and(crate::workbench::walkthrough_part::is_playground_tab) {
-                    cells.extend(crate::workbench::walkthrough_part::snippet_models(group));
-                }
-                let editors = std::iter::once(editor).chain(cells);
-                editors.filter(|editor| is_text(editor)).map(|editor| (column, editor, viewport)).collect()
-            })
-            .collect();
-        let mut seen_cells = Vec::new();
-        let visible: Vec<(usize, &OpenEditor, crate::editor::Viewport)> = visible
-            .into_iter()
-            .filter(|(_, editor, _)| {
-                let id = snapshot_id(editor);
-                let new = !seen_cells.contains(&id);
-                seen_cells.push(id);
-                new
-            })
-            .collect();
-        // The Output view's editor is visible without a view column (`editorPosition` undefined).
-        let panel = group.panel_editor_shown.then(|| group.group_active(crate::editor::PANEL_GROUP)).flatten().filter(|(editor, _)| is_text(editor));
-        let visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> =
-            visible.into_iter().map(|(column, editor, viewport)| (Some(column), editor, viewport)).chain(panel.map(|(editor, viewport)| (None, editor, viewport))).collect();
+        let visible = self.text_editors(group);
         let ids: Vec<String> = visible.iter().map(|(_, editor, _)| snapshot_id(editor)).collect();
         let removed_editors: Vec<&String> = self.editors.iter().filter(|id| !ids.contains(id)).collect();
         if !removed_editors.is_empty() {
@@ -217,7 +185,7 @@ impl HostSync {
         let mut added_editors = Vec::new();
         for (column, editor, viewport) in visible.iter().filter(|(_, editor, _)| !self.editors.contains(&snapshot_id(editor))) {
             let visible_lines = editor.visible_model_ranges(*viewport);
-            let mut data = text_editor_add_data(editor, &visible_lines, settings);
+            let mut data = text_editor_add_data(editor, &visible_lines, options(editor));
             data["editorPosition"] = json!(column);
             added_editors.push(data);
             if group.active().is_some_and(|active| std::ptr::eq(active, *editor)) {
@@ -228,7 +196,7 @@ impl HostSync {
             delta.insert("addedEditors".into(), Value::Array(added_editors));
         }
         // `_getActiveEditorFromCodeEditor`: a focused comment editor is a simple widget, the pane's editor stays active.
-        let active_id = group.active().filter(is_text).or_else(|| group.pane_editor().filter(is_text)).map(snapshot_id);
+        let active_id = group.active().filter(|editor| self.is_text(editor)).or_else(|| group.pane_editor().filter(|editor| self.is_text(editor))).map(snapshot_id);
         if active_id != self.active_editor || delta.contains_key("removedEditors") || delta.contains_key("addedEditors") {
             delta.insert("newActiveEditor".into(), json!(active_id));
         }
@@ -239,6 +207,16 @@ impl HostSync {
         self.documents.extend(added.iter().map(|editor| (editor.document().uri_string(), editor.document().uri())));
         self.editors = ids;
         self.active_editor = active_id;
+        // mainThreadEditor.ts `_updatePropertiesNow`: the options a visible editor shows differently since last sent.
+        let mut sent_options = HashMap::new();
+        for (_, editor, _) in &visible {
+            let (id, value) = (snapshot_id(editor), options(editor));
+            if self.editor_options.get(&id).is_some_and(|before| *before != value) {
+                self.send("ExtHostEditors", "$acceptEditorPropertiesChanged", vec![json!(id), json!({ "options": value, "selections": null, "visibleRanges": null })]);
+            }
+            sent_options.insert(id, value);
+        }
+        self.editor_options = sent_options;
         // `_updateActiveAndVisibleTextEditors`: the columns, when one changed (a group closed or moved).
         let positions: serde_json::Map<String, Value> = visible.iter().filter_map(|(column, editor, _)| Some((snapshot_id(editor), json!((*column)?)))).collect();
         if positions != self.editor_positions {
@@ -417,12 +395,44 @@ impl HostSync {
         self.send("ExtHostEditors", "$acceptEditorPropertiesChanged", vec![json!(snapshot_id(editor)), json!({ "options": null, "selections": null, "visibleRanges": ranges })]);
     }
 
-    /// mainThreadEditor.ts `_updatePropertiesNow` after the model's indentation options changed.
-    pub fn send_options(&self, editor: &OpenEditor, settings: &Settings) {
-        if is_not_host_editor(editor) {
-            return;
+    /// mainThreadEditor.ts `_updatePropertiesNow` after the model's options or the editor's configuration changed:
+    /// `options`, when they differ from the ones last sent. Whether they did.
+    pub fn send_options(&mut self, editor: &OpenEditor, options: Value) -> bool {
+        let id = snapshot_id(editor);
+        if is_not_host_editor(editor) || self.editor_options.get(&id) == Some(&options) {
+            return false;
         }
-        self.send("ExtHostEditors", "$acceptEditorPropertiesChanged", vec![json!(snapshot_id(editor)), json!({ "options": options(editor, settings), "selections": null, "visibleRanges": null })]);
+        self.send("ExtHostEditors", "$acceptEditorPropertiesChanged", vec![json!(id), json!({ "options": options, "selections": null, "visibleRanges": null })]);
+        self.editor_options.insert(id, options);
+        true
+    }
+
+    /// mainThreadDocumentsAndEditors.ts: a text editor per group showing one, at its group's view column, then the
+    /// Output view's editor without a view column (`editorPosition` undefined).
+    pub fn text_editors<'a>(&self, group: &'a EditorGroup) -> Vec<(Option<usize>, &'a OpenEditor, crate::editor::Viewport)> {
+        let mut visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> = Vec::new();
+        for (column, id) in group.column_ids().into_iter().enumerate() {
+            let Some((editor, viewport)) = group.group_active(id) else { continue };
+            // Every cell of a notebook editor is a code editor the host sees, the focused one first.
+            // shortcut: every cell, where the notebook list renders only the cells in view.
+            let mut cells = group.group_active_tab(id).map(|tab| crate::workbench::notebook_cells(&self.notebooks, group, tab)).unwrap_or_default();
+            // The playground's snippet editors too (walkThroughPart.ts `CodeEditorWidget`s).
+            if group.group_active_tab(id).is_some_and(crate::workbench::walkthrough_part::is_playground_tab) {
+                cells.extend(crate::workbench::walkthrough_part::snippet_models(group));
+            }
+            for editor in std::iter::once(editor).chain(cells) {
+                if self.is_text(editor) && !visible.iter().any(|(_, seen, _)| snapshot_id(seen) == snapshot_id(editor)) {
+                    visible.push((Some(column), editor, viewport));
+                }
+            }
+        }
+        let panel = group.panel_editor_shown.then(|| group.group_active(crate::editor::PANEL_GROUP)).flatten().filter(|(editor, _)| self.is_text(editor));
+        visible.extend(panel.map(|(editor, viewport)| (None, editor, viewport)));
+        visible
+    }
+
+    fn is_text(&self, editor: &OpenEditor) -> bool {
+        !self.webview_tabs.contains_key(&editor.document().path) && !is_entry(editor) && !is_not_host_editor(editor)
     }
 
     /// Tells the host where the cursor of the visible editor moved.
@@ -554,6 +564,11 @@ impl HostSync {
 /// `TextEditorSnapshot.id`: the code editor's id and the model's id.
 /// mainThreadDocumentsAndEditors.ts: a comment's reply editor is `isSimpleWidget`, its model a document but no text editor.
 // shortcut: the references peek's preview is no text editor of the host either, where upstream lists embedded editors.
+/// An editor placeholder resolved no text model (textFileEditor.ts `handleSetInputError`).
+fn is_entry(editor: &OpenEditor) -> bool {
+    matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || editor.document().open_error.is_some()
+}
+
 fn is_not_host_editor(editor: &OpenEditor) -> bool {
     editor.document().scheme == crate::workbench::comments::INPUT_SCHEME || editor.peek_preview
 }
@@ -575,12 +590,12 @@ fn model_added_data(editor: &OpenEditor) -> Value {
     })
 }
 
-fn text_editor_add_data(editor: &OpenEditor, visible_lines: &[(usize, usize)], settings: &Settings) -> Value {
+fn text_editor_add_data(editor: &OpenEditor, visible_lines: &[(usize, usize)], options: Value) -> Value {
     let document = &editor.document();
     json!({
         "id": snapshot_id(editor),
         "documentUri": document.uri(),
-        "options": options(editor, settings),
+        "options": options,
         "selections": selections(editor),
         "visibleRanges": visible_ranges(editor, visible_lines),
         "editorPosition": 0,
@@ -588,9 +603,8 @@ fn text_editor_add_data(editor: &OpenEditor, visible_lines: &[(usize, usize)], s
 }
 
 /// mainThreadEditor.ts `_readOptionsFromCodeEditor`: the model's indentation, the code editor's `cursorStyle` and
-/// `lineNumbers.renderType`.
-// shortcut: lineNumbers is the setting's, not the "off" an output, cell or zen mode editor draws; upgrade when an extension needs those.
-pub fn options(editor: &OpenEditor, settings: &Settings) -> Value {
+/// `lineNumbers.renderType`, the `RenderLineNumbersType` the editor draws.
+pub fn options(editor: &OpenEditor, settings: &Settings, line_numbers: u8) -> Value {
     let indentation = editor.document().indentation;
     let overrides = config::configuration::Overrides { resource: Some(&editor.document().path), override_identifier: Some(&editor.document().language_id) };
     let setting = |key: &str| settings.get_value(Some(key), &overrides).and_then(|value| value.as_str().map(str::to_owned));
@@ -601,13 +615,6 @@ pub fn options(editor: &OpenEditor, settings: &Settings) -> Value {
         Some("line-thin") => 4,
         Some("block-outline") => 5,
         Some("underline-thin") => 6,
-        _ => 1,
-    };
-    // `RenderLineNumbersType`
-    let line_numbers = match editor.line_numbers_override.map(str::to_owned).or_else(|| setting("editor.lineNumbers")).as_deref() {
-        Some("off") => 0,
-        Some("relative") => 2,
-        Some("interval") => 3,
         _ => 1,
     };
     json!({
@@ -817,7 +824,7 @@ mod tests {
         group.viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: 18., sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None };
 
         group.open(document("/w/a b.txt", "plaintext"), false);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let sent = drain(&receiver);
         let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
         assert_eq!(methods, ["$activateByEvent", "$activateByEvent", "$acceptDocumentsAndEditorsDelta", "$acceptTabOperation"]);
@@ -837,7 +844,7 @@ mod tests {
         // A second document of the same language needs no activation; the editor switches models.
         group.open(document("/w/b.txt", "plaintext"), true);
         group.active_mut().unwrap().move_to(Position::new(0, 2), false);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let sent = drain(&receiver);
         let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
         assert_eq!(methods, ["$acceptDocumentsAndEditorsDelta", "$acceptTabOperation", "$acceptTabOperation"]);
@@ -849,7 +856,7 @@ mod tests {
         assert_eq!(sent[2].args[0]["tabDto"]["isPreview"], true);
 
         group.close(1);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let sent = drain(&receiver);
         assert_eq!((sent[1].args[0]["kind"].clone(), sent[1].args[0]["index"].clone()), (json!(TAB_CLOSE), json!(1)));
         assert_eq!((sent[2].args[0]["kind"].clone(), sent[2].args[0]["tabDto"]["isActive"].clone()), (json!(TAB_UPDATE), json!(true)));
@@ -858,7 +865,7 @@ mod tests {
         assert_eq!(delta["newActiveEditor"], "vs.editor.ICodeEditor:1,$model1");
 
         group.close(0);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let delta = &drain(&receiver)[0].args[0];
         assert_eq!(delta["newActiveEditor"], Value::Null);
         assert!(delta.get("addedEditors").is_none());
@@ -870,12 +877,12 @@ mod tests {
         let mut sync = HostSync::new(sender);
         let mut group = EditorGroup::default();
         group.open(document("/w/a.txt", "plaintext"), false);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         drain(&receiver);
         let second = group.add_group(true);
         group.activate_group(second);
         group.columns = vec![0, second];
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let mut sent: Vec<HostMessage> = receiver.try_iter().collect();
         let methods: Vec<_> = sent.iter().map(|message| message.method).collect();
         assert_eq!(methods, ["$acceptDocumentsAndEditorsDelta", "$acceptEditorPositionData", "$acceptEditorTabModel"]);
@@ -896,7 +903,7 @@ mod tests {
         group.activate_group(0);
         group.remove_group(second);
         group.columns = Vec::new();
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let sent = drain(&receiver);
         assert_eq!(sent[0].args[0]["removedEditors"].as_array().unwrap().len(), 1);
         assert!(sent[0].args[0].get("removedDocuments").is_none());
@@ -909,7 +916,7 @@ mod tests {
         let mut sync = HostSync::new(sender);
         let mut group = EditorGroup::default();
         group.open(document("/w/a.txt", "plaintext"), true);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         drain(&receiver);
         let editor = group.active_mut().unwrap();
         editor.move_to(Position::new(0, 5), false);
@@ -985,7 +992,7 @@ mod tests {
         let languages = crate::languages::Languages::new(&extensions);
         let mut group = EditorGroup::default();
         group.open(TextDocument::read(&folder.join("src/main.ts"), &languages, &crate::default_settings().lock().unwrap()).unwrap(), false);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         forward(&mut session);
         pump_until(&mut session, 20, &|session| session.log.activated.iter().any(|id| id == "vscode.typescript-language-features"));
         assert!(session.log.activated.iter().any(|id| id == "vscode.typescript-language-features"), "{:#?}", session.log.activation_errors);
@@ -1035,7 +1042,7 @@ mod tests {
         let mut sync = HostSync::new(sender);
         let mut group = EditorGroup::default();
         group.open(TextDocument { open_error: Some(crate::editor::OpenError::Failed), ..document("/w/a.bin", "plaintext") }, false);
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let sent = drain(&receiver);
         assert!(!sent.iter().any(|message| message.method == "$acceptDocumentsAndEditorsDelta"));
         let tab = &sent.iter().find(|message| message.method == "$acceptTabOperation").unwrap().args[0]["tabDto"];
@@ -1049,7 +1056,7 @@ mod tests {
         let mut group = EditorGroup::default();
         group.open(TextDocument { scheme: "search-editor".into(), path: PathBuf::from("/1"), ..document("/1", "search-result") }, false);
         sync.search_tabs.insert(PathBuf::from("/1"), SearchTab { label: "Search: hello".into(), resource: "file:///w/a.code-search".into() });
-        sync.send_changes(&group, &crate::default_settings().lock().unwrap());
+        sync.send_changes(&group, &|editor| options(editor, &crate::default_settings().lock().unwrap(), 1));
         let sent = drain(&receiver);
         let tab = &sent.iter().find(|message| message.method == "$acceptTabOperation").unwrap().args[0]["tabDto"];
         let type_id = "workbench.editorinputs.searchEditorInput";

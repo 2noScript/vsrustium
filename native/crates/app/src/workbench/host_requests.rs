@@ -619,7 +619,6 @@ impl Workbench {
     /// detect them again from the text), then the code editor's `cursorStyle` and `lineNumbers`.
     fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
         let editor = self.editors.active_mut().expect("checked by host_request");
-        let before = crate::host_sync::options(editor, &self.settings.lock().unwrap());
         if options["tabSize"] == json!("auto") || options["insertSpaces"] == json!("auto") {
             let created = creation_options(&self.settings.lock().unwrap().configuration, &editor.document().path, &editor.document().language_id);
             let insert_spaces = options["insertSpaces"].as_bool().unwrap_or(created.insert_spaces);
@@ -658,9 +657,9 @@ impl Workbench {
                 _ => "off",
             });
         }
-        let settings = self.settings.lock().unwrap();
-        if crate::host_sync::options(editor, &settings) != before {
-            self.host.send_options(editor, &settings);
+        let editor = self.editors.active().expect("checked by host_request");
+        let options = self.host_editor_options(editor);
+        if self.host.send_options(editor, options) {
             cx.notify();
         }
         Ok(Value::Null)
