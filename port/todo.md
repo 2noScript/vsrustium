@@ -129,7 +129,6 @@ Class 3:
 - [ ] host_sync.rs:179 notebook cells: only rendered ones (MainThreadTextEditors) M
 - [ ] nls.rs:29 per-module messages (workbench/services/localization) M
 - [ ] theme.rs:151 `.tmTheme` tokenColors M (workbench/services/themes)
-- [ ] cli.rs:167 stdin terminal encoding (platform/environment) S
 - [ ] keybindings_editor.rs:213 command args metadata (workbench/services/keybinding) M
 - [ ] settings_editor.rs:935 `@lang:` value M (workbench/contrib/preferences)
 - [ ] webview.rs:398 non-file resources (workbench/contrib/webview) M

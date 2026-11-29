@@ -146,11 +146,33 @@ pub fn exists(encoding: &str) -> bool {
 /// The text of `bytes` as iconv-lite (and TextDecoder for UTF-8) decode it: the encoding's own BOM is dropped and
 /// bytes it cannot map become U+FFFD. An unknown encoding decodes as UTF-8.
 pub fn decode(bytes: &[u8], encoding: &str) -> String {
-    match codec(encoding).unwrap_or(Codec::Whatwg(encoding_rs::UTF_8)) {
-        Codec::Whatwg(encoding) => encoding.decode_with_bom_removal(bytes).0.into_owned(),
-        Codec::Table(upper) => {
-            let upper: Vec<char> = upper.chars().collect();
-            bytes.iter().map(|&byte| if byte < 0x80 { byte as char } else { upper[byte as usize - 0x80] }).collect()
+    StreamDecoder::new(encoding).decode(bytes, true)
+}
+
+/// iconv-lite `getDecoder`: decodes input chunk by chunk, as `decode` does the whole; a character split between two
+/// chunks is held until the next one.
+pub enum StreamDecoder {
+    Whatwg(encoding_rs::Decoder),
+    Table(Vec<char>),
+}
+
+impl StreamDecoder {
+    pub fn new(encoding: &str) -> StreamDecoder {
+        match codec(encoding).unwrap_or(Codec::Whatwg(encoding_rs::UTF_8)) {
+            Codec::Whatwg(encoding) => StreamDecoder::Whatwg(encoding.new_decoder_with_bom_removal()),
+            Codec::Table(upper) => StreamDecoder::Table(upper.chars().collect()),
+        }
+    }
+
+    /// The text of `bytes`; `last` ends the input, so a held partial character becomes U+FFFD.
+    pub fn decode(&mut self, bytes: &[u8], last: bool) -> String {
+        match self {
+            StreamDecoder::Whatwg(decoder) => {
+                let mut text = String::with_capacity(decoder.max_utf8_buffer_length(bytes.len()).expect("chunk fits in memory"));
+                let _ = decoder.decode_to_string(bytes, &mut text, last);
+                text
+            }
+            StreamDecoder::Table(upper) => bytes.iter().map(|&byte| if byte < 0x80 { byte as char } else { upper[byte as usize - 0x80] }).collect(),
         }
     }
 }
@@ -319,6 +341,15 @@ mod tests {
         bytes[..bytes.len().min(512)].to_vec()
     }
 
+    #[test]
+    fn a_stream_decoder_holds_a_character_split_between_chunks() {
+        let mut decoder = StreamDecoder::new("utf8");
+        assert_eq!(decoder.decode(&[0xEF, 0xBB, 0xBF, b'a', 0xC3], false), "a");
+        assert_eq!(decoder.decode(&[0xBC, 0xE2, 0x82], false), "ü");
+        assert_eq!(decoder.decode(&[], true), "\u{FFFD}");
+        let mut cp866 = StreamDecoder::new("cp866");
+        assert_eq!(cp866.decode(&[0x80, b'x'], false), "Аx");
+    }
     #[test]
     fn detect_bom() {
         // The some_utf8.css fixture of this checkout has no BOM, though the upstream test expects one.
