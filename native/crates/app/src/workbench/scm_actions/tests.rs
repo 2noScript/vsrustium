@@ -298,3 +298,47 @@ fn a_folder_row_shows_the_resource_folder_menu_with_its_resources(cx: &mut TestA
         assert_eq!(menu.args, [resource(1), resource(3)]);
     });
 }
+
+/// scmHistoryViewPane.ts `_onContextMenu`: each `scm/historyItemRef/context` command the item's refs show is a
+/// submenu of those refs, grouped by category, and an entry runs the command with the ref id last.
+#[gpui::test]
+fn a_history_item_menu_offers_each_ref_action_per_ref(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    use crate::scm_history::{HistoryItem, HistoryItemRef, to_history_item_view_models};
+    let (workbench, _receiver, cx) = workbench_in("scm-history-item-refs", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let reference = |id: &str, name: &str, category: &str| HistoryItemRef { id: id.into(), name: name.into(), category: Some(category.into()), ..Default::default() };
+    let item = HistoryItem { id: "a1".into(), subject: "init".into(), references: vec![reference("refs/heads/main", "main", "branches"), reference("refs/tags/v1", "v1", "tags")], ..Default::default() };
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let command = |id: &str| Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::ScmHistoryItemRefContext, entry: command("git.graph.checkout"), title: "Checkout".into(), group: "1_checkout".into(), order: 1., when: None });
+        let when = crate::contextkey::Expr::deserialize("scmHistoryItemRef == 'refs/heads/main'");
+        workbench.menus.push(MenuItem { menu: MenuId::ScmHistoryItemRefContext, entry: command("git.graph.deleteBranch"), title: "Delete Branch".into(), group: "2_branch".into(), order: 2., when });
+        let ran = ran.clone();
+        workbench.commands.register("git.graph.checkout", move |_, args, _, _| {
+            ran.borrow_mut().push(args);
+            crate::commands::Outcome::done()
+        });
+        workbench.scm_graph.view_models = to_history_item_view_models(&[item], &Default::default(), None, None, None, false, false, None);
+        workbench.show_scm_history_item_menu(0, 0, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+    });
+    let args = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the history item's context menu opens");
+        let submenus: Vec<(String, Vec<String>)> = menu.levels[0]
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                MenuAction::Submenu { title, actions, .. } => Some((title.clone(), actions.iter().map(|action| format!("{action:?}")).collect())),
+                _ => None,
+            })
+            .collect();
+        let [(checkout, refs), (delete, branch)] = &submenus[..] else { panic!("{submenus:?}") };
+        assert_eq!((checkout.as_str(), delete.as_str()), ("Checkout", "Delete Branch"));
+        assert!(matches!(&refs[..], [main, separator, tag] if main.contains("\"git.graph.checkout.refs/heads/main\"") && separator == "Separator" && tag.contains("title: \"v1\"")), "{refs:?}");
+        assert!(matches!(&branch[..], [main] if main.contains("\"git.graph.deleteBranch.refs/heads/main\"")), "{branch:?}");
+        menu.args.clone()
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("git.graph.checkout.refs/tags/v1", args.clone(), window, cx)));
+    assert_eq!(ran.borrow().as_slice(), [[args, vec![json!("refs/tags/v1")]].concat()]);
+}
