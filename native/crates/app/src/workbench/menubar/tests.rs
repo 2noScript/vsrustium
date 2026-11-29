@@ -128,6 +128,43 @@ fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut Tes
     }
 }
 
+/// menubar.ts `getUpdateMenuItems`: the app menu's item after About follows the update state.
+#[gpui::test]
+fn the_app_menu_shows_the_update_state_after_about(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let item = |state: crate::update::State, cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |workbench, _| workbench.update_state = state);
+        let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+        let (menus, _) = native_menus(&menubar);
+        match &menus[0].items[1] {
+            MenuItem::Action { name, .. } => name.to_string(),
+            _ => "-".into(),
+        }
+    };
+    assert_eq!(item(crate::update::State::Idle { error: None, not_available: false }, cx), "Check for Updates…");
+    assert_eq!(item(crate::update::State::CheckingForUpdates { explicit: true }, cx), "Checking for Updates…");
+    assert_eq!(item(crate::update::State::Uninitialized, cx), "-", "no update item: a separator before Preferences");
+}
+
+/// menubar.ts `setMacWindowMenu`: Always on Top, checked from the window level, then Switch Window.
+#[gpui::test]
+fn the_window_menu_has_always_on_top_and_switch_window(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let mut menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    menubar.always_on_top = true;
+    let (menus, _) = native_menus(&menubar);
+    let window_menu = menus.iter().find(|menu| menu.name.as_ref() == "Window").unwrap();
+    let items: Vec<(String, bool)> = window_menu
+        .items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Action { name, checked, .. } => (name.to_string(), *checked),
+            _ => ("-".into(), false),
+        })
+        .collect();
+    assert_eq!(items, vec![("Always on Top".into(), true), ("-".into(), false), ("Switch Window…".into(), false)]);
+}
+
 #[gpui::test]
 fn open_recent_lists_folders_then_files_before_more(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(None, cx);

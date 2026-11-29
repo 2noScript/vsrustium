@@ -18,6 +18,7 @@ use crate::keybindings::Chord;
 use super::workspace_actions::recent_openable;
 use crate::menus::{MenuAction, MenuId, menu_actions, mnemonic_menu_label};
 use crate::recently_opened;
+use crate::update::State;
 
 actions!(menubar, [Hide, HideOthers, ShowAll]);
 
@@ -56,6 +57,8 @@ pub struct Menubar {
     pub recent_workspaces: usize,
     /// The Window menu's Always on Top check.
     pub always_on_top: bool,
+    /// `getUpdateMenuItems`: the app menu's update item after About, its title, command and enablement.
+    pub update_item: Option<(&'static str, &'static str, bool)>,
 }
 
 /// menubarControl.ts `MAX_MENU_RECENT_ENTRIES` and `MAX_MENU_RECENT_LABEL_LENGTH`.
@@ -138,7 +141,15 @@ impl Workbench {
         let recent_workspaces = recent.len();
         recent.extend(menu_entries(&self.recently_opened.files));
         let always_on_top = context.get("isWindowAlwaysOnTop") == Some(&Value::Bool(true));
-        Menubar { menus, keybindings, recent, recent_workspaces, always_on_top }
+        let update_item = match self.update_state {
+            State::Idle { .. } => Some(("Check for &&Updates...", "update.checkForUpdate", true)),
+            State::CheckingForUpdates { .. } => Some(("Checking for Updates...", "update.checking", false)),
+            State::AvailableForDownload { .. } => Some(("D&&ownload Available Update", "update.downloadNow", true)),
+            State::Downloading { .. } => Some(("Downloading Update...", "update.downloading", false)),
+            State::Ready { .. } => Some(("Restart to &&Update", "update.restartToUpdate", true)),
+            State::Uninitialized | State::Disabled(_) | State::Downloaded { .. } | State::Restarting { .. } => None,
+        };
+        Menubar { menus, keybindings, recent, recent_workspaces, always_on_top, update_item }
     }
 
     /// Sets the application menu when what it shows changed, as `updateMenubar` does on menu changes.
@@ -190,8 +201,6 @@ fn collect_command_ids(actions: &[MenuAction], ids: &mut Vec<String>) {
 }
 
 /// `Menubar.install`: the app menu, the workbench's menus, then the Window menu before Help.
-/// shortcut: no Check for Updates, Always on Top or Switch Window; the port has no updates, always-on-top windows
-/// or window switching.
 fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
     let mut key_equivalents = vec![
         KeyBinding::new("cmd-h", Hide, Some(MENU_KEY_EQUIVALENT)),
@@ -199,6 +208,9 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
     ];
     let name = crate::product::name_long();
     let mut app_items = vec![native_command("workbench.action.showAboutDialog", &format!("About {name}"), true, false, menubar, &mut key_equivalents)];
+    if let Some((title, id, enabled)) = menubar.update_item {
+        app_items.push(native_command(id, title, enabled, false, menubar, &mut key_equivalents));
+    }
     if let Some((_, preferences)) = menubar.menus.iter().find(|(title, _)| title == "Preferences") {
         app_items.push(MenuItem::separator());
         app_items.push(MenuItem::submenu(Menu::new("Preferences").items(native_items(preferences, menubar, &mut key_equivalents))));
