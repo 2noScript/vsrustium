@@ -441,7 +441,7 @@ impl Workbench {
         let Some(state) = self.auxiliary_windows.windows.iter().find(|state| state.part == part) else { return div().into_any_element() };
         state.bounds.set(window.bounds());
         let Some(group) = self.part_active_group(part) else { return div().into_any_element() };
-        self.editors.sync_editors();
+        self.sync_editors(cx);
         let viewport = window.viewport_size();
         let title = self.with_group(group, |workbench| workbench.window_title());
         window.set_window_title(&title);
