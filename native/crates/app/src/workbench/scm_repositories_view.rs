@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{App, Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px};
+use gpui::{App, Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, ScrollHandle, SharedString, Window, div, prelude::*, px};
 use serde_json::json;
 
 use super::Workbench;
@@ -28,13 +28,30 @@ pub struct RepositoriesView {
     /// Requests in flight by tree id, with their number: an answer to an older request is dropped.
     requests: HashMap<String, u64>,
     last_request: u64,
-    /// The clicked artifact group, folder or artifact by repository and tree id; its repository is the one shown.
-    selected: Option<(u64, String)>,
+    /// The selected artifact groups, folders and artifacts by repository and tree id; selected repositories are the
+    /// shown ones.
+    selected: Vec<(u64, String)>,
+    /// The tree's focus and selection anchor by tree id; without a focused row the focused repository's row.
+    pub(super) focused: Option<String>,
+    anchor: Option<String>,
+    scroll: ScrollHandle,
 }
 
 impl RepositoriesView {
     pub fn new(cx: &mut App) -> Self {
-        Self { focus: cx.focus_handle(), toggled: HashSet::new(), explorer_toggled: HashSet::new(), artifact_groups: HashMap::new(), artifacts: HashMap::new(), requests: HashMap::new(), last_request: 0, selected: None }
+        Self {
+            focus: cx.focus_handle(),
+            toggled: HashSet::new(),
+            explorer_toggled: HashSet::new(),
+            artifact_groups: HashMap::new(),
+            artifacts: HashMap::new(),
+            requests: HashMap::new(),
+            last_request: 0,
+            selected: Vec::new(),
+            focused: None,
+            anchor: None,
+            scroll: ScrollHandle::new(),
+        }
     }
 }
 
@@ -45,6 +62,48 @@ pub(super) enum RepositoryRow<'a> {
     /// A `ResourceTree` folder of a group that `supportsFolders`, with the compressed folders below it in `label`.
     ArtifactFolder { provider: &'a Provider, group: &'a ArtifactGroup, path: String, label: String, depth: usize, expanded: bool },
     Artifact { provider: &'a Provider, group: &'a ArtifactGroup, artifact: &'a Artifact, label: String, hide_timestamp: bool, depth: usize },
+}
+
+impl RepositoryRow<'_> {
+    /// `RepositoryTreeIdentityProvider.getId`.
+    fn id(&self) -> String {
+        match self {
+            RepositoryRow::Repository { provider, .. } => repository_id(provider.handle),
+            RepositoryRow::ArtifactGroup { provider, group, .. } => group_id(provider.handle, &group.id),
+            RepositoryRow::ArtifactFolder { provider, group, path, .. } => folder_id(provider.handle, &group.id, path),
+            RepositoryRow::Artifact { provider, group, artifact, .. } => format!("artifact:{}/{}/{}", provider.handle, group.id, artifact.id),
+        }
+    }
+}
+
+/// A tree row as the list commands and the selection see it; `expanded` is none for a row that cannot expand.
+struct TreeKey {
+    id: String,
+    handle: u64,
+    kind: RowKind,
+    depth: usize,
+    expanded: Option<bool>,
+}
+
+#[derive(PartialEq)]
+enum RowKind {
+    Repository,
+    ArtifactGroup(String),
+    ArtifactFolder,
+    Artifact,
+}
+
+/// listWidget.ts `changeSelection` with Shift: the range from the anchor to the clicked row, in place of the run of
+/// selected rows the anchor is in.
+fn range_selection(selection: &[usize], anchor: usize, clicked: usize) -> Vec<usize> {
+    let selected = |index: usize| index == anchor || selection.contains(&index);
+    let first = (0..=anchor).rev().take_while(|index| selected(*index)).last().unwrap_or(anchor);
+    let last = (anchor..).take_while(|index| selected(*index)).last().unwrap_or(anchor);
+    let mut result: Vec<usize> = selection.iter().copied().filter(|index| !(first..=last).contains(index)).collect();
+    result.extend(anchor.min(clicked)..=anchor.max(clicked));
+    result.sort_unstable();
+    result.dedup();
+    result
 }
 
 fn repository_id(handle: u64) -> String {
@@ -183,7 +242,7 @@ impl Workbench {
                 row => self.scm_artifact_row(row, focused, window, cx).into_any_element(),
             });
         }
-        let body = div().id("scm-repositories").flex_1().min_h_0().overflow_y_scroll().track_focus(&self.scm.repositories.focus).children(rows).into_any_element();
+        let body = div().id("scm-repositories").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scm.repositories.scroll).track_focus(&self.scm.repositories.focus).children(rows).into_any_element();
         ViewPane { id: SCM_REPOSITORIES_VIEW, title: "Repositories".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions: focused, body }
     }
 
@@ -324,7 +383,8 @@ impl Workbench {
     /// `RepositoryRenderer` with `MenuId.SCMSourceControlInline`: selected while shown in the Changes view.
     fn scm_repositories_row(&self, provider: &Provider, depth: usize, expandable: bool, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let handle = provider.handle;
-        let selected = self.scm.visible.contains(&handle) && self.scm_selected_artifact_row().is_none_or(|(owner, _)| *owner != handle);
+        let id = repository_id(handle);
+        let selected = self.scm_tree_row_selected(handle, &id);
         let (selection, selection_foreground) = match list_focused {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
@@ -333,7 +393,7 @@ impl Workbench {
             true => selection_foreground.unwrap_or(self.foreground_or("sideBar.foreground")),
             false => self.foreground_or("sideBar.foreground"),
         };
-        let outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| list_focused && self.scm.focused == Some(handle));
+        let outline = self.scm_tree_focus_outline(&id, list_focused);
         let twistie = match expandable {
             true => self.icon(if self.scm_repository_expanded(handle, depth) { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground),
             false => div().w(px(TWISTIE)).flex_none(),
@@ -354,18 +414,13 @@ impl Workbench {
             .children(outline.map(|outline| div().absolute().inset_0().border_1().border_color(outline)))
             .child(twistie.id(("scm-repositories-twistie", handle)).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                if workbench.scm_explorer_enabled() {
-                    workbench.toggle_scm_artifact_row(handle, None, repository_id(handle), cx);
-                } else if !workbench.scm.repositories.toggled.remove(&handle) {
-                    workbench.scm.repositories.toggled.insert(handle);
-                }
+                workbench.toggle_scm_tree_row(handle, None, repository_id(handle), cx);
                 cx.notify();
             })))
             .children(self.scm_repository_parts(provider, MenuId::ScmSourceControlInline, gpui::FontWeight::NORMAL, foreground, window, cx))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 window.focus(&workbench.scm.repositories.focus.clone(), cx);
-                workbench.scm.repositories.selected = None;
-                workbench.select_scm_repository(handle, event.modifiers().platform);
+                workbench.click_scm_tree_row(&repository_id(handle), event.modifiers());
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -377,14 +432,15 @@ impl Workbench {
     /// `ArtifactGroupRenderer` and `ArtifactRenderer`: the icon, the name and description, the artifact's time since
     /// (a line in place of one equal to the row above's until hovered), and the inline actions on hover or selection.
     fn scm_artifact_row(&self, row: RepositoryRow, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let (provider, group, id, depth) = match &row {
+        let (provider, group, depth) = match &row {
             RepositoryRow::Repository { .. } => unreachable!("repository rows are `scm_repositories_row`"),
-            RepositoryRow::ArtifactGroup { provider, group, .. } => (*provider, *group, group_id(provider.handle, &group.id), 1),
-            RepositoryRow::ArtifactFolder { provider, group, path, depth, .. } => (*provider, *group, folder_id(provider.handle, &group.id, path), *depth),
-            RepositoryRow::Artifact { provider, group, artifact, depth, .. } => (*provider, *group, format!("artifact:{}/{}/{}", provider.handle, group.id, artifact.id), *depth),
+            RepositoryRow::ArtifactGroup { provider, group, .. } => (*provider, *group, 1),
+            RepositoryRow::ArtifactFolder { provider, group, depth, .. } | RepositoryRow::Artifact { provider, group, depth, .. } => (*provider, *group, *depth),
         };
+        let id = row.id();
         let handle = provider.handle;
-        let selected = self.scm_selected_artifact_row().is_some_and(|(_, selected)| *selected == id);
+        let selected = self.scm_tree_row_selected(handle, &id);
+        let outline = self.scm_tree_focus_outline(&id, list_focused);
         let (selection, selection_foreground) = match list_focused {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
@@ -442,6 +498,7 @@ impl Workbench {
         div()
             .id(row_id.clone())
             .group(row_id.clone())
+            .relative()
             .h(px(ROW_HEIGHT))
             // abstractTree.ts: `DefaultIndent` (8) + (depth - 1) * indent, its depth counting from 1.
             .pl(px((depth + 1) as f32 * INDENT))
@@ -452,6 +509,7 @@ impl Workbench {
             .text_color(foreground)
             .when(selected, |row| row.bg(selection))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
+            .children(outline.map(|outline| div().absolute().inset_0().border_1().border_color(outline)))
             .child(twistie.id(SharedString::from(format!("scm-repositories-twistie-{id}"))).when(expandable, |twistie| {
                 twistie.on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -463,11 +521,9 @@ impl Workbench {
             .child(div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().flex_none().child(label)).children(description.map(|description| div().min_w_0().ml(px(6.)).overflow_hidden().text_ellipsis().text_size(px(12.)).opacity(0.7).child(description))))
             .children(timestamp)
             .children(actions)
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 window.focus(&workbench.scm.repositories.focus.clone(), cx);
-                // `onTreeSelectionChange`: the row's repository is the one shown.
-                workbench.scm.repositories.selected = Some((handle, select_id.clone()));
-                workbench.select_scm_repository(handle, false);
+                workbench.click_scm_tree_row(&select_id, event.modifiers());
                 if let Some(command) = &command {
                     drop(workbench.execute_command(command, args.clone(), window, cx));
                 }
@@ -482,9 +538,36 @@ impl Workbench {
             })
     }
 
-    /// The artifact row the selection is on while its repository is shown.
-    fn scm_selected_artifact_row(&self) -> Option<&(u64, String)> {
-        self.scm.repositories.selected.as_ref().filter(|(handle, _)| self.scm.visible.contains(handle))
+    /// The tree's selection as drawn: a shown repository without a selected row under it, and the selected artifact
+    /// groups, folders and artifacts of shown repositories.
+    fn scm_tree_row_selected(&self, handle: u64, id: &str) -> bool {
+        let selected = &self.scm.repositories.selected;
+        match self.scm.visible.contains(&handle) {
+            false => false,
+            true if id == repository_id(handle) => !selected.iter().any(|(owner, _)| *owner == handle),
+            true => selected.iter().any(|(_, selected)| selected == id),
+        }
+    }
+
+    /// The tree's focused row, else the focused repository's.
+    fn scm_tree_focus(&self) -> Option<String> {
+        self.scm.repositories.focused.clone().or(self.scm.focused.map(repository_id))
+    }
+
+    fn scm_tree_focus_outline(&self, id: &str, list_focused: bool) -> Option<gpui::Rgba> {
+        let focused = list_focused && self.scm_tree_focus().as_deref() == Some(id);
+        self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| focused)
+    }
+
+    /// Expands or collapses a row: a repository outside explorer mode against `collapseByDefault`, else as
+    /// `toggle_scm_artifact_row`.
+    fn toggle_scm_tree_row(&mut self, handle: u64, group: Option<String>, id: String, cx: &mut Context<Self>) {
+        if id != repository_id(handle) || self.scm_explorer_enabled() {
+            return self.toggle_scm_artifact_row(handle, group, id, cx);
+        }
+        if !self.scm.repositories.toggled.remove(&handle) {
+            self.scm.repositories.toggled.insert(handle);
+        }
     }
 
     /// Expands or collapses a repository, artifact group (`group`) or folder row; a repository or group asks for its
@@ -567,23 +650,233 @@ impl Workbench {
         }
     }
 
-    /// `onTreeSelectionChange` then `onTreeDidChangeFocus`: a click selects the row alone, Cmd+click in `multiple`
-    /// selection mode adds or removes it.
-    // shortcut: no Shift+click range and no keyboard navigation; port them with the list widget's selection model.
-    pub(super) fn select_scm_repository(&mut self, handle: u64, toggle: bool) {
-        let mut visible = vec![handle];
-        if toggle && !self.scm_single_selection() {
-            visible = self.scm.visible.clone();
-            match visible.iter().position(|shown| *shown == handle) {
-                Some(index) if visible.len() > 1 => drop(visible.remove(index)),
-                Some(_) => {}
-                None => visible.push(handle),
+    /// listService.ts keys of the focused Repositories tree: `listFocus`, `listSupportsMultiselect` and the focused
+    /// row's `WorkbenchTreeElement*` keys.
+    pub(super) fn scm_repositories_list_context(&self, window: &Window, context: &mut HashMap<String, serde_json::Value>) {
+        if !self.scm.repositories.focus.is_focused(window) {
+            return;
+        }
+        context.insert("listFocus".into(), json!(true));
+        context.insert("listSupportsMultiselect".into(), json!(!self.scm_single_selection()));
+        let keys = self.scm_tree_keys();
+        let focused = self.scm_tree_focus();
+        let Some(index) = keys.iter().position(|key| Some(&key.id) == focused.as_ref()) else { return };
+        let key = &keys[index];
+        context.insert("listHasSelectionOrFocus".into(), json!(true));
+        context.insert("treeElementCanCollapse".into(), json!(key.expanded == Some(true)));
+        context.insert("treeElementCanExpand".into(), json!(key.expanded == Some(false)));
+        context.insert("treeElementHasChild".into(), json!(keys.get(index + 1).is_some_and(|child| child.depth > key.depth)));
+        context.insert("treeElementHasParent".into(), json!(crate::list_tree::parent(&keys.iter().map(|key| key.depth).collect::<Vec<_>>(), index).is_some()));
+    }
+
+    fn scm_tree_keys(&self) -> Vec<TreeKey> {
+        let toggled = &self.scm.repositories.explorer_toggled;
+        let mut keys = Vec::new();
+        for row in self.scm_repository_tree() {
+            let id = row.id();
+            let (handle, kind, depth, expanded) = match row {
+                RepositoryRow::Repository { provider, depth, expandable } => (provider.handle, RowKind::Repository, depth, expandable.then(|| self.scm_repository_expanded(provider.handle, depth))),
+                RepositoryRow::ArtifactGroup { provider, group, expandable } => (provider.handle, RowKind::ArtifactGroup(group.id.clone()), 1, expandable.then(|| toggled.contains(&id))),
+                RepositoryRow::ArtifactFolder { provider, depth, expanded, .. } => (provider.handle, RowKind::ArtifactFolder, depth, Some(expanded)),
+                RepositoryRow::Artifact { provider, depth, .. } => (provider.handle, RowKind::Artifact, depth, None),
+            };
+            keys.push(TreeKey { id, handle, kind, depth, expanded });
+        }
+        keys
+    }
+
+    fn scm_tree_selection(&self, keys: &[TreeKey]) -> Vec<usize> {
+        (0..keys.len()).filter(|&index| self.scm_tree_row_selected(keys[index].handle, &keys[index].id)).collect()
+    }
+
+    /// `onTreeSelectionChange`: selected repositories are the shown ones, selected artifact groups and artifacts show
+    /// their repositories; a selection with a folder or with both keeps the shown repositories.
+    fn select_scm_tree_rows(&mut self, keys: &[TreeKey], indices: &[usize]) {
+        if indices.is_empty() {
+            return;
+        }
+        let rows: Vec<&TreeKey> = indices.iter().map(|&index| &keys[index]).collect();
+        let mut handles = Vec::new();
+        for row in &rows {
+            if !handles.contains(&row.handle) {
+                handles.push(row.handle);
             }
         }
-        self.set_visible_scm_repositories(visible);
-        if self.scm.visible.contains(&handle) {
-            self.focus_scm_repository(Some(handle));
+        self.scm.repositories.selected = rows.iter().filter(|row| row.kind != RowKind::Repository).map(|row| (row.handle, row.id.clone())).collect();
+        let repositories = rows.iter().all(|row| row.kind == RowKind::Repository);
+        if repositories || rows.iter().all(|row| matches!(row.kind, RowKind::ArtifactGroup(_) | RowKind::Artifact)) {
+            self.set_visible_scm_repositories(handles);
         }
+    }
+
+    /// listWidget.ts `MouseController.changeSelection`: a click focuses the row and selects it alone; in `multiple`
+    /// selection mode Cmd+click adds or removes it and Shift+click selects the range from the anchor. The row's
+    /// repository takes the focus once shown.
+    pub(super) fn click_scm_tree_row(&mut self, id: &str, modifiers: Modifiers) {
+        let keys = self.scm_tree_keys();
+        let Some(index) = keys.iter().position(|key| key.id == id) else { return };
+        let multiple = !self.scm_single_selection();
+        let mut selection = self.scm_tree_selection(&keys);
+        if multiple && modifiers.shift {
+            let focus = self.scm_tree_focus();
+            let anchor = [&self.scm.repositories.anchor, &focus].into_iter().flatten().find_map(|id| keys.iter().position(|key| key.id == *id)).unwrap_or(index);
+            self.scm.repositories.anchor = Some(keys[anchor].id.clone());
+            selection = range_selection(&selection, anchor, index);
+        } else {
+            match selection.iter().position(|selected| *selected == index) {
+                Some(position) if multiple && modifiers.platform => drop(selection.remove(position)),
+                None if multiple && modifiers.platform => selection.push(index),
+                _ => selection = vec![index],
+            }
+            self.scm.repositories.anchor = Some(id.to_string());
+        }
+        self.select_scm_tree_rows(&keys, &selection);
+        self.scm.repositories.focused = Some(id.to_string());
+        if self.scm.visible.contains(&keys[index].handle) {
+            self.focus_scm_repository(Some(keys[index].handle));
+        }
+    }
+
+    /// listCommands.ts on the Repositories tree while it has the focus; false for a command of another list.
+    pub(super) fn scm_repositories_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.scm.repositories.focus.is_focused(window) {
+            return false;
+        }
+        let keys = self.scm_tree_keys();
+        if keys.is_empty() {
+            return true;
+        }
+        let focused = self.scm_tree_focus();
+        let focus = keys.iter().position(|key| Some(&key.id) == focused.as_ref());
+        let depths: Vec<usize> = keys.iter().map(|key| key.depth).collect();
+        let last = keys.len() - 1;
+        let next = match id {
+            "list.focusDown" | "list.focusAnyDown" => focus.map_or(0, |index| (index + 1).min(last)),
+            "list.focusUp" | "list.focusAnyUp" => focus.map_or(last, |index| index.saturating_sub(1)),
+            "list.focusFirst" | "list.focusAnyFirst" => 0,
+            "list.focusLast" | "list.focusAnyLast" => last,
+            "list.focusPageDown" | "list.focusPageUp" => {
+                let scroll = &self.scm.repositories.scroll;
+                let list = crate::list_tree::ListScroll { count: keys.len(), row_height: ROW_HEIGHT, viewport: f32::from(scroll.bounds().size.height), scroll_top: -f32::from(scroll.offset().y) };
+                let Some((target, scroll_top)) = crate::list_tree::page_focus(list, id == "list.focusPageDown", focus) else { return true };
+                scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
+                target
+            }
+            "list.focusParent" => {
+                let Some(parent) = focus.and_then(|index| crate::list_tree::parent(&depths, index)) else { return true };
+                parent
+            }
+            // `expand` answers false for an expanded row, which then moves to its first child; `collapse` to the parent.
+            "list.expand" | "list.collapse" => {
+                let Some(index) = focus else { return true };
+                let expand = id == "list.expand";
+                match keys[index].expanded {
+                    Some(expanded) if expanded != expand => {
+                        self.toggle_scm_tree_key(&keys[index], cx);
+                        cx.notify();
+                        return true;
+                    }
+                    _ if expand && depths.get(index + 1).is_some_and(|child| *child > depths[index]) => index + 1,
+                    _ if expand => return true,
+                    _ => {
+                        let Some(parent) = crate::list_tree::parent(&depths, index) else { return true };
+                        parent
+                    }
+                }
+            }
+            "list.toggleExpand" if focus.is_some_and(|index| keys[index].expanded.is_some()) => {
+                self.toggle_scm_tree_key(&keys[focus.expect("checked by the guard")], cx);
+                cx.notify();
+                return true;
+            }
+            // `selectElement`: `expandOnlyOnTwistieClick` keeps the row as it is, the focus becomes the selection and an
+            // artifact runs its command (`onTreeDidOpen`).
+            "list.select" | "list.selectAndPreserveFocus" | "list.toggleExpand" => {
+                let Some(index) = focus else { return true };
+                self.scm.repositories.anchor = Some(keys[index].id.clone());
+                self.select_scm_tree_rows(&keys, &[index]);
+                self.scm.repositories.focused = Some(keys[index].id.clone());
+                self.open_scm_artifact(&keys[index], window, cx);
+                cx.notify();
+                return true;
+            }
+            "list.expandSelectionDown" | "list.expandSelectionUp" => {
+                let next = match (focus, id == "list.expandSelectionDown") {
+                    (None, true) => 0,
+                    (None, false) => last,
+                    (Some(index), true) => (index + 1).min(last),
+                    (Some(index), false) => index.saturating_sub(1),
+                };
+                if focus == Some(next) || self.scm_single_selection() {
+                    return true;
+                }
+                // `expandMultiSelection`: moving back into the selection drops the row left, else the new row joins.
+                let mut selection = self.scm_tree_selection(&keys);
+                match selection.contains(&next) {
+                    true => selection.retain(|index| Some(*index) != focus),
+                    false => selection.push(next),
+                }
+                selection.sort_unstable();
+                self.select_scm_tree_rows(&keys, &selection);
+                next
+            }
+            // `list.selectAll`: the focused row's siblings and their shown descendants, with their parent once all
+            // are selected.
+            "list.selectAll" if !self.scm_single_selection() => {
+                let selection = self.scm_tree_selection(&keys);
+                let start = match focus {
+                    Some(index) if !selection.contains(&index) => Some(index),
+                    _ => selection.first().copied(),
+                };
+                let scope = start.and_then(|start| crate::list_tree::parent(&depths, start));
+                let mut all: Vec<usize> = match scope {
+                    Some(scope) => (scope + 1..=crate::list_tree::last_descendant(&depths, scope)).collect(),
+                    None => (0..keys.len()).collect(),
+                };
+                if let Some(scope) = scope.filter(|_| selection.len() == all.len()) {
+                    all.insert(0, scope);
+                }
+                self.select_scm_tree_rows(&keys, &all);
+                cx.notify();
+                return true;
+            }
+            _ => return false,
+        };
+        self.focus_scm_tree_row(&keys[next], next);
+        cx.notify();
+        true
+    }
+
+    /// listCommands.ts `navigate`: the row takes the focus and the anchor and scrolls into view; a repository row is
+    /// the focused repository (`onTreeDidChangeFocus`).
+    fn focus_scm_tree_row(&mut self, key: &TreeKey, index: usize) {
+        self.scm.repositories.focused = Some(key.id.clone());
+        self.scm.repositories.anchor = Some(key.id.clone());
+        self.scm.repositories.scroll.scroll_to_item(index);
+        if key.kind == RowKind::Repository {
+            self.focus_scm_repository(Some(key.handle));
+        }
+    }
+
+    fn toggle_scm_tree_key(&mut self, key: &TreeKey, cx: &mut Context<Self>) {
+        let group = match &key.kind {
+            RowKind::ArtifactGroup(group) => Some(group.clone()),
+            _ => None,
+        };
+        self.toggle_scm_tree_row(key.handle, group, key.id.clone(), cx);
+    }
+
+    /// `onTreeDidOpen`: an artifact runs its command with its repository and itself.
+    fn open_scm_artifact(&mut self, key: &TreeKey, window: &mut Window, cx: &mut Context<Self>) {
+        if key.kind != RowKind::Artifact {
+            return;
+        }
+        let rows = self.scm_repository_tree();
+        let Some(RepositoryRow::Artifact { provider, artifact, .. }) = rows.iter().find(|row| row.id() == key.id) else { return };
+        let Some(command) = artifact.command.as_ref().and_then(|command| command["id"].as_str()).map(str::to_string) else { return };
+        let args = vec![Self::provider_arg(provider), artifact.dto.clone()];
+        drop(rows);
+        drop(self.execute_command(&command, args, window, cx));
     }
 }
 

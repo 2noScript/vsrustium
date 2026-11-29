@@ -258,6 +258,11 @@ impl Workbench {
 
     /// The `visibleRepositories` setter: a focused repository no longer shown hands the focus to the first shown one.
     pub(super) fn set_visible_scm_repositories(&mut self, handles: Vec<u64>) {
+        // scmRepositoriesViewPane.ts `updateTreeSelection`: a change from outside the tree moves its focus to the
+        // shown repository.
+        if self.scm.visible != handles {
+            self.scm.repositories.focused = None;
+        }
         self.scm.visible = handles;
         if self.scm.focused.is_some_and(|focused| !self.scm.visible.contains(&focused)) {
             self.scm.focused = None;
@@ -465,6 +470,7 @@ impl Workbench {
         if self.side_bar_view == super::search_view::SideBarView::Scm {
             context.insert("activeViewlet".into(), json!("workbench.view.scm"));
         }
+        self.scm_repositories_list_context(window, context);
     }
 
     /// The `ISCMResource` argument a resource menu action gets, as `MainThreadSCMResource.toJSON`.

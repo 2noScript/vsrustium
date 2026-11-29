@@ -171,9 +171,9 @@ fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
             drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
         }
         assert_eq!(shown(workbench), [0, 1, 2]);
-        workbench.select_scm_repository(1, false);
+        workbench.click_scm_tree_row("repo:1", Default::default());
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
-        workbench.select_scm_repository(2, true);
+        workbench.click_scm_tree_row("repo:2", gpui::Modifiers { platform: true, ..Default::default() });
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1, 2], Some(2)));
         drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.single", vec![], window, cx));
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
@@ -181,6 +181,38 @@ fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![0], Some(0)));
         drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.multiple", vec![], window, cx));
         assert_eq!(shown(workbench), [0, 1, 2]);
+    });
+}
+
+/// listWidget.ts and listCommands.ts on the Repositories tree: Shift+click selects the range from the anchor and
+/// keeps the selection outside the anchor's run; the arrows move the focus, Enter selects, Shift+Up extends the
+/// selection and Cmd+A selects every row, each selection the shown repositories.
+#[gpui::test]
+fn the_repositories_tree_takes_shift_clicks_and_keys(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-keys", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+    let shift = gpui::Modifiers { shift: true, ..Default::default() };
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in [(0, "/w/zeta"), (1, "/w/alpha"), (2, "/w/beta"), (3, "/w/gamma")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        workbench.click_scm_tree_row("repo:0", Default::default());
+        workbench.click_scm_tree_row("repo:3", cmd);
+        workbench.click_scm_tree_row("repo:1", shift);
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![0, 1, 2, 3], Some(1)));
+        workbench.click_scm_tree_row("repo:1", Default::default());
+        window.focus(&workbench.scm.repositories.focus.clone(), cx);
+        let mut run = |workbench: &mut Workbench, id: &str| assert!(matches!(workbench.execute_command(id, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{id}");
+        run(workbench, "list.focusDown");
+        assert_eq!((shown(workbench), workbench.scm.repositories.focused.as_deref()), (vec![1], Some("repo:2")));
+        run(workbench, "list.select");
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![2], Some(2)));
+        run(workbench, "list.expandSelectionUp");
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![1, 2], Some(1)));
+        run(workbench, "list.focusLast");
+        run(workbench, "list.selectAll");
+        assert_eq!(shown(workbench), [0, 1, 2, 3]);
     });
 }
 
