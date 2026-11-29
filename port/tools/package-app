@@ -341,14 +341,15 @@ async function downloadBun() {
 async function rebuildNativeModule(file: string) {
 	const [entryId, , ...rest] = relative(join(app, 'node_modules/.pnpm'), file).split('/');
 	const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'vsrustium-native-')));
-	cpSync(join(copiedEntries.get(entryId)!, 'node_modules'), scratch, { recursive: true, dereference: true });
-	let packageDir = dirname(join(scratch, ...rest));
+	const nodeModules = join(scratch, 'node_modules');
+	cpSync(join(copiedEntries.get(entryId)!, 'node_modules'), nodeModules, { recursive: true, dereference: true });
+	let packageDir = dirname(join(nodeModules, ...rest));
 	while (!existsSync(join(packageDir, 'binding.gyp'))) {
 		packageDir = dirname(packageDir);
 	}
 	nodeGyp ??= await installNodeGyp();
 	await Bun.$`${nodeGyp} rebuild --arch=${arch}`.cwd(packageDir).quiet();
-	cpSync(join(scratch, ...rest), file);
+	cpSync(join(nodeModules, ...rest), file);
 	rmSync(scratch, { recursive: true, force: true });
 	console.log(`rebuilt ${relative(app, file)} for ${arch}`);
 }
