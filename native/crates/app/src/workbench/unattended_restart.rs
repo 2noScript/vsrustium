@@ -1,12 +1,22 @@
 //! `UnattendedRestartService` (workbench/services/lifecycle/common/unattendedRestart.ts) with its participants
 //! (contrib/update/browser/unattendedRestartParticipants.ts and the ones other areas register), called directly.
 
-#![expect(dead_code, reason = "the unattended restart scheduler, the next step of the lifecycle row's unattendedRestart gap, calls it")]
-
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use futures::channel::mpsc::unbounded;
+use gpui::{AppContext, Context, Entity, Global, Task, Window, WindowHandle};
+use serde_json::Value;
+use storage::state::FileStorage;
 
 use super::Workbench;
+use crate::update::State;
+use crate::update::unattended_restart::{Checks, Scheduler, Step};
+use crate::windows_state;
+use crate::terminal::TerminalInstance;
+use crate::terminal::prompt_input::PromptInputState;
 
 /// A participant's answer: the blocker id and, for the log only, what exactly blocks.
 type Blocker = (&'static str, Option<String>);
@@ -34,6 +44,11 @@ impl Workbench {
             (!self.tasks.active.is_empty()).then_some(("tasks.running", None)),
             self.working_copy_restart_blocker().map(|id| (id, None)),
             (!self.wait_files.is_empty()).then_some(("cli.waitingForEditorClose", None)),
+            self.terminal_restart_blocker().map(|id| (id, None)),
+            self.testing.is_running().then_some(("testing.runInProgress", None)),
+            self.testing.is_continuous().then_some(("testing.continuousRun", None)),
+            self.webview_panels.panels.iter().any(|panel| panel.retain_context_when_hidden).then_some(("webview.retainedContext", None)),
+            self.notebook_kernel_selected().then_some(("notebook.kernelSelected", None)),
         ];
         let readiness = readiness(blockers.into_iter().flatten());
         if let Some(message) = changed_log(&mut self.unattended_restart_logged, &readiness) {
@@ -77,6 +92,131 @@ impl Workbench {
     }
 }
 
+/// terminalUnattendedRestart.ts `INTERACTIVE_SHELLS`, of the shell types the port detects.
+const INTERACTIVE_SHELLS: [&str; 8] = ["bash", "csh", "fish", "ksh", "sh", "zsh", "nu", "pwsh"];
+
+impl Workbench {
+    /// notebookUnattendedRestart.ts `hasSelectedKernel`.
+    fn notebook_kernel_selected(&self) -> bool {
+        let notebooks = &self.host.notebooks;
+        notebooks.models.iter().any(|model| notebooks.kernels.matching(&model.view_type, &model.uri_string()).1.is_some())
+    }
+
+    /// terminalUnattendedRestart.ts `TerminalUnattendedRestartParticipant._check`.
+    fn terminal_restart_blocker(&self) -> Option<&'static str> {
+        let view = &self.terminal_view;
+        if view.instances.is_empty() {
+            return None;
+        }
+        if let Some(blocker) = view.instances.iter().find_map(terminal_instance_blocker) {
+            return Some(blocker);
+        }
+        let foreground = !view.editor_instances.is_empty() || view.groups.iter().any(|group| !group.instances.is_empty());
+        if self.setting("terminal.integrated.confirmOnExit") == "always" && foreground {
+            return Some("terminal.confirmOnExit");
+        }
+        let not_restorable = self.setting("terminal.integrated.persistentSessionReviveProcess") == "never" || !view.instances.iter().all(|instance| self.terminal_persists(instance));
+        not_restorable.then_some("terminal.notRestorable")
+    }
+}
+
+/// terminalUnattendedRestart.ts `getTerminalInstanceBlocker`.
+fn terminal_instance_blocker(instance: &TerminalInstance) -> Option<&'static str> {
+    let command_detection = instance.shell_integration.has_command_detection.then(|| {
+        let prompt = &instance.prompt_input;
+        (instance.shell_integration.executing(), prompt.state(), format!("{}{}", prompt.prefix(), prompt.suffix()))
+    });
+    instance_blocker(instance.has_child_processes(), instance.shell_type, command_detection)
+}
+
+fn instance_blocker(has_child_processes: bool, shell_type: Option<&str>, command_detection: Option<(bool, PromptInputState, String)>) -> Option<&'static str> {
+    if has_child_processes || !shell_type.is_some_and(|shell| INTERACTIVE_SHELLS.contains(&shell)) {
+        return Some("terminal.runningProcess");
+    }
+    let Some((executing, state, input)) = command_detection else { return Some("terminal.idleUnknown") };
+    if executing {
+        return Some("terminal.runningProcess");
+    }
+    if state != PromptInputState::Input {
+        return Some("terminal.idleUnknown");
+    }
+    // Typed but not run: the revived shell starts with an empty prompt.
+    (!input.trim().is_empty()).then_some("terminal.pendingInput")
+}
+
+/// unattendedRestartScheduler.ts `PENDING_RESTART_STATE_KEY` and `FAILED_UPDATE_STATE_KEY`.
+const PENDING_RESTART_KEY: &str = "update.unattendedRestart";
+const FAILED_UPDATE_KEY: &str = "update.unattendedRestartFailedUpdate";
+
+fn product_commit() -> &'static str {
+    crate::product::get("commit").as_str().unwrap_or_default()
+}
+
+/// `reportCompletedRestart` without its telemetry, then `readFailedUpdateVersion`: an unattended restart that came
+/// back on the same commit did not install its update, and the scheduler does not restart for it again.
+fn failed_update_version(user_data: &Path, commit: &str) -> Option<String> {
+    let mut storage = FileStorage::open(&windows_state::storage_file(user_data));
+    if let Some(restart) = storage.get_item(PENDING_RESTART_KEY).cloned() {
+        storage.remove_item(PENDING_RESTART_KEY);
+        if restart["fromCommit"] == commit
+            && let Some(version) = restart["toVersion"].as_str()
+        {
+            storage.set_item(FAILED_UPDATE_KEY, Some(serde_json::json!({ "commit": commit, "version": version })));
+        }
+    }
+    let failed = storage.get_item(FAILED_UPDATE_KEY)?;
+    match (failed["commit"] == commit, failed["version"].as_str()) {
+        (true, Some(version)) => Some(version.to_owned()),
+        _ => {
+            // Another version runs now.
+            storage.remove_item(FAILED_UPDATE_KEY);
+            None
+        }
+    }
+}
+
+/// unattendedRestartScheduler.ts `SESSION_ARGUMENTS`: the relaunch drops them or discards the saved layout.
+const SESSION_ARGUMENTS: [&str; 9] = ["disable-extensions", "disable-extension", "disable-layout-restore", "enable-proposed-api", "inspect-extensions", "inspect-brk-extensions", "profile", "profile-temp", "use-inmemory-secretstorage"];
+
+/// updateRelaunchArguments.ts `RELAUNCH_STRING_ARGUMENTS` and `RELAUNCH_FLAG_ARGUMENTS`, which the macOS updater's
+/// relaunch drops (it passes no arguments).
+const RELAUNCH_ARGUMENTS: [&str; 38] = [
+    "user-data-dir", "extensions-dir", "builtin-extensions-dir", "extensions-download-dir", "shared-data-dir", "agents-user-data-dir", "agents-extensions-dir", "agent-plugins-dir", "locale", "crash-reporter-directory", "password-store", "proxy-server", "proxy-bypass-list", "proxy-pac-url", "force-device-scale-factor", "ozone-platform", "js-flags", "enable-tracing", "trace-startup-format", "trace-startup-file", "trace-startup-duration",
+    "disable-gpu", "disable-lcd-text", "disable-chromium-sandbox", "disable-gpu-sandbox", "disable-dev-shm-usage", "enable-coi", "force-renderer-accessibility", "enable-rdp-display-tracking", "ignore-certificate-errors", "allow-insecure-localhost", "disable-crash-reporter", "disable-telemetry", "disable-updates", "disable-workspace-trust", "disable-experiments", "disable-layout-restore", "use-inmemory-secretstorage",
+];
+
+/// `hasArgumentsLostOnRelaunch` on macOS (`getRelaunchArguments` not empty, or `hasSessionArguments`) and
+/// `isLaunchedFromCli`: the relaunch resolves the login shell's environment instead.
+fn launch_blockers(args: &crate::argv::ParsedArgs, raw: &[String], launched_from_cli: bool) -> Vec<&'static str> {
+    let mut blockers = Vec::new();
+    // Past `--` a `--no-sandbox` is a file name.
+    let negated = raw.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--no-sandbox" || arg == "--no-proxy-server");
+    if negated || RELAUNCH_ARGUMENTS.iter().chain(&SESSION_ARGUMENTS).any(|id| args.flag(id)) {
+        blockers.push("app.launchArguments");
+    }
+    if launched_from_cli {
+        blockers.push("app.launchedFromCli");
+    }
+    blockers
+}
+
+/// `getWindowBlockers` of one window, without the fullscreen display its caller counts. Not reached: `window.notReady`
+/// (a window is created ready), `window.remote`, and the floating windows' ones (the port's are all editor parts).
+fn window_blockers(workbench: &Workbench) -> Vec<&'static str> {
+    let mut blockers = Vec::new();
+    if workbench.extension_development {
+        blockers.push("window.extensionDevelopment");
+    }
+    if workbench.user_data_profiles.state.as_ref().is_some_and(|state| state.current.is_transient) {
+        blockers.push("window.temporaryProfile");
+    }
+    // The window's own `SESSION_ARGUMENTS`: the port's windows keep only `--profile` and `--profile-temp`.
+    if workbench.cli_profile.name.is_some() || workbench.cli_profile.temp {
+        blockers.push("window.launchArguments");
+    }
+    blockers
+}
+
 /// The service's aggregation: ids deduplicated and sorted, details of one id joined with "; ".
 fn readiness(blockers: impl IntoIterator<Item = Blocker>) -> Readiness {
     let mut ids = BTreeSet::new();
@@ -114,9 +254,268 @@ fn changed_log(last_logged: &mut String, readiness: &Readiness) -> Option<String
     Some(message)
 }
 
+/// unattendedRestartScheduler.ts's host, one for the app: the power events, the windows' blur and the update service's
+/// state go to the scheduler; it runs the evaluations the scheduler asks for and keeps the machine awake meanwhile.
+struct UnattendedRestart {
+    scheduler: Scheduler,
+    evaluation: Task<()>,
+    /// The `prevent-app-suspension` blocker and the timer of `KEEP_AWAKE_LIMIT`.
+    keep_awake: Option<(i64, Task<()>)>,
+    /// `hasArgumentsLostOnRelaunch` and `isLaunchedFromCli` of this process, which do not change.
+    launch_blockers: Vec<&'static str>,
+    user_data: PathBuf,
+}
+
+struct GlobalUnattendedRestart(Entity<UnattendedRestart>);
+
+impl Global for GlobalUnattendedRestart {}
+
+impl Workbench {
+    /// Starts the scheduler with the first window, on macOS only (`isUnattendedRestartSupported`).
+    pub(super) fn start_unattended_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active()
+                && let Some(global) = cx.try_global::<GlobalUnattendedRestart>()
+            {
+                global.0.clone().update(cx, |this, _| this.scheduler.window_blurred(Instant::now()));
+            }
+        })
+        .detach();
+        if !cfg!(target_os = "macos") || cx.has_global::<GlobalUnattendedRestart>() {
+            return;
+        }
+        let service = crate::update::service(cx);
+        let entity = cx.new(|cx: &mut Context<UnattendedRestart>| {
+            let (sender, mut events) = unbounded();
+            crate::power::watch(sender);
+            cx.spawn(async move |this, cx| {
+                while let Some((method, args)) = events.next().await {
+                    if this.update(cx, |this, cx| this.power_event(method, &args, cx)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+            cx.subscribe(&service, |this, _, state, cx| {
+                let step = this.scheduler.update_state_changed(Instant::now(), matches!(state, State::Ready { .. }), matches!(state, State::Restarting { .. }));
+                this.follow(step, cx);
+            })
+            .detach();
+            let app = cx.global::<crate::AppState>();
+            let raw = app.args[1..].to_vec();
+            let args = crate::argv::parse_and_validate(&raw).map(|(args, _)| args).unwrap_or_default();
+            let launch_blockers = launch_blockers(&args, &raw, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
+            let user_data = app.user_data.clone();
+            let scheduler = Scheduler::new(failed_update_version(&user_data, product_commit()));
+            UnattendedRestart { scheduler, evaluation: Task::ready(()), keep_awake: None, launch_blockers, user_data }
+        });
+        cx.set_global(GlobalUnattendedRestart(entity));
+    }
+}
+
+impl UnattendedRestart {
+    fn power_event(&mut self, method: &str, args: &[Value], cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let step = match method {
+            "$onDidLockScreen" => self.scheduler.screen_locked(now, cx.active_window().is_some()),
+            "$onDidUnlockScreen" => {
+                self.evaluation = Task::ready(());
+                self.scheduler.screen_unlocked();
+                Step::Nothing
+            }
+            "$onDidSuspend" => {
+                self.evaluation = Task::ready(());
+                self.scheduler.suspended();
+                Step::Nothing
+            }
+            "$onDidResume" => self.scheduler.resumed(now),
+            "$onDidChangeOnBatteryPower" if args.first() == Some(&Value::Bool(true)) => {
+                self.scheduler.power_changed(true, crate::power::thermal_state());
+                Step::Nothing
+            }
+            "$onDidChangeThermalState" => {
+                self.scheduler.power_changed(false, args.first().and_then(Value::as_str).unwrap_or_default());
+                Step::Nothing
+            }
+            _ => return,
+        };
+        self.follow(step, cx);
+    }
+
+    fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
+        match step {
+            Step::Nothing => {}
+            Step::EvaluateAt(at) => {
+                self.evaluation = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                    let _ = this.update(cx, |this, cx| this.evaluate(cx));
+                });
+            }
+            Step::Restart { .. } => self.restart(cx),
+        }
+        // `cancelRestart`: no pending restart, no exact restore.
+        if self.scheduler.pending.is_none() {
+            windows_state::restore_exactly_on_next_startup(false, cx);
+            FileStorage::open(&windows_state::storage_file(&self.user_data)).remove_item(PENDING_RESTART_KEY);
+        }
+        self.sync_keep_awake(cx);
+    }
+
+    /// `getBlockers`' window and app part: every window's readiness, `getWindowBlockers`, the launch's blockers, and
+    /// `update.restartWhenIdle` on in all windows.
+    fn evaluate(&mut self, cx: &mut Context<Self>) {
+        let windows: Vec<WindowHandle<Workbench>> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect();
+        let mut blockers: Vec<Blocker> = self.launch_blockers.iter().map(|id| (*id, None)).collect();
+        if windows.is_empty() {
+            blockers.push(("window.none", None));
+        }
+        let mut enabled = !windows.is_empty();
+        let mut displays_with_full_screen_window = BTreeSet::new();
+        for handle in windows {
+            let _ = handle.update(cx, |workbench, window, cx| {
+                let mut readiness = workbench.can_restart_unattended();
+                blockers.extend(readiness.blockers.into_iter().map(|id| (id, readiness.details.remove(id))));
+                blockers.extend(window_blockers(workbench).into_iter().map(|id| (id, None)));
+                // macOS restores one native fullscreen window per display at once.
+                if window.is_fullscreen() && !displays_with_full_screen_window.insert(window.display(cx).map(|display| u64::from(display.id()))) {
+                    blockers.push(("window.fullScreenSameDisplay", None));
+                }
+                enabled &= workbench.setting("update.restartWhenIdle") == true;
+            });
+        }
+        let update = match crate::update::service(cx).read(cx).state() {
+            State::Ready { update, .. } => Some(update.version.clone()),
+            _ => None,
+        };
+        let checks = Checks { readiness: readiness(blockers), idle_state: crate::power::system_idle_state(60), on_battery: crate::power::on_battery_power(), thermal_state: crate::power::thermal_state() };
+        let step = self.scheduler.evaluate(Instant::now(), update.as_deref(), enabled, checks);
+        self.follow(step, cx);
+    }
+
+    /// `restoreExactlyOnNextStartup(true)`, then `quitAndInstall` from a window; the shutdown is under way when the
+    /// update service is Restarting. `unattended` and `token` only matter to the overwrite check, which the port does
+    /// not reach (port/notes.md Update service); relaunchInBackground is not passed on, as updateService.darwin.ts does not.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        windows_state::restore_exactly_on_next_startup(true, cx);
+        let first = cx.windows().into_iter().find_map(|handle| handle.downcast::<Workbench>());
+        if let Some(handle) = first {
+            let _ = handle.update(cx, |_, window, cx| super::update::quit_and_install(window, cx));
+        }
+        let restarting = match crate::update::service(cx).read(cx).state() {
+            State::Restarting { update, .. } => Some(update.version.clone()),
+            _ => None,
+        };
+        // Upstream writes it at `onWillShutdown`; written here, a veto's `cancelRestart` removes it again.
+        if let Some(version) = &restarting {
+            let pending = serde_json::json!({ "fromCommit": product_commit(), "toVersion": version });
+            FileStorage::open(&windows_state::storage_file(&self.user_data)).set_item(PENDING_RESTART_KEY, Some(pending));
+        }
+        self.scheduler.restart_returned(restarting.is_some());
+    }
+
+    fn sync_keep_awake(&mut self, cx: &mut Context<Self>) {
+        match (self.scheduler.keep_awake_until(), &self.keep_awake) {
+            (Some(until), None) => {
+                let id = crate::power::BLOCKERS.lock().unwrap().start("prevent-app-suspension");
+                let limit = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(until.saturating_duration_since(Instant::now())).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.scheduler.keep_awake_limit_reached();
+                        this.sync_keep_awake(cx);
+                    });
+                });
+                self.keep_awake = Some((id, limit));
+            }
+            (None, Some(_)) => {
+                let (id, _) = self.keep_awake.take().expect("matched above");
+                crate::power::BLOCKERS.lock().unwrap().stop(id);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn workbench(cx: &mut gpui::TestAppContext) -> (Entity<Workbench>, &mut gpui::VisualTestContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-unattended-restart-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
+        cx.run_until_parked();
+        (workbench, cx)
+    }
+
+    /// The host feeds the lock to the scheduler and runs its first evaluation, which keeps the machine awake while
+    /// every window could be restored; the unlock lets it sleep again.
+    #[gpui::test]
+    fn a_locked_screen_keeps_the_machine_awake_until_it_is_unlocked(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        let update = crate::update::Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
+        workbench.update_in(cx, |workbench, window, cx| {
+            let dir = std::env::temp_dir().join(format!("vsrustium-unattended-restart-host-{}", std::process::id()));
+            let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
+            cx.set_global(crate::AppState { args: vec!["vsrustium".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+            workbench.restored_at = Some(Instant::now() - 2 * EVENTUALLY);
+            workbench.settings.lock().unwrap().update_value("update.restartWhenIdle", Some(&serde_json::json!(true)), config::service::Target::User, None, &[]).unwrap();
+            workbench.register_update_actions(window, cx);
+            crate::update::service(cx).update(cx, |service, cx| service.set_state_for_tests(State::Ready { update, app: "/tmp/VSRustium.app".into() }, cx));
+        });
+        let host = cx.update(|_, cx| cx.global::<GlobalUnattendedRestart>().0.clone());
+        let keeps_awake = |cx: &mut gpui::VisualTestContext| host.read_with(cx, |host, _| host.keep_awake.is_some());
+        host.update(cx, |host, cx| host.power_event("$onDidLockScreen", &[], cx));
+        cx.run_until_parked();
+        assert!(keeps_awake(cx));
+        host.update(cx, |host, cx| host.power_event("$onDidUnlockScreen", &[], cx));
+        assert!(!keeps_awake(cx));
+    }
+
+    #[gpui::test]
+    fn windows_that_do_not_come_back_as_they_are_block(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update(cx, |workbench, _| {
+            assert_eq!(window_blockers(workbench), Vec::<&str>::new());
+            workbench.extension_development = true;
+            workbench.cli_profile.temp = true;
+            assert_eq!(window_blockers(workbench), ["window.extensionDevelopment", "window.launchArguments"]);
+        });
+    }
+
+    #[test]
+    fn a_restart_that_came_back_on_the_same_commit_failed_to_install() {
+        let user_data = std::env::temp_dir().join(format!("vsrustium-failed-update-{}", std::process::id()));
+        std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
+        let pending = |from: &str| FileStorage::open(&windows_state::storage_file(&user_data)).set_item(PENDING_RESTART_KEY, Some(serde_json::json!({ "fromCommit": from, "toVersion": "1.148.0" })));
+        pending("aaaa");
+        assert_eq!(failed_update_version(&user_data, "bbbb"), None);
+        pending("aaaa");
+        assert_eq!(failed_update_version(&user_data, "aaaa").as_deref(), Some("1.148.0"));
+        assert_eq!(failed_update_version(&user_data, "aaaa").as_deref(), Some("1.148.0"));
+        assert_eq!(failed_update_version(&user_data, "cccc"), None);
+        assert_eq!(failed_update_version(&user_data, "aaaa"), None);
+        std::fs::remove_dir_all(user_data).unwrap();
+    }
+
+    /// unattendedRestartScheduler.test.ts "hasArgumentsLostOnRelaunch" on macOS, and `isLaunchedFromCli`.
+    #[test]
+    fn launch_arguments_the_relaunch_drops_block() {
+        let blockers = |raw: &[&str], cli: bool| {
+            let raw: Vec<String> = raw.iter().map(|arg| arg.to_string()).collect();
+            launch_blockers(&crate::argv::parse_and_validate(&raw).unwrap().0, &raw, cli)
+        };
+        assert_eq!(blockers(&["folder"], false), Vec::<&str>::new());
+        assert_eq!(blockers(&["--user-data-dir", "/tmp/data"], false), ["app.launchArguments"]);
+        assert_eq!(blockers(&["--disable-extensions"], false), ["app.launchArguments"]);
+        assert_eq!(blockers(&["--no-sandbox"], false), ["app.launchArguments"]);
+        assert_eq!(blockers(&["--", "--no-sandbox"], false), Vec::<&str>::new());
+        assert_eq!(blockers(&[], true), ["app.launchedFromCli"]);
+    }
 
     /// unattendedRestart.test.ts "aggregates blockers, treats failures as blockers and forgets disposed participants",
     /// without the failing participant: the port's checks are calls that cannot fail or time out.
@@ -142,5 +541,34 @@ mod tests {
 
         let joined = super::readiness([("workbench.editorNotRestorable", Some("A [a]".to_owned())), ("workbench.editorNotRestorable", Some("B [b]".to_owned()))]);
         assert_eq!(describe_blockers(&joined), "workbench.editorNotRestorable (A [a]; B [b])");
+    }
+
+    /// testingUnattendedRestart.test.ts "blocks while tests run".
+    #[test]
+    fn testing_blocks_while_tests_run() {
+        let mut testing = crate::workbench::testing_service::TestingService::default();
+        assert!(!testing.is_running(), "noResults");
+        let mut completed = crate::testing::TestResult::new("completed".into(), serde_json::Value::Null);
+        completed.completed_at = Some(1);
+        testing.results.push(completed);
+        assert!(!testing.is_running(), "completed");
+        testing.results.insert(0, crate::testing::TestResult::new("running".into(), serde_json::Value::Null));
+        assert!(testing.is_running(), "running");
+    }
+
+    /// terminalUnattendedRestart.test.ts "only an interactive shell idle at an empty prompt can be restarted".
+    #[test]
+    fn only_an_idle_interactive_shell_can_be_restarted() {
+        let idle = || Some((false, PromptInputState::Input, String::new()));
+        let typed = |input: &str| Some((false, PromptInputState::Input, input.to_owned()));
+        assert_eq!(instance_blocker(false, Some("bash"), idle()), None, "idleShell");
+        assert_eq!(instance_blocker(true, Some("bash"), idle()), Some("terminal.runningProcess"), "childProcess");
+        assert_eq!(instance_blocker(false, Some("python"), idle()), Some("terminal.runningProcess"), "replAsShell");
+        assert_eq!(instance_blocker(false, None, idle()), Some("terminal.runningProcess"), "unknownShell");
+        assert_eq!(instance_blocker(false, Some("bash"), None), Some("terminal.idleUnknown"), "noShellIntegration");
+        assert_eq!(instance_blocker(false, Some("bash"), Some((true, PromptInputState::Execute, String::new()))), Some("terminal.runningProcess"), "builtinLoop");
+        assert_eq!(instance_blocker(false, Some("bash"), Some((false, PromptInputState::Unknown, String::new()))), Some("terminal.idleUnknown"), "promptNotDetected");
+        assert_eq!(instance_blocker(false, Some("bash"), typed("git push")), Some("terminal.pendingInput"), "typedCommand");
+        assert_eq!(instance_blocker(false, Some("bash"), typed("  ")), None, "typedWhitespace");
     }
 }

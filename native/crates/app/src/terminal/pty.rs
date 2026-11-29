@@ -90,6 +90,13 @@ impl Pty {
         unsafe { libc::kill(self.pid, signal) };
     }
 
+    /// childProcessMonitor.ts `hasChildProcesses`, as a process group other than the shell's in the foreground.
+    /// shortcut: a background job (`cmd &`) does not count, upgrade to a child process walk when that matters.
+    pub fn has_child_processes(&self) -> bool {
+        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        group > 0 && group != self.pid
+    }
+
     /// node-pty `process` (pty.cc `pty_getproc` on Linux): the first argument of the foreground process group leader.
     #[cfg(target_os = "linux")]
     pub fn foreground_process(&self) -> Option<String> {

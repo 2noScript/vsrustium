@@ -139,7 +139,7 @@ impl Workbench {
             // After the tabs' prepaint: their bounds are this frame's.
             .child(
                 canvas(
-                    move |_, window, _| {
+                    move |_, window, cx| {
                         *laid_out.laid_out.borrow_mut() = ids;
                         let Some(child) = reveal else { return };
                         let handle = &laid_out.handle;
@@ -160,7 +160,7 @@ impl Workbench {
                         let target = revealed_scroll_left(scroll_left, width, left, right).clamp(0., f32::from(handle.max_offset().x).max(0.));
                         if target != scroll_left {
                             handle.set_offset(point(px(-target), px(0.)));
-                            window.refresh();
+                            crate::workbench::part_view::redraw_after_frame(window, cx);
                         }
                     },
                     |_, _, _, _| {},

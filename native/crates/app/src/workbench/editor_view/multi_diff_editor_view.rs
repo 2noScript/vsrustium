@@ -887,10 +887,10 @@ impl Workbench {
         let input = self.editors.active_multi_diff().expect("drawn for the active multi diff editor");
         let body_width = input.body_width.clone();
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 // The list shows or hides with the width, as the widget's `_width` autorun does.
                 if body_width.replace(f32::from(bounds.size.width)) != f32::from(bounds.size.width) {
-                    window.refresh();
+                    crate::workbench::part_view::redraw_after_frame(window, cx);
                 }
             },
             |_, _, _, _| {},

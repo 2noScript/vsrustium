@@ -61,6 +61,10 @@ impl Webview {
         match self.never {}
     }
 
+    pub fn has_keyboard(&self) -> bool {
+        match self.never {}
+    }
+
     pub fn show_find(&self, _styles: &Value, _icons: [String; 3]) {
         match self.never {}
     }

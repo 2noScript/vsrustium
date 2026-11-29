@@ -2,7 +2,7 @@
 //! NSWorkspace and NSProcessInfo notifications.
 
 use std::ptr::NonNull;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once};
 
 use block2::RcBlock;
 use core_foundation::base::{CFType, TCFType};
@@ -109,20 +109,22 @@ pub(super) fn release_assertion(assertion: u32) {
     unsafe { IOPMAssertionRelease(assertion) };
 }
 
-static EVENTS: OnceLock<UnboundedSender<PowerEvent>> = OnceLock::new();
+static EVENTS: Mutex<Vec<UnboundedSender<PowerEvent>>> = Mutex::new(Vec::new());
+static OBSERVING: Once = Once::new();
 static ON_BATTERY: Mutex<Option<bool>> = Mutex::new(None);
 
-/// powerMonitor's events as ExtHostPower methods, delivered on the main thread: suspend and resume, shutdown,
-/// screen lock, thermal state, battery and speed limit changes. Call once; the observers live as long as the app.
+fn send(event: PowerEvent) {
+    EVENTS.lock().unwrap().retain(|events| events.unbounded_send(event.clone()).is_ok());
+}
+
+/// powerMonitor's events as ExtHostPower methods, delivered on the main thread to every receiver: suspend and resume,
+/// shutdown, screen lock, thermal state, battery and speed limit changes. The observers live as long as the app.
 pub fn watch(events: UnboundedSender<PowerEvent>) {
-    if EVENTS.set(events).is_err() {
-        return;
-    }
-    let send = |event: PowerEvent| {
-        if let Some(events) = EVENTS.get() {
-            let _ = events.unbounded_send(event);
-        }
-    };
+    EVENTS.lock().unwrap().push(events);
+    OBSERVING.call_once(observe_power_events);
+}
+
+fn observe_power_events() {
     let queue = NSOperationQueue::mainQueue();
     let observe = |center: &NSNotificationCenter, name: &NSString, event: fn() -> PowerEvent| {
         let block = RcBlock::new(move |_: NonNull<NSNotification>| send(event()));
@@ -166,7 +168,5 @@ extern "C" fn power_sources_changed(_: *mut std::ffi::c_void) {
         return;
     }
     *last = Some(on_battery);
-    if let Some(events) = EVENTS.get() {
-        let _ = events.unbounded_send(("$onDidChangeOnBatteryPower", vec![json!(on_battery)]));
-    }
+    send(("$onDidChangeOnBatteryPower", vec![json!(on_battery)]));
 }

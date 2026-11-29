@@ -416,8 +416,12 @@ impl Workbench {
         let Some(back_layer) = self.notebook_views.views.get_mut(&tab).and_then(|view| view.webview.as_mut()) else { return };
         match channel {
             "webview-ready" => back_layer.webview.did_become_ready(),
+            // The iframe's focus event can arrive after a "clickMarkupCell" of the same press gave the list the keyboard:
+            // upstream's list keeps the DOM focus then, so only a webview still holding the keyboard blurs the workbench.
             "did-focus" => {
-                back_layer.webview.take_keyboard();
+                if !back_layer.webview.has_keyboard() {
+                    return;
+                }
                 window.blur(cx);
             }
             "did-keydown" => {
@@ -1213,10 +1217,10 @@ impl Workbench {
             .overflow_hidden()
             .child(
                 canvas(
-                    move |bounds, window, _| {
+                    move |bounds, window, cx| {
                         // The rows in view follow the list's height (render_notebook_cell_lists): a new one draws again.
                         if bounds_cell.replace(bounds).size.height != bounds.size.height {
-                            window.refresh();
+                            super::part_view::redraw_after_frame(window, cx);
                         }
                         let Some((view, clip)) = &webview else { return };
                         if covered {

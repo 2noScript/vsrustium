@@ -132,6 +132,27 @@ fn the_icon_picker_search_is_a_bare_input_box(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("icon-select-id-label").expect("the picker names the focused icon").size.height, gpui::px(18.5));
 }
+
+/// quickinput.test.ts "custom content is exclusive to QuickWidget and cleared when switching controls": a quick pick
+/// shown over the icon picker's quick widget drops the widget's content.
+#[gpui::test]
+fn a_quick_pick_shown_over_the_icon_picker_drops_its_content(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.terminal.changeIcon", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("icon-select-search").is_some(), "the quick widget shows the icon picker");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "the command palette shows");
+    assert!(cx.debug_bounds("icon-select-search").is_none(), "the quick pick drops the widget's content");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.icon_select.picker.is_none()), "the widget's content is gone, not only hidden");
+}
 /// The tab-menu ui-pair: terminal.initialHint.contribution.ts keeps the hint once a prompt starts, also while the
 /// context menu has the focus.
 #[gpui::test]

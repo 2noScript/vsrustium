@@ -10,7 +10,7 @@ use super::Workbench;
 use super::actions::{file_names_message, save_confirm_text};
 use crate::commands::Outcome;
 use crate::dialog;
-use crate::windows_state::{self, LastClosedWindow, WindowState};
+use crate::windows_state::{self, LastClosedWindow, NextExactRestore, WindowState};
 
 /// `ShutdownReason`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +210,7 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
 /// windows when there are two or more.
 fn save_windows_state(cx: &mut App) {
     let mut last_active = cx.try_global::<LastClosedWindow>().and_then(|closed| closed.0.clone());
+    let exact = cx.try_global::<NextExactRestore>().and_then(|next| next.0);
     let mut active = None;
     let mut opened = Vec::new();
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
@@ -217,7 +218,10 @@ fn save_windows_state(cx: &mut App) {
             if workbench.extension_development {
                 return;
             }
-            let state = workbench.window_state(window, cx);
+            let mut state = workbench.window_state(window, cx);
+            if let Some(ui) = &mut state.ui {
+                ui.minimized = exact.is_some() && windows_state::is_minimized(window);
+            }
             if window.is_window_active() {
                 active = Some(state.clone());
             }
@@ -229,7 +233,7 @@ fn save_windows_state(cx: &mut App) {
         opened.clear();
     }
     let user_data = cx.global::<crate::AppState>().user_data.clone();
-    windows_state::save(&user_data, last_active.as_ref(), &opened);
+    windows_state::save(&user_data, last_active.as_ref(), &opened, exact);
 }
 
 /// The `onBeforeShutdown` participants in order; true when one vetoes.
