@@ -481,7 +481,7 @@ impl OpenEditor {
         if ch == '\n' {
             return self.enter(auto).into_iter().collect();
         }
-        if let Some(changes) = self.auto_indent_type(ch, auto).or_else(|| self.auto_closing_overtype(ch, auto)).or_else(|| self.auto_closing_open_type(ch, auto)) {
+        if let Some(changes) = self.auto_indent_type(ch, auto).or_else(|| self.auto_closing_overtype(ch, auto)).or_else(|| self.auto_closing_open_type(ch, auto)).or_else(|| self.surround_selection(ch, auto)) {
             return changes;
         }
         let text = ch.to_string();

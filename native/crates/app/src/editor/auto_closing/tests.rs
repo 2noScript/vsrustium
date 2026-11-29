@@ -62,6 +62,11 @@ impl Cursor {
         self
     }
 
+    fn surround(mut self, surround: &'static str) -> Self {
+        self.options.surround = surround;
+        self
+    }
+
     /// `setupAutoClosingLanguageTokenization`: strings, comments and `${}` in strings tokenized by grammar.json.
     fn tokenized(mut self) -> Self {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor/auto_closing");
@@ -73,6 +78,17 @@ impl Cursor {
 
     fn select(&mut self, carets: &[(usize, usize)]) {
         self.editor.set_selections(carets.iter().map(|&(line, column)| Selection::caret(Position::new(line - 1, column - 1))).collect());
+    }
+
+    /// Selections from (line, column) to (line, column).
+    fn select_ranges(&mut self, ranges: &[((usize, usize), (usize, usize))]) {
+        let position = |(line, column): (usize, usize)| Position::new(line - 1, column - 1);
+        self.editor.set_selections(ranges.iter().map(|&(anchor, head)| Selection { anchor: position(anchor), head: position(head) }).collect());
+    }
+
+    fn selections(&self) -> Vec<((usize, usize), (usize, usize))> {
+        let position = |position: Position| (position.line + 1, position.column + 1);
+        self.editor.selections.iter().map(|selection| (position(selection.anchor), position(selection.head))).collect()
     }
 
     /// `viewModel.type(text, 'keyboard')`.
@@ -510,4 +526,72 @@ fn issue_84998_overtyping_brackets_does_not_work_after_backslash() {
     assert_eq!(cursor.value(), "\\(abc\\)");
     cursor.type_text(")");
     assert_eq!(cursor.value(), "\\(abc\\)");
+}
+
+#[test]
+fn auto_wrapping_is_configurable() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["var a = asd"]);
+    cursor.select_ranges(&[((1, 1), (1, 4)), ((1, 9), (1, 12))]);
+    cursor.type_text("`");
+    assert_eq!(cursor.value(), "`var` a = `asd`");
+    cursor.type_text("(");
+    assert_eq!(cursor.value(), "`(var)` a = `(asd)`");
+
+    let mut cursor = Cursor::new(auto_closing_language(), &["var a = asd"]).surround("never");
+    cursor.select_ranges(&[((1, 1), (1, 4))]);
+    cursor.type_text("`");
+    assert_eq!(cursor.value(), "` a = asd");
+
+    let mut cursor = Cursor::new(auto_closing_language(), &["var a = asd"]).surround("quotes");
+    cursor.select_ranges(&[((1, 1), (1, 4))]);
+    cursor.type_text("`");
+    assert_eq!(cursor.value(), "`var` a = asd");
+    cursor.type_text("(");
+    assert_eq!(cursor.value(), "`(` a = asd");
+
+    let mut cursor = Cursor::new(auto_closing_language(), &["var a = asd"]).surround("brackets");
+    cursor.select_ranges(&[((1, 1), (1, 4))]);
+    cursor.type_text("(");
+    assert_eq!(cursor.value(), "(var) a = asd");
+    cursor.type_text("`");
+    assert_eq!(cursor.value(), "(`) a = asd");
+}
+
+#[test]
+fn bug_11476_double_bracket_surrounding_and_undo_is_broken() {
+    let mut cursor = Cursor::new(json!({ "autoClosingPairs": [{ "open": "(", "close": ")" }] }), &["hello"]);
+    cursor.select_ranges(&[((1, 3), (1, 5))]);
+    cursor.type_text("(");
+    assert_eq!(cursor.selections(), [((1, 4), (1, 6))]);
+    cursor.type_text("(");
+    assert_eq!(cursor.selections(), [((1, 5), (1, 7))]);
+}
+
+#[test]
+fn issue_206774_surround_selection_with_empty_close_does_not_throw() {
+    let mut cursor = Cursor::new(json!({ "surroundingPairs": [{ "open": "<", "close": "" }] }), &["hello world"]);
+    cursor.select_ranges(&[((1, 1), (1, 6))]);
+    cursor.type_text("<");
+    assert_eq!(cursor.value(), "<hello world");
+}
+
+#[test]
+fn issue_47733_undo_mangles_unicode_characters() {
+    let mut cursor = Cursor::new(json!({ "surroundingPairs": [{ "open": "%", "close": "%" }] }), &["'👁'"]);
+    cursor.select_ranges(&[((1, 1), (1, 2))]);
+    cursor.type_text("%");
+    assert_eq!(cursor.value(), "%'%👁'");
+    cursor.editor.undo();
+    assert_eq!(cursor.value(), "'👁'");
+}
+
+#[test]
+fn issue_41825_special_handling_of_quotes_in_surrounding_pairs() {
+    let mut cursor = Cursor::new(json!({ "surroundingPairs": [{ "open": "\"", "close": "\"" }, { "open": "'", "close": "'" }] }), &["var x = 'hi';"]);
+    cursor.select_ranges(&[((1, 9), (1, 10)), ((1, 12), (1, 13))]);
+    cursor.type_text("\"");
+    assert_eq!(cursor.value(), "var x = \"hi\";");
+    cursor.select_ranges(&[((1, 9), (1, 10)), ((1, 12), (1, 13))]);
+    cursor.type_text("'");
+    assert_eq!(cursor.value(), "var x = 'hi';");
 }

@@ -7,8 +7,8 @@ use textmate::StandardTokenType;
 
 use super::OpenEditor;
 use super::auto_indent::{AutoIndent, parse_regex};
-use super::cursor::Position;
-use super::edit::{ContentChanged, CursorEdit, EditKind, TYPED};
+use super::cursor::{Position, Selection};
+use super::edit::{ContentChanged, CursorEdit, EditKind, Replace, TYPED};
 use super::word_operations::{CharClass, DEFAULT_WORD_SEPARATORS, WordClassifier};
 
 /// characterPair.ts `DEFAULT_AUTOCLOSE_BEFORE_LANGUAGE_DEFINED_QUOTES` and `..._BRACKETS`.
@@ -55,12 +55,14 @@ pub struct Options<'a> {
     pub comments: AutoClose,
     /// `editor.autoClosingOvertype`: "always", "auto" or "never".
     pub overtype: &'a str,
+    /// `editor.autoSurround`: "languageDefined", "quotes", "brackets" or "never".
+    pub surround: &'a str,
     pub word_separators: &'a str,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options { brackets: AutoClose::LanguageDefined, quotes: AutoClose::LanguageDefined, comments: AutoClose::LanguageDefined, overtype: "auto", word_separators: DEFAULT_WORD_SEPARATORS }
+        Options { brackets: AutoClose::LanguageDefined, quotes: AutoClose::LanguageDefined, comments: AutoClose::LanguageDefined, overtype: "auto", surround: "languageDefined", word_separators: DEFAULT_WORD_SEPARATORS }
     }
 }
 
@@ -84,20 +86,26 @@ impl Pair {
     }
 }
 
-/// `CharacterPairSupport`: the `autoClosingPairs`, else the brackets, and `autoCloseBefore`.
+/// `CharacterPairSupport`: the `autoClosingPairs`, else the brackets, `autoCloseBefore`, and the `surroundingPairs`, else
+/// the auto-closing pairs.
 #[derive(Default)]
 pub struct CharacterPairs {
     pub pairs: Vec<Pair>,
     auto_close_before: Option<String>,
+    surrounding: Vec<(String, String)>,
 }
 
 impl CharacterPairs {
     pub fn new(language: &str, config: &Value, brackets: Option<&[(String, String)]>) -> Self {
-        let pairs = match config["autoClosingPairs"].as_array() {
+        let pairs: Vec<Pair> = match config["autoClosingPairs"].as_array() {
             Some(pairs) => pairs.iter().enumerate().filter_map(|(i, pair)| auto_closing_pair(language, i, pair)).collect(),
             None => brackets.unwrap_or_default().iter().map(|(open, close)| Pair { open: open.clone(), close: close.clone(), not_in: Vec::new(), before_text: None }).collect(),
         };
-        CharacterPairs { pairs, auto_close_before: config["autoCloseBefore"].as_str().map(str::to_string) }
+        let surrounding = match config["surroundingPairs"].as_array() {
+            Some(surrounding) => surrounding.iter().filter_map(|pair| Some((pair[0].as_str().or(pair["open"].as_str())?.to_string(), pair[1].as_str().or(pair["close"].as_str())?.to_string()))).collect(),
+            None => pairs.iter().map(|pair| (pair.open.clone(), pair.close.clone())).collect(),
+        };
+        CharacterPairs { pairs, auto_close_before: config["autoCloseBefore"].as_str().map(str::to_string), surrounding }
     }
 
     /// `getAutoCloseBeforeSet`.
@@ -314,6 +322,58 @@ impl OpenEditor {
             false => pair.close.clone(),
         };
         Some((pair.open.clone(), close))
+    }
+
+    /// `SurroundSelectionOperation`: typing a surrounding pair's open wraps every selection in the pair, which stays
+    /// selected, between undo stops.
+    pub(super) fn surround_selection(&mut self, ch: char, auto: AutoIndent) -> Option<Vec<ContentChanged>> {
+        let close = self.surrounding_close(ch, auto)?;
+        let edits = self.each_cursor(|selection| {
+            let (start, end) = (selection.start(), selection.end());
+            let open = Replace { start, end: start, text: ch.to_string() };
+            let close = Replace { start: end, end, text: close.clone() };
+            let shift = usize::from(start.line == end.line);
+            CursorEdit::new(vec![open, close], Selection { anchor: Position::new(start.line, start.column + 1), head: Position::new(end.line, end.column + shift) })
+        });
+        Some(self.apply_between_stops(edits, TYPED).into_iter().collect())
+    }
+
+    /// `_isSurroundSelectionType` with `shouldSurroundChar`: the close of the pair `ch` opens when every selection
+    /// holds more than blanks and none is one quote typed over with a quote.
+    fn surrounding_close(&self, ch: char, auto: AutoIndent) -> Option<String> {
+        let surround = auto.closing.surround;
+        let allowed = match is_quote(ch) {
+            true => matches!(surround, "quotes" | "languageDefined"),
+            false => matches!(surround, "brackets" | "languageDefined"),
+        };
+        if !allowed {
+            return None;
+        }
+        let document = self.document();
+        let surrounding = &auto.languages.rules(&document.language_id)?.character_pairs.surrounding;
+        // Upstream keeps the pairs in a map by open, so the last one wins.
+        let (_, close) = surrounding.iter().rev().find(|(open, _)| open.chars().eq([ch]))?;
+        for selection in &self.selections {
+            let (start, end) = (selection.start(), selection.end());
+            if selection.is_empty() {
+                return None;
+            }
+            let mut selected = String::new();
+            for line in start.line..=end.line {
+                let text = &document.lines[line];
+                let from = if line == start.line { byte_offset(text, start.column) } else { 0 };
+                let to = if line == end.line { byte_offset(text, end.column) } else { text.len() };
+                selected.push_str(&text[from..to]);
+            }
+            if selected.chars().all(|c| c == ' ' || c == '\t') {
+                return None;
+            }
+            let mut chars = selected.chars();
+            if is_quote(ch) && start.line == end.line && chars.next().is_some_and(is_quote) && chars.next().is_none() {
+                return None;
+            }
+        }
+        Some(close.clone())
     }
 
     /// `_validateAutoClosedActions`, after every cursor change.
