@@ -54,3 +54,38 @@ fn a_host_restart_gives_the_extensions_the_proposals_its_window_allows(cx: &mut 
     });
     assert_eq!(running[0].description["enabledApiProposals"], json!(["activeComment"]));
 }
+
+/// abstractExtensionService.ts `_doStopExtensionHostsWithVeto`: a running debug session (debugService.ts `onWillStop`)
+/// vetoes Restart Extension Host; Cancel keeps the host, Restart Anyway stops and starts it.
+#[gpui::test]
+fn a_debug_session_vetoes_the_restart_until_confirmed(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-restart-veto-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    workbench.update(cx, |workbench, _| {
+        workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
+        workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({})));
+    });
+    let restart = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.restartExtensionHost", Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    let stopped = || receiver.try_iter().any(|message| message.method == "stopExtensionHost");
+    let answer = |button: usize, cx: &mut gpui::VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            let dialog = &workbench.dialogs[0].dialog;
+            assert_eq!((dialog.message.as_str(), dialog.detail.as_deref()), ("Please confirm restart of extensions.", Some("A debug session is still running that would terminate.")));
+            workbench.close_custom_dialog(button, cx);
+        });
+        cx.run_until_parked();
+    };
+    restart(cx);
+    answer(1, cx);
+    assert!(!stopped(), "a veto keeps the host");
+    restart(cx);
+    answer(0, cx);
+    assert!(stopped());
+}

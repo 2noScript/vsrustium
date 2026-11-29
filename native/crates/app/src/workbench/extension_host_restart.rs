@@ -15,10 +15,11 @@ use exthost::session::ForwardedRequest;
 use exthost::Runtime;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use gpui::{App, Context, Window};
+use gpui::{App, Context, PromptLevel, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::host_requests::uri_parts;
 use crate::commands::Outcome;
 use crate::host_sync::HostSync;
 use crate::main_thread::{HostRequest, WorkbenchMainThread};
@@ -28,15 +29,70 @@ use crate::markers::ReadOptions;
 impl Workbench {
     pub(super) fn register_extension_host_commands(&mut self) {
         self.commands.register("workbench.action.restartExtensionHost", |workbench, _, window, cx| {
-            workbench.restart_extension_host(window, cx);
+            workbench.restart_extension_host("An explicit request", window, cx);
             Outcome::done()
         });
     }
 
-    /// `stopExtensionHosts` then `startExtensionHosts`, with the user extensions of the current profile.
-    pub(crate) fn restart_extension_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop_extension_host(cx);
-        self.start_extension_hosts(window, cx);
+    /// `stopExtensionHosts` then, unless vetoed, `startExtensionHosts`, with the user extensions of the current profile.
+    pub(crate) fn restart_extension_host(&mut self, reason: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let stopped = self.stop_extension_hosts(reason, window, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            if stopped.await {
+                let _ = workbench.update_in(cx, |workbench, window, cx| workbench.start_extension_hosts(window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// abstractExtensionService.ts `_doStopExtensionHostsWithVeto`: the `onWillStop` listeners veto, a veto asks to
+    /// restart anyway; true when the host stopped.
+    pub(crate) fn stop_extension_hosts(&mut self, reason: &str, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let mut vetoes = Vec::new();
+        // debugService.ts
+        if !self.debug.sessions.is_empty() {
+            vetoes.push("A debug session is still running that would terminate.".to_owned());
+        }
+        // mainThreadCustomEditors.ts `MainThreadCustomEditorModel` of an editable document.
+        for document in self.webview_panels.custom_editors.documents.iter().filter(|document| document.editable) {
+            let name = uri_parts(&document.resource).ok().and_then(|(_, path)| path.file_name().map(|name| name.to_string_lossy().into_owned())).unwrap_or_default();
+            vetoes.push(format!("An extension provided editor for '{name}' is still open that would close otherwise."));
+        }
+        // customTextEditorModel.ts
+        for panel in self.webview_panels.panels.iter().filter(|panel| panel.editor.is_some()) {
+            vetoes.push(format!("An extension provided text editor for '{}' is still open that would close otherwise.", panel.title));
+        }
+        // notebookEditorInput.ts: a dirty notebook vetoes unless it saves.
+        let dirty: Vec<String> = self.host.notebooks.models.iter().filter(|model| model.dirty).map(|model| model.uri_string()).collect();
+        let mut saves = Vec::new();
+        for key in dirty {
+            let name = key.rsplit('/').next().unwrap_or_default();
+            let veto = format!("An extension provided notebook for '{name}' could not be saved.");
+            saves.push((self.save_notebook_editor(&key, cx), veto));
+        }
+        let reason = reason.to_owned();
+        cx.spawn_in(window, async move |workbench, cx| {
+            for (saved, veto) in saves {
+                if saved.await != Ok(true) {
+                    vetoes.push(veto);
+                }
+            }
+            let mut reasons: Vec<String> = Vec::new();
+            for veto in vetoes {
+                if !reasons.contains(&veto) {
+                    reasons.push(veto);
+                }
+            }
+            if !reasons.is_empty() {
+                eprintln!("Extension host was not stopped because of veto (stop reason: {reason}, veto reason: {})", reasons.join(", "));
+                let detail = reasons.join("\n -");
+                let Ok(answer) = workbench.update_in(cx, |_, window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, "Please confirm restart of extensions.", Some(&detail), &["Restart Anyway", "Cancel"], None, cx)) else { return false };
+                if !matches!(answer.await, Ok((0, _))) {
+                    return false;
+                }
+            }
+            workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx)).is_ok()
+        })
     }
 
     /// `startExtensionHosts`: a new host with the window's extensions to run.

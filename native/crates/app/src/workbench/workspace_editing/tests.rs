@@ -80,6 +80,9 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
 
     let added = workbench.update_in(cx, |workbench, window, cx| workbench.add_workspace_folders(vec![(dir.join("b"), None)], None, window, cx));
     assert_eq!(added, Ok(()));
+    // The folder change restarts the file watcher, whose thread reports to the test scheduler.
+    cx.executor().allow_parking();
+    cx.run_until_parked();
     let (file, folders, title) = workbench.read_with(cx, |workbench, _| {
         let workspace = workbench.workspace().unwrap();
         (workspace.file.clone(), workspace.folders.iter().map(|folder| folder.path.clone()).collect::<Vec<_>>(), workbench.window_title())
@@ -97,6 +100,7 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
 
     let target = dir.join("saved.code-workspace");
     workbench.update_in(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx));
+    cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().file.clone()), Some(target.clone()));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "saved (Workspace)");
     assert!(!untitled.exists(), "entering the saved workspace deletes the untitled one");
