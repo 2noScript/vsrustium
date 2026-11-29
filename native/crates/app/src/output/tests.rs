@@ -110,20 +110,21 @@ fn filters_hide_entries_and_lines() {
 
     filters.set_text("foo,!BAR");
     let plain = lines("FOO one\nfoo bar\nnothing");
-    assert_eq!(filters.hidden_lines(&plain, &[], "c"), [1..2, 2..3]);
+    let position = crate::editor::Position::new;
+    assert_eq!(filters.compute(&plain, &[], "c"), (vec![1..2, 2..3], vec![position(0, 0)..position(0, 3)]));
 
     let log = lines("2025-01-02 03:04:05.678 [info] foo\n  bar\n2025-01-02 03:04:05.679 [trace] [git] foo\n");
     let entries = parse_log_entries(&log);
-    assert_eq!(filters.hidden_lines(&log, &entries, "c"), [0..2]);
+    assert_eq!(filters.compute(&log, &entries, "c"), (vec![0..2], vec![position(2, 38)..position(2, 41)]));
     filters.set_text("");
     *filters.level_mut(Level::Trace) = false;
-    assert_eq!(filters.hidden_lines(&log, &entries, "c"), [2..3]);
+    assert_eq!(filters.compute(&log, &entries, "c").0, [2..3]);
     assert!(filters.more_filters(Some("c")));
     *filters.level_mut(Level::Trace) = true;
     filters.toggle_category("c:git");
     assert!(filters.has_category("c:git"));
     assert!(filters.more_filters(Some("c")) && !filters.more_filters(Some("d")));
-    assert_eq!(filters.hidden_lines(&log, &entries, "c"), [2..3]);
+    assert_eq!(filters.compute(&log, &entries, "c").0, [2..3]);
     filters.toggle_category("c:git");
     assert_eq!(filters.categories, ",");
 }

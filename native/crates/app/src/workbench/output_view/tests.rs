@@ -242,6 +242,18 @@ fn filters_hide_log_entries(cx: &mut TestAppContext) {
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
     cx.run_until_parked();
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "2025-01-01 10:00:00.000 [info] started\n");
+    let decorations = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.output_editor().unwrap().text_decorations.iter().map(|decoration| (decoration.key.clone(), decoration.start, decoration.end)).collect::<Vec<_>>());
+    assert_eq!(decorations(cx), []);
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.edit_output_filter(|input| input.set_value("STARTED".into()), window, cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let position = crate::editor::Position::new;
+    assert_eq!(decorations(cx), [(super::FILTER_MATCH_DECORATION.to_owned(), position(0, 31), position(0, 38))], "the include pattern's match is decorated");
+    workbench.update_in(cx, |workbench, window, cx| workbench.edit_output_filter(|input| input.set_value("!fail".into()), window, cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(decorations(cx), []);
 
     std::fs::write(&file, format!("{log}2025-01-01 10:00:00.003 [info] more\n")).unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!(["exthost", 1]));

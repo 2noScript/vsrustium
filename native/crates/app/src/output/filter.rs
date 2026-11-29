@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::editor::Position;
+
 pub(super) static LOG_ENTRY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s(\[(info|trace|debug|error|warning)\])\s(\[(.*?)\])?").unwrap());
 
 /// `LogLevel` of an entry, by its `[level]` header.
@@ -102,36 +104,50 @@ impl Filters {
         !self.trace || !self.debug || !self.info || !self.warning || !self.error || hidden_category
     }
 
-    /// `FilterController.compute`: the model lines the filters hide, ascending; with log entries an entry hides
-    /// whole, else each line on its own. `shouldShowLine`: no exclude pattern matches, and an include pattern does
-    /// when there are any.
-    pub fn hidden_lines(&self, lines: &[String], entries: &[LogEntry], channel: &str) -> Vec<Range<usize>> {
+    /// `FilterController.compute`: the model lines the filters hide, ascending, and the include pattern matches in
+    /// the shown ones; with log entries an entry hides whole, else each line on its own.
+    pub fn compute(&self, lines: &[String], entries: &[LogEntry], channel: &str) -> (Vec<Range<usize>>, Vec<Range<Position>>) {
         let mut hidden = Vec::new();
+        let mut matches = Vec::new();
         let patterns = !self.include.is_empty() || !self.exclude.is_empty();
         let include: Vec<Regex> = self.include.iter().map(|pattern| plain_text(pattern)).collect();
         let exclude: Vec<Regex> = self.exclude.iter().map(|pattern| plain_text(pattern)).collect();
-        let shows = |lines: &[String]| {
-            let matches = |pattern: &Regex| lines.iter().any(|line| pattern.is_match(line));
-            !exclude.iter().any(matches) && (include.is_empty() || include.iter().any(matches))
+        // `shouldShowLine`: no exclude pattern matches, and an include pattern does when there are any.
+        let should_show = |range: Range<usize>, matches: &mut Vec<Range<Position>>| {
+            let texts = &lines[range.clone()];
+            if exclude.iter().any(|pattern| texts.iter().any(|text| pattern.is_match(text))) {
+                return false;
+            }
+            let mut shown = include.is_empty();
+            for pattern in &include {
+                for (line, text) in range.clone().zip(texts) {
+                    let column = |byte: usize| text[..byte].chars().count();
+                    for found in pattern.find_iter(text) {
+                        shown = true;
+                        matches.push(Position::new(line, column(found.start()))..Position::new(line, column(found.end())));
+                    }
+                }
+            }
+            shown
         };
         if !entries.is_empty() {
             for entry in entries {
                 let category_hidden = entry.category.as_ref().is_some_and(|category| self.has_category(&format!("{channel}:{category}")));
-                if !self.level_shown(entry.level) || category_hidden || (patterns && !shows(&lines[entry.lines.clone()])) {
+                if !self.level_shown(entry.level) || category_hidden || (patterns && !should_show(entry.lines.clone(), &mut matches)) {
                     hidden.push(entry.lines.clone());
                 }
             }
-            return hidden;
+            return (hidden, matches);
         }
         if !patterns {
-            return hidden;
+            return (hidden, matches);
         }
-        for (line, text) in lines.iter().enumerate() {
-            if !shows(std::slice::from_ref(text)) {
+        for line in 0..lines.len() {
+            if !should_show(line..line + 1, &mut matches) {
                 hidden.push(line..line + 1);
             }
         }
-        hidden
+        (hidden, matches)
     }
 }
 

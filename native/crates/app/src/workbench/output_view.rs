@@ -14,6 +14,7 @@ use super::panel::PanelView;
 use super::bulk_text_edits::document_end;
 use super::input_box_view::{InputId, InputView};
 use super::view_filter::ViewFilter;
+use crate::editor::decoration_types::TextDecoration;
 use crate::editor::{EditReason, OpenEditor, PANEL_GROUP, TextDocument};
 use crate::input_box::InputBox;
 use crate::main_thread_status_bar::{StatusEntry, set_or_update_entry};
@@ -26,6 +27,8 @@ mod tests;
 /// output.ts `OUTPUT_VIEW_ID`.
 pub const OUTPUT_VIEW_ID: &str = "workbench.panel.output";
 const SHOW_QUIETLY_STATUS_ID: &str = "status.view.showQuietly";
+/// findDecorations.ts `_FIND_MATCH_DECORATION`, the include pattern matches of the filter.
+pub(super) const FILTER_MATCH_DECORATION: &str = "findMatch";
 
 /// outputChannelModel.ts `FileContentProvider` polls its file every 500 ms (`ThrottledDelayer(500)`).
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -287,14 +290,17 @@ impl Workbench {
         let filters = &self.output.filters;
         let filtered = !filters.include.is_empty() || !filters.exclude.is_empty() || filters.more_filters(Some(id));
         let editor = self.editors.model_mut(OUTPUT_SCHEME, Path::new(id)).expect("the output editor shows the channel");
-        let hidden = match filtered {
+        let (hidden, matches) = match filtered {
             true => {
                 let lines = &editor.document().lines;
-                filters.hidden_lines(lines, &parse_log_entries(lines), id)
+                filters.compute(lines, &parse_log_entries(lines), id)
             }
-            false => Vec::new(),
+            false => Default::default(),
         };
         editor.folding.set_hidden_areas(hidden);
+        editor.text_decorations.retain(|decoration| decoration.key != FILTER_MATCH_DECORATION);
+        let decorations = matches.into_iter().map(|range| TextDecoration { key: FILTER_MATCH_DECORATION.into(), start: range.start, end: range.end, render_options: None });
+        editor.text_decorations.extend(decorations);
     }
 
     /// The view's title actions in the panel title: the filter, the channel dropdown, Clear
