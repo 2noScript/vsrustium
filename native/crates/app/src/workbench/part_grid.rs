@@ -517,7 +517,7 @@ impl Workbench {
                 Part::ActivityBar => self.activity_bar(window, cx).into_any_element(),
                 Part::SideBar => self.part_view(Part::SideBar, cx),
                 Part::Editor => self.part_view(Part::Editor, cx),
-                Part::Panel => self.panel_part(window, cx).into_any_element(),
+                Part::Panel => self.part_view(Part::Panel, cx),
                 Part::AuxiliaryBar => self.auxiliary_bar_part(window, cx).into_any_element(),
             };
             let [x, y, w, h] = rect;

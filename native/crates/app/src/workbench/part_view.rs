@@ -71,6 +71,7 @@ impl Workbench {
                 self.side_bar(window, cx)
             }
             Part::Editor => self.in_part(super::editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx)),
+            Part::Panel => self.panel_part(window, cx),
             _ => unreachable!("{part:?} is drawn by the workbench"),
         };
         // The labels drawn above asked for the decorations they lack.

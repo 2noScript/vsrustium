@@ -82,6 +82,32 @@ fn the_side_bar_draws_again_on_a_workbench_change_and_its_own_scroll_only(cx: &m
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The panel is a cached part: a scroll of the Explorer leaves it as drawn, a workbench change draws it again.
+#[gpui::test]
+fn the_panel_stays_cached_through_a_side_bar_scroll(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("panel", cx);
+    workbench.update(cx, |workbench, cx| workbench.set_part_hidden(Part::Panel, false, cx));
+    cx.run_until_parked();
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    cx.run_until_parked();
+
+    let renders = part_renders(&workbench, Part::Panel, cx);
+    cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), modifiers: Modifiers::none(), ..Default::default() });
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).position().y), 50.);
+    assert_eq!(part_renders(&workbench, Part::Panel, cx), renders, "the Explorer's scroll reuses the panel");
+
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(part_renders(&workbench, Part::Panel, cx) > renders, "a workbench change draws the panel");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A scroll of the main part's editor draws the editor part again and leaves the side bar and the workbench alone.
 #[gpui::test]
 fn an_editor_scroll_draws_the_editor_part_alone(cx: &mut TestAppContext) {
