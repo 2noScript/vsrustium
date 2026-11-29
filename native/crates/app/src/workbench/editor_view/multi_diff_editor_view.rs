@@ -7,7 +7,7 @@
 //! (editorCommands.ts) and `_workbench.openScmMultiDiffEditor` (scmMultiDiffSourceResolver.ts).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, Context, Div, FontWeight, ScrollWheelEvent, Stateful, StyledText, Window, canvas, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use super::{EDITOR_FONT, EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::diff_editor::{Side, ZoneSide, diff_options};
-use crate::editor::{LINE_HEIGHT, OpenEditor, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
+use crate::editor::{EditReason, LINE_HEIGHT, OpenEditor, Position, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
@@ -35,6 +35,8 @@ const BINARY_PLACEHOLDER_HEIGHT: f32 = 100.;
 const FILE_LIST_SETTING: &str = "multiDiffEditor.experimental.fileList";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListHiddenStorageKey` (StorageScope.PROFILE).
 const FILE_LIST_HIDDEN_KEY: &str = "multiDiffEditor.fileListHidden";
+/// common/multiDiffEditor.ts `multiDiffEditorFileListPositionStorageKey` (StorageScope.PROFILE): `left`, else right.
+const FILE_LIST_POSITION_KEY: &str = "multiDiffEditor.fileListPosition";
 /// multiDiffEditorWithFileListWidget.ts `DEFAULT_FILE_LIST_WIDTH`.
 const FILE_LIST_WIDTH: f32 = 260.;
 /// editorOptions.ts defaults of the item's DiffEditorWidget, which unlike textEditor.ts and textDiffEditor.ts sets
@@ -67,6 +69,16 @@ impl std::ops::Deref for SideLines<'_> {
         }
     }
 }
+/// scmMultiDiffSourceResolver.ts `ScmMultiDiffSourceResolver.scheme`.
+const SCM_MULTI_DIFF_SOURCE: &str = "scm-multi-diff-source";
+
+/// An open layout debug log: the multi diff editor's model id, the log model's path and the state it last wrote.
+pub(in crate::workbench) struct MultiDiffLayoutLog {
+    multi_diff: u32,
+    log: PathBuf,
+    previous: Value,
+}
+
 impl Workbench {
     pub(in crate::workbench) fn register_multi_diff_editor_commands(&mut self) {
         self.commands.register("_workbench.openMultiDiffEditor", |workbench, args, window, cx| workbench.open_multi_diff_editor(args, window, cx));
@@ -111,6 +123,21 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        // actions.ts `SetFileListPositionAction` (`setMultiDiffEditorFileListPosition`).
+        for (id, left) in [("multiDiffEditor.positionFileListLeft", true), ("multiDiffEditor.positionFileListRight", false)] {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                if workbench.editors.active_multi_diff().is_none() || !workbench.multi_diff_file_list_enabled() {
+                    return Outcome::done();
+                }
+                let mut storage = workbench.profile_storage.lock().unwrap();
+                match left {
+                    true => storage.set(FILE_LIST_POSITION_KEY, "left".into()),
+                    false => storage.delete(FILE_LIST_POSITION_KEY),
+                }
+                cx.notify();
+                Outcome::done()
+            });
+        }
         self.commands.register("multiDiffEditor.openLayoutDebug", |workbench, _, _, cx| {
             workbench.open_multi_diff_layout_debug(cx);
             Outcome::done()
@@ -126,10 +153,29 @@ impl Workbench {
         self.multi_diff_file_list_enabled() && self.profile_storage.lock().unwrap().get(FILE_LIST_HIDDEN_KEY) != Some("true")
     }
 
-    /// actions.ts `OpenMultiDiffEditorLayoutDebugAction`: an `inmemory` jsonl model of the layout state, opened pinned.
-    // shortcut: one snapshot line, where upstream's model appends a line per layout change; until the layout is observable.
+    /// `observableMultiDiffEditorFileListPosition`.
+    fn multi_diff_file_list_on_left(&self) -> bool {
+        self.profile_storage.lock().unwrap().get(FILE_LIST_POSITION_KEY) == Some("left")
+    }
+
+    /// actions.ts `OpenMultiDiffEditorLayoutDebugAction`: an `inmemory` jsonl model in the side group whose first line
+    /// sets the layout state; multiDiffEditorLayoutDebug.ts then appends a JSON patch line per change of the state.
     fn open_multi_diff_layout_debug(&mut self, cx: &mut Context<Self>) {
-        let Some(input) = self.editors.active_multi_diff() else { return };
+        let Some(multi_diff) = self.editors.active_tab().map(|tab| tab.model_id).filter(|id| self.editors.multi_diffs.contains_key(id)) else { return };
+        let state = self.multi_diff_layout_state(multi_diff).expect("the active tab is a multi diff editor");
+        let id = self.editors.editors.len() + self.editors.models.len() + 1;
+        let path = PathBuf::from(format!("/multi-diff-editor-layout-{id}.jsonl"));
+        let line = json!({ "timestamp": now_millis(), "set": state });
+        let document = TextDocument::from_text("inmemory", &path, &format!("{line}\n"), "utf8".into(), Some("jsonl"), &self.languages, &self.settings.lock().unwrap());
+        self.activate_column(&json!(crate::workbench::webview_panels::SIDE_GROUP), Some(("inmemory", &path)));
+        self.editors.open(document, false);
+        self.multi_diff_layout_logs.push(MultiDiffLayoutLog { multi_diff, log: path, previous: state });
+        self.editors_changed(cx);
+    }
+
+    /// multiDiffEditorWidgetImpl.ts `layoutDebugState` of the multi diff editor `multi_diff`, while it is open.
+    fn multi_diff_layout_state(&self, multi_diff: u32) -> Option<Value> {
+        let input = self.editors.multi_diffs.get(&multi_diff)?;
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
         let mut offset = 0.;
@@ -141,12 +187,24 @@ impl Workbench {
             items.push(json!({ "label": label, "originalUri": uri(&file.original), "modifiedUri": uri(&file.modified), "collapsed": file.collapsed, "verticalState": { "contentHeight": height, "itemViewportOffset": offset - input.scroll_top } }));
             offset += height;
         }
-        let state = json!({ "scrollTop": input.scroll_top, "viewHeight": input.view_height.get(), "contentHeight": offset, "items": items });
-        let id = self.editors.editors.len() + self.editors.models.len() + 1;
-        let path = format!("/multi-diff-editor-layout-{id}.jsonl");
-        let document = TextDocument::from_text("inmemory", Path::new(&path), &format!("{state}\n"), "utf8".into(), Some("jsonl"), &self.languages, &self.settings.lock().unwrap());
-        self.editors.open(document, false);
-        self.editors_changed(cx);
+        Some(json!({ "scrollTop": input.scroll_top, "viewHeight": input.view_height.get(), "contentHeight": offset, "items": items }))
+    }
+
+    /// multiDiffEditorLayoutDebug.ts `createMultiDiffEditorLayoutDebugModel`'s autorun: each log whose multi diff editor
+    /// and model are open gets `{ timestamp, patch }` when the state changed.
+    pub(in crate::workbench) fn append_multi_diff_layout_logs(&mut self) {
+        for mut log in std::mem::take(&mut self.multi_diff_layout_logs) {
+            let Some(state) = self.multi_diff_layout_state(log.multi_diff) else { continue };
+            let Some(model) = self.editors.model_mut("inmemory", &log.log) else { continue };
+            let patch = json_patch(&log.previous, &state, "");
+            if !patch.is_empty() {
+                let end = Position::new(model.document().lines.len() - 1, model.document().lines.last().map_or(0, |line| line.chars().count()));
+                let line = json!({ "timestamp": now_millis(), "patch": patch });
+                drop(model.execute_edits(vec![(end, end, format!("{line}\n"), false)], None, EditReason::ApplyEdits));
+                log.previous = state;
+            }
+            self.multi_diff_layout_logs.push(log);
+        }
     }
 
     /// editorCommands.ts `_workbench.openMultiDiffEditor`: `{ multiDiffSourceUri?, title, resources?, reveal? }`.
@@ -166,7 +224,6 @@ impl Workbench {
 
     /// scmMultiDiffSourceResolver.ts `OpenScmGroupAction`: `{ title, repositoryUri, resourceGroupId }`, the group's
     /// resources sorted by path, with the `scmResourceGroup` and `scmProvider` context keys.
-    // shortcut: the group's resources when opened, where upstream's resolver follows the group; until a group change re-resolves open editors.
     fn open_scm_multi_diff_editor(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let options = args.first().cloned().unwrap_or(Value::Null);
         let repository = match uri_parts(&options["repositoryUri"]) {
@@ -174,22 +231,59 @@ impl Workbench {
             Err(error) => return Outcome::Ready(Err(error)),
         };
         let group_id = options["resourceGroupId"].as_str().unwrap_or_default();
-        let Some(provider) = self.scm.model.providers.iter().find(|provider| uri_parts(&provider.root_uri).is_ok_and(|(_, root)| root == repository)) else { return Outcome::done() };
-        let Some(group) = provider.groups.iter().find(|group| group.id == group_id) else { return Outcome::done() };
-        let mut resources: Vec<&crate::scm::Resource> = group.resources.iter().collect();
-        resources.sort_by_key(|resource| uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default());
-        let resources = resources
-            .into_iter()
-            .map(|resource| (resource.multi_diff_original.clone().unwrap_or(Value::Null), resource.multi_diff_modified.clone().unwrap_or(Value::Null), resource.uri.clone()))
-            .collect();
-        let context_keys = vec![("scmResourceGroup".to_string(), json!(group.id)), ("scmProvider".to_string(), json!(provider.id))];
-        let source = json!({ "scheme": "scm-multi-diff-source", "path": format!("{}?{group_id}", repository.display()) });
+        let Some((resources, context_keys)) = self.scm_group_resources(&repository, group_id) else { return Outcome::done() };
+        let source = json!({ "scheme": SCM_MULTI_DIFF_SOURCE, "path": format!("{}?{group_id}", repository.display()) });
         let mut input = match self.multi_diff_input(&source, &options["title"], resources) {
             Ok(input) => input,
             Err(error) => return Outcome::Ready(Err(error)),
         };
         input.context_keys = context_keys;
         self.open_multi_diff_resources(input, (Value::Null, None), window, cx)
+    }
+
+    /// `ScmResolvedMultiDiffSource.resources`: the group's resources sorted by path, and its context keys.
+    fn scm_group_resources(&self, repository: &Path, group_id: &str) -> Option<(Vec<(Value, Value, Value)>, Vec<(String, Value)>)> {
+        let provider = self.scm.model.providers.iter().find(|provider| uri_parts(&provider.root_uri).is_ok_and(|(_, root)| root == repository))?;
+        let group = provider.groups.iter().find(|group| group.id == group_id)?;
+        let mut resources: Vec<&crate::scm::Resource> = group.resources.iter().collect();
+        resources.sort_by_key(|resource| uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default());
+        let resources = resources
+            .into_iter()
+            .map(|resource| (resource.multi_diff_original.clone().unwrap_or(Value::Null), resource.multi_diff_modified.clone().unwrap_or(Value::Null), resource.uri.clone()))
+            .collect();
+        Some((resources, vec![("scmResourceGroup".to_string(), json!(group.id)), ("scmProvider".to_string(), json!(provider.id))]))
+    }
+
+    /// `ScmResolvedMultiDiffSource` observes its group's `onDidChangeResources`: every open editor of an SCM group
+    /// takes the group's new files once their models load (multiDiffEditorInput.ts keeps the documents of before
+    /// while the new ones resolve).
+    pub(in crate::workbench) fn scm_group_resources_changed(&mut self, cx: &mut Context<Self>) {
+        let mut updates = Vec::new();
+        for (id, input) in &self.editors.multi_diffs {
+            let Some(source) = input.source.as_ref().filter(|source| source.scheme == SCM_MULTI_DIFF_SOURCE) else { continue };
+            let source_path = source.path.to_string_lossy();
+            let Some((repository, group_id)) = source_path.rsplit_once('?') else { continue };
+            let Some((resources, _)) = self.scm_group_resources(Path::new(repository), group_id) else { continue };
+            let Ok(new) = self.multi_diff_input(&Value::Null, &Value::Null, resources) else { continue };
+            let same = new.files.len() == input.files.len() && new.files.iter().zip(&input.files).all(|(new, old)| new.original == old.original && new.modified == old.modified);
+            if !same {
+                updates.push((*id, new.files));
+            }
+        }
+        for (id, files) in updates {
+            let loaded = self.load_multi_diff_models(&files);
+            cx.spawn(async move |workbench, cx| {
+                let resolved = loaded.await;
+                drop(workbench.update(cx, |workbench, cx| {
+                    workbench.open_multi_diff_models(resolved, cx);
+                    let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
+                    input.set_files(files);
+                    workbench.update_multi_diff_editor();
+                    cx.notify();
+                }));
+            })
+            .detach();
+        }
     }
 
     /// scmMultiDiffSourceResolver.ts `ScmHistoryItemResolver`: a `scm-history-item` source's query names the repository
@@ -234,32 +328,12 @@ impl Workbench {
     /// `reveal` is a modified URI and the line to reveal in it.
     fn open_multi_diff_resources(&mut self, input: MultiDiffInput, reveal: (Value, Option<usize>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let reveal = side_of(&reveal.0).ok().flatten().map(|side| (side, reveal.1));
-        let missing: Vec<&Side> = input.files.iter().flat_map(|file| [&file.original, &file.modified]).flatten().filter(|side| self.editors.model(&side.scheme, &side.path).is_none()).collect();
-        let contents: Vec<_> = missing
-            .into_iter()
-            .map(|side| {
-                let uri = uri_value(&side.scheme, &side.path);
-                let content = (side.scheme != "file").then(|| self.host.call("workbench", "resolveTextContent", vec![uri.clone()]));
-                (uri, content)
-            })
-            .collect();
+        let loaded = self.load_multi_diff_models(&input.files);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let mut resolved = Vec::new();
-            for (uri, content) in contents {
-                let content = match content {
-                    Some(content) => content.await.ok().and_then(Result::ok),
-                    None => Some(Value::Null),
-                };
-                resolved.push((uri, content));
-            }
+            let resolved = loaded.await;
             let result = workbench.update_in(cx, |workbench, window, cx| {
-                for (uri, content) in resolved {
-                    // A model that does not load leaves its file with the binary file placeholder.
-                    if let Some(content) = content {
-                        workbench.try_open_document(&uri, &Value::Null, &content, false, cx).ok();
-                    }
-                }
+                workbench.open_multi_diff_models(resolved, cx);
                 workbench.show_multi_diff_editor(input, reveal, cx);
                 // multiDiffEditorWidget.ts: an open without `preserveFocus` focuses the first change.
                 window.focus(&workbench.editor_focus, cx);
@@ -269,6 +343,39 @@ impl Workbench {
         })
         .detach();
         Outcome::Pending(receiver)
+    }
+
+    /// The contents of the files' sides that have no model: a content provider's text, `Null` for a file read from disk.
+    fn load_multi_diff_models(&self, files: &[FileDiff]) -> impl std::future::Future<Output = Vec<(Value, Option<Value>)>> + use<> {
+        let missing: Vec<&Side> = files.iter().flat_map(|file| [&file.original, &file.modified]).flatten().filter(|side| self.editors.model(&side.scheme, &side.path).is_none()).collect();
+        let contents: Vec<_> = missing
+            .into_iter()
+            .map(|side| {
+                let uri = uri_value(&side.scheme, &side.path);
+                let content = (side.scheme != "file").then(|| self.host.call("workbench", "resolveTextContent", vec![uri.clone()]));
+                (uri, content)
+            })
+            .collect();
+        async move {
+            let mut resolved = Vec::new();
+            for (uri, content) in contents {
+                let content = match content {
+                    Some(content) => content.await.ok().and_then(Result::ok),
+                    None => Some(Value::Null),
+                };
+                resolved.push((uri, content));
+            }
+            resolved
+        }
+    }
+
+    fn open_multi_diff_models(&mut self, resolved: Vec<(Value, Option<Value>)>, cx: &mut Context<Self>) {
+        for (uri, content) in resolved {
+            // A model that does not load leaves its file with the binary file placeholder.
+            if let Some(content) = content {
+                self.try_open_document(&uri, &Value::Null, &content, false, cx).ok();
+            }
+        }
     }
 
     /// `openEditor` of a `MultiDiffEditorInput`: an open one of the same source is activated with the new files,
@@ -417,6 +524,7 @@ impl Workbench {
         context.insert("multiDiffEditorFileListAvailable".into(), json!(enabled));
         context.insert("multiDiffEditorFileListEnabled".into(), json!(self.multi_diff_file_list_visible()));
         context.insert("multiDiffEditorFileListVisible".into(), json!(self.multi_diff_file_list_visible()));
+        context.insert("multiDiffEditorFileListPosition".into(), json!(if self.multi_diff_file_list_on_left() { "left" } else { "right" }));
         if self.multi_diff_file_list_focus.is_focused(window) {
             context.insert("listFocus".into(), json!(true));
             context.insert("multiDiffEditorFileListFocus".into(), json!(true));
@@ -674,19 +782,18 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("{id}-hover")), HoverContent::Action { title, command }, HoverOptions::mouse()))
     }
 
-    /// multiDiffEditorWithFileListWidget.ts: the diffs, with the file list right of them while it is visible.
+    /// multiDiffEditorWithFileListWidget.ts: the diffs, with the file list on its side of them while it is visible.
     pub(super) fn multi_diff_editor_body(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let list = self.multi_diff_list(window, cx);
-        let body = div().flex_1().min_h_0().flex().child(list);
-        match self.multi_diff_file_list_visible() {
-            true => body.child(self.multi_diff_file_list(window, cx)),
-            false => body,
+        let file_list = self.multi_diff_file_list_visible().then(|| self.multi_diff_file_list(window, cx));
+        match self.multi_diff_file_list_on_left() {
+            true => div().flex_1().min_h_0().flex().children(file_list).child(list),
+            false => div().flex_1().min_h_0().flex().child(list).children(file_list),
         }
     }
 
-    /// multiDiffEditorFileList.ts in its default place right of the diffs: one row per file, its label and status
-    /// letter; a click reveals the file.
-    // shortcut: a flat list at the default width, without the tree view mode, the left position or a sash; until requested.
+    /// multiDiffEditorFileList.ts: one row per file, its label and status letter; a click reveals the file.
+    // shortcut: a flat list in input order at the default width, without the tree view mode or a sash; until requested.
     fn multi_diff_file_list(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let input = self.editors.active_multi_diff().expect("drawn for the active multi diff editor");
         let (foreground, description) = (self.color("foreground"), self.color("descriptionForeground"));
@@ -727,6 +834,7 @@ impl Workbench {
         });
         div()
             .id("multi-diff-file-list")
+            .debug_selector(|| "multi-diff-file-list".into())
             .track_focus(&self.multi_diff_file_list_focus)
             .w(px(FILE_LIST_WIDTH))
             .flex_none()
@@ -1272,3 +1380,39 @@ fn rows_height(rows: &[Row], line_height: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis())
+}
+
+/// multiDiffEditorLayoutDebug.ts `createJsonPatch`: arrays of another length and values of another kind are replaced
+/// whole, objects and arrays of one length patched per key or index; `path` is the JSON pointer of the pair.
+fn json_patch(previous: &Value, next: &Value, path: &str) -> Vec<Value> {
+    if previous == next {
+        return Vec::new();
+    }
+    let pointer = |key: &str| format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+    match (previous, next) {
+        (Value::Array(previous), Value::Array(next)) if previous.len() == next.len() => {
+            let mut operations = Vec::new();
+            for (index, (previous, next)) in previous.iter().zip(next).enumerate() {
+                operations.extend(json_patch(previous, next, &pointer(&index.to_string())));
+            }
+            operations
+        }
+        (Value::Object(previous), Value::Object(next)) => {
+            let mut operations = Vec::new();
+            for key in previous.keys().filter(|key| !next.contains_key(*key)) {
+                operations.push(json!({ "op": "remove", "path": pointer(key) }));
+            }
+            for (key, value) in next {
+                match previous.get(key) {
+                    None => operations.push(json!({ "op": "add", "path": pointer(key), "value": value })),
+                    Some(previous) => operations.extend(json_patch(previous, value, &pointer(key))),
+                }
+            }
+            operations
+        }
+        _ => vec![json!({ "op": "replace", "path": path, "value": next })],
+    }
+}

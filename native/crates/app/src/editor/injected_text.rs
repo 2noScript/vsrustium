@@ -6,7 +6,7 @@
 
 use super::cursor::Position;
 use super::folding::tracked;
-use super::{OpenEditor, char_columns, edit::end_of};
+use super::{OpenEditor, char_advance, char_columns, edit::end_of};
 
 /// Who injected the text; each owner draws its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,32 +34,33 @@ pub struct InjectedText {
     pub at_range_start: bool,
 }
 
-/// The x of every model column of one line, in editor columns from the line's start: tabs expanded as
-/// `visible_column`, the injected texts' widths added (`ModelLineProjectionData.translateToOutputPosition`).
+/// The x of every model column of one line, in editor columns from the line's start: `column_x`, the injected
+/// texts' widths added (`ModelLineProjectionData.translateToOutputPosition`).
 // shortcut: tab stops after an injected text ignore its width, where upstream counts its chars; a tab right after
 // an inlay hint draws up to one tab stop off. Count the injected chars in `visible_column` when that shows up.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineLayout {
-    /// The visible column of each char boundary, `len + 1` entries.
-    visible: Vec<usize>,
+    /// The x in columns of each char boundary without the injections (`column_x`), `len + 1` entries.
+    text_x: Vec<f32>,
     /// (char column, width) of each injection, by column.
     injections: Vec<(usize, f32)>,
 }
 
 impl LineLayout {
     pub fn new(text: &str, tab_size: usize, injections: impl IntoIterator<Item = (usize, f32)>) -> Self {
-        let mut visible = Vec::with_capacity(text.len() + 1);
-        let mut column = 0;
-        visible.push(0);
+        let mut text_x = Vec::with_capacity(text.len() + 1);
+        let (mut visible, mut x) = (0, 0.);
+        text_x.push(0.);
         for c in text.chars() {
-            column += char_columns(c, column, tab_size);
-            visible.push(column);
+            x += char_advance(c, visible, tab_size);
+            visible += char_columns(c, visible, tab_size);
+            text_x.push(x);
         }
-        LineLayout { visible, injections: injections.into_iter().collect() }
+        LineLayout { text_x, injections: injections.into_iter().collect() }
     }
 
     fn len(&self) -> usize {
-        self.visible.len() - 1
+        self.text_x.len() - 1
     }
 
     fn injected_before(&self, column: usize, including_column: bool) -> f32 {
@@ -69,13 +70,13 @@ impl LineLayout {
     /// `PositionAffinity.None`: a position at an injection is before it, as the cursor draws.
     pub fn x(&self, column: usize) -> f32 {
         let column = column.min(self.len());
-        self.visible[column] as f32 + self.injected_before(column, false)
+        self.text_x[column] + self.injected_before(column, false)
     }
 
     /// `PositionAffinity.Right`: where the char at `column` starts, after the injections at it.
     pub fn char_x(&self, column: usize) -> f32 {
         let column = column.min(self.len());
-        self.visible[column] as f32 + self.injected_before(column, true)
+        self.text_x[column] + self.injected_before(column, true)
     }
 
     /// `convertModelRangeToViewRange`: an empty range sits before the injections at it; a range starts after
@@ -108,9 +109,9 @@ impl LineLayout {
         self.len()
     }
 
-    /// `column_at` as the visible column of the model text alone, which the click handlers take.
+    /// `column_at` as the x of the model text alone, which the click handlers take.
     pub fn model_visible(&self, x: f32) -> f32 {
-        self.visible[self.column_at(x)] as f32
+        self.text_x[self.column_at(x)]
     }
 
     pub fn injection_column(&self, index: usize) -> usize {
@@ -119,7 +120,7 @@ impl LineLayout {
 
     /// The injections of the line with their x, for drawing.
     pub fn injection_x(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
-        self.injections.iter().enumerate().map(|(index, &(column, _))| (index, self.visible[column.min(self.len())] as f32 + self.injections[..index].iter().map(|(_, width)| width).sum::<f32>()))
+        self.injections.iter().enumerate().map(|(index, &(column, _))| (index, self.text_x[column.min(self.len())] + self.injections[..index].iter().map(|(_, width)| width).sum::<f32>()))
     }
 }
 

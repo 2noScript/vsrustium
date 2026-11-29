@@ -17,7 +17,7 @@ use super::list_scroll::ListId;
 use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_BUTTON_FORM, REPLY_EDITOR_FORM, ThreadWidget};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
-use crate::editor::{OpenEditor, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, visible_column};
+use crate::editor::{OpenEditor, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -333,7 +333,7 @@ impl CodeGeometry<'_> {
         let document = self.editor.document();
         let text = &document.lines[line];
         let injected: f32 = self.editor.injected_text_on(line).iter().map(|injection| if injection.owner == InjectionOwner::Color { 1. } else { injection.columns }).sum();
-        visible_column(text, text.chars().count(), document.indentation.tab_size) as f32 + injected
+        column_x(text, text.chars().count(), document.indentation.tab_size) + injected
     }
 }
 

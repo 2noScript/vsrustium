@@ -64,6 +64,8 @@ pub enum MenuId {
     EditorSplitMoveSubmenu,
     /// `MenuId.DiffEditorViewSubmenu`: the editor title `...`'s Diff View.
     DiffEditorViewSubmenu,
+    /// `MenuId.MultiDiffEditorFilesViewAndPosition`: the multi diff editor title `...`'s Files View & Position.
+    MultiDiffEditorFilesViewAndPosition,
     /// `MenuId.EmptyEditorGroupContext`: the context menu of an empty editor group.
     EmptyEditorGroupContext,
     StickyScrollContext,
@@ -79,6 +81,10 @@ pub enum MenuId {
     ScmSourceControlTitle,
     /// `MenuId.SCMSourceControlInline`: a Repositories view row's actions.
     ScmSourceControlInline,
+    /// `MenuId.SCMArtifactGroupContext`: an artifact group row's actions in the Repositories view.
+    ScmArtifactGroupContext,
+    /// `MenuId.SCMArtifactContext`: an artifact row's actions and context menu.
+    ScmArtifactContext,
     /// scmViewPane.ts `Menus.ViewSort`: the View & Sort submenu.
     ScmViewSort,
     /// scmViewPane.ts `Menus.Repositories`: the View & Sort submenu's Repositories submenu.
@@ -471,6 +477,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     // editor.contribution.ts: the editor title's `...` (its groups but `navigation`). Lock Group is a title icon in an
     // editor window and Maximize Group needs several groups.
     (MenuId::EditorTitle, Some(MenuId::DiffEditorViewSubmenu), "", "Diff View", "1_diff", 10., Some("isInDiffEditor && !isSessionsWindow"), None),
+    // multiDiffEditor/browser/actions.ts: Files View & Position, the file list's sides.
+    (MenuId::EditorTitle, Some(MenuId::MultiDiffEditorFilesViewAndPosition), "", "Files View & Position", "z_files", 0., Some("activeEditor == 'multiDiffEditor' && config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable && !isSessionsWindow"), None),
     (MenuId::EditorTitle, None, "workbench.action.showEditorsInGroup", "Show Opened Editors", "3_open", 10., Some("!editorPartModal"), None),
     (MenuId::EditorTitle, None, "workbench.action.closeEditorsInGroup", "Close All", "5_close", 10., Some("!editorPartModal"), None),
     (MenuId::EditorTitle, None, "workbench.action.closeUnmodifiedEditors", "Close Saved", "5_close", 20., Some("!editorPartModal"), None),
@@ -743,6 +751,13 @@ pub fn workbench_menus() -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Expr::deserialize(&toggled)), alt: None };
         items.push(MenuItem { menu: MenuId::DiffEditorViewSubmenu, entry, title: title.into(), group: "1_view".into(), order, when: when.and_then(Expr::deserialize) });
     }
+    // multiDiffEditor/browser/actions.ts `SetFileListPositionAction`, checked by the list's position.
+    let file_list = Expr::deserialize("activeEditor == 'multiDiffEditor' && config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable");
+    for (id, title, position, order) in [("multiDiffEditor.positionFileListLeft", "On the Left", "left", 1.), ("multiDiffEditor.positionFileListRight", "On the Right", "right", 2.)] {
+        let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListPosition == '{position}'")));
+        let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };
+        items.push(MenuItem { menu: MenuId::MultiDiffEditorFilesViewAndPosition, entry, title: title.into(), group: "2_position".into(), order, when: file_list.clone() });
+    }
     // terminal.stickyScroll.contribution.ts: Toggle Sticky Scroll, checked by its setting.
     let entry = Entry::Command { id: "workbench.action.terminal.toggleStickyScroll".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("config.terminal.integrated.stickyScroll.enabled == true")), alt: None };
     items.push(MenuItem { menu: MenuId::TerminalStickyScrollContext, entry, title: "Sticky Scroll".into(), group: String::new(), order: 0., when: None });
@@ -833,7 +848,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 38] = [
+const API_MENUS: [(&str, MenuId); 40] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -854,6 +869,8 @@ const API_MENUS: [(&str, MenuId); 38] = [
     ("scm/sourceControl", MenuId::ScmSourceControl),
     ("scm/repositories/title", MenuId::ScmSourceControlTitle),
     ("scm/repository", MenuId::ScmSourceControlInline),
+    ("scm/artifactGroup/context", MenuId::ScmArtifactGroupContext),
+    ("scm/artifact/context", MenuId::ScmArtifactContext),
     ("scm/history/title", MenuId::ScmHistoryTitle),
     ("scm/historyItem/context", MenuId::ScmHistoryItemContext),
     ("timeline/title", MenuId::TimelineTitle),

@@ -139,7 +139,18 @@ impl Workbench {
             }
             return Outcome::done();
         }
+        if method == "$onDidChangeArtifacts" {
+            if let Some(handle) = args.first().and_then(Value::as_u64) {
+                self.refresh_scm_artifacts(handle, cx);
+            }
+            return Outcome::done();
+        }
         let change = self.scm.model.apply(method, args);
+        if method == "$onDidChangeHistoryProviderCurrentHistoryItemRefs"
+            && let Some(handle) = args.first().and_then(Value::as_u64)
+        {
+            self.refresh_scm_artifacts(handle, cx);
+        }
         if !method.starts_with("$setInput") && !method.starts_with("$showValidation") {
             self.quick_diffs.generation += 1;
         }
@@ -147,6 +158,9 @@ impl Workbench {
             ScmChange::None => return Outcome::done(),
             ScmChange::Registered(handle) => self.scm_registered(handle, args.get(7).cloned().unwrap_or(Value::Null), cx),
             ScmChange::Changed => {}
+        }
+        if method == "$spliceResourceStates" {
+            self.scm_group_resources_changed(cx);
         }
         let handle = args.first().and_then(Value::as_u64);
         if method == "$setInputBoxValue"
@@ -567,13 +581,13 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_scm_source_control_menu(handle, Vec::new(), event.position, window, cx)))
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, TWISTIE, 16., foreground))
-            .children(self.scm_repository_parts(provider, MenuId::ScmTitle, foreground, window, cx))
+            .children(self.scm_repository_parts(provider, MenuId::ScmTitle, gpui::FontWeight::BOLD, foreground, window, cx))
     }
 
     /// scmRepositoryRenderer.ts `RepositoryRenderer`: the repository icon (`repo-selected` while shown among several),
-    /// the bold name (`parent / name` in explorer mode) with a description telling same-named repositories apart,
+    /// the name (`parent / name` in explorer mode) with a description telling same-named repositories apart,
     /// then the status bar commands and `menu`'s actions, and the count per `scm.providerCountBadge`.
-    pub(super) fn scm_repository_parts(&self, provider: &Provider, menu: MenuId, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn scm_repository_parts(&self, provider: &Provider, menu: MenuId, name_weight: gpui::FontWeight, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let handle = provider.handle;
         let repositories = self.scm_repositories();
         let icon = match provider.icon.as_deref() {
@@ -652,7 +666,7 @@ impl Workbench {
         });
         let mut parts = vec![
             self.icon(icon, 18., 16., foreground).pr(px(2.)).into_any_element(),
-            div().flex_none().min_w_0().overflow_hidden().whitespace_nowrap().font_weight(gpui::FontWeight::BOLD).child(name).into_any_element(),
+            div().flex_none().min_w_0().overflow_hidden().whitespace_nowrap().font_weight(name_weight).child(name).into_any_element(),
         ];
         parts.extend(description.map(|description| div().ml(px(6.)).flex_none().whitespace_nowrap().text_size(px(12.)).opacity(0.7).child(description).into_any_element()));
         parts.push(div().flex_1().min_w(px(24.)).flex().justify_end().child(toolbar).into_any_element());

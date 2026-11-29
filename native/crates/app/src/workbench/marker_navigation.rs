@@ -10,7 +10,7 @@ use super::Workbench;
 use super::hover::HoverOptions;
 use crate::commands::Outcome;
 use crate::editor::marker_decorations::validate;
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, visible_column};
+use crate::editor::{LINE_HEIGHT, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, column_x};
 use crate::languages::Languages;
 use crate::markers::{ERROR, INFO, Marker, MarkerService, ReadOptions, WARNING};
 
@@ -364,7 +364,7 @@ impl Workbench {
         let anchor = zone.anchor.expect("marker zones follow a line");
         let line = &editor.document().lines[anchor.line];
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + visible_column(line, arrow_column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left;
+        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {

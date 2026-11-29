@@ -1035,12 +1035,15 @@ What to do (milestone 21, in order):
 ## Accepted platform differences
 
 GPUI or Rust std limits Artur accepted as differences from 1.147.0; one line each.
-- Dotted borders draw dashed (GPUI has no dotted border): the Explorer's selection outline, the quick input's inactive focus outline, the search editor's high contrast match border.
-- No element transforms: the quick input opens (250ms) and closes (150ms) as a fade without its 0.97/0.99 scale; frosted glass context menus open without their 0.97 scale.
+- Dotted borders draw dashed (GPUI has no dotted border): the Explorer's selection outline, the quick input's inactive focus outline, the search editor's high contrast match border, the editor's high contrast find match, selection highlight and word highlight borders. The 2px dotted `.squiggly-hint` and dashed `.squiggly-unnecessary` bottom borders draw solid (a single dashed side is wrong at its ends in GPUI's quad shader).
+- No element transforms: the quick input opens (250ms) and closes (150ms) as a fade without its 0.97/0.99 scale; frosted glass context menus and the action widget open without their 0.97 scale.
 - No `all-scroll` cursor in GPUI: the editor keeps its cursors during a middle scroll session.
 - GPUI's StyledText holds no inline elements: a dialog's message icon sits beside the text, so wraps under it differ.
 - GPUI text runs carry no font size: code spans of setting descriptions keep 13px where settingsEditor2.css sets 11px.
 - No screen reader announcements: the search editor's match navigation has no `alert`.
 - Terminal persistence serializes the alternate screen when one is active, not the normal buffer: alacritty_terminal keeps `Term::inactive_grid` private (terminal/serialize.rs).
-- No ICU collation in Rust std: `localeCompare` (command palette, terminal suggest `ignorePunctuation`) and `compareFileNames` follow a few ASCII rules; non-ASCII punctuation and accents sort by code point.
+- No ICU collation in Rust std: `localeCompare` (command palette, terminal suggest `ignorePunctuation`) and `compareFileNames` follow a few ASCII rules; non-ASCII punctuation and accents sort by code point. `editor.wordSegmenterLocales` keeps any well-formed BCP 47 tag, where V8 drops tags ICU has no segmenter data for.
 - GPUI text runs have no overline, double underline, baseline shift, font family or animation: the Debug Console drops SGR 53 (overline), 5/6 (blink), 10-20 (fonts) and 73/74 (super/subscript), and draws 21 (double underline) as a single underline.
+- GPUI's line wrapper counts a trailing space before a break where Chrome hangs it: the editor placeholder's 450px max width is 454px (editor_placeholder.rs), so a 450 to 454px line without a space there stays unwrapped.
+- GPUI has no CPU glyph raster: minimap scales 2 and 3 stretch the prebaked scale 2 table where upstream downsamples the bold 16px editor font (minimap.rs `CharRenderer::create`).
+- No focusable synthetic accessibility nodes: Read Line with Inlay Hints announces through the live region, not a focused aria element (inlay_hints_accessibility.rs).

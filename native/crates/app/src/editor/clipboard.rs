@@ -1,10 +1,11 @@
 //! clipboard.ts and clipboardUtils.ts on the editor side: the rich text copy (`getRichTextToCopy`,
 //! textToHtmlTokenizer.ts `tokenizeLineToHTML`) and the column block paste (columnSelectionPasteCommand.ts).
 
-use icu_segmenter::GraphemeClusterSegmenter;
 use serde_json::Value;
 
 use super::edit::{Command, Replace, overtype_end};
+use super::cursor::{column_from_visible, visible_column_from_column};
+use super::minimap::is_full_width_character;
 use super::{Position, Selection};
 
 /// `EDITOR_FONT_DEFAULTS.fontFamily` on macOS.
@@ -121,7 +122,7 @@ pub fn tokenize_line_to_html(text: &str, tokens: &[HtmlToken], color_map: &[Stri
         let mut part = String::new();
         while char_index < token.end && char_index < end_offset {
             let c = chars[char_index];
-            width += if is_full_width(c) { 2 } else if c == '\t' { 0 } else { 1 };
+            width += if is_full_width_character(c as u32) { 2 } else if c == '\t' { 0 } else { 1 };
             if char_index < start_offset {
                 if c == '\t' {
                     width += tab_size - width % tab_size;
@@ -228,11 +229,6 @@ fn inline_style(token: &HtmlToken, color_map: &[String]) -> String {
     style
 }
 
-/// strings.ts `isFullWidthCharacter`.
-fn is_full_width(c: char) -> bool {
-    matches!(c as u32, 0x2E80..=0xD7AF | 0xF900..=0xFAFF | 0xFF01..=0xFF5E)
-}
-
 /// `ColumnSelectionPasteCommand`: the lines of a copied column block pasted from the selection down, at the
 /// selection's visible column, each padded with spaces to the block's width; lines past the end are appended
 /// indented to that column. The cursor ends after the last line's text.
@@ -253,7 +249,7 @@ pub fn column_selection_paste(lines: &[String], selection: Selection, text: &[St
         let (range, line_text) = match index {
             0 => (selection, line_text.clone()),
             _ => {
-                let at = column_from_visible_column(&lines[line], column, tab_size);
+                let at = column_from_visible(&lines[line], column, tab_size);
                 let mut padded = line_text.clone();
                 if at == lines[line].chars().count() {
                     let end_column = visible_column_from_column(&lines[line], at, tab_size);
@@ -277,50 +273,6 @@ fn pad_to_block_width(text: &[String], column: usize, tab_size: usize) -> Vec<St
     }).collect();
     let block_end = ends.iter().copied().fold(column, usize::max);
     text.iter().zip(ends).map(|(line, end)| format!("{line}{}", " ".repeat(block_end - end))).collect()
-}
-
-/// The graphemes of `line` as (first char column, char column after it, first code point).
-fn graphemes(line: &str) -> Vec<(usize, usize, char)> {
-    let breaks: Vec<usize> = GraphemeClusterSegmenter::new().segment_str(line).collect();
-    let column = |byte: usize| line[..byte].chars().count();
-    breaks.windows(2).map(|pair| (column(pair[0]), column(pair[1]), line[pair[0]..].chars().next().expect("a grapheme has a char"))).collect()
-}
-
-/// `CursorColumns._nextVisibleColumn`.
-fn next_visible_column(c: char, visible: usize, tab_size: usize) -> usize {
-    match c {
-        '\t' => visible + tab_size - visible % tab_size,
-        c if is_full_width(c) || is_emoji_imprecise(c) => visible + 2,
-        _ => visible + 1,
-    }
-}
-
-/// `CursorColumns.visibleColumnFromColumn` over graphemes. shortcut: the rest of the port counts one visible
-/// column per char (editor.rs `visible_column`); move it here once wide chars are drawn two columns wide.
-fn visible_column_from_column(line: &str, column: usize, tab_size: usize) -> usize {
-    let text: String = line.chars().take(column).collect();
-    graphemes(&text).into_iter().fold(0, |visible, (_, _, c)| next_visible_column(c, visible, tab_size))
-}
-
-/// `CursorColumns.columnFromVisibleColumn`: the grapheme edge nearest `visible`, the earlier one on a tie.
-fn column_from_visible_column(line: &str, visible: usize, tab_size: usize) -> usize {
-    if visible == 0 {
-        return 0;
-    }
-    let (mut before_visible, mut before_column) = (0, 0);
-    for (_, after_column, c) in graphemes(line) {
-        let after_visible = next_visible_column(c, before_visible, tab_size);
-        if after_visible >= visible {
-            return if after_visible - visible < visible - before_visible { after_column } else { before_column };
-        }
-        (before_visible, before_column) = (after_visible, after_column);
-    }
-    line.chars().count()
-}
-
-/// strings.ts `isEmojiImprecise`.
-fn is_emoji_imprecise(c: char) -> bool {
-    matches!(c as u32, 0x1F1E6..=0x1F1FF | 8986 | 8987 | 9200 | 9203 | 9728..=10175 | 11088 | 11093 | 127744..=128591 | 128640..=128764 | 128992..=129008 | 129280..=129535 | 129648..=129782)
 }
 
 #[cfg(test)]
