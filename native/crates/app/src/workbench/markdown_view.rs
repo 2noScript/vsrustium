@@ -19,8 +19,11 @@ pub(super) struct MarkdownStyle {
     pub foreground: Rgba,
     /// `MarkdownRenderOptions.actionHandler`: what a link click does in place of `open_markdown_link`.
     pub action_handler: Option<fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>)>,
-    /// A `code` span's color on no background, where the hover's draws on `textCodeBlock.background`.
+    /// A `code` span's color, the text's when none.
     pub code_foreground: Option<Rgba>,
+    /// A `code` span's background: `textCodeBlock.background` only in hovers, suggest details and parameter hints
+    /// (hover.css, suggest.css, parameterHints.css).
+    pub code_background: Option<Rgba>,
 }
 
 impl Workbench {
@@ -126,11 +129,10 @@ impl Workbench {
         row.into_any_element()
     }
 
-    /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font on `textCodeBlock.background`,
+    /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font with the style's code colors,
     /// links in `textLink.foreground` that open on click, a focused one in a 1px `focusBorder` outline.
     fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> AnyElement {
         let link_color = self.color("textLink.foreground");
-        let code_background = self.color("textCodeBlock.background");
         let mut runs = Vec::new();
         let mut links = Vec::new();
         let mut offset = 0;
@@ -140,10 +142,10 @@ impl Workbench {
             let Some(span) = span else { return run };
             if span.code {
                 font = gpui::font(EDITOR_FONT);
-                match style.code_foreground {
-                    Some(color) => run.color = color.into(),
-                    None => run.background_color = Some(code_background.into()),
+                if let Some(color) = style.code_foreground {
+                    run.color = color.into();
                 }
+                run.background_color = style.code_background.map(Into::into);
             }
             if span.bold {
                 font.weight = FontWeight::BOLD;
