@@ -25,6 +25,20 @@ fn the_features_are_sorted_by_label_after_the_runtime_status() {
     assert_eq!(labels(false), ["Activation Events", "Colors", "Commands", "Themes"]);
 }
 
+/// extensionFeaturesTab.ts `RuntimeStatusMarkdownRenderer`: the Uncaught Errors from `$onExtensionRuntimeError`
+/// (errors.ts `getErrorMessage`) and the extension point Messages after the activation.
+#[test]
+fn the_runtime_status_lists_uncaught_errors_and_messages() {
+    let id = "Test.Runtime-Status";
+    crate::perf::extension_runtime_error(&[json!({ "value": id }), json!({ "message": "boom", "stack": "Error: boom\n    at x" })]);
+    crate::perf::extension_runtime_error(&[json!({ "value": id }), json!({ "message": "", "stack": "TypeError: bad\n    at y" })]);
+    crate::perf::extension_point_message(id, crate::notifications::Severity::Warning, "a warning".into());
+    crate::perf::extension_point_message(id, crate::notifications::Severity::Warning, "a warning".into());
+    let id = "test.runtime-status";
+    let markdown = super::runtime_status_markdown(None, &crate::perf::runtime_errors(id), &crate::perf::messages(id));
+    assert_eq!(markdown, "### Activation\n\nNot yet activated\n ### Uncaught Errors (2)\n$(error)&nbsp;boom\n\n$(error)&nbsp;TypeError: bad\n\n\n ### Messages (1)\n$(warning)&nbsp;a warning\n\n");
+}
+
 #[test]
 fn commands_list_their_keybindings_and_menus_with_the_implicit_command_palette() {
     let manifest = json!({ "contributes": {
