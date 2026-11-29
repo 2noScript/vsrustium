@@ -11,16 +11,16 @@ Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). V
 
 ```mermaid
 pie showData
-    "verified" : 368
-    "ported" : 71
+    "verified" : 370
+    "ported" : 69
     "removed" : 126
     "n/a" : 28
 ```
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| workbench contribution | 46 | 26 | 30 | 3 | `█████████████░░░░░░░ 64%` |
-| src/vs/platform | 63 | 6 | 30 | 13 | `██████████████████░░ 91%` |
+| workbench contribution | 47 | 25 | 30 | 3 | `█████████████░░░░░░░ 65%` |
+| src/vs/platform | 64 | 5 | 30 | 13 | `███████████████████░ 93%` |
 | built-in extension | 89 | 0 | 6 | 0 | `████████████████████ 100%` |
 | MainThread* shape (Rust side) | 51 | 8 | 30 | 0 | `█████████████████░░░ 86%` |
 | workbench service | 56 | 10 | 23 | 7 | `█████████████████░░░ 85%` |
@@ -31,21 +31,14 @@ pie showData
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **368** | **71** | **126** | **28** | `█████████████████░░░ 84%` |
+| **all** | **370** | **69** | **126** | **28** | `█████████████████░░░ 84%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
 
 ## Download
 
-Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, one zip per Mac:
-
-| Mac | file |
-|---|---|
-| Apple silicon (arm64), M1 and later | `VSRustium-<version>-darwin-arm64.zip` |
-| Intel (x64) | `VSRustium-<version>-darwin-x64.zip` |
-
-The app updates itself from there, with the build for its Mac:
+Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, for Apple silicon. The app updates itself from there:
 
 | channel | builds | setting |
 |---|---|---|

@@ -99,6 +99,7 @@ impl Workbench {
         let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_registry(config::registry::Registry::with_extensions(&described));
+        self.observe_relaunch_settings();
         self.status_entries = crate::main_thread_status_bar::static_entries(&extensions);
         self.set_running_extensions(extensions, cx);
         self.configuration_changed(&change, before, cx);

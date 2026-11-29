@@ -133,14 +133,8 @@ async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_wi
         }
     }
     let _ = workbench.update_in(cx, |workbench, window, cx| {
-        let is_file = matches!(openable, Openable::File(_));
-        if workbench.open_window(vec![openable], new_window, window, cx) && is_file {
-            if let Some((line, column)) = line {
-                let selection = json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column });
-                let uri = Uri { scheme: "file".into(), path: path.to_string_lossy().into_owned(), ..Uri::default() };
-                drop(workbench.try_show_text_document(&uri.to_json(), &json!({ "selection": selection }), window, cx));
-            }
-        }
+        let at = line.map(|(line, column)| (line as u32, column as u32));
+        workbench.open_window(vec![openable], at, new_window, window, cx);
     });
     true
 }
@@ -282,6 +276,29 @@ mod tests {
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
         assert_eq!(opened, Some((file, 1)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// app.ts `handleProtocolUrl`: `windowId=_blank` opens the file in a new window (`forceNewWindow`), at its line.
+    #[gpui::test]
+    fn a_file_url_for_a_new_window_opens_the_file_there(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-url-new-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
+        let url = format!("{URL_PROTOCOL}://file{}:2:1?windowId=_blank", file.display());
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_protocol_url(&url, window, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_none()), "this window opens nothing");
+        let others: Vec<gpui::Entity<Workbench>> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).collect());
+        let opened: Vec<_> = others.iter().filter(|other| **other != workbench).map(|other| other.read_with(cx, |other, _| other.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)))).collect();
+        assert_eq!(opened, [Some((file, 1))]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
