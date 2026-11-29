@@ -119,7 +119,6 @@ Session audit-platform (branch `port-audit-platform`). Classified and accepted b
 Class 3:
 - [ ] exthost/session.rs:755 generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe (seam/rpc) L
 - [ ] config/workspace.rs:101 folders of non-file schemes (platform/workspace), with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace (MainThreadExtensionService) L
-- [ ] exthost/settings_file_system.rs:3 `vscode://defaultsettings` only through openTextDocument (MainThreadFileSystem) M
 - [ ] config/json_schema.rs:13 schema registries of installed extensions (platform/jsonschemas) L
 - [ ] host_sync.rs:179 notebook cells: only rendered ones (MainThreadTextEditors) M
 - [ ] nls.rs:29 per-module messages (workbench/services/localization) M

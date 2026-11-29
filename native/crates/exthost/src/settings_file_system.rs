@@ -1,7 +1,6 @@
 //! `SettingsFileSystemProvider` (workbench/contrib/preferences/common/settingsFilesystemProvider.ts): the read-only
-//! `vscode` scheme serving the JSON schemas of the contribution registry and their file associations.
-// shortcut: `vscode://defaultsettings/...` content is built in the app crate, so only `openTextDocument` reaches it
-// (host_requests.rs); `workspace.fs` reads of it fail until that content moves below the app crate.
+//! `vscode` scheme serving the JSON schemas of the contribution registry, their file associations, and the
+//! `vscode://defaultsettings` documents, whose content the workbench builds (`getDefaultSettingsContent`).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,7 +13,7 @@ pub const CAPABILITIES: u32 = PROVIDER_READONLY + 2;
 
 const SCHEMA_ASSOCIATIONS: &str = "vscode://schemas-associations/schemas-associations.json";
 
-pub fn read_file(settings: &Settings, resource: &Resource) -> files::Result<Vec<u8>> {
+pub fn read_file(settings: &Settings, resource: &Resource, default_settings_content: Option<String>) -> files::Result<Vec<u8>> {
     let content = match resource.authority.as_str() {
         // `getSchemaContent`: an unregistered schema is the empty schema.
         "schemas" => match referenced_schema(resource) {
@@ -25,14 +24,16 @@ pub fn read_file(settings: &Settings, resource: &Resource) -> files::Result<Vec<
         },
         // Only chat registers schema associations, and the port has no chat.
         "schemas-associations" => r#"{"schemas":[]}"#.to_string(),
+        "defaultsettings" => default_settings_content.ok_or_else(|| not_found(resource))?,
         _ => return Err(not_found(resource)),
     };
     Ok(content.into_bytes())
 }
 
-pub fn stat(settings: &Settings, resource: &Resource) -> files::Result<Stat> {
+pub fn stat(settings: &Settings, resource: &Resource, default_settings_content: Option<String>) -> files::Result<Stat> {
     let uri = uri_string(resource);
-    if referenced_schema(resource).is_none() && schema(settings, resource).is_none() && uri != SCHEMA_ASSOCIATIONS && uri != KEYBINDINGS_SCHEMA_ID && uri != INLINE_COMPLETION_PROVIDERS_SCHEMA_ID {
+    let is_default_settings = resource.authority == "defaultsettings" && default_settings_content.is_some();
+    if !is_default_settings && referenced_schema(resource).is_none() && schema(settings, resource).is_none() && uri != SCHEMA_ASSOCIATIONS && uri != KEYBINDINGS_SCHEMA_ID && uri != INLINE_COMPLETION_PROVIDERS_SCHEMA_ID {
         return Err(not_found(resource));
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_millis() as u64;
@@ -56,4 +57,23 @@ fn uri_string(resource: &Resource) -> String {
 
 fn not_found(resource: &Resource) -> files::FileError {
     files::provider_error(FILE_NOT_FOUND, format!("{} not found", uri_string(resource)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use config::registry::Registry;
+
+    use super::*;
+
+    #[test]
+    fn default_settings_are_read_and_stated_with_the_workbench_content() {
+        let settings = Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None);
+        let resource = Resource { scheme: "vscode".into(), authority: "defaultsettings".into(), path: "/defaultSettings.jsonc".into(), query: String::new() };
+        assert_eq!(read_file(&settings, &resource, Some("{}".into())).unwrap(), b"{}");
+        assert_eq!(stat(&settings, &resource, Some("{}".into())).unwrap().file_type, FILE);
+        assert_eq!(files::provider_code(&read_file(&settings, &resource, None).unwrap_err()), FILE_NOT_FOUND);
+        assert_eq!(files::provider_code(&stat(&settings, &resource, None).unwrap_err()), FILE_NOT_FOUND);
+    }
 }
