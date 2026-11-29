@@ -522,21 +522,21 @@ fn codicon_file(text: &str) -> &'static str {
     }
 }
 
-/// languageStatus.css `wiggle`: turns 0.04 and back while growing to 1.2x, over 0.8s.
-// shortcut: linear between keyframes where CSS eases each one; ease them if the motion looks off next to VS Code.
 fn wiggle(delta: f32) -> Transformation {
+    let (turn, scale) = wiggle_frame(delta);
+    // `percentage` asserts 0..=1 and the wiggle turns -0.04.
+    Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU)).with_scaling(size(scale, scale))
+}
+
+/// languageStatus.css `wiggle`: turns 0.04 and back while growing to 1.2x, over 0.8s, each keyframe eased (CSS `ease`).
+fn wiggle_frame(delta: f32) -> (f32, f32) {
     const FRAMES: [(f32, f32, f32); 6] = [(0., 0., 1.), (0.15, 0.04, 1.1), (0.3, -0.04, 1.2), (0.45, 0.04, 1.1), (0.6, -0.04, 1.2), (1., 0., 1.)];
-    let mut turn = 0.;
-    let mut scale = 1.;
     for pair in FRAMES.windows(2) {
         let ((start, from_turn, from_scale), (end, to_turn, to_scale)) = (pair[0], pair[1]);
         if delta <= end {
-            let t = (delta - start) / (end - start);
-            turn = from_turn + (to_turn - from_turn) * t;
-            scale = from_scale + (to_scale - from_scale) * t;
-            break;
+            let t = super::editor_view::ease((delta - start) / (end - start));
+            return (from_turn + (to_turn - from_turn) * t, from_scale + (to_scale - from_scale) * t);
         }
     }
-    // `percentage` asserts 0..=1 and the wiggle turns -0.04.
-    Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU)).with_scaling(size(scale, scale))
+    (0., 1.)
 }
