@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 use config::configuration::Overrides;
 use exthost::extension_management::Job;
-use exthost::gallery::{Gallery, Operation};
+use exthost::gallery::{ExtensionInfo, Gallery, Operation};
 use exthost::scan::ScannedExtension;
 use futures::channel::oneshot;
-use gpui::{Context, PromptLevel, Window};
+use gpui::{Context, PromptLevel, Task, Window};
 use serde_json::Value;
 
 use super::Workbench;
@@ -16,7 +16,7 @@ use super::host_requests::uri_parts;
 use crate::commands::Outcome;
 use crate::file_dialog::FileDialog;
 use exthost::main_thread::serialized_error;
-use crate::notifications::Severity;
+use crate::notifications::{Notification, Progress, Severity};
 
 /// `SELECT_INSTALL_VSIX_EXTENSION_COMMAND_ID`.
 const SELECT_INSTALL_VSIX: &str = "workbench.extensions.action.installVSIX";
@@ -153,11 +153,12 @@ impl Workbench {
             self.refresh_extensions_views(cx);
         }
         let trusted = self.user_trusted_publishers();
+        let gallery = self.gallery();
+        let download_gallery = self.gallery();
         let lookup = cx.background_executor().spawn(async move {
             if builtin {
                 anyhow::bail!("The extension '{id}' cannot be installed because it was not found.");
             }
-            let gallery = Gallery::open_vsx(&crate::VERSION);
             let extension = gallery.installable_extension(&id, version.as_deref(), pre_release)?;
             let others = super::trusted_publishers::other_untrusted_publishers(&gallery, &extension, &trusted);
             Ok((extension, others))
@@ -167,13 +168,13 @@ impl Workbench {
             // `installFromGallery`: `checkForTrustedPublishers` runs before the download.
             let download = async {
                 let (extension, others) = lookup.await?;
-                let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&extension, others, cx))??;
+                let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(std::slice::from_ref(&extension), others, cx))??;
                 if let Some(trust) = trust
                     && !trust.await.unwrap_or(false)
                 {
                     anyhow::bail!(super::trusted_publishers::CANCELED);
                 }
-                let gallery = Gallery::open_vsx(&crate::VERSION);
+                let gallery = download_gallery;
                 cx.background_executor().spawn(async move { gallery.download(&extension, operation, &downloads, verify_signature).map(|vsix| (vsix, extension)) }).await
             };
             let installed = match download.await {
@@ -204,6 +205,71 @@ impl Workbench {
         })
         .detach();
         Outcome::Pending(receiver)
+    }
+
+    /// The gallery the installs query: Open VSX unless a test points `gallery_url` elsewhere.
+    pub(super) fn gallery(&self) -> Gallery {
+        Gallery { service_url: self.gallery_url.clone(), product_version: crate::VERSION.clone() }
+    }
+
+    /// `ExtensionsResource.apply` with a token (userDataProfileImportExport.ts): the gallery extensions of `ids`, one
+    /// `requestPublisherTrust` dialog for all their publishers, then `installFromGallery` one at a time with the
+    /// progress in a notification. Answers the ids that did not install, each with why.
+    pub(crate) fn install_gallery_extensions(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Task<Vec<(String, String)>> {
+        let gallery = self.gallery();
+        let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), ..ExtensionInfo::default() }).collect();
+        let lookup = cx.background_executor().spawn(async move { gallery.get_extensions(&infos, false) });
+        let mut notification = Notification::new(Severity::Info, "Installing Extensions...");
+        notification.progress = Some(Progress { total: Some(ids.len() as f64), worked: Some(0.), ..Progress::default() });
+        let progress = self.notify(notification);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let mut failed = Vec::new();
+            let found = match lookup.await {
+                Ok(found) => found,
+                Err(error) => {
+                    failed.extend(ids.iter().map(|id| (id.clone(), format!("{error:#}"))));
+                    Vec::new()
+                }
+            };
+            for id in ids.iter().filter(|id| !found.iter().any(|extension| extension.id == **id)) {
+                failed.push((id.clone(), format!("The extension '{id}' cannot be installed because it was not found.")));
+            }
+            let trust = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&found, Vec::new(), cx));
+            let trusted = match trust {
+                Ok(Ok(None)) => Ok(()),
+                Ok(Ok(Some(answer))) => match answer.await.unwrap_or(false) {
+                    true => Ok(()),
+                    false => Err(super::trusted_publishers::CANCELED.to_owned()),
+                },
+                Ok(Err(error)) => Err(format!("{error:#}")),
+                Err(_) => return failed,
+            };
+            if let Err(error) = trusted {
+                failed.extend(found.iter().map(|extension| (extension.id.clone(), error.clone())));
+            } else {
+                for (index, extension) in found.iter().enumerate() {
+                    let installed = workbench.update(cx, |workbench, cx| {
+                        if let Some(item) = progress.and_then(|key| workbench.notifications.model.item_mut(key)) {
+                            item.update_message(&format!("Installing extension {}...", extension.display_name_or_id()));
+                            item.progress = Some(Progress { total: Some(found.len() as f64), worked: Some(index as f64), ..Progress::default() });
+                        }
+                        workbench.install_from_gallery(extension.id.clone(), None, false, cx)
+                    });
+                    let result = match installed {
+                        Ok(Outcome::Ready(result)) => result,
+                        Ok(Outcome::Pending(pending)) => pending.await.unwrap_or(Ok(Value::Null)),
+                        Err(_) => return failed,
+                    };
+                    if let Err(error) = result {
+                        failed.push((extension.id.clone(), error["message"].as_str().unwrap_or_default().to_owned()));
+                    }
+                }
+            }
+            if let Some(key) = progress {
+                let _ = workbench.update_in(cx, |workbench, window, cx| workbench.close_notification(key, window, cx));
+            }
+            failed
+        })
     }
 
     /// `MainThreadDownloadService.$download`, downloadService.ts: a file is copied, anything else is fetched with a GET.
@@ -296,6 +362,10 @@ impl Workbench {
         crate::extension_point_messages::report(&running);
         self.host.set_running_extensions(&running);
         self.extensions = running;
+        // workbenchThemeService.ts: a theme registry change restores the themes the settings name, which an install may have brought.
+        self.restore_color_theme(cx);
+        self.restore_file_icon_theme();
+        self.restore_product_icon_theme();
         self.register_webview_view_commands();
         self.refresh_extensions_views(cx);
         cx.notify();

@@ -68,3 +68,42 @@ fn writes_into_the_profile_keeping_what_it_has() {
     assert!(root.join("snippets/rust.json").is_file());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// A profile without keybindings gets `keybindings.json` as the user wrote it: its comments stay.
+#[test]
+fn an_empty_profile_takes_keybindings_json_with_its_comments() {
+    let root = std::env::temp_dir().join(format!("app-settings-import-comments-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let configuration = config::service::Settings::load(config::registry::Registry::core(), root.join("User"), None).configuration;
+    let target = Target { settings: &root.join("settings.json"), keybindings: &root.join("keybindings.json"), snippets_home: &root.join("snippets") };
+
+    let written = write(&Import { snippets: Vec::new(), ..read(&source("VS Code")) }, &target, &configuration).unwrap();
+    assert_eq!(written.keybindings, 1);
+    let keybindings = std::fs::read_to_string(root.join("keybindings.json")).unwrap();
+    // jsonEdit.ts `removeProperty` formats the lines it touches: the entry before the removed one.
+    let expected = "// Place your key bindings in this file to override the defaults\n[\n\t{\n\t\t\"key\": \"cmd+k cmd+t\",\n\t\t\"command\": \"workbench.action.selectTheme\"\n\t}\n]";
+    assert_eq!(keybindings.trim_end(), expected);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The extensions VS Code has disabled (`extensionsIdentifiers/disabled` in its global storage) are read, and the
+/// database is opened read-only.
+#[test]
+fn reads_the_disabled_extensions() {
+    let home = std::env::temp_dir().join(format!("app-settings-import-disabled-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let source = Source { name: "VS Code", user_dir: home.join("Code/User"), extensions_dir: home.join(".vscode/extensions") };
+    std::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
+    std::fs::create_dir_all(&source.extensions_dir).unwrap();
+    std::fs::write(source.extensions_dir.join("extensions.json"), r#"[{ "identifier": { "id": "alpha.one" } }, { "identifier": { "id": "Beta.Two" } }]"#).unwrap();
+    let database = source.user_dir.join("globalStorage/state.vscdb");
+    storage::Storage::open(&database).set("extensionsIdentifiers/disabled", r#"[{ "id": "beta.two" }, { "id": "github.copilot-chat" }]"#.into());
+    let modified = std::fs::metadata(&database).unwrap().modified().unwrap();
+
+    let import = read(&source);
+    assert_eq!(import.extensions, ["alpha.one", "beta.two"]);
+    assert_eq!(import.disabled_extensions, ["beta.two"]);
+    assert_eq!(std::fs::metadata(&database).unwrap().modified().unwrap(), modified);
+    std::fs::remove_dir_all(&home).unwrap();
+}

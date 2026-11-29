@@ -92,7 +92,7 @@ pub struct GalleryExtension {
 }
 
 impl GalleryExtension {
-    fn display_name_or_id(&self) -> &str {
+    pub fn display_name_or_id(&self) -> &str {
         if self.display_name.is_empty() { &self.id } else { &self.display_name }
     }
 }

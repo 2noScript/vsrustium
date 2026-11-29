@@ -38,10 +38,14 @@ pub struct Import {
     pub settings: Map<String, Value>,
     /// The `keybindings.json` entries.
     pub keybindings: Vec<Value>,
+    /// `keybindings.json` as written, comments included.
+    pub keybindings_text: String,
     /// Snippet files by their name in the snippets folder.
     pub snippets: Vec<(String, PathBuf)>,
     /// Gallery extension ids, lowercased.
     pub extensions: Vec<String>,
+    /// The ones of `extensions` disabled there.
+    pub disabled_extensions: Vec<String>,
 }
 
 /// Setting prefixes of removed features.
@@ -101,7 +105,9 @@ pub fn read(source: &Source) -> Import {
             import.settings.insert(key, value);
         }
     }
-    if let Some(Value::Array(keybindings)) = parse(&source.user_dir.join("keybindings.json")) {
+    let keybindings_text = std::fs::read_to_string(source.user_dir.join("keybindings.json")).unwrap_or_default();
+    if let Some(Value::Array(keybindings)) = json::parse(&keybindings_text, &mut Vec::new(), parse_options()) {
+        import.keybindings_text = keybindings_text;
         let removed = |entry: &Value| entry["command"].as_str().is_some_and(|command| command.trim_start_matches('-').starts_with("github.copilot") || command.contains(".chat.") || command.starts_with("inlineChat."));
         import.keybindings = keybindings.into_iter().filter(|entry| !removed(entry)).collect();
     }
@@ -113,6 +119,12 @@ pub fn read(source: &Source) -> Import {
     }
     import.snippets.sort();
     import.extensions = extension_ids(&source.extensions_dir).into_iter().filter(|id| !is_removed_extension(id)).collect();
+    // The default profile's `extensionsIdentifiers/disabled` (extensionEnablementService.ts).
+    let disabled = storage::read_item(&source.user_dir.join("globalStorage/state.vscdb"), "extensionsIdentifiers/disabled");
+    if let Some(Ok(Value::Array(disabled))) = disabled.map(|disabled| serde_json::from_str(&disabled)) {
+        let ids: Vec<String> = disabled.iter().filter_map(|identifier| identifier["id"].as_str().map(str::to_lowercase)).collect();
+        import.disabled_extensions = import.extensions.iter().filter(|id| ids.contains(id)).cloned().collect();
+    }
     import
 }
 
@@ -164,10 +176,15 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
     }
     if !import.keybindings.is_empty() {
         let mut text = std::fs::read_to_string(target.keybindings).unwrap_or_else(|_| "[]".into());
-        let existing = match json::parse(&text, &mut Vec::new(), parse_options()) {
+        let mut existing = match json::parse(&text, &mut Vec::new(), parse_options()) {
             Some(Value::Array(existing)) => existing,
             _ => Vec::new(),
         };
+        if existing.is_empty() {
+            // A profile without keybindings takes the file as written, comments included, less the left-out entries.
+            (text, existing) = without_left_out_keybindings(import, configuration, target.keybindings);
+            written.keybindings += existing.len();
+        }
         let options = formatting_options(&text, configuration, target.keybindings);
         for entry in import.keybindings.iter().filter(|entry| !existing.contains(entry)) {
             // jsonEdit.ts appends with index -1; the port's index is clamped to the array's length.
@@ -187,6 +204,21 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
         written.snippets += 1;
     }
     Ok(written)
+}
+
+/// The source's `keybindings.json` text without the entries `import.keybindings` left out, and the entries it keeps.
+fn without_left_out_keybindings(import: &Import, configuration: &Configuration, path: &Path) -> (String, Vec<Value>) {
+    let mut text = import.keybindings_text.clone();
+    let Some(Value::Array(entries)) = json::parse(&text, &mut Vec::new(), parse_options()) else { return ("[]".into(), Vec::new()) };
+    let options = formatting_options(&text, configuration, path);
+    for (index, entry) in entries.iter().enumerate().rev() {
+        if !import.keybindings.contains(entry) {
+            let edits = set_property(&text, &[Segment::Index(index)], None, &options);
+            text = apply_edits(&text, &edits);
+        }
+    }
+    let kept = entries.into_iter().filter(|entry| import.keybindings.contains(entry)).collect();
+    (text, kept)
 }
 
 fn parse(path: &Path) -> Option<Value> {
