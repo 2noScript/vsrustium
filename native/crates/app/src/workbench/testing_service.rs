@@ -219,7 +219,8 @@ impl Workbench {
     }
 
     /// testServiceImpl.ts `runTests`: the tests grouped by the profile of the group that runs each of them.
-    pub(crate) fn run_tests(&mut self, test_ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+    /// Without `exclude`, the run excludes the hidden tests (`runResolvedTests`).
+    pub(crate) fn run_tests(&mut self, test_ids: &[String], exclude: Option<&[String]>, group: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let mut targets: Vec<(String, i64, Vec<String>)> = Vec::new();
         for id in test_ids {
             let Some(test) = self.testing.collection.items.get(id) else { continue };
@@ -233,7 +234,11 @@ impl Workbench {
             return None;
         }
         let targets: Vec<Value> = targets.into_iter().map(|(controller, profile, ids)| json!({ "controllerId": controller, "profileId": profile, "testIds": ids })).collect();
-        Some(self.run_resolved_tests(json!({ "group": group, "targets": targets }), window, cx))
+        let mut request = json!({ "group": group, "targets": targets });
+        if let Some(exclude) = exclude {
+            request["exclude"] = json!(exclude);
+        }
+        Some(self.run_resolved_tests(request, window, cx))
     }
 
     /// `runResolvedTests`: a live result, the workspace trust request, then `$runControllerTests` for each

@@ -1738,7 +1738,7 @@ impl Workbench {
         let view_line_count = editor.view_line_count();
         // viewLines.ts linesVisibleRangesForRange: a selected line break is one typicalHalfwidthCharacterWidth wide.
         // With word wrap each view line gets the part of the selection on its segment, in the view line's x.
-        let selection_range = |selection: Selection, view_line: usize| {
+        let selection_range = |index: usize, selection: Selection, view_line: usize| {
             let segment = editor.segment(view_line);
             let text = &editor.document().lines[segment.line];
             let (start, end, line_break) = selected_columns(selection, segment.line, text)?;
@@ -1748,7 +1748,7 @@ impl Workbench {
                 return None;
             }
             let layout = editor.line_layout(segment.line);
-            let (left, right) = layout.range(start, end);
+            let (left, right) = editor.selection_x(index, &layout, segment.line, start, end);
             let segment_left = segment.indent as f32 - segment.start_x(&layout);
             Some(((segment_left + left) * char_width, (segment_left + right) * char_width + if line_break { char_width } else { 0. }))
         };
@@ -1791,11 +1791,11 @@ impl Workbench {
                 // selections.ts: inner corner pieces of every selection go before the rest (issue #77777).
                 let mut inner_corners = Vec::new();
                 let mut pieces = Vec::new();
-                for selection in selections {
+                for (index, selection) in selections.iter().enumerate() {
                     let in_line_x = |(left, right): (f32, f32)| (left + shift, right + shift);
-                    let Some((left, right)) = selection_range(*selection, view_line).map(in_line_x) else { continue };
-                    let above = view_line.checked_sub(1).and_then(|above| selection_range(*selection, above)).map(in_line_x);
-                    let below = if view_line + 1 < view_line_count { selection_range(*selection, view_line + 1).map(in_line_x) } else { None };
+                    let Some((left, right)) = selection_range(index, *selection, view_line).map(in_line_x) else { continue };
+                    let above = view_line.checked_sub(1).and_then(|above| selection_range(index, *selection, above)).map(in_line_x);
+                    let below = if view_line + 1 < view_line_count { selection_range(index, *selection, view_line + 1).map(in_line_x) } else { None };
                     // `hasMultipleSelections` insets the first line by 1px at the top, the last (not also first) at the bottom.
                     let multiple = selections.len() > 1;
                     let top = if multiple && above.is_none() { 1. } else { 0. };
@@ -2061,8 +2061,9 @@ impl Workbench {
                 }
                 let segment_columns = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
                 // The click handlers take the model text's visible column; the injected text's x is left out here.
+                let layout_x_at = move |workbench: &Workbench, x: gpui::Pixels| ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
                 let visible_at = move |workbench: &Workbench, x: gpui::Pixels| {
-                    let x = ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
+                    let x = layout_x_at(workbench, x);
                     workbench.editors.active().map_or(x, |editor| editor.line_layout(index).model_visible(x))
                 };
                 let content = div()
@@ -2088,6 +2089,10 @@ impl Workbench {
                         workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         workbench.click_text(index, visible, modifiers, modifiers.shift, event.click_count, cx);
+                        let layout_x = layout_x_at(workbench, event.position.x);
+                        if let Some(editor) = workbench.editors.active_mut().filter(|_| event.click_count == 1) {
+                            editor.click_past_injections(index, layout_x);
+                        }
                         workbench.keep_click_at_row_end(view_line, visible);
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
@@ -2177,6 +2182,7 @@ impl Workbench {
                         div()
                             .relative()
                             .flex_none()
+                            .on_mouse_move(cx.listener(|workbench, _: &MouseMoveEvent, _, _| workbench.debug_hover_glyph_margin_moved()))
                             .child(self.breakpoint_glyph_margin(editor, index, metrics.glyph_margin_width(), metrics.line_height, cx))
                             .children(self.lightbulb_glyph(editor, index, metrics.line_height, cx).map(|lightbulb| lightbulb.absolute().top_0().left_0()))
                             .children(self.edit_setting_glyph(editor, index, metrics.glyph_margin_width(), metrics.line_height, edit_setting_line, cx)),

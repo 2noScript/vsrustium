@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use super::injected_text::InjectedText;
 use super::{Indentation, folding, graphemes};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -130,21 +131,87 @@ pub fn right(lines: &[String], position: Position) -> Position {
 /// `MoveOperations.vertical` on view lines: keeps the visible column, plus what the line could not hold
 /// (`leftover`, negative after a jump to the end of the last line), and moves to the document's
 /// edge when there is no line to go to. Lines in `hidden` are folded away and skipped.
-// shortcut: visible columns count the model text only, where upstream's view line also counts the injected chars
-// before the column; a move past an inlay hint lands that many columns off.
 pub fn vertical(lines: &[String], hidden: &[Range<usize>], position: Position, leftover: isize, down: bool, tab_size: usize) -> (Position, isize) {
-    let visible_of = |position: Position| super::logical_visible_column(&lines[position.line], position.column, tab_size) as isize;
-    let visible = visible_of(position) + leftover;
+    vertical_over_injections(lines, &[], hidden, position, 0, leftover, down, tab_size)
+}
+
+/// `vertical` where the visible columns count the `injected` chars of the view line (`position` is `past` of the
+/// ones at its column); a column touching injections goes after them down, before them up (`RightOfInjectedText`,
+/// `LeftOfInjectedText`).
+#[allow(clippy::too_many_arguments)]
+pub fn vertical_over_injections(lines: &[String], injected: &[InjectedText], hidden: &[Range<usize>], position: Position, past: usize, leftover: isize, down: bool, tab_size: usize) -> (Position, isize) {
+    let from = ViewLine::new(lines, injected, position.line);
+    let visible = from.visible(from.view_column(position.column, past), tab_size) + leftover;
     let last_line = folding::last_shown_line(lines.len(), hidden);
     let last = Position::new(last_line, line_len(lines, last_line));
     let was_at_edge = if down { position == last } else { position == Position::default() };
-    let moved = match folding::shown_neighbour(lines.len(), hidden, position.line, down) {
-        None if down => last,
-        None => Position::default(),
-        Some(line) => Position::new(line, column_from_visible(&lines[line], visible.max(0) as usize, tab_size)),
+    // (position, its visible column before the normalization, how many view columns the normalization moved it back)
+    let (moved, moved_visible, normalized_back) = match folding::shown_neighbour(lines.len(), hidden, position.line, down) {
+        None if down => {
+            let to = ViewLine::new(lines, injected, last_line);
+            (last, to.visible(to.view_column(last.column, usize::MAX), tab_size), 0)
+        }
+        None => (Position::default(), 0, 0),
+        Some(line) => {
+            let to = ViewLine::new(lines, injected, line);
+            let view_column = column_from_visible(&to.text, visible.max(0) as usize, tab_size);
+            let (column, normalized) = to.model_column(view_column, down);
+            (Position::new(line, column), to.visible(view_column, tab_size), view_column as isize - normalized as isize)
+        }
     };
-    let leftover = if was_at_edge { 0 } else { visible - visible_of(moved) };
-    (moved, leftover)
+    let leftover = if was_at_edge { 0 } else { visible - moved_visible };
+    (moved, leftover + normalized_back)
+}
+
+/// A model line as the view model has it: the injected chars before the char at their column.
+struct ViewLine {
+    text: String,
+    /// The view columns the injections at each model column start and end at, `len + 1` entries.
+    bounds: Vec<(usize, usize)>,
+    /// The char count of each injection on the line, by column.
+    injections: Vec<(usize, usize)>,
+}
+
+impl ViewLine {
+    fn new(lines: &[String], injected: &[InjectedText], line: usize) -> Self {
+        let first = injected.partition_point(|injection| injection.position.line < line);
+        let injections: Vec<_> = injected[first..].iter().take_while(|injection| injection.position.line == line).map(|injection| (injection.position.column, &injection.content)).collect();
+        let mut text = String::new();
+        let mut bounds = Vec::new();
+        let mut view = 0;
+        let model: Vec<char> = lines[line].chars().collect();
+        for column in 0..=model.len() {
+            let start = view;
+            for (_, content) in injections.iter().filter(|(at, _)| *at == column) {
+                text.push_str(content);
+                view += content.chars().count();
+            }
+            bounds.push((start, view));
+            if let Some(&c) = model.get(column) {
+                text.push(c);
+                view += 1;
+            }
+        }
+        ViewLine { text, bounds, injections: injections.into_iter().map(|(column, content)| (column, content.chars().count())).collect() }
+    }
+
+    fn visible(&self, view_column: usize, tab_size: usize) -> isize {
+        super::logical_visible_column(&self.text, view_column, tab_size) as isize
+    }
+
+    /// The view column of model `column` after `past` of the injections there.
+    fn view_column(&self, column: usize, past: usize) -> usize {
+        let passed: usize = self.injections.iter().filter(|(at, _)| *at == column).take(past).map(|(_, chars)| chars).sum();
+        self.bounds[column].0 + passed
+    }
+
+    /// The model column of `view_column` and the view column it normalizes to: after the injections it touches
+    /// going down, before them going up (`getInjectedTextAtOffset` counts both ends).
+    fn model_column(&self, view_column: usize, down: bool) -> (usize, usize) {
+        let column = self.bounds.iter().position(|&(start, end)| start <= view_column && view_column <= end).expect("a view column is in a model column's bounds");
+        let (start, end) = self.bounds[column];
+        (column, if down { end } else { start })
+    }
 }
 
 /// `MoveOperations.translateUp`/`translateDown` for one position: `vertical`, but on the first or last

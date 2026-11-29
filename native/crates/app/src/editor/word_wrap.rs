@@ -126,15 +126,14 @@ struct Unit<'a> {
     fixed: &'a str,
     /// The width wrapping counts when not the char's own column width.
     wrap_width: Option<f64>,
-    /// The drawn width of an injected unit: the injection's, its chars sharing it evenly.
+    /// The drawn width of an injected unit: its own, or its share of the injection's text width.
     drawn: Option<f64>,
     /// The drawn width of the injected units at `column` before this one.
     injected_before: f64,
 }
 
-/// `text` with `injections` (by column) applied, as units.
-// shortcut: an injection's chars share its drawn width evenly, so a view line starting inside an inlay hint in a
-// smaller font or with the padding box draws it off by that difference; upstream's DOM splits the spans.
+/// `text` with `injections` (by column) applied, as units. An injection's chars share its text width evenly, as a
+/// monospace font draws them at any size.
 fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
     let mut units = Vec::new();
     let mut pending = injections.iter().peekable();
@@ -150,13 +149,18 @@ fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
                 WrapWidth::Fixed => push(&mut units, None, injection.content.as_str(), Some(columns), columns),
                 WrapWidth::Chars if chars == 0 => push(&mut units, None, "", Some(0.), columns),
                 WrapWidth::Chars => injection.content.chars().for_each(|c| push(&mut units, Some(c), "", None, columns / chars as f64)),
-                WrapWidth::Hint { left, right } => {
-                    let (left, right) = (left as f64, right as f64);
+                WrapWidth::Hint { left, right, padding } => {
+                    let (left, right, padding) = (left as f64, right as f64, padding as f64);
                     if left > 0. {
                         push(&mut units, None, "", Some(left), left);
                     }
-                    let share = (columns - left - right) / chars.max(1) as f64;
-                    injection.content.chars().for_each(|c| push(&mut units, Some(c), "", None, share));
+                    // The padding box draws with the first label char and the last, the wrapping skips it.
+                    let share = (columns - left - right - 2. * padding) / chars.max(1) as f64;
+                    for (index, c) in injection.content.chars().enumerate() {
+                        let first = if index == 0 { padding } else { 0. };
+                        let last = if index + 1 == chars { padding } else { 0. };
+                        push(&mut units, Some(c), "", None, first + share + last);
+                    }
                     if right > 0. {
                         push(&mut units, None, "", Some(right), right);
                     }

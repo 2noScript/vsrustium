@@ -36,10 +36,11 @@ pub(super) fn test_ids(args: &[Value]) -> Vec<String> {
 
 impl Workbench {
     pub(super) fn register_test_item_commands(&mut self) {
-        // `RunVisibleAction` without `getTreeIncludeExclude`: the tests the filter hides still run, the hidden ones do not.
+        // `RunVisibleAction`: the shown tests within the row's.
         for (id, group) in [("testing.run", GROUP_RUN), ("testing.debug", GROUP_DEBUG), ("testing.coverage", GROUP_COVERAGE)] {
             self.commands.register(id, move |workbench, args, window, cx| {
-                workbench.run_tests(&test_ids(&args), group, window, cx);
+                let (include, exclude) = workbench.testing_include_exclude(group, Some(&test_ids(&args)));
+                workbench.run_tests(&include, Some(&exclude), group, window, cx);
                 cx.notify();
                 Outcome::done()
             });

@@ -55,6 +55,7 @@ pub enum FileJob {
     Reverse(FileUndo),
     Write(files::Resource, Vec<u8>),
     Read(files::Resource, oneshot::Sender<files::Result<Vec<u8>>>),
+    Stat(files::Resource, oneshot::Sender<files::Result<files::Stat>>),
 }
 
 pub struct FileWork {
@@ -77,6 +78,10 @@ impl FileWork {
             FileJob::Write(resource, bytes) => files::write_file(fs, &resource, &bytes).map(|()| FileUndo::default()),
             FileJob::Read(resource, bytes) => {
                 let _ = bytes.send(files::read_file(fs, &resource));
+                Ok(FileUndo::default())
+            }
+            FileJob::Stat(resource, stat) => {
+                let _ = stat.send(files::stat(fs, &resource));
                 Ok(FileUndo::default())
             }
         };
@@ -529,6 +534,13 @@ impl HostSync {
     pub fn read_file(&self, resource: files::Resource) -> oneshot::Receiver<files::Result<Vec<u8>>> {
         let (reply, receiver) = oneshot::channel();
         drop(self.run_files(FileJob::Read(resource, reply)));
+        receiver
+    }
+
+    /// `fileService.stat` on the host thread.
+    pub fn stat_file(&self, resource: files::Resource) -> oneshot::Receiver<files::Result<files::Stat>> {
+        let (reply, receiver) = oneshot::channel();
+        drop(self.run_files(FileJob::Stat(resource, reply)));
         receiver
     }
 
