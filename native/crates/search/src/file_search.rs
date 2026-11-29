@@ -77,18 +77,19 @@ impl<'a> FileWalker<'a> {
     fn folder_traversal(&mut self, folder_query: &FolderQuery, rg: &Path, cancellation: &Cancellation, on_result: &mut dyn FnMut(&Path, &str)) -> Result<(), String> {
         let exceptions = self.folder_excludes[&folder_query.folder].exceptions().to_vec();
         if exceptions.is_empty() {
-            return self.cmd_traversal(folder_query, rg, cancellation, on_result, None, None);
+            return self.cmd_traversal(folder_query, rg, cancellation, on_result, None, None, None);
         }
         let mut seen_paths = HashSet::new();
-        self.cmd_traversal(folder_query, rg, cancellation, on_result, Some(&mut seen_paths), None)?;
+        self.cmd_traversal(folder_query, rg, cancellation, on_result, Some(&mut seen_paths), None, None)?;
         if cancellation.is_cancelled() || self.is_limit_hit {
             return Ok(());
         }
-        self.cmd_traversal(folder_query, rg, cancellation, on_result, Some(&mut seen_paths), Some(&exceptions))
+        self.cmd_traversal(folder_query, rg, cancellation, on_result, Some(&mut seen_paths), Some(&exceptions), None)
     }
 
-    // shortcut: no second run without --follow when ripgrep reports symbolic link loops (RipgrepSymlinkLoopDetector);
-    // port it once a workspace with looping links needs it.
+    /// `cmdTraversal`. When ripgrep reports too many symbolic link loops, the folder is listed again without following
+    /// symbolic links, skipping `paths_to_skip`: the paths the first run already reported.
+    #[allow(clippy::too_many_arguments)]
     fn cmd_traversal(
         &mut self,
         folder_query: &FolderQuery,
@@ -97,15 +98,24 @@ impl<'a> FileWalker<'a> {
         on_result: &mut dyn FnMut(&Path, &str),
         mut seen_paths: Option<&mut HashSet<String>>,
         exclude_exceptions: Option<&[String]>,
+        paths_to_skip: Option<&HashSet<String>>,
     ) -> Result<(), String> {
         let root = &folder_query.folder;
+        let follows_symlinks = !folder_query.ignore_symlinks;
+        let mut reported_paths = HashSet::new();
+        let mut report_result = |base: &Path, relative_path: &str| {
+            if follows_symlinks {
+                reported_paths.insert(relative_path.to_string());
+            }
+            on_result(base, relative_path)
+        };
         let exclude = &self.folder_excludes[root];
         let (args, sibling_clauses) = rg_args(self.query, folder_query, exclude.expression(), exclude_exceptions);
         let reincluded_filter = exclude_exceptions.map(|_| self.exception_run_filter(folder_query));
         let mut relative_files = Vec::new();
-        let finished = ripgrep::run(rg, &args, root, cancellation, &mut |line| {
+        let finished = ripgrep::run(rg, &args, root, cancellation, follows_symlinks, &mut |line| {
             let relative_path: String = line.nfc().collect();
-            if relative_path.is_empty() {
+            if relative_path.is_empty() || paths_to_skip.is_some_and(|skip| skip.contains(&relative_path)) {
                 return true;
             }
             if let Some(reincluded) = &reincluded_filter
@@ -122,10 +132,14 @@ impl<'a> FileWalker<'a> {
                 relative_files.push(relative_path);
                 return true;
             }
-            self.match_file(on_result, root, &self.search_path(folder_query, &relative_path), &relative_path);
+            self.match_file(&mut report_result, root, &self.search_path(folder_query, &relative_path), &relative_path);
             !self.is_limit_hit
         })
         .map_err(|error| error.to_string())?;
+        if finished.too_many_symlink_loops && !cancellation.is_cancelled() && !self.is_limit_hit {
+            let folder_query = FolderQuery { ignore_symlinks: true, ..folder_query.clone() };
+            return self.cmd_traversal(&folder_query, rg, cancellation, on_result, seen_paths, exclude_exceptions, Some(&reported_paths));
+        }
         if !finished.got_data && !finished.stderr.is_empty() && rg_error_message_for_display(&finished.stderr).is_some() {
             return Err(format!("command failed: {}", finished.stderr));
         }
@@ -481,6 +495,16 @@ mod tests {
         assert!(fuzzy_contains("src/vs/main.ts", "svmain"));
         assert!(!fuzzy_contains("src/main.ts", "mainx"));
         assert_eq!(prepare_query_lowercase("Ma*in \"x\"#"), "mainx");
+    }
+
+    #[test]
+    fn too_many_symlink_loops_list_the_folder_again_without_following_them() {
+        let lines = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+        let folder = ripgrep::rg_with_symlink_loops("file-search-loops", &lines(&["a.txt", "b.txt"]), &lines(&["a.txt", "b.txt", "c.txt"]));
+        let query = Query { folder_queries: vec![FolderQuery { folder: folder.clone(), ..FolderQuery::default() }], ..Query::default() };
+        let mut found = Vec::new();
+        search(&query, &folder.join("rg"), &Cancellation::default(), &mut |_, path| found.push(path.to_string())).unwrap();
+        assert_eq!(found, ["a.txt", "b.txt", "c.txt"]);
     }
 
     #[test]

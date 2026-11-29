@@ -381,8 +381,8 @@ impl Workbench {
     }
 
     /// False when the results were dropped.
-    fn search_editor_complete(&mut self, path: &Path, config: &SearchConfiguration, result: &SearchResult, finished: Result<bool, String>, reset_cursor: bool, cx: &mut Context<Self>) -> bool {
-        let Ok(limit_hit) = finished else { return false };
+    fn search_editor_complete(&mut self, path: &Path, config: &SearchConfiguration, result: &SearchResult, finished: Result<search::text_search::Complete, String>, reset_cursor: bool, cx: &mut Context<Self>) -> bool {
+        let Ok(search::text_search::Complete { limit_hit, .. }) = finished else { return false };
         // A search editor closed or searched again meanwhile drops these results.
         if !self.search_editors.get(path).is_some_and(|editor| editor.config == *config) {
             return false;

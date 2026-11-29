@@ -39,43 +39,74 @@ impl Cancellation {
     }
 }
 
+/// `MAX_RIPGREP_SYMLINK_LOOPS`: ripgrep only detects links back to an ancestor, so cross-linked folders make it list
+/// exponentially many paths; past this many reported loops the run stops.
+pub const MAX_SYMLINK_LOOPS: usize = 1000;
+
 pub struct Finished {
     pub stderr: String,
+    /// `RipgrepSymlinkLoopDetector`: ripgrep reported more than `MAX_SYMLINK_LOOPS` loops and was killed.
+    pub too_many_symlink_loops: bool,
     /// Exit code 0: something matched (ripgrep exits with 1 when nothing did).
     pub success: bool,
     pub got_data: bool,
 }
 
 /// Runs ripgrep in `cwd` and hands each stdout line (without the newline) to `on_line` until it returns false, which
-/// kills ripgrep.
-pub fn run(rg: &Path, args: &[String], cwd: &Path, cancellation: &Cancellation, on_line: &mut dyn FnMut(&str) -> bool) -> std::io::Result<Finished> {
+/// kills ripgrep. With `count_symlink_loops` (a run with `--follow`), too many reported loops kill it too.
+pub fn run(rg: &Path, args: &[String], cwd: &Path, cancellation: &Cancellation, count_symlink_loops: bool, on_line: &mut dyn FnMut(&str) -> bool) -> std::io::Result<Finished> {
     let mut child = Command::new(rg).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let stdout = child.stdout.take().expect("stdout is piped");
-    let mut stderr = child.stderr.take().expect("stderr is piped");
-    let stderr = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr.read_to_string(&mut text);
-        text
-    });
+    let stderr = child.stderr.take().expect("stderr is piped");
     *cancellation.child.lock().unwrap() = Some(child);
     if cancellation.is_cancelled() {
         cancellation.cancel();
     }
-    let mut reader = BufReader::new(stdout);
+    std::thread::scope(|scope| {
+        let stderr = scope.spawn(|| read_stderr(stderr, count_symlink_loops, cancellation));
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        let mut got_data = false;
+        while !cancellation.is_cancelled() && reader.read_until(b'\n', &mut line)? > 0 {
+            got_data = true;
+            let text = String::from_utf8_lossy(&line);
+            if !on_line(text.strip_suffix('\n').unwrap_or(&text)) {
+                break;
+            }
+            line.clear();
+        }
+        let mut child = cancellation.child.lock().unwrap().take().expect("set above");
+        let _ = child.kill();
+        let status = child.wait()?;
+        let (stderr, too_many_symlink_loops) = stderr.join().unwrap_or_default();
+        Ok(Finished { stderr, too_many_symlink_loops, success: status.success(), got_data })
+    })
+}
+
+/// The whole stderr, and whether it reported more than `MAX_SYMLINK_LOOPS` loops, which kills ripgrep at once.
+fn read_stderr(stderr: impl Read, count_symlink_loops: bool, cancellation: &Cancellation) -> (String, bool) {
+    let mut text = String::new();
+    let mut loops = 0;
+    let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
-    let mut got_data = false;
-    while !cancellation.is_cancelled() && reader.read_until(b'\n', &mut line)? > 0 {
-        got_data = true;
-        let text = String::from_utf8_lossy(&line);
-        if !on_line(text.strip_suffix('\n').unwrap_or(&text)) {
-            break;
+    while reader.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+        let line_text = String::from_utf8_lossy(&line);
+        if count_symlink_loops && line_text.ends_with('\n') && line_text.contains("File system loop found") {
+            loops += 1;
+            if loops > MAX_SYMLINK_LOOPS {
+                if let Some(child) = cancellation.child.lock().unwrap().as_mut() {
+                    let _ = child.kill();
+                }
+                return (text, true);
+            }
+        }
+        // stderr.length + message.length < 1e6: the text kept for the error message stays bounded.
+        if text.len() + line_text.len() < 1_000_000 {
+            text.push_str(&line_text);
         }
         line.clear();
     }
-    let mut child = cancellation.child.lock().unwrap().take().expect("set above");
-    let _ = child.kill();
-    let status = child.wait()?;
-    Ok(Finished { stderr: stderr.join().unwrap_or_default(), success: status.success(), got_data })
+    (text, false)
 }
 
 /// `anchorGlob`: ripgrep globs without a leading `**` or `/` match at any depth, VS Code globs only at the root.
@@ -172,9 +203,41 @@ fn escape_aware_split(pattern: &str) -> Split {
     Split { fixed_start: None, in_braces: format!("{fixed_start}{rest}"), fixed_end: None }
 }
 
+/// A folder with an `rg` script standing in for ripgrep: with `--follow` it prints `followed`, then more than
+/// `MAX_SYMLINK_LOOPS` loop errors, then hangs until killed; without it prints `unfollowed`.
+#[cfg(test)]
+pub(crate) fn rg_with_symlink_loops(name: &str, followed: &[String], unfollowed: &[String]) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("search-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let print = |lines: &[String]| lines.iter().map(|line| format!("printf '%s\\n' '{line}'\n")).collect::<String>();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in\n*\" --follow \"*)\n{}i=0\nwhile [ $i -le {MAX_SYMLINK_LOOPS} ]; do echo 'rg: File system loop found: a/b points to an ancestor a' >&2; i=$((i+1)); done\nexec sleep 30;;\n*)\n{};;\nesac\n",
+        print(followed),
+        print(unfollowed)
+    );
+    let rg = folder.join("rg");
+    std::fs::write(&rg, script).unwrap();
+    std::fs::set_permissions(&rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    folder
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn too_many_symlink_loops_kill_a_run_that_follows_them() {
+        let folder = rg_with_symlink_loops("ripgrep-loops", &["a.txt".into()], &[]);
+        let mut lines = Vec::new();
+        let finished = run(&folder.join("rg"), &["--follow".into()], &folder, &Cancellation::default(), true, &mut |line| {
+            lines.push(line.to_string());
+            true
+        })
+        .unwrap();
+        assert!(finished.too_many_symlink_loops);
+        assert_eq!(lines, ["a.txt"]);
+    }
 
     #[test]
     fn brace_expansion() {
