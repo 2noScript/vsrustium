@@ -66,6 +66,28 @@ fn a_dirty_move_onto_an_open_model_gives_it_the_text(cx: &mut gpui::TestAppConte
     assert_eq!(active, Some(b));
 }
 
+/// editorService.ts `handleMovedFile` replaces the source's editors in every group, not only the active one.
+#[gpui::test]
+fn a_move_onto_an_open_model_replaces_the_source_in_every_group(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-move-every-group", "alpha");
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&b, "beta").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(b.clone(), true, window, cx);
+        workbench.open_file(a.clone(), true, window, cx);
+    });
+    cx.run_until_parked();
+    type_text(&workbench, "1", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    cx.run_until_parked();
+    std::fs::rename(&a, &b).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &json!([{ "source": uri(&a), "target": uri(&b) }]), cx));
+    cx.run_until_parked();
+    assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "1alpha".into(), true)], "the split group's editor shows the target");
+    let first_group = workbench.read_with(cx, |workbench, _| workbench.editors.other_groups[0].editors.iter().map(|editor| editor.document().path.clone()).collect::<Vec<_>>());
+    assert_eq!(first_group, [b], "the first group's editor of the source closes where it shows the target");
+}
+
 /// The same move from a clean source: the target model reads the moved file, clean; a source with no editor of the
 /// target in its group shows the target model in its place.
 #[gpui::test]

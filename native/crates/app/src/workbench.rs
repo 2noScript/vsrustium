@@ -435,6 +435,8 @@ pub struct Workbench {
     pub editor_focus: FocusHandle,
     /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
     merge_input_focus: [FocusHandle; 2],
+    /// The window x of each merge input pane's lines, for a press's column.
+    merge_input_left: [Rc<Cell<f32>>; 2],
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
@@ -799,6 +801,7 @@ impl Workbench {
             file_system_providers: HashSet::new(),
             editor_focus: cx.focus_handle(),
             merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
+            merge_input_left: Default::default(),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),

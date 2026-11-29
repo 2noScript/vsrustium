@@ -36,6 +36,8 @@ pub struct MergeInput {
     pub placed_zones: Vec<(u32, Zone)>,
     /// viewModel.ts `manuallySetActiveModifiedBaseRange`, else the range at the result's cursor.
     pub active_range: Option<usize>,
+    /// viewModel.ts `lastFocusedEditor` while it is an input, `None` while it is the result.
+    pub focused_input: Option<Input>,
     /// `getInitialResultValue`: the result's lines when the editor opened.
     pub initial_result: Vec<String>,
 }
@@ -43,7 +45,7 @@ pub struct MergeInput {
 impl MergeInput {
     pub fn new(base: Side, input1: InputData, input2: InputData, result: Side, initial_result: Vec<String>) -> Self {
         let reset_pending = initial_result.iter().any(|line| line.starts_with("<<<<<<<"));
-        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, initial_result }
+        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, focused_input: None, initial_result }
     }
 
     /// `MergeEditorInput.getName`.

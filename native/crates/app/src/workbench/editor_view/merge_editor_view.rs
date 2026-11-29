@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use diff::LineRange;
-use gpui::{Context, Div, Rgba, ScrollWheelEvent, StyledText, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, MouseDownEvent, Rgba, ScrollWheelEvent, StyledText, Window, div, prelude::*, px, relative};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
@@ -119,7 +119,11 @@ impl Workbench {
         });
         self.commands.register("mergeEditor.toggleBetweenInputs", |workbench, _, window, cx| {
             let [input1, input2] = &workbench.merge_input_focus;
-            window.focus(if input1.is_focused(window) { input2 } else { input1 }, cx);
+            let input = if input1.is_focused(window) { Input::Two } else { Input::One };
+            window.focus(if input == Input::Two { input2 } else { input1 }, cx);
+            if let Some(merge) = workbench.editors.active_merge_mut() {
+                merge.focused_input = Some(input);
+            }
             Outcome::done()
         });
         self.register_merge_dev_commands();
@@ -526,15 +530,42 @@ impl Workbench {
         self.editors.active_merge_mut()?.model.as_mut()
     }
 
-    /// viewModel.ts `activeModifiedBaseRange`: the range at the result's cursor, else the one last acted on.
+    /// viewModel.ts `activeModifiedBaseRange`: the range at the last focused editor's cursor, else the one last acted on.
     fn active_merge_range(&self) -> Option<usize> {
         let model = self.active_merge_model()?;
-        let line = self.editors.active()?.selection().head.line + 1;
+        let merge = self.editors.active_merge()?;
+        // viewModel.ts `getRangeOfModifiedBaseRange` in the last focused editor, at its cursor.
+        let focused = match merge.focused_input {
+            Some(input) => {
+                let side = if input == Input::One { &merge.input1.side } else { &merge.input2.side };
+                self.editors.model(&side.scheme, &side.path)?
+            }
+            None => self.editors.active()?,
+        };
+        let line = focused.selection().head.line + 1;
         let at_cursor = (0..model.ranges.len()).find(|&index| {
-            let range = model.result_line_range(model.ranges[index].base);
+            let range = match merge.focused_input {
+                Some(input) => model.ranges[index].range(input),
+                None => model.result_line_range(model.ranges[index].base),
+            };
             range.contains(line) || (range.is_empty() && range.start == line)
         });
         at_cursor.or(self.editors.active_merge()?.active_range)
+    }
+
+    /// A press on line `index` of an input at window x `x` less the pane's gutter: the input takes the focus,
+    /// becomes viewModel.ts `lastFocusedEditor` and its cursor goes to the pressed column.
+    fn press_merge_input(&mut self, input: Input, index: usize, x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = if input == Input::One { 0 } else { 1 };
+        window.focus(&self.merge_input_focus[slot], cx);
+        let visible = (x - self.merge_input_left[slot].get()) / self.editors.viewport.char_width;
+        let merge = self.editors.active_merge_mut().expect("an input pane shows the active merge editor");
+        merge.focused_input = Some(input);
+        let side = if input == Input::One { merge.input1.side.clone() } else { merge.input2.side.clone() };
+        let editor = self.editors.model_mut(&side.scheme, &side.path).expect("the pane draws its model");
+        let column = crate::editor::column_at_visible(&editor.document().lines[index], visible.max(0.), editor.document().indentation.tab_size);
+        editor.set_selections(vec![crate::editor::Selection::caret(Position::new(index, column))]);
+        cx.notify();
     }
 
     /// `toggleActiveConflict`.
@@ -833,7 +864,12 @@ impl Workbench {
 
     /// The result's code editor with each range's action row and spacer fill in its view zones and its block border.
     fn merge_result_area(&self, merge: &MergeInput, result: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut area = div().flex_1().min_h_0().relative().flex().flex_col().child(self.text_area(result, window, cx));
+        let result_pressed = cx.listener(|workbench, _: &MouseDownEvent, _, _| {
+            if let Some(merge) = workbench.editors.active_merge_mut() {
+                merge.focused_input = None;
+            }
+        });
+        let mut area = div().flex_1().min_h_0().relative().flex().flex_col().capture_any_mouse_down(result_pressed).child(self.text_area(result, window, cx));
         let Some(model) = merge.model.as_ref() else { return area };
         let viewport = self.editors.viewport;
         let line_height = viewport.line_height;
@@ -923,8 +959,7 @@ impl Workbench {
             Pane::Input(Input::Two) => Some(self.merge_input_focus[1].clone()),
             Pane::Base => None,
         };
-        // shortcut: a focused input shows a focus border, not a cursor: the panes draw no cursor or selection, so the active
-        // range follows only the result's cursor (viewModel.ts `lastFocusedEditor`); until the inputs are code editors.
+        // shortcut: a focused input shows a focus border and a steady cursor, no selection; until the inputs are code editors.
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
         let mut container = div().flex().flex_col().child(title).when(focused, |pane| pane.border_1().border_color(self.color("focusBorder")));
         if let Some(focus) = focus {
@@ -944,6 +979,15 @@ impl Workbench {
         let show_non_conflicting = self.merge_show_non_conflicting();
         let active = self.active_merge_range();
         let mut rows = Vec::new();
+        let input_index = match pane {
+            Pane::Input(input) => Some(if input == Input::One { 0 } else { 1 }),
+            Pane::Base => None,
+        };
+        let cursor = input_index.filter(|&index| self.merge_input_focus[index].is_focused(window)).map(|_| editor.selection().head);
+        if let Some(index) = input_index {
+            let left = self.merge_input_left[index].clone();
+            rows.push(div().absolute().inset_0().child(gpui::canvas(move |bounds, _, _| left.set(f32::from(bounds.left())), |_, _, _, _| {}).size_full()));
+        }
         let line_count = editor.document().lines.len();
         let mut line = 1;
         while line < line_count && self.merge_line_top(zones, line + 1) - scroll_top < 0. {
@@ -954,7 +998,16 @@ impl Workbench {
             if top > height {
                 break;
             }
-            rows.push(self.merge_pane_line(model, pane, editor, line - 1, metrics, gutter).absolute().top(px(top)).left_0().right_0());
+            let index = line - 1;
+            let row = self.merge_pane_line(model, pane, editor, index, cursor.filter(|cursor| cursor.line == index).map(|cursor| cursor.column), metrics, gutter);
+            let row = match pane {
+                Pane::Input(input) => row.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.press_merge_input(input, index, f32::from(event.position.x) - content_left, window, cx)),
+                ),
+                Pane::Base => row,
+            };
+            rows.push(row.absolute().top(px(top)).left_0().right_0());
             line += 1;
         }
         let fill = self.theme.color("diffEditor.diagonalFill");
@@ -1060,7 +1113,7 @@ impl Workbench {
 
     /// One read-only line: number, and in an input that shows its changes `mergeEditor.change.background` on changed
     /// lines and `mergeEditor.change.word.background` on their changed characters, then the text.
-    fn merge_pane_line(&self, model: &MergeModel, pane: Pane, editor: &OpenEditor, index: usize, metrics: EditorMetrics, gutter: f32) -> Div {
+    fn merge_pane_line(&self, model: &MergeModel, pane: Pane, editor: &OpenEditor, index: usize, cursor_column: Option<usize>, metrics: EditorMetrics, gutter: f32) -> Div {
         let line_number = index + 1;
         let text = &editor.document().lines[index];
         let tab_size = editor.document().indentation.tab_size;
@@ -1078,6 +1131,10 @@ impl Workbench {
         }
         let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
         content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+        if let Some(column) = cursor_column {
+            let left = crate::editor::visible_column(text, column, tab_size) as f32 * metrics.char_width;
+            content = content.child(div().absolute().top_0().h_full().left(px(left)).w(px(2.)).bg(self.color("editorCursor.foreground")));
+        }
         div()
             .h(px(metrics.line_height))
             .flex()

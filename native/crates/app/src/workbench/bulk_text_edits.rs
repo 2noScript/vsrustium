@@ -11,7 +11,7 @@ use super::Workbench;
 use super::format::more_minimal_edits;
 use super::host_requests::{range, snippet_edits, uri_parts};
 use crate::editor::edit_stack::{MultiModelEditStackElement, SingleModelEditStackElement, UndoElement};
-use crate::editor::{ContentChanged, EditReason, Position, TextDocument, expand_snippet, uri_string};
+use crate::editor::{ContentChanged, EditReason, Position, SharedModel, TextDocument, expand_snippet, uri_string};
 use crate::local_history;
 
 impl Workbench {
@@ -244,15 +244,21 @@ impl Workbench {
     }
 
     /// A move onto a resource with a model: the source is soft-reverted, the target model takes the source's text
-    /// (dirty when the source was, else as on disk), and the active group's editors of the source show the target model
-    /// (editorService.ts `replaceEditors`), or close where the group has an editor of it already.
-    // shortcut: the other groups keep their editors of the source; move them too with GroupState editing.
+    /// (dirty when the source was, else as on disk), and every group's editors of the source show the target model
+    /// (editorService.ts `handleMovedFile`, `replaceEditors`), or close where the group has an editor of it already.
     fn move_onto_open_model(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, cx: &mut Context<Self>) {
         let model = self.editors.model(source_scheme, source).expect("the caller found the model");
         let (text, dirty) = (model.document().lines.join(model.document().eol), model.is_dirty());
         self.soft_revert_model(source_scheme, source);
         self.update_model(target_scheme, target, &text, !dirty, cx);
         let target_model = self.editors.model(target_scheme, target).expect("the caller found the model").model.clone();
+        for group in self.editors.group_ids_mru() {
+            self.with_group(group, |workbench| workbench.replace_editors_of(source_scheme, source, target_scheme, target, &target_model));
+        }
+    }
+
+    /// The active group's editors of the source show `target_model`, or close where the group shows the target already.
+    fn replace_editors_of(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path, target_model: &SharedModel) {
         for index in (0..self.editors.editors.len()).rev() {
             if !self.editors.editors[index].document().is(source_scheme, source) {
                 continue;
