@@ -38,6 +38,12 @@ pub struct MergeInput {
     pub active_range: Option<usize>,
     /// viewModel.ts `lastFocusedEditor` while it is an input, `None` while it is the result.
     pub focused_input: Option<Input>,
+    /// inputCodeEditorView.ts: each input's own read-only code editor of its model, indexed by `Input as usize`.
+    pub input_editors: [Option<OpenEditor>; 2],
+    /// The inputs' view zones as placed: view zone id and zone.
+    pub placed_input_zones: [Vec<(u32, Zone)>; 2],
+    /// scrollSynchronizer.ts: the scroll tops of input 1, input 2 and the result the last synchronization left.
+    pub synced_scroll: [f32; 3],
     /// `getInitialResultValue`: the result's lines when the editor opened.
     pub initial_result: Vec<String>,
 }
@@ -45,7 +51,16 @@ pub struct MergeInput {
 impl MergeInput {
     pub fn new(base: Side, input1: InputData, input2: InputData, result: Side, initial_result: Vec<String>) -> Self {
         let reset_pending = initial_result.iter().any(|line| line.starts_with("<<<<<<<"));
-        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, focused_input: None, initial_result }
+        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, focused_input: None, input_editors: [None, None], placed_input_zones: Default::default(), synced_scroll: [0.; 3], initial_result }
+    }
+
+    /// The code editor of the focused input, `None` while the result has the focus.
+    pub fn focused_input_editor(&self) -> Option<&OpenEditor> {
+        self.input_editors[self.focused_input? as usize].as_ref()
+    }
+
+    pub fn focused_input_editor_mut(&mut self) -> Option<&mut OpenEditor> {
+        self.input_editors[self.focused_input? as usize].as_mut()
     }
 
     /// `MergeEditorInput.getName`.
@@ -69,7 +84,7 @@ impl MergeInput {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Input {
     One,
     Two,
@@ -590,6 +605,13 @@ impl MergeModel {
         let base_line = self.base_line_for_result_line(result_line);
         let diffs = self.ranges.iter().flat_map(|range| range.diffs(input));
         project_line(diffs.map(|diff| (diff.original, diff.modified)), base_line)
+    }
+
+    /// `inputResultMapping.project`: input to base, then base to result.
+    pub fn result_line_for_input_line(&self, input: Input, input_line: usize) -> usize {
+        let diffs = self.ranges.iter().flat_map(|range| range.diffs(input));
+        let base_line = project_line(diffs.map(|diff| (diff.modified, diff.original)), input_line);
+        project_line(self.result_diffs.iter().map(|diff| (diff.original, diff.modified)), base_line)
     }
 
     /// `resultBaseMapping.project`: the base line shown beside a result line.

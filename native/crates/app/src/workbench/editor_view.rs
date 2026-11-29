@@ -137,7 +137,7 @@ impl Workbench {
                 None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),
                 None if editor.document().open_error.is_some() => part.child(self.editor_placeholder(cx)),
                 None => match (self.editors.active_merge(), secondary) {
-                    (Some(merge), _) => part.child(self.merge_editor_body(merge, editor, window, cx)),
+                    (Some(merge), _) => part.child(self.merge_editor_body(merge, window, cx)),
                     (None, Some(secondary)) => part.child(self.side_by_side_body(secondary, editor, window, cx)),
                     // The comment editor in it has the focus: it drew before the part, unfocused.
                     (None, None) if self.editors.active().is_some_and(|active| !std::ptr::eq(active, editor)) => part.children(self.unicode_banner(editor, cx)).children(self.code_editor_area(editor, window, cx)),
@@ -952,6 +952,10 @@ impl Workbench {
             metrics.decorations_width = self.diff_side_decorations_width(editor, DECORATIONS_WIDTH - 16.);
         } else if self.editors.active_diff().is_some() {
             metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
+        } else if self.editors.active_merge().is_some() {
+            // mergeEditor.ts `applyOptions`: glyphMargin false and lineNumbersMinChars 2 in the inputs and the result.
+            metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), 2);
+            metrics.glyph_margin = false;
         } else if self.is_interactive_input(editor) || is_comment_input(editor) {
             // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
             // editor also has no glyph margin (ui-pair steps-comment-reply-editor.json).
@@ -1662,10 +1666,10 @@ impl Workbench {
     }
 
     pub(super) fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        // Of a notebook's cells, the playground's snippets or a (multi) diff's sides only the focused one has the code
-        // editor's focus.
+        // Of a notebook's cells, the playground's snippets, a (multi) diff's sides or a merge editor's inputs and result
+        // only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
-        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some();
+        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some() || self.editors.active_merge().is_some();
         let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
         let layout = cursor_blink::Layout {
             width: self.editors.viewport.width,
@@ -1896,6 +1900,7 @@ impl Workbench {
                 let (find_whole_lines, find_matches, find_colors) = self.find_line_decorations(editor, index, char_width, scroll_left);
                 content = content.children(find_whole_lines);
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
+                content = content.children(self.merge_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.text_decoration_boxes(editor, index, scroll_left, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
@@ -2529,11 +2534,12 @@ impl Workbench {
         editor.document().scheme == crate::notebook::CELL_SCHEME || self.is_interactive_input(editor)
     }
 
-    /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, walkThroughPart.ts
-    /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
+    /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, mergeEditor.ts
+    /// `applyOptions` in a merge editor's, walkThroughPart.ts `getEditorOptions` in the playground's editors,
+    /// simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so

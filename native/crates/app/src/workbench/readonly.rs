@@ -134,6 +134,10 @@ impl Workbench {
         if self.editors.active_diff().is_some_and(|diff| diff.original_focused) {
             return Some(Readonly::Editor);
         }
+        // mergeEditor.ts `applyOptions`: the inputs are `readOnly` without a `readOnlyMessage`.
+        if self.editors.active_merge().is_some_and(|merge| merge.focused_input.is_some()) {
+            return Some(Readonly::Editor);
+        }
         let editor = self.editors.active()?;
         self.readonly(&editor.document().scheme, &editor.document().path)
     }

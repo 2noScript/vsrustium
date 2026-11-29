@@ -148,61 +148,106 @@ fn open_contents_json_asks_for_the_json_and_the_result(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// commands.ts `ToggleBetweenInputs`: input 1 takes the focus unless it has it, else input 2; typing then reaches no
-/// editor and the result's `isMergeResultEditor` goes with its focus.
+/// commands.ts `ToggleBetweenInputs`: input 1 takes the focus unless it has it, else input 2; typing then edits
+/// neither the read-only input nor the result, and the result's `isMergeResultEditor` goes with its focus.
 #[gpui::test]
 fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("merge-toggle-inputs", cx);
+    open_with_keybindings(&workbench, &dir, cx);
+    let focus = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| (workbench.editors.active_merge().unwrap().focused_input, workbench.key_context(window)["isMergeResultEditor"].clone()));
+    assert_eq!(focus(cx), (None, json!(true)));
+    cx.simulate_keystrokes("shift-cmd-t");
+    assert_eq!(focus(cx), (Some(Input::One), json!(false)));
+    cx.simulate_keystrokes("x");
+    let texts = workbench.read_with(cx, |workbench, _| {
+        let merge = workbench.editors.active_merge().unwrap();
+        let text = |side: &crate::diff_editor::Side| workbench.editors.model(&side.scheme, &side.path).unwrap().document().lines.join("\n");
+        (text(&merge.input1.side), text(&merge.result))
+    });
+    assert_eq!(texts, ("one\nTWO incoming\nthree".to_string(), "one\ntwo\nthree".to_string()), "a focused input takes no typing");
+    cx.simulate_keystrokes("shift-cmd-t");
+    assert_eq!(focus(cx), (Some(Input::Two), json!(false)));
+    cx.simulate_keystrokes("shift-cmd-t");
+    assert_eq!(focus(cx), (Some(Input::One), json!(false)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// inputCodeEditorView.ts: an input is a read-only code editor; its cursor keys move its cursor and extend its
+/// selection, and the active range follows its cursor, not the result's.
+#[gpui::test]
+fn the_cursor_keys_move_and_select_in_a_focused_input(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-input-keys", cx);
+    std::fs::write(dir.join("base.txt"), "a\nb\nc\nd\ne").unwrap();
+    std::fs::write(dir.join("incoming.txt"), "a\nB1\nc\nD1\ne").unwrap();
+    std::fs::write(dir.join("current.txt"), "a\nB2\nc\nD2\ne").unwrap();
+    std::fs::write(dir.join("result.txt"), "a\nb\nc\nd\ne").unwrap();
+    open_with_keybindings(&workbench, &dir, cx);
+    let input1 = workbench.update_in(cx, |workbench, window, cx| {
+        let input1 = workbench.editors.active_merge().unwrap().input_editors[0].as_ref().unwrap().model_id;
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 0))]);
+        workbench.focus_code_editor(input1, window, cx);
+        input1
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down down down shift-right");
+    let state = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (editor.model_id, editor.selection().anchor, editor.selection().head, workbench.active_merge_range(), workbench.active_editor_readonly().is_some())
+    });
+    assert_eq!(state, (input1, Position::new(3, 0), Position::new(3, 1), Some(1), true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// scrollSynchronizer.ts in the mixed layout: the result scrolls each input to the line beside its first line, and an
+/// input scrolls the other input to its own scroll top and the result to the line beside its first line.
+#[gpui::test]
+fn the_result_and_the_inputs_scroll_together(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-scroll-sync", cx);
+    let base: Vec<String> = (0..300).map(|line| format!("line {line}")).collect();
+    let mut incoming = base.clone();
+    incoming.splice(5..5, (0..10).map(|line| format!("new {line}")));
+    std::fs::write(dir.join("base.txt"), base.join("\n")).unwrap();
+    std::fs::write(dir.join("incoming.txt"), incoming.join("\n")).unwrap();
+    std::fs::write(dir.join("current.txt"), base.join("\n")).unwrap();
+    std::fs::write(dir.join("result.txt"), base.join("\n")).unwrap();
+    open_with_keybindings(&workbench, &dir, cx);
+    let first_lines = |cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_merge_editor(cx);
+            let viewport = workbench.editors.viewport;
+            let first_line = |editor: &crate::editor::OpenEditor| editor.model_line(editor.view_line_at(editor.scroll.top, viewport));
+            let merge = workbench.editors.active_merge().unwrap();
+            let [input1, input2] = merge.input_editors.each_ref().map(|editor| first_line(editor.as_ref().unwrap()));
+            [input1, input2, first_line(workbench.merge_result().unwrap())]
+        })
+    };
+    workbench.update(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        let result = workbench.editors.active_mut().unwrap();
+        let top = result.line_top(result.view_line(100), viewport);
+        result.set_scroll(top, 0., viewport);
+    });
+    assert_eq!(first_lines(cx), [110, 100, 100]);
+    workbench.update(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        let input2 = workbench.editors.active_merge_mut().unwrap().input_editors[1].as_mut().unwrap();
+        let top = input2.line_top(input2.view_line(200), viewport);
+        input2.set_scroll(top, 0., viewport);
+    });
+    // Input 2 has a 10 line spacer where input 1 has its inserted lines: the inputs keep one scroll top.
+    assert_eq!(first_lines(cx), [210, 200, 200], "the inputs scroll together, the result to input 2's line");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opens the merge editor of the files in `dir` with the default keybindings and the result focused.
+fn open_with_keybindings(workbench: &gpui::Entity<Workbench>, dir: &Path, cx: &mut VisualTestContext) {
     let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&dir.join("result.txt")) });
-    run(&workbench, cx, "_open.mergeEditor", vec![args]);
+    run(workbench, cx, "_open.mergeEditor", vec![args]);
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         window.focus(&workbench.editor_focus, cx);
     });
     cx.run_until_parked();
-    let focus = |cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let [input1, input2] = &workbench.merge_input_focus;
-            ([input1.is_focused(window), input2.is_focused(window)], workbench.key_context(window)["isMergeResultEditor"].clone())
-        })
-    };
-    assert_eq!(focus(cx), ([false, false], json!(true)));
-    cx.simulate_keystrokes("shift-cmd-t");
-    assert_eq!(focus(cx), ([true, false], json!(false)));
-    cx.simulate_keystrokes("x");
-    let result = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
-    assert_eq!(result, "one\ntwo\nthree", "a focused input takes no typing into the result");
-    cx.simulate_keystrokes("shift-cmd-t");
-    assert_eq!(focus(cx), ([false, true], json!(false)));
-    cx.simulate_keystrokes("shift-cmd-t");
-    assert_eq!(focus(cx), ([true, false], json!(false)));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn a_press_in_an_input_moves_its_cursor_and_the_active_range_follows_it(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("merge-input-press", cx);
-    std::fs::write(dir.join("base.txt"), "a\nb\nc\nd\ne").unwrap();
-    std::fs::write(dir.join("incoming.txt"), "a\nB1\nc\nD1\ne").unwrap();
-    std::fs::write(dir.join("current.txt"), "a\nB2\nc\nD2\ne").unwrap();
-    std::fs::write(dir.join("result.txt"), "a\nb\nc\nd\ne").unwrap();
-    let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&dir.join("result.txt")) });
-    run(&workbench, cx, "_open.mergeEditor", vec![args]);
-    let state = |cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let input1 = workbench.editors.active_merge().unwrap().input1.side.clone();
-            let head = workbench.editors.model(&input1.scheme, &input1.path).unwrap().selection().head;
-            (head, workbench.merge_input_focus[0].is_focused(window), workbench.active_merge_range())
-        })
-    };
-    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 0))]));
-    assert_eq!(state(cx), (Position::new(0, 0), false, Some(0)));
-    workbench.update_in(cx, |workbench, window, cx| {
-        let x = workbench.merge_input_left[0].get() + 1.2 * workbench.editors.viewport.char_width;
-        workbench.press_merge_input(Input::One, 3, x, window, cx);
-    });
-    assert_eq!(state(cx), (Position::new(3, 1), true, Some(1)), "the input's cursor picks the range, not the result's");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The unhandled conflicts after the next frame's `update_merge_editor`.
