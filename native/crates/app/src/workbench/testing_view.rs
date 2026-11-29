@@ -43,19 +43,22 @@ pub fn state_icon(state: ResultState) -> (&'static str, &'static str) {
 
 impl Workbench {
     /// testingExplorerView.ts `renderActivityBadge`: the spinner while a run is live, else the newest result's count
-    /// of `testing.countBadge` (failed by default) when not zero. Continuous runs are not ported, so no watch icon.
+    /// of `testing.countBadge` (failed by default) when not zero, else the eye while a continuous run is on.
     pub(super) fn testing_badge(&self) -> Option<super::activity::Badge> {
         if self.testing.is_running() {
             return Some(super::activity::Badge::Icon("loading~spin"));
         }
-        let last = self.testing.results.first()?;
-        let count = match self.setting("testing.countBadge").as_str() {
-            Some("off") => return None,
+        let count = self.testing.results.first().map_or(0, |last| match self.setting("testing.countBadge").as_str() {
+            Some("off") => 0,
             Some("passed") => last.count(ResultState::Passed),
             Some("skipped") => last.count(ResultState::Skipped),
             _ => last.count(ResultState::Errored) + last.count(ResultState::Failed),
-        };
-        (count > 0).then_some(super::activity::Badge::Number(count as u64))
+        });
+        if count > 0 {
+            return Some(super::activity::Badge::Number(count as u64));
+        }
+        // icons.ts `testingContinuousIsOn`.
+        self.testing.is_continuous().then_some(super::activity::Badge::Icon("eye"))
     }
 
     pub(super) fn register_testing_commands(&mut self) {
@@ -64,6 +67,7 @@ impl Workbench {
             workbench.set_part_hidden(super::layout::Part::SideBar, false, cx);
             Outcome::done()
         });
+        self.register_testing_continuous_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
             self.commands.register(id, move |workbench, _, window, cx| {
@@ -209,6 +213,13 @@ impl Workbench {
                 false => self.search_action("run-all", "testing.runAll", true, cx),
             });
             actions = actions.child(self.search_action("debug-alt-small", "testing.debugAll", !running, cx));
+            // testExplorerActions.ts `continuousMenus`, ordered `RunUsing`.
+            if self.testing.profiles.iter().any(|profile| profile.supports_continuous_run) {
+                actions = actions.child(match self.testing.is_continuous_for("") {
+                    true => self.search_action("eye-closed", "testing.stopContinuousRun", true, cx),
+                    false => self.search_action("eye", "testing.startContinuousRun", true, cx),
+                });
+            }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
         }
         let title = self.side_bar_title("Testing").child(actions);
@@ -271,21 +282,21 @@ impl Workbench {
         let run_id = id.to_owned();
         let debug_id = id.to_owned();
         let has_debug = self.testing.profiles.iter().any(|profile| profile.group & GROUP_DEBUG != 0 && profile.controller_id == item.controller_id());
+        let on_hover = |action: gpui::Stateful<Div>| action.invisible().group_hover("testing-row", |action| action.visible());
         let actions = div()
             .ml_auto()
             .flex()
-            .invisible()
-            .group_hover("testing-row", |actions| actions.visible())
-            .child(self.icon("run", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("run:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+            .child(on_hover(self.icon("run", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("run:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 workbench.run_or_notify(std::slice::from_ref(&run_id), GROUP_RUN, window, cx);
-            })))
+            }))))
             .when(has_debug, |actions| {
-                actions.child(self.icon("debug-alt-small", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("debug:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                actions.child(on_hover(self.icon("debug-alt-small", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("debug:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     workbench.run_or_notify(std::slice::from_ref(&debug_id), GROUP_DEBUG, window, cx);
-                })))
-            });
+                }))))
+            })
+            .children(self.continuous_run_action(item, cx));
         let mut row = div()
             .id(gpui::SharedString::from(format!("test:{id}")))
             .group("testing-row")
@@ -338,6 +349,35 @@ impl Workbench {
                 self.test_rows(child, depth + 1, rows, cx);
             }
         }
+    }
+
+    /// testExplorerActions.ts `ContinuousRunTestAction`, the row's last action: shown without hover while the test
+    /// or a child runs continuously (testing.css `testing-is-continuous-run`), disabled under a parent's run.
+    fn continuous_run_action(&self, item: &crate::testing::TestItem, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let supported = self.testing.profiles.iter().any(|profile| profile.supports_continuous_run && profile.controller_id == item.controller_id() && profile.can_run(item));
+        if !supported {
+            return None;
+        }
+        let on = self.testing.is_continuous_for(&item.id);
+        let enabled = on || !self.testing.is_continuous_for_a_parent_of(&item.id);
+        let foreground = if on { self.color("inputOption.activeForeground") } else { self.foreground_or("icon.foreground") };
+        let id = item.id.clone();
+        let mut action = self.icon("eye", 22., 16., foreground).id(gpui::SharedString::from(format!("continuous:{id}"))).rounded(px(3.));
+        if on {
+            action = action.bg(self.color("inputOption.activeBackground")).border_1().border_color(self.color("inputOption.activeBorder"));
+        }
+        if !enabled {
+            action = action.opacity(0.4);
+        } else {
+            action = action.cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.execute_command("testing.toggleContinuousRunForTest", vec![json!(id)], window, cx);
+            }));
+        }
+        if on || self.testing.is_continuous_for_a_child_of(&item.id) {
+            return Some(action);
+        }
+        Some(action.invisible().group_hover("testing-row", |action| action.visible()))
     }
 
     /// testExplorerActions.ts `GoToTest`: the test's file at its range.
