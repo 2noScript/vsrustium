@@ -91,7 +91,7 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | Files m12 | explorer errors as dialog, Add Folder error, readonly: likely class 1, prove | contrib/files | 1 | S |
 | sticky tab | shrink with badge | contrib/files | 3 | S |
 | backup_tracker.rs:168, :278 | orphaned backups (services/workingCopy); interactive window backup (contrib/interactive) | services/workingCopy, contrib/interactive | 3 | M |
-| output_actions.rs:296, output_view.rs:278 | open `output:` resource; "..." menu, S each | contrib/output | 3 | S |
+| output_actions.rs:296 | open `output:` resource (the panel model holds the filtered text, so the editor needs its own model or hidden areas) | contrib/output | 3 | M |
 | comment_thread_widget.rs:5, :29, comments_view.rs:4, comment_navigation.rs:3 | several forms; body line height; thread menus, filter highlights and history, markdown body; focus and whole-line ranges | contrib/comments | 3 | M |
 | scm_view.rs:80, :492 | headers as view_panes panes; labels.ts shorten | contrib/scm | 3 | M |
 | notebook_outline.rs:95, folding.rs:122, dnd.rs:89, m17d | sticky rows; levels above 1; multi-range drag; stale cell toolbar actions, restored status bar items, unfocused cell hovers, breadcrumbs `...` | contrib/notebook | 3 | M |
