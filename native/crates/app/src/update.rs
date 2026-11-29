@@ -96,12 +96,13 @@ impl Build {
 
 /// The feed of a release channel (port addition, `update.releaseChannel`) under product.json `updateUrl`, a GitHub
 /// repository's releases URL: `latest` is the newest release not marked pre-release (GitHub's `releases/latest`);
-/// `pre-release` is the asset every release also puts on the release tagged `pre-release`.
-pub fn feed_url(update_url: &str, channel: &str) -> String {
+/// `pre-release` is the asset every release also puts on the release tagged `pre-release`. Each `platform` (VS Code's
+/// target platform the app was built for, `darwin-arm64` or `darwin-x64`) has its own feed.
+pub fn feed_url(update_url: &str, platform: &str, channel: &str) -> String {
     let update_url = update_url.trim_end_matches('/');
     match channel {
-        "pre-release" => format!("{update_url}/download/pre-release/darwin-arm64-prerelease.json"),
-        _ => format!("{update_url}/latest/download/darwin-arm64.json"),
+        "pre-release" => format!("{update_url}/download/pre-release/{platform}-prerelease.json"),
+        _ => format!("{update_url}/latest/download/{platform}.json"),
     }
 }
 
@@ -449,7 +450,7 @@ impl UpdateService {
 /// Squirrel's read-only check, then the feed.
 fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>> {
     install::check_writable(&config.bundle)?;
-    let url = feed_url(&config.update_url, channel);
+    let url = feed_url(&config.update_url, exthost::gallery::CURRENT_TARGET_PLATFORM, channel);
     let (status, body) = fetch_feed(&url)?;
     if status != 200 {
         eprintln!("[update] {url} answered {status}: no update");

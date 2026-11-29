@@ -8,10 +8,12 @@
 //   port/tools/studio 'port/tools/package-app'    env IDENTITY="Developer ID Application: ..." (default ad-hoc "-";
 //   a Developer ID signs in the GUI session), NOTARIZE=1 (notarize and staple), VSCODE_GPUI_EXTENSIONS (default the reference's extensions), OUT (default native/target/VSRustium.app),
 //   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release: quality insider, version <VERSION>-insider; else quality stable), TAG (the GitHub release tag, default v<version>),
-//   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}')
-// Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed":
-//   VSRustium-darwin-arm64.zip and darwin-arm64-prerelease.json, and darwin-arm64.json unless PRERELEASE=1.
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+//   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}'),
+//   ARCH (arm64 or x64, default the host's; for another arch first `cargo build --release -p app --target <triple>`)
+// Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed", per platform and arch:
+//   VSRustium-<version>-darwin-<arch>.zip and darwin-<arch>-prerelease.json, and darwin-<arch>.json unless PRERELEASE=1.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { inertPackages, shippedBuiltins } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
@@ -22,6 +24,15 @@ const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(ref, 'extension
 const out = process.env.OUT ?? join(root, 'native/target/VSRustium.app');
 const identity = process.env.IDENTITY ?? '-';
 const prerelease = process.env.PRERELEASE === '1';
+// VS Code's target platform names (darwin-arm64, darwin-x64), as gallery.rs CURRENT_TARGET_PLATFORM and the update feeds.
+const platform = process.platform;
+const hostArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+const arch = process.env.ARCH ?? hostArch;
+if (arch !== 'arm64' && arch !== 'x64') {
+	throw new Error(`ARCH must be arm64 or x64, not ${arch}`);
+}
+const rustTarget = arch === 'x64' ? 'x86_64-apple-darwin' : 'aarch64-apple-darwin';
+const machOArch = arch === 'x64' ? 'x86_64' : 'arm64';
 // A latest build is a VS Code stable build, quality `stable`; a pre-release is an Insiders build: quality `insider` and
 // version `<VERSION>-insider`, as gulpfile.vscode.ts writes them.
 const version = (process.env.VERSION ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version) + (prerelease ? '-insider' : '');
@@ -42,8 +53,8 @@ const app = join(contents, 'Resources/app');
 mkdirSync(join(contents, 'MacOS'), { recursive: true });
 mkdirSync(app, { recursive: true });
 
-cpSync('native/target/release/vsrustium', join(contents, 'MacOS/vsrustium'));
-cpSync(realpathSync(Bun.which('bun')!), join(contents, 'MacOS/bun'));
+cpSync(arch === hostArch ? 'native/target/release/vsrustium' : `native/target/${rustTarget}/release/vsrustium`, join(contents, 'MacOS/vsrustium'));
+cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'MacOS/bun'));
 // gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).
 const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', 'vsrustium');
 mkdirSync(join(app, 'bin'));
@@ -58,7 +69,8 @@ for (const entry of ['src/vs/platform/accessibilitySignal/browser/media', 'src/v
 
 // Packages keep pnpm's layout: each .pnpm/<id> entry is copied whole with its relative links, and a package a
 // built-in or the host needs is linked from its node_modules folder to that entry.
-const copiedEntries = new Set<string>();
+// .pnpm entry id -> the entry it was copied from.
+const copiedEntries = new Map<string, string>();
 const visited = new Set<string>();
 function copyPackage(realPath: string): string {
 	const marker = '/node_modules/.pnpm/';
@@ -68,10 +80,11 @@ function copyPackage(realPath: string): string {
 	}
 	const entryId = realPath.slice(at + marker.length).split('/')[0];
 	if (!copiedEntries.has(entryId)) {
-		copiedEntries.add(entryId);
+		const source = realPath.slice(0, at + marker.length) + entryId;
+		copiedEntries.set(entryId, source);
 		// build/lib/copilot.ts: ripgrep-universal ships the target's binary only.
-		const otherPlatform = /\/@vscode\/ripgrep-universal\/bin\/(?!darwin-arm64(\/|$))/;
-		cpSync(realPath.slice(0, at + marker.length) + entryId, join(app, 'node_modules/.pnpm', entryId), { recursive: true, verbatimSymlinks: true, filter: source => !otherPlatform.test(source) });
+		const otherPlatform = new RegExp(`/@vscode/ripgrep-universal/bin/(?!${platform}-${arch}(/|$))`);
+		cpSync(source, join(app, 'node_modules/.pnpm', entryId), { recursive: true, verbatimSymlinks: true, filter: source => !otherPlatform.test(source) });
 	}
 	return join(app, 'node_modules/.pnpm', realPath.slice(at + marker.length));
 }
@@ -155,6 +168,29 @@ cpSync(join(vscodeSrc, 'LICENSE.txt'), join(app, 'LICENSE.txt'));
 const dangling = (await Bun.$`find ${app} -type l ${['!', '-exec', 'test', '-e', '{}', ';', '-print', '-delete']}`.text()).split('\n').filter(Boolean);
 console.log(`removed ${dangling.length} links to packages that are not shipped`);
 
+const machO = [];
+for (const file of (await Bun.$`find ${contents} -type f ${['(', '-name', '*.node', '-o', '-name', '*.dylib', '-o', '-perm', '-u+x', ')']}`.text()).split('\n').filter(Boolean)) {
+	if ((await Bun.$`file -b ${file}`.text()).startsWith('Mach-O')) {
+		machO.push(file);
+	}
+}
+// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
+for (const file of machO.filter(file => file.endsWith('.node'))) {
+	if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
+		await rebuildNativeModule(file);
+	}
+}
+const wrongArch = [];
+for (const file of machO) {
+	const archs = (await Bun.$`lipo -archs ${file}`.text()).trim();
+	if (archs !== machOArch) {
+		wrongArch.push(`${relative(out, file)} (${archs})`);
+	}
+}
+if (wrongArch.length) {
+	throw new Error(`not ${machOArch}: ${wrongArch.join(', ')}`);
+}
+
 // Info.plist: the reference build's document types (build/lib/electron.ts), the port's names and URL protocol.
 const reference = JSON.parse(await Bun.$`plutil -convert json -o - ${join(ref, '.build/electron/Code - OSS.app/Contents/Info.plist')}`.text());
 const plist = {
@@ -203,13 +239,7 @@ writeFileSync(entitlements, `<?xml version="1.0" encoding="UTF-8"?>
 <key>com.apple.security.cs.disable-library-validation</key><true/>
 </dict></plist>
 `);
-const machO = (await Bun.$`find ${app} -type f ${['(', '-name', '*.node', '-o', '-name', '*.dylib', '-o', '-perm', '-u+x', ')']}`.text()).split('\n').filter(Boolean);
-const binaries = [];
-for (const file of machO) {
-	if ((await Bun.$`file -b ${file}`.text()).startsWith('Mach-O')) {
-		binaries.push(file);
-	}
-}
+const binaries = machO.filter(file => file.startsWith(app));
 const timestamp = identity === '-' ? '--timestamp=none' : '--timestamp';
 // The Developer ID key sits in the login keychain, which stays locked in an ssh session (errSecInternalComponent):
 // signing with it runs as a script opened in the GUI session.
@@ -262,20 +292,63 @@ process.exit(verify.exitCode || assessment.exitCode);
 // entries on the feeds the GitHub release channels read.
 async function writeUpdate() {
 	const dir = dirname(out);
-	const zipName = 'VSRustium-darwin-arm64.zip';
+	const zipName = `VSRustium-${version}-${platform}-${arch}.zip`;
 	const zip = join(dir, zipName);
 	rmSync(zip, { force: true });
 	await Bun.$`ditto -c -k --keepParent ${out} ${zip}`;
 	const sha256hash = new Bun.CryptoHasher('sha256').update(await Bun.file(zip).arrayBuffer()).digest('hex');
 	const tag = process.env.TAG ?? `v${version}`;
 	const entry = { version: product.commit, productVersion: version, timestamp: Date.parse(product.date), url: `${product.updateUrl}/download/${tag}/${zipName}`, sha256hash, prerelease };
-	const feeds = prerelease ? ['darwin-arm64-prerelease.json'] : ['darwin-arm64.json', 'darwin-arm64-prerelease.json'];
+	const latestFeed = `${platform}-${arch}.json`;
+	const preReleaseFeed = `${platform}-${arch}-prerelease.json`;
+	const feeds = prerelease ? [preReleaseFeed] : [latestFeed, preReleaseFeed];
 	// A pre-release leaves no stable entry of an earlier run behind.
-	rmSync(join(dir, 'darwin-arm64.json'), { force: true });
+	rmSync(join(dir, latestFeed), { force: true });
 	for (const feed of feeds) {
 		writeFileSync(join(dir, feed), JSON.stringify(entry, null, '\t'));
 	}
 	console.log(`update: ${zip} (${sha256hash}), ${feeds.join(', ')} for ${prerelease ? 'a pre-release' : 'a release'} tagged ${tag}`);
+}
+
+// Bun of the host's version for another arch, from its GitHub release; the baseline x64 build runs without AVX2
+// (Intel Macs before Haswell, Rosetta before macOS 15).
+async function downloadBun() {
+	const pinned = { version: '1.4.5', arm64: ['bun-darwin-aarch64', 'b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10'], x64: ['bun-darwin-x64-baseline', 'fb0121739a7e80e7511b6bfe4d2116422b48ba18a013acadef0c425348e95891'] };
+	if (Bun.version !== pinned.version) {
+		throw new Error(`bun ${Bun.version} runs this script, the pinned ${arch} download is ${pinned.version}: update both`);
+	}
+	const [name, sha256] = pinned[arch];
+	const dir = join(root, 'native/target', `${name}-${pinned.version}`);
+	const binary = join(dir, name, 'bun');
+	if (existsSync(binary)) {
+		return binary;
+	}
+	const zip = await (await fetch(`https://github.com/oven-sh/bun/releases/download/bun-v${pinned.version}/${name}.zip`)).arrayBuffer();
+	const hash = new Bun.CryptoHasher('sha256').update(zip).digest('hex');
+	if (hash !== sha256) {
+		throw new Error(`${name}.zip has sha256 ${hash}, not the pinned ${sha256}`);
+	}
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, 'bun.zip'), Buffer.from(zip));
+	await Bun.$`ditto -x -k ${join(dir, 'bun.zip')} ${dir}`;
+	rmSync(join(dir, 'bun.zip'));
+	return binary;
+}
+
+// node-gyp rebuild of a copied package's native module for ARCH, in a scratch copy of its source package; the
+// binding.gyp files require node-addon-api, found through NODE_PATH in the source entry.
+async function rebuildNativeModule(file: string) {
+	const [entryId, ...rest] = relative(join(app, 'node_modules/.pnpm'), file).split('/');
+	let packageDir = dirname(join(copiedEntries.get(entryId)!, ...rest));
+	while (!existsSync(join(packageDir, 'binding.gyp'))) {
+		packageDir = dirname(packageDir);
+	}
+	const scratch = mkdtempSync(join(tmpdir(), 'vsrustium-native-'));
+	cpSync(packageDir, scratch, { recursive: true, filter: source => !['build', 'node_modules'].includes(relative(packageDir, source).split('/')[0]) });
+	await Bun.$`npx --yes node-gyp@12.4.0 rebuild --arch=${arch}`.cwd(scratch).env({ ...process.env, NODE_PATH: join(copiedEntries.get(entryId)!, 'node_modules') });
+	cpSync(join(scratch, 'build/Release', basename(file)), file);
+	rmSync(scratch, { recursive: true, force: true });
+	console.log(`rebuilt ${relative(app, file)} for ${arch}`);
 }
 
 function shellQuote(value: string) {
