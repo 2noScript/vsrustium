@@ -36,7 +36,6 @@ const QUERY_STATE_KEYS: [&str; 4] = ["editor.matchCase", "editor.wholeWord", "ed
 const MAX_MATCHES_COUNT_WIDTH: f32 = 69.;
 /// `_getHeight`: 4 + the input's 23 + its 2px border + 4, plus 4 + 25 with the replace input.
 const FIND_INPUT_AREA_HEIGHT: f32 = 33.;
-const REPLACE_AREA_HEIGHT: f32 = 62.;
 /// findWidget.css `transition: transform 200ms linear`.
 const SLIDE: Duration = Duration::from_millis(200);
 /// `--vscode-shadow-lg` (style.css) blurs 12px; CSS takes sigma as half the blur, GPUI's blur_radius is sigma.
@@ -315,6 +314,7 @@ impl Workbench {
             editor.highlights = word.map_or_else(Vec::new, |word| crate::editor::word_occurrences(&editor.document().lines, &word));
         }
         let adjust_scroll = !self.find.controller.state.is_revealed || revealed || !self.selection_under_find_widget(selections[0]);
+        self.sync_find_inputs();
         self.layout_find_zone(adjust_scroll);
         let moved = self.editors.active().expect("checked above").selections != selections;
         // findModel.ts reveals matches with `ScrollType.Smooth`.
@@ -332,7 +332,6 @@ impl Workbench {
         if scrolled {
             self.editor_scrolled(cx);
         }
-        self.sync_find_inputs();
         let state = &self.find.controller.state;
         if state.is_revealed != revealed {
             self.find.toggled = Some(Instant::now());
@@ -480,14 +479,17 @@ impl Workbench {
         self.blink_caret(id, window, cx);
     }
 
-    /// The inputs show the state's strings when an action set them (`_onStateChanged` searchString, replaceString).
+    /// The inputs show the state's strings when an action set them (`_onStateChanged` searchString, replaceString),
+    /// with the line breaks a textarea's value setter normalizes to "\n".
     fn sync_find_inputs(&mut self) {
         let find = &mut self.find;
-        if find.find_input.value != find.controller.state.search_string {
-            find.find_input.set_value(find.controller.state.search_string.clone());
+        let search_string = textarea_value(&find.controller.state.search_string);
+        if find.find_input.value != search_string {
+            find.find_input.set_value(search_string);
         }
-        if find.replace_input.value != find.controller.state.replace_string {
-            find.replace_input.set_value(find.controller.state.replace_string.clone());
+        let replace_string = textarea_value(&find.controller.state.replace_string);
+        if find.replace_input.value != replace_string {
+            find.replace_input.set_value(replace_string);
         }
     }
 
@@ -517,8 +519,17 @@ impl Workbench {
         edit(input);
         let value = input.value.clone();
         cx.notify();
-        // `editor.find.findOnType` off: the search string waits for Enter (`find_input_key_down`).
-        if value == before || (id == InputId::Find && self.setting("editor.find.findOnType") == Value::Bool(false)) {
+        if value == before {
+            return;
+        }
+        // `editor.find.findOnType` off: the search string waits for Enter (`find_input_key_down`); a line more or
+        // less still resizes the widget and its zone (`onDidHeightChange`, `_showViewZone`).
+        if id == InputId::Find && self.setting("editor.find.findOnType") == Value::Bool(false) {
+            let top_whitespace = self.editors.viewport.top_whitespace;
+            self.layout_find_zone(true);
+            if self.editors.viewport.top_whitespace != top_whitespace {
+                self.editor_scrolled(cx);
+            }
             return;
         }
         let (new, move_cursor) = match id {
@@ -542,6 +553,24 @@ impl Workbench {
             find.change(editor, viewport, new, true);
             (FocusAction::NoFocusChange, None)
         });
+    }
+
+    /// `stopPropagationForMultiLineUpwards` and `Downwards`: in a multi-line input Up and Down not at the value's
+    /// start or end are the textarea's caret moves, not the history keybindings.
+    pub(super) fn find_input_keeps_arrow(&self, keystroke: &Keystroke, window: &Window) -> bool {
+        let input = match (self.find.find_focus.is_focused(window), self.find.replace_focus.is_focused(window)) {
+            (true, _) => &self.find.find_input,
+            (_, true) => &self.find.replace_input,
+            _ => return false,
+        };
+        let range = input.selected_range();
+        !keystroke.modifiers.modified()
+            && input.value.contains('\n')
+            && match keystroke.key.as_str() {
+                "up" => range.start > 0,
+                "down" => range.end < input.len(),
+                _ => false,
+            }
     }
 
     /// `_onFindInputKeyDown` and `_onReplaceInputKeyDown`: Tab moves between the inputs, Cmd+Down to the editor.
@@ -642,11 +671,7 @@ impl Workbench {
     fn layout_find_zone(&mut self, adjust: bool) {
         let state = &self.find.controller.state;
         let extra_space = self.setting("editor.find.addExtraSpaceOnTop").as_bool().unwrap_or(true);
-        let height = match (state.is_revealed && extra_space, self.replace_visible()) {
-            (false, _) => 0.,
-            (true, false) => FIND_INPUT_AREA_HEIGHT,
-            (true, true) => REPLACE_AREA_HEIGHT,
-        };
+        let height = if state.is_revealed && extra_space { self.find_widget_height() } else { 0. };
         let delta = height - self.editors.viewport.top_whitespace;
         if delta == 0. {
             return;
@@ -783,7 +808,8 @@ impl Workbench {
             window.request_animation_frame();
         }
         let replace = self.replace_visible();
-        let height = if replace { REPLACE_AREA_HEIGHT } else { FIND_INPUT_AREA_HEIGHT };
+        let height = self.find_widget_height();
+        let (find_height, replace_height) = (find_input_height(&self.find.find_input.value), find_input_height(&self.find.replace_input.value));
         // `transform: translateY(calc(-100% - 10px))` when hidden, for the 10px shadow.
         let progress = (elapsed.as_secs_f32() / SLIDE.as_secs_f32()).min(1.);
         let hidden_fraction = if state.is_revealed { 1. - progress } else { progress };
@@ -828,7 +854,7 @@ impl Workbench {
             .mt(px(3.))
             .ml(px(17.))
             .mr(px(25.))
-            .h(px(25.))
+            .h(px(find_height + 2.))
             .flex()
             .child(
                 self.find_input_box(InputId::Find, input_width, "Find", window, cx)
@@ -848,6 +874,7 @@ impl Workbench {
             )
             .child(
                 div()
+                    .flex_none()
                     .h(px(25.))
                     .flex()
                     .items_center()
@@ -889,7 +916,7 @@ impl Workbench {
                 .mt(px(3.))
                 .ml(px(17.))
                 .mr(px(25.))
-                .h(px(25.))
+                .h(px(replace_height + 2.))
                 .flex()
                 .child(
                     self.find_input_box(InputId::Replace, input_width, "Replace", window, cx).child(div().absolute().top(px(2.)).right(px(1.)).flex().child(self.option_toggle(
@@ -903,6 +930,7 @@ impl Workbench {
                 .when(!collapsed, |part| {
                     part.child(
                         div()
+                            .flex_none()
                             .h(px(25.))
                             .flex()
                             .items_center()
@@ -975,12 +1003,24 @@ impl Workbench {
         )
     }
 
+    /// `_getHeight`: the find input and, when shown, the replace input, each with its border and a 4px margin.
+    fn find_widget_height(&self) -> f32 {
+        let replace = match self.replace_visible() {
+            true => 4. + find_input_height(&self.find.replace_input.value) + 2.,
+            false => 0.,
+        };
+        4. + find_input_height(&self.find.find_input.value) + 2. + replace + 4.
+    }
+
     /// `ContextScopedFindInput`'s input box: 25px tall with a 1px border, the focused one outlined in `focusBorder`.
     fn find_input_box(&self, id: InputId, width: f32, placeholder: &str, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = !self.editor_groups.drawing_inactive && self.input_focus(id).is_focused(window);
         let border = if focused { self.color("focusBorder") } else { self.color("input.border") };
         let controls_width = if id == InputId::Find { 66. } else { 22. };
-        let history = if id == InputId::Find { &self.find.find_history } else { &self.find.replace_history };
+        let (history, input) = match id {
+            InputId::Find => (&self.find.find_history, &self.find.find_input),
+            _ => (&self.find.replace_history, &self.find.replace_input),
+        };
         // HistoryInputBox `addSuffix`: a focused input with a history names the Up and Down keys.
         let placeholder = match focused && !history.elements().is_empty() {
             true => format!("{placeholder} (\u{21C5} for history)"),
@@ -990,7 +1030,7 @@ impl Workbench {
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(25.))
+            .h(px(find_input_height(&input.value) + 2.))
             .flex()
             .bg(self.color("input.background"))
             .border_1()
@@ -1257,6 +1297,17 @@ fn go_to_match_parses_like_parse_int() {
     assert_eq!(find_match_index("0", 4), None);
     assert_eq!(find_match_index("-0", 4), None);
     assert_eq!(find_match_index("x", 4), None);
+}
+
+/// InputBox `layout` with `flexibleHeight`: the mirror's lines 19px each with 2px padding above and below, at most
+/// `flexibleMaxHeight` 118.
+fn find_input_height(value: &str) -> f32 {
+    (4. + 19. * value.split('\n').count() as f32).min(118.)
+}
+
+/// A textarea's value: its "\r\n" and "\r" read back as "\n".
+pub(super) fn textarea_value(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 #[cfg(test)]
