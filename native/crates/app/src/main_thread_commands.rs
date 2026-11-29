@@ -123,7 +123,7 @@ impl Workbench {
             ("MainThreadWorkspace", "$resolveProxy") => self.resolve_proxy(&arg(0), cx),
             ("MainThreadWorkspace", "$lookupKerberosAuthorization") => self.lookup_kerberos_authorization(&arg(0), cx),
             ("workbench", "previewWorkspaceEdit") => self.preview_workspace_edit(&arg(0), window, cx),
-            ("workbench", "applyTextEdits") => Outcome::Ready(self.apply_workspace_text_edits(&arg(0), &arg(1), arg(2).as_u64().unwrap_or_else(files::operations::new_undo_group), cx)),
+            ("workbench", "applyTextEdits") => Outcome::Ready(self.apply_workspace_text_edits(&arg(0), &arg(1), arg(2).as_u64().unwrap_or_else(files::operations::new_undo_group), None, cx)),
             ("workbench", "applyCellEdits") => Outcome::Ready(self.apply_workspace_cell_edits(arg(0).as_array().map_or(&[], Vec::as_slice), arg(1).as_u64().unwrap_or_else(files::operations::new_undo_group), cx)),
             ("workbench", "pushFileUndo") => {
                 self.push_file_undo(serde_json::from_value(arg(0)).expect("main_thread_bulk_edits.rs sends a FileUndo"));

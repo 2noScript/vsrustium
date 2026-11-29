@@ -14,6 +14,9 @@ use crate::undo_redo::{Split, UndoRedoService};
 /// The workbench's `IUndoRedoService`, which every text model holds.
 pub type UndoService = Rc<RefCell<UndoRedoService<UndoElement>>>;
 
+/// editStack.ts: the label of the `undoredo.textBufferEdit` elements that model edits open.
+pub const TYPING_LABEL: &str = "Typing";
+
 pub enum UndoElement {
     Model(SingleModelEditStackElement),
     MultiModel(MultiModelEditStackElement),

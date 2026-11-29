@@ -1350,7 +1350,7 @@ impl Workbench {
                 }));
             }
         }
-        if let Err(error) = self.apply_workspace_text_edits(&Value::Array(edits), &Value::Null, files::operations::new_undo_group(), cx) {
+        if let Err(error) = self.apply_workspace_text_edits(&Value::Array(edits), &Value::Null, files::operations::new_undo_group(), None, cx) {
             eprintln!("search replace: {error}");
             return;
         }

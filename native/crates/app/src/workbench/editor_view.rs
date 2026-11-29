@@ -592,7 +592,8 @@ impl Workbench {
         // multiEditorTabsControl.ts: the label takes the file's decorations per `workbench.editor.decorations`.
         let decoration = (editor.document().scheme == "file").then(|| self.file_decoration(&editor.document().path, false)).flatten();
         let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("workbench.editor.decorations.colors") != json!(false));
-        let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| self.setting("workbench.editor.decorations.badges") != json!(false));
+        // multiEditorTabsControl.ts: no badges in compact sticky tabs, for lack of room.
+        let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| !compact && self.setting("workbench.editor.decorations.badges") != json!(false));
         let label = div()
             .mt(px(content_top))
             .h(px(24.))
@@ -600,6 +601,7 @@ impl Workbench {
             .whitespace_nowrap()
             .flex()
             .items_baseline()
+            .debug_selector(move || format!("tab-name-{index}"))
             .when(editor.preview, |label| label.italic())
             .when_some(decoration_color, |label, color| label.text_color(color))
             .when(orphaned, |label| label.line_through().text_color(self.foreground_or("list.errorForeground")))
@@ -611,7 +613,7 @@ impl Workbench {
                     let name = self.editor_name(editor);
                     let (first, rest) = name.split_at(name.chars().next().map_or(0, char::len_utf8));
                     let rest = div().min_w_0().overflow_hidden().text_ellipsis().child(rest.to_string());
-                    label.min_w_0().pr(px(5.)).child(div().min_w_0().overflow_hidden().flex().child(div().flex_none().child(first.to_string())).child(rest))
+                    label.min_w_0().overflow_hidden().child(div().min_w_0().overflow_hidden().flex().child(div().flex_none().child(first.to_string())).child(rest))
                 }
                 None => label.child(self.editor_name(editor)),
             })
@@ -629,6 +631,14 @@ impl Workbench {
         // textFileService.ts decorations: a read-only file's label ends in the lockSmall badge at 0.75 opacity. The
         // iconlabel.css `::after` font-size 90% (11.7px) wins over the decoration rule's 16px, which loads first.
         let lock = readonly.then(|| self.icon("lock-small", 11.7, 11.7, foreground).mt(px(9.5)).ml(px(5.)).opacity(0.75));
+        // In a tab the badge sits right before the action's padding, without the list rows' 16px end margin.
+        let badge = badge.map(|badge| badge.debug_selector(move || format!("tab-badge-{index}")).mt(px(3.5)).mr(px(0.)).line_height(px(24.)));
+        // A sticky shrink tab's `.monaco-icon-label` holds the name, lock and badge with 5px after them and clips them, so the
+        // name gives way to the badge first (the reference shows "1, U" alone in an 80px tab).
+        let (label, lock, badge) = match sticky_sizing {
+            Some(_) => (div().debug_selector(move || format!("tab-label-{index}")).flex().min_w_0().overflow_hidden().pr(px(5.)).child(label).children(lock).children(badge), None, None),
+            None => (label, lock, badge),
+        };
         // A dirty tab shows a filled circle where the close action goes, also when inactive, and the action itself
         // while hovered (multieditortabscontrol.css `.dirty .action-label:not(:hover)`); a sticky tab always shows its
         // unpin action (`pinned`, `pinned-dirty` while dirty).
@@ -679,8 +689,7 @@ impl Workbench {
                 (None, false) => tab.pl(px(8.)).pr(px(30.5)).child(label),
             })
             .children(lock)
-            // In a tab the badge sits right before the action's padding, without the list rows' 16px end margin.
-            .children(badge.map(|badge| badge.mt(px(3.5)).mr(px(0.)).line_height(px(24.))))
+            .children(badge)
             .map(|tab| self.tab_drag_and_drop(tab, self.editors.id, index, cx))
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 // Enter or Space on the focused tab opens its editor with the focus.

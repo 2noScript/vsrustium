@@ -16,8 +16,9 @@ use crate::local_history;
 
 impl Workbench {
     /// `BulkTextEdits.apply`: each resource's edits are one model change, made through the active editor when it shows
-    /// the model; nothing applies when a model moved past the version the host edited. The undo joins `undo_group`.
-    pub fn apply_workspace_text_edits(&mut self, edits: &Value, provider_files: &Value, undo_group: u64, cx: &mut Context<Self>) -> Result<Value, Value> {
+    /// the model; nothing applies when a model moved past the version the host edited. The undo joins `undo_group`
+    /// under `label`, "Workspace Edit" without one (bulkEditService.ts).
+    pub fn apply_workspace_text_edits(&mut self, edits: &Value, provider_files: &Value, undo_group: u64, label: Option<&str>, cx: &mut Context<Self>) -> Result<Value, Value> {
         let mut resources: Vec<(&str, PathBuf, Vec<&Value>)> = Vec::new();
         for edit in edits.as_array().into_iter().flatten() {
             let (scheme, path) = uri_parts(&edit["resource"])?;
@@ -64,7 +65,6 @@ impl Workbench {
             }
             tasks.push((scheme, path, replaces, eol));
         }
-        // bulkEditService.ts: a workspace edit without a label is "Workspace Edit".
         let mut elements = Vec::new();
         for (scheme, path, replaces, eol) in &tasks {
             let model = self.editors.model(scheme, path).expect("resolved above");
@@ -81,7 +81,7 @@ impl Workbench {
             _ => UndoElement::MultiModel(MultiModelEditStackElement::new(elements)),
         };
         let undo_redo = self.editors.undo_redo.clone();
-        undo_redo.borrow_mut().push("Workspace Edit".into(), element.resources(), undo_group, 0, false, element);
+        undo_redo.borrow_mut().push(label.unwrap_or("Workspace Edit").to_owned(), element.resources(), undo_group, 0, false, element);
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         let mut eols = Vec::new();
         for (scheme, ref path, replaces, eol) in tasks {

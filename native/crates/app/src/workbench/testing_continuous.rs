@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::notifications::{Notification, Severity};
+use crate::menus::MenuAction;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::main_thread_quick_open::Owner;
 use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile, root_id};
@@ -59,6 +60,16 @@ impl super::testing_service::TestingService {
         !self.continuous.is_empty()
     }
 
+    /// `isEnabledForProfile`.
+    pub fn is_continuous_for_profile(&self, profile: &ProfileKey) -> bool {
+        self.continuous.iter().any(|run| run.requests.iter().any(|(running, _)| running == profile))
+    }
+
+    /// testingExplorerView.ts `getContinuousRunDropdown`: the continuous profiles of controllers with tests.
+    pub fn continuous_dropdown_profiles(&self) -> Vec<&Profile> {
+        self.profiles.iter().filter(|profile| profile.supports_continuous_run && !self.collection.children_of(&profile.controller_id).is_empty()).collect()
+    }
+
     /// testProfileService.ts `getGroupDefaultProfiles`, filtered as `start` does for a group.
     fn group_continuous_profiles(&self, group: u64, test_id: &str) -> Vec<ProfileKey> {
         let in_group = || self.profiles.iter().filter(|profile| profile.group == group);
@@ -79,11 +90,26 @@ impl Workbench {
                 workbench.start_continuous_run(ContinuousProfiles::Profiles(profiles), "", window, cx);
                 return Outcome::done();
             }
-            let picked = workbench.select_continuous_run_profiles(window, cx);
+            let picked = workbench.select_continuous_run_profiles(None, window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let profiles = picked.await;
                 if !profiles.is_empty() {
                     let _ = this.update_in(cx, |workbench, window, cx| workbench.start_continuous_run(ContinuousProfiles::Profiles(profiles), "", window, cx));
+                }
+            })
+            .detach();
+            Outcome::done()
+        });
+        // `ContinuousRunUsingProfileTestAction`: a picker of the test's controller's profiles for each test.
+        self.commands.register("testing.continuousRunUsingForTest", |_, args, window, cx| {
+            let ids: Vec<String> = args.iter().filter_map(|arg| arg.as_str().or(arg["id"].as_str())).map(str::to_owned).collect();
+            cx.spawn_in(window, async move |this, cx| {
+                for id in ids {
+                    let Ok(picked) = this.update_in(cx, |workbench, window, cx| workbench.select_continuous_run_profiles(Some(root_id(&id)), window, cx)) else { return };
+                    let profiles = picked.await;
+                    if !profiles.is_empty() {
+                        let _ = this.update_in(cx, |workbench, window, cx| workbench.start_continuous_run(ContinuousProfiles::Profiles(profiles), &id, window, cx));
+                    }
                 }
             })
             .detach();
@@ -165,6 +191,53 @@ impl Workbench {
         cx.notify();
     }
 
+    /// `stopProfile`: the profile leaves every run; a run it was the last profile of stops.
+    pub(super) fn stop_continuous_profile(&mut self, profile: &ProfileKey, window: &mut Window, cx: &mut Context<Self>) {
+        let mut index = 0;
+        while index < self.testing.continuous.len() {
+            let profiles: Vec<ProfileKey> = self.testing.continuous[index].requests.iter().map(|(running, _)| running.clone()).collect();
+            if !profiles.contains(profile) {
+                index += 1;
+            } else if profiles.len() == 1 {
+                self.testing.continuous.remove(index);
+            } else {
+                self.set_continuous_profiles(index, profiles.into_iter().filter(|running| running != profile).collect(), window, cx);
+                index += 1;
+            }
+        }
+        cx.notify();
+    }
+
+    /// testingExplorerView.ts `getContinuousRunDropdown`'s menu: the profiles by group, a disabled group label when
+    /// there are several groups, each checked while it runs; a click stops or starts it for every test.
+    pub(super) fn show_continuous_run_dropdown(&mut self, anchor: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let profiles: Vec<Profile> = self.testing.continuous_dropdown_profiles().into_iter().cloned().collect();
+        let groups = [GROUP_RUN, GROUP_DEBUG, GROUP_COVERAGE].into_iter().filter(|group| profiles.iter().any(|profile| profile.group == *group)).collect::<Vec<_>>();
+        let mut actions = Vec::new();
+        for &group in &groups {
+            if groups.len() > 1 {
+                actions.push(MenuAction::Command { id: String::new(), title: group_name(group).unwrap_or_default().into(), enabled: false, checked: false, alt: None });
+            }
+            for profile in profiles.iter().filter(|profile| profile.group == group) {
+                let key = (profile.controller_id.clone(), profile.profile_id);
+                // The menu runs commands: one per profile stands in for the dropdown's plain actions.
+                let id = format!("_testing.toggleContinuousRunProfile.{}.{}", key.0, key.1);
+                let checked = self.testing.is_continuous_for_profile(&key);
+                self.commands.unregister(&id);
+                self.commands.register(id.clone(), move |workbench, _, window, cx| {
+                    match workbench.testing.is_continuous_for_profile(&key) {
+                        true => workbench.stop_continuous_profile(&key, window, cx),
+                        false => workbench.start_continuous_run(ContinuousProfiles::Profiles(vec![key.clone()]), "", window, cx),
+                    }
+                    Outcome::done()
+                });
+                actions.push(MenuAction::Command { id, title: profile.label.clone(), enabled: true, checked, alt: None });
+            }
+        }
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+    }
+
     /// testProfileService.ts `onDidChange`: a run started for a group follows the group's new default profiles.
     pub(super) fn continuous_profiles_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for index in 0..self.testing.continuous.len() {
@@ -228,11 +301,15 @@ impl Workbench {
     }
 
     /// testExplorerActions.ts `selectContinuousRunProfiles`: the profiles that support continuous runs, a single one
-    /// without asking, else a multi-select picker by group with the last run's profiles selected.
-    fn select_continuous_run_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Vec<ProfileKey>> {
+    /// without asking, else a multi-select picker by group with the last run's profiles selected. Given a controller,
+    /// only its profiles, without the controller's label (`ContinuousRunUsingProfileTestAction`).
+    fn select_continuous_run_profiles(&mut self, controller: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Task<Vec<ProfileKey>> {
         let mut items: Vec<(Profile, String)> = Vec::new();
-        for profile in self.testing.profiles.iter().filter(|profile| profile.supports_continuous_run) {
-            let controller = self.testing.controllers.get(&profile.controller_id).map(|controller| controller.label.clone()).unwrap_or_default();
+        for profile in self.testing.profiles.iter().filter(|profile| profile.supports_continuous_run && controller.is_none_or(|controller| profile.controller_id == controller)) {
+            let controller = match controller {
+                Some(_) => String::new(),
+                None => self.testing.controllers.get(&profile.controller_id).map(|controller| controller.label.clone()).unwrap_or_default(),
+            };
             items.push((profile.clone(), controller));
         }
         if items.is_empty() {
@@ -289,13 +366,18 @@ mod tests {
     use gpui::TestAppContext;
     use serde_json::json;
 
-    use crate::testing::{GROUP_RUN, Profile};
+    use crate::menus::MenuAction;
+    use crate::testing::{GROUP_DEBUG, GROUP_RUN, Profile};
     use crate::workbench::Workbench;
     use crate::workbench::activity::Badge;
     use crate::workspace_trust::{Startup, WorkspaceTrust};
 
-    #[gpui::test]
-    fn a_continuous_run_holds_one_cancellable_request_per_profile_until_it_stops(cx: &mut TestAppContext) {
+    fn profile(controller: &str, profile_id: i64, label: &str, group: u64) -> Profile {
+        Profile { controller_id: controller.into(), profile_id, label: label.into(), group, is_default: true, tag: None, supports_continuous_run: true }
+    }
+
+    /// A trusted workbench with the profiles and a test `<controller>\0t` under each controller.
+    fn workbench_with(profiles: Vec<Profile>, cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
         let (sender, host) = std::sync::mpsc::channel();
@@ -304,9 +386,73 @@ mod tests {
             let mut storage = storage::Storage::in_memory();
             let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
             workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
-            workbench.testing.profiles.push(Profile { controller_id: "c".into(), profile_id: 1, label: "Run".into(), group: GROUP_RUN, is_default: true, tag: None, supports_continuous_run: true });
+            for profile in &profiles {
+                let (root, test) = (profile.controller_id.clone(), format!("{}\0t", profile.controller_id));
+                workbench.testing.collection.apply(&[json!({ "op": 0, "item": { "expand": 0, "item": { "extId": root, "label": root, "tags": [] } } }), json!({ "op": 0, "item": { "expand": 0, "item": { "extId": test, "label": "t", "tags": [] } } })]);
+            }
+            workbench.testing.profiles = profiles;
             workbench
         });
+        (workbench, cx, host)
+    }
+
+    fn started(host: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Vec<crate::host_sync::HostMessage> {
+        host.try_iter().filter(|message| message.method == "$startContinuousRun").collect()
+    }
+
+    #[gpui::test]
+    fn the_view_title_dropdown_starts_and_stops_one_profile_of_several(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = workbench_with(vec![profile("c", 1, "Run Tests", GROUP_RUN), profile("c", 2, "Debug Tests", GROUP_DEBUG)], cx);
+        let menu = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.show_continuous_run_dropdown(gpui::Bounds::default(), window, cx);
+                let actions = workbench.context_menu.as_ref().unwrap().levels[0].actions.clone();
+                workbench.hide_context_menu(window, cx);
+                actions.into_iter().map(|action| match action {
+                    MenuAction::Command { id, title, enabled, checked, .. } => (id, title, enabled, checked),
+                    _ => unreachable!(),
+                }).collect::<Vec<_>>()
+            })
+        };
+        let run = |cx: &mut gpui::VisualTestContext, id: &str| {
+            let id = id.to_owned();
+            workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(&id, Vec::new(), window, cx));
+            cx.run_until_parked();
+        };
+        let (run_id, debug_id) = ("_testing.toggleContinuousRunProfile.c.1", "_testing.toggleContinuousRunProfile.c.2");
+        let item = |id: &str, title: &str, enabled: bool, checked: bool| (id.to_owned(), title.to_owned(), enabled, checked);
+        assert_eq!(menu(cx), [item("", "Run", false, false), item(run_id, "Run Tests", true, false), item("", "Debug", false, false), item(debug_id, "Debug Tests", true, false)]);
+
+        run(cx, run_id);
+        run(cx, debug_id);
+        let requests = started(&host);
+        assert_eq!(requests.iter().map(|message| (message.args[0][0]["profileId"].clone(), message.args[0][0]["testIds"].clone())).collect::<Vec<_>>(), [(json!(1), json!(["c"])), (json!(2), json!(["c"]))]);
+        assert_eq!(menu(cx).iter().map(|(_, _, _, checked)| *checked).collect::<Vec<_>>(), [false, true, false, true]);
+
+        run(cx, run_id);
+        assert!(requests[0].reply.as_ref().unwrap().is_canceled(), "stopProfile cancels only that profile's request");
+        assert!(!requests[1].reply.as_ref().unwrap().is_canceled());
+        assert_eq!(menu(cx).iter().map(|(_, _, _, checked)| *checked).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get(super::LAST_RUN_KEY).map(str::to_owned)), Some("[2]".to_owned()));
+
+        run(cx, debug_id);
+        assert!(requests[1].reply.as_ref().unwrap().is_canceled());
+        assert!(workbench.read_with(cx, |workbench, _| !workbench.testing.is_continuous()), "a run without profiles left stops");
+    }
+
+    #[gpui::test]
+    fn continuous_run_using_picks_from_the_tests_controller_only(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = workbench_with(vec![profile("c", 1, "Run", GROUP_RUN), profile("d", 2, "Run", GROUP_RUN)], cx);
+        workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("testing.continuousRunUsingForTest", vec![json!("c\0t")], window, cx));
+        cx.run_until_parked();
+        let requests = started(&host);
+        assert_eq!(requests.iter().map(|message| message.args.clone()).collect::<Vec<_>>(), [vec![json!([{ "excludeExtIds": [], "profileId": 1, "controllerId": "c", "testIds": ["c\0t"] }])]], "the controller's only profile starts without a picker");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.testing.is_continuous_for("c\0t")));
+    }
+
+    #[gpui::test]
+    fn a_continuous_run_holds_one_cancellable_request_per_profile_until_it_stops(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = workbench_with(vec![profile("c", 1, "Run", GROUP_RUN)], cx);
         let state = |cx: &mut gpui::VisualTestContext| {
             workbench.read_with(cx, |workbench, _| {
                 let mut context = std::collections::HashMap::new();

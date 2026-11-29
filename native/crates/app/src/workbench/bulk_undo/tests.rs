@@ -32,7 +32,7 @@ fn one_undo_takes_back_a_workspace_edit_in_every_file(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let edit = |path: &Path, text: &str| json!({ "resource": { "scheme": "file", "path": path.to_string_lossy() }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } });
     let edits = json!([edit(&a, "1"), edit(&b, "2")]);
-    workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), cx)).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), None, cx)).unwrap();
     let texts = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| [&a, &b].map(|path| workbench.editors.model("file", path).unwrap().document().lines[0].clone()));
     assert_eq!(texts(cx), ["1alpha", "2beta"]);
 
@@ -88,7 +88,7 @@ fn undo_runs_the_file_edits_of_the_same_workspace_edit(cx: &mut TestAppContext) 
     let edit = json!([{ "resource": { "scheme": "file", "path": a.to_string_lossy() }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "1" } }]);
     workbench.update(cx, |workbench, cx| {
         workbench.push_file_undo(undo);
-        workbench.apply_workspace_text_edits(&edit, &json!([]), group, cx).unwrap();
+        workbench.apply_workspace_text_edits(&edit, &json!([]), group, None, cx).unwrap();
     });
     let text = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &a).unwrap().document().lines[0].clone());
     assert_eq!((text(cx).as_str(), c.exists()), ("1alpha", true));
@@ -132,7 +132,7 @@ fn a_text_element_between_two_file_elements_of_one_group(cx: &mut TestAppContext
     let edit = json!([{ "resource": { "scheme": "file", "path": a.to_string_lossy() }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "1" } }]);
     workbench.update(cx, |workbench, cx| {
         workbench.push_file_undo(operations::apply(&mut files::disk::Disk, vec![create(&c)], Some(group)).unwrap());
-        workbench.apply_workspace_text_edits(&edit, &json!([]), group, cx).unwrap();
+        workbench.apply_workspace_text_edits(&edit, &json!([]), group, None, cx).unwrap();
         workbench.push_file_undo(operations::apply(&mut files::disk::Disk, vec![create(&d)], Some(group)).unwrap());
     });
     let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.editors.model("file", &a).unwrap().document().lines[0].clone(), c.exists(), d.exists()));
@@ -175,7 +175,7 @@ fn undo_across_files_loads_the_closed_files_model_again(cx: &mut TestAppContext)
     let edit = |path: &Path, text: &str| json!({ "resource": { "scheme": "file", "path": path.to_string_lossy() }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } });
     let edits = json!([edit(&a, "1"), edit(&b, "2")]);
     workbench.update(cx, |workbench, cx| {
-        workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), cx).unwrap();
+        workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), None, cx).unwrap();
         std::fs::write(&b, "2beta").unwrap();
         workbench.editors.model_mut("file", &b).unwrap().mark_saved();
         let index = workbench.editors.editors.iter().position(|editor| editor.document().is("file", &b)).unwrap();

@@ -418,7 +418,7 @@ impl Workbench {
         let last = lines.len() - 1;
         let whole = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": last + 1, "endColumn": lines[last].chars().count() + 1 });
         let edit = json!([{ "resource": cell_uri, "textEdit": { "range": whole, "text": parts[0] } }]);
-        if self.apply_workspace_text_edits(&edit, &Value::Null, files::operations::new_undo_group(), cx).is_err() {
+        if self.apply_workspace_text_edits(&edit, &Value::Null, files::operations::new_undo_group(), None, cx).is_err() {
             return;
         }
         let cells: Vec<Value> = parts[1..].iter().map(|text| json!({ "cellKind": kind, "language": language, "mime": mime, "source": text, "outputs": [], "metadata": {} })).collect();
@@ -538,7 +538,7 @@ impl Workbench {
         let lines = editor.document().lines.clone();
         let end = json!({ "startLineNumber": lines.len(), "startColumn": lines[lines.len() - 1].chars().count() + 1, "endLineNumber": lines.len(), "endColumn": lines[lines.len() - 1].chars().count() + 1 });
         let edit = json!([{ "resource": target_uri, "textEdit": { "range": end, "text": text } }]);
-        if self.apply_workspace_text_edits(&edit, &Value::Null, files::operations::new_undo_group(), cx).is_err() {
+        if self.apply_workspace_text_edits(&edit, &Value::Null, files::operations::new_undo_group(), None, cx).is_err() {
             return;
         }
         self.edit_notebook_cells(&key, vec![json!({ "editType": 1, "index": joined, "count": 1, "cells": [] })], Some(target), cx);

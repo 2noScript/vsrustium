@@ -467,3 +467,34 @@ fn tab_labels_keep_their_fractional_widths(cx: &mut TestAppContext) {
         assert!((bounds.right() - shaped_end).abs() <= gpui::px(0.25), "{label}: ends at {:?}, shaped {shaped_end:?}", bounds.right());
     }
 }
+
+/// A sticky shrink tab whose name and badge do not both fit gives the name up first: the reference (ref-dom, 80px tab
+/// of bad.ts with "1, U") has the name box 0px wide, the badge 5px after it and clipped by the label 21.5px after it.
+#[gpui::test]
+fn a_shrink_sticky_tab_drops_its_name_before_its_badge(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("shrink-badge", &["bad.ts"], cx);
+    run(&workbench, "workbench.action.pinEditor", cx);
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.extensions = vec![scan_extension(&workbench.app_root.join("extensions/theme-seti"), true).unwrap()];
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.pinnedTabSizing": "shrink", "workbench.iconTheme": "vs-seti" }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+        let mut decorations = workbench.decorations.borrow_mut();
+        decorations.register(1);
+        let letter = Some("1, U".to_owned());
+        decorations.set(1, &dir.join("bad.ts").to_string_lossy(), Some(crate::decorations::DecorationData { weight: 10, bubble: false, tooltip: None, letter, color: None }));
+        drop(decorations);
+        cx.notify();
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let name = cx.debug_bounds("tab-name-0").expect("the tab's name");
+    let badge = cx.debug_bounds("tab-badge-0").expect("the tab's badge");
+    assert_eq!(name.size.width, gpui::px(0.));
+    assert_eq!(badge.left() - name.left(), gpui::px(5.));
+    let label = cx.debug_bounds("tab-label-0").expect("the tab's clipping label");
+    assert_eq!(label.right() - name.left(), gpui::px(21.5));
+    assert!(badge.right() > label.right());
+    std::fs::remove_dir_all(dir).unwrap();
+}

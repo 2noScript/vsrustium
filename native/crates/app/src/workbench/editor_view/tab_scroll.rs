@@ -105,7 +105,7 @@ impl Workbench {
             false => TabRow::Main { first: index == tabs.start, clip: clip.filter(|_| index == active).unwrap_or_default(), after_sticky: fixed > tabs.start },
         };
         let active_id = self.editors.editors[active].model_id;
-        let reveal = scrolled.contains(&active).then_some(active - fixed);
+        let reveal = scrolled.contains(&active).then(|| active - fixed);
         let has_left_neighbor = active > tabs.start;
         let last = active + 1 == tabs.end;
         let (measured, laid_out) = (scroll.clone(), scroll.clone());
