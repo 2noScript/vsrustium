@@ -75,6 +75,10 @@ pub fn view_contents(view: &str, extensions: &[ScannedExtension]) -> Vec<ViewCon
         let proposals = extension.description["enabledApiProposals"].as_array();
         let grouping = proposals.is_some_and(|proposals| proposals.iter().any(|proposal| proposal.as_str().is_some_and(|name| name.split('@').next() == Some("contribViewsWelcome"))));
         for welcome in extension.description["contributes"]["viewsWelcome"].as_array().into_iter().flatten() {
+            if crate::contextkey::truthy(welcome.get("group")) && !grouping {
+                let message = format!("The viewsWelcome contribution in '{}' requires 'enabledApiProposals: [\"contribViewsWelcome\"]' in order to use the 'group' proposed property.", extension.id);
+                crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Warning, message);
+            }
             let (Some(target), Some(content)) = (welcome["view"].as_str(), welcome["contents"].as_str()) else { continue };
             if view_id(target) != view {
                 continue;
@@ -225,6 +229,8 @@ mod tests {
     fn group_needs_the_proposal() {
         let contents = view_contents("custom", &[extension(json!([]), json!([{ "view": "custom", "contents": "a", "group": "1_first@2" }]))]);
         assert_eq!((contents[0].group.clone(), contents[0].order), (None, None));
+        let warning = "The viewsWelcome contribution in 'vscode.git' requires 'enabledApiProposals: [\"contribViewsWelcome\"]' in order to use the 'group' proposed property.";
+        assert!(crate::perf::messages("vscode.git").contains(&(crate::notifications::Severity::Warning, warning.to_owned())));
     }
 
     #[test]
