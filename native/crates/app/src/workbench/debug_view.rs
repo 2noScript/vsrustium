@@ -39,7 +39,7 @@ pub struct DebugView {
     pub input: InputBox,
     pub input_view: super::input_box_view::InputView,
     pub input_focus: gpui::FocusHandle,
-    /// The breakpoint Run to Cursor added, removed at the next stop.
+    /// The breakpoint Run to Cursor added, removed at the next stop or session end.
     pub run_to_cursor: Option<String>,
     pub selected: Option<String>,
     /// The glyph margin line under the pointer, which shows the breakpoint hint.

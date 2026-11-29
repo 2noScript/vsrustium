@@ -2,6 +2,7 @@
 //! sessions), its storage (debugStorage.ts) and the breakpoint DTOs mainThreadDebugService.ts exchanges with the
 //! extension host. Sessions, threads and the debug adapter protocol live in `debug/session.rs`.
 
+pub mod ansi;
 pub mod configuration;
 pub mod session;
 #[cfg(test)]
@@ -115,6 +116,10 @@ impl BaseBreakpoint {
 
     pub fn verified(&self) -> bool {
         self.data.as_ref().is_none_or(|data| data.verified)
+    }
+
+    pub fn sessions_that_verified(&self) -> impl Iterator<Item = &str> {
+        self.session_data.iter().filter(|data| data.verified).map(|data| data.session_id.as_str())
     }
 
     pub fn id_from_adapter(&self, session_id: &str) -> Option<i64> {

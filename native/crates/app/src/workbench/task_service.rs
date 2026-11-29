@@ -90,6 +90,9 @@ pub struct TaskService {
     idle_terminals: Vec<(String, u32)>,
     /// `_sameTaskTerminals`: the terminals of ended `dedicated` tasks by task key.
     same_terminals: HashMap<String, u32>,
+    /// debugTaskRunner.ts `inactivePromise` by task id: told `false` when the task goes inactive, `true` when its
+    /// process ends without an exit code; dropped when it ends with one.
+    inactive_waiters: HashMap<String, Vec<oneshot::Sender<bool>>>,
 }
 
 /// `ITerminalData`: the `presentation.group` the terminal was created for and the `waitOnExit` of its last task.
@@ -144,6 +147,18 @@ struct ActiveTask {
     collector: Option<ProblemCollector>,
     /// Who waits for the task's end (`run` and the tasks depending on it), with its exit code.
     waiters: Vec<oneshot::Sender<Option<i32>>>,
+    /// `_busyTasks`: a run is going, from its start (a background task from `BackgroundProcessingBegins` to `Ends`).
+    busy: bool,
+    /// The `Active` event fired: a background task's matcher began once.
+    started: bool,
+}
+
+/// What the debug task runner waits for (debugTaskRunner.ts `taskDonePromise`).
+pub(super) enum DebugTaskWait {
+    /// The task already runs and is not busy.
+    Idle,
+    Exit(oneshot::Receiver<Option<i32>>),
+    Inactive(oneshot::Receiver<bool>),
 }
 
 /// What `$fetchTasks` and the run commands search: every configured and provided task.
@@ -566,7 +581,8 @@ impl Workbench {
             self.host.send("ExtHostTask", "$onDidStartTaskProblemMatchers", vec![json!({ "execution": execution_dto })]);
         }
         let has_collector = collector.is_some();
-        self.tasks.active.push(ActiveTask { task, key, terminal, start_id, collector, waiters: vec![reply] });
+        let busy = !task.is_background;
+        self.tasks.active.push(ActiveTask { task, key, terminal, start_id, collector, waiters: vec![reply], busy, started: busy });
         // `addTerminal`, then `ProcessStarted`.
         if let Some(instance) = self.terminal_view.instance_mut(terminal) {
             instance.add_status(TerminalStatus { id: TASK_STATUS, severity: STATUS_INFO, icon: None, tooltip: None });
@@ -704,8 +720,16 @@ impl Workbench {
         let events = collector.process_output(text, &WorkbenchMarkers(self), &mut changes);
         for event in events {
             match event {
-                CollectorEvent::BackgroundProcessingBegins => self.task_status_active(terminal, true),
+                CollectorEvent::BackgroundProcessingBegins => {
+                    self.tasks.active[index].busy = true;
+                    self.tasks.active[index].started = true;
+                    self.task_status_active(terminal, true);
+                }
                 CollectorEvent::BackgroundProcessingEnds => {
+                    self.tasks.active[index].busy = false;
+                    for waiter in self.tasks.inactive_waiters.remove(&self.tasks.active[index].task.id).into_iter().flatten() {
+                        let _ = waiter.send(false);
+                    }
                     self.task_status_inactive(terminal, &collector);
                     // `ProblemMatcherFoundErrors`: `revealProblems: onProblem` opens Problems, else `reveal: silent` shows the terminal.
                     if collector.number_of_matches > 0 && collector.max_severity == Some(SEVERITY_ERROR) {
@@ -827,6 +851,36 @@ impl Workbench {
         for waiter in active.waiters {
             let _ = waiter.send(code);
         }
+        // `ProcessEnded` without an exit code comes first; a busy run then goes `Inactive`.
+        let inactive_waiters = self.tasks.inactive_waiters.remove(&active.task.id).unwrap_or_default();
+        if code.is_none() || active.busy {
+            for waiter in inactive_waiters {
+                let _ = waiter.send(code.is_none());
+            }
+        }
+    }
+
+    /// debugTaskRunner.ts `runTask` on the task service: a running instance that is not busy needs nothing, a busy
+    /// one is waited for until it goes inactive, else the task runs; a background run is waited for until inactive.
+    pub(super) fn run_task_for_debug(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) -> DebugTaskWait {
+        let running = self.tasks.active.iter().find(|active| active.task.id == task.id).map(|active| active.busy);
+        if running == Some(false) {
+            return DebugTaskWait::Idle;
+        }
+        if running.is_none() && !task.is_background {
+            return DebugTaskWait::Exit(self.run_task(task, window, cx));
+        }
+        let (sender, receiver) = oneshot::channel();
+        self.tasks.inactive_waiters.entry(task.id.clone()).or_default().push(sender);
+        if running.is_none() {
+            drop(self.run_task(task, window, cx));
+        }
+        DebugTaskWait::Inactive(receiver)
+    }
+
+    /// Whether a launched task fired `Active` (debugTaskRunner.ts `taskStarted`), `None` before it launched.
+    pub(super) fn debug_task_started(&self, id: &str) -> Option<bool> {
+        self.tasks.active.iter().find(|active| active.task.id == id).map(|active| active.started)
     }
 
     fn apply_marker_changes(&mut self, changes: Vec<MarkerChange>, cx: &mut Context<Self>) {
@@ -896,7 +950,7 @@ async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
 }
 
 /// `getTask`: a label (the configured name or `source: name`) or a task identifier.
-fn find_task(tasks: &[Task], reference: &Value) -> Option<Task> {
+pub(super) fn find_task(tasks: &[Task], reference: &Value) -> Option<Task> {
     match reference {
         Value::String(label) => tasks.iter().find(|task| task.label == *label || task.name == *label || task.id == *label).cloned(),
         Value::Object(identifier) => {
