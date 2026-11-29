@@ -656,7 +656,7 @@ impl Workbench {
             let message = format!("Do you want to complete the merge of {}?", result.name());
             let detail = Some("The file contains unhandled conflicts.".to_string());
             if unhandled && !crate::workbench::explorer_actions::confirm(&workbench, cx, gpui::PromptLevel::Info, message, detail, "Complete with Conflicts").await {
-                drop(sender.send(Ok(json!(false))));
+                drop(sender.send(Ok(json!({ "successful": false }))));
                 return;
             }
             let saved = workbench.update(cx, |workbench, cx| workbench.save_model(result.scheme.clone(), result.path.clone(), crate::workbench::auto_save::SaveReason::Explicit, cx));
@@ -670,7 +670,7 @@ impl Workbench {
                     drop(workbench.execute_command("workbench.action.closeActiveEditor", vec![json!({ "editorIndex": index })], window, cx));
                 }
             });
-            drop(sender.send(closed.map(|_| json!(saved)).map_err(|_| exthost::main_thread::serialized_error("Canceled"))));
+            drop(sender.send(closed.map(|_| json!({ "successful": saved })).map_err(|_| exthost::main_thread::serialized_error("Canceled"))));
         })
         .detach();
         Outcome::Pending(receiver)
@@ -861,8 +861,8 @@ impl Workbench {
             .children(detail.map(|detail| label(detail, dim)))
     }
 
-    /// resultCodeEditorView.ts title: "Result", the result's path, the remaining conflicts counter, and Complete
-    /// Merge (the `MergeToolbar` button).
+    /// resultCodeEditorView.ts title: "Result", the result's path, the remaining conflicts counter and Reset. Complete
+    /// Merge is git's `git.acceptMerge` in the result's `editor/content` floating menu.
     fn merge_result_title(&self, merge: &MergeInput, result: &OpenEditor, cx: &mut Context<Self>) -> Div {
         let count = merge.model.as_ref().map_or(0, MergeModel::unhandled_count);
         let counter = if count == 1 { "1 Conflict Remaining".to_string() } else { format!("{count} Conflicts Remaining") };
@@ -883,19 +883,6 @@ impl Workbench {
             )
             // `MergeInputResultToolbar`: Reset.
             .child(self.merge_toolbar_button("mergeEditor.resetResultToBaseAndAutoMerge", "discard", "Reset Result", cx).flex_none())
-            .child(
-                div()
-                    .id("merge-complete")
-                    .debug_selector(|| "merge-complete".into())
-                    .flex_none()
-                    .cursor_pointer()
-                    .px(px(8.))
-                    .rounded(px(2.))
-                    .bg(self.color("button.background"))
-                    .text_color(self.color("button.foreground"))
-                    .child("Complete Merge")
-                    .on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("mergeEditor.acceptMerge", Vec::new(), window, cx)))),
-            )
     }
 
     /// resultCodeEditorView.ts `getUriLabel(resultUri, { relative: true })`.

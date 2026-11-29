@@ -101,7 +101,11 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     assert_eq!((&context["isMergeEditor"], &context["mergeEditorLayout"], &context["mergeEditorShowBase"]), (&json!(true), &json!("columns"), &json!(true)));
 
     // Complete Merge without unhandled conflicts saves the result and closes the editor.
-    run(&workbench, cx, "mergeEditor.acceptMerge", Vec::new());
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("mergeEditor.acceptMerge", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let crate::commands::Outcome::Pending(mut receiver) = outcome else { panic!("Complete Merge waits for the save") };
+    // git's `git.acceptMerge` stages the result only on `successful`.
+    assert_eq!(receiver.try_recv().unwrap(), Some(Ok(json!({ "successful": true }))));
     assert_eq!(std::fs::read_to_string(dir.join("result.txt")).unwrap(), "one\nTWO current\nthree");
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()));
 }
@@ -283,7 +287,7 @@ fn a_ranges_block_takes_in_its_action_row(cx: &mut TestAppContext) {
 }
 
 /// resultCodeEditorView.ts: the description is the result's workspace-relative path; mergeEditor.css
-/// `.code-view.result > .header > .description`: a long one shrinks, the counter and Complete Merge keep their place.
+/// `.code-view.result > .header > .description`: a long one shrinks, the counter keeps its place.
 #[gpui::test]
 fn a_long_result_path_is_cut_before_the_conflict_counter(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_with_folder("merge-long-path", true, cx);
@@ -296,9 +300,8 @@ fn a_long_result_path_is_cut_before_the_conflict_counter(cx: &mut TestAppContext
     let width = cx.update(|window, _| window.viewport_size().width);
     let path = cx.debug_bounds("merge-result-path").unwrap();
     let counter = cx.debug_bounds("merge-counter").unwrap();
-    let complete = cx.debug_bounds("merge-complete").unwrap();
     assert!(path.right() <= counter.left(), "the path {path:?} ends before the counter {counter:?}");
-    assert!(complete.right() <= width, "Complete Merge {complete:?} stays in the window {width:?}");
+    assert!(counter.right() <= width, "the counter {counter:?} stays in the window {width:?}");
     let shown = workbench.read_with(cx, |workbench, _| workbench.merge_result_path(workbench.merge_result().unwrap()));
     assert_eq!(shown, format!("{}/result.txt", "a".repeat(200)), "the path is relative to the folder");
     std::fs::remove_dir_all(dir).unwrap();
@@ -310,6 +313,35 @@ fn the_merge_editor_shows_the_results_breadcrumbs(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("merge-breadcrumbs", cx);
     open_with_keybindings(&workbench, &dir, cx);
     assert!(cx.debug_bounds("breadcrumb-item-0").is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// extensions/git/package.json `editor/content`: Complete Merge is git's floating button over the result, shown only
+/// while git lists the result in `git.mergeChanges`.
+#[gpui::test]
+fn complete_merge_is_gits_floating_button_over_a_conflicted_result(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-complete", cx);
+    open_with_keybindings(&workbench, &dir, cx);
+    let git = exthost::scan::ScannedExtension {
+        id: "vscode.git".into(),
+        location: dir.clone(),
+        description: json!({ "enabledApiProposals": ["contribEditorContentMenu"], "contributes": {
+            "commands": [{ "command": "git.acceptMerge", "title": "Complete Merge" }],
+            "menus": { "editor/content": [{ "command": "git.acceptMerge", "when": "isMergeResultEditor && mergeEditorBaseUri =~ /^(git|file):/ && mergeEditorResultUri in git.mergeChanges" }] }
+        } }),
+    };
+    workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[git])));
+    let actions = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| workbench.floating_menu_actions(workbench.merge_result().unwrap(), window).into_iter().map(|action| action.command).collect::<Vec<_>>())
+    };
+    assert!(actions(cx).is_empty(), "no Complete Merge outside a git merge");
+    assert!(cx.debug_bounds("merge-complete").is_none(), "the result title has no Complete Merge of its own");
+    // git passes `Uri[]`, which reach the workbench marshalled.
+    let mut result = workbench.read_with(cx, |workbench, _| workbench.merge_result().unwrap().document().uri());
+    result["$mid"] = json!(1);
+    run(&workbench, cx, "_setContext", vec![json!("git.mergeChanges"), json!([result])]);
+    assert_eq!(actions(cx), ["git.acceptMerge"]);
+    assert!(cx.debug_bounds("floating-menu").is_some(), "the button draws over the focused result");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
