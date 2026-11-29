@@ -38,14 +38,12 @@ pub struct MergeInput {
     pub active_range: Option<usize>,
     /// `getInitialResultValue`: the result's lines when the editor opened.
     pub initial_result: Vec<String>,
-    /// The input `mergeEditor.toggleBetweenInputs` focused last.
-    pub focused_input: Option<Input>,
 }
 
 impl MergeInput {
     pub fn new(base: Side, input1: InputData, input2: InputData, result: Side, initial_result: Vec<String>) -> Self {
         let reset_pending = initial_result.iter().any(|line| line.starts_with("<<<<<<<"));
-        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, initial_result, focused_input: None }
+        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, initial_result }
     }
 
     /// `MergeEditorInput.getName`.
