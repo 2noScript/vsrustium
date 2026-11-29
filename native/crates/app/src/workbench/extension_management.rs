@@ -2,8 +2,12 @@
 //! notification after a VSIX install, and the contributions the workbench reads again once the host runs the change.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use config::configuration::Overrides;
+use files::watcher::{Change, Watcher};
+use futures::StreamExt;
+use futures::channel::mpsc;
 use exthost::extension_management::Job;
 use exthost::gallery::{ExtensionInfo, Gallery, Operation};
 use exthost::scan::ScannedExtension;
@@ -407,6 +411,91 @@ impl Workbench {
         })
         .detach();
         Outcome::Pending(receiver)
+    }
+
+    /// extensionsWatcher.ts: the profile's `extensions.json` changes when the CLI or another window installs or
+    /// uninstalls; this window then starts and stops those extensions.
+    pub fn start_extensions_watcher(&mut self, cx: &mut Context<Self>) {
+        let (sender, mut receiver) = mpsc::unbounded::<Vec<Change>>();
+        let watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
+            Ok(watcher) => watcher,
+            Err(error) => return eprintln!("[extensions] Error while initializing Extensions Watcher: {error}"),
+        };
+        self.extensions_viewlet.profile_watcher = Some(watcher);
+        self.watch_profile_extensions();
+        cx.spawn(async move |workbench, cx| {
+            while let Some(changes) = receiver.next().await {
+                if workbench.update(cx, |workbench, cx| workbench.profile_extensions_changed(&changes, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// `onDidChangeProfiles`: the folder of the current profile's `extensions.json`; a profile switch watches the new one.
+    pub(super) fn watch_profile_extensions(&mut self) {
+        let viewlet = &mut self.extensions_viewlet;
+        let (Some(watcher), Some(user)) = (viewlet.profile_watcher.as_mut(), &viewlet.user) else { return };
+        watcher.unwatch(0);
+        let folder = user.extensions_file.parent().expect("extensions.json has a folder");
+        if let Err(error) = watcher.watch(0, folder, false, &[]) {
+            eprintln!("[extensions] {}: {error}", folder.display());
+        }
+    }
+
+    /// `onDidFilesChange`: a change of `extensions.json` reads it again 100 ms after the last one, as the CLI writes it
+    /// once per extension.
+    pub(super) fn profile_extensions_changed(&mut self, changes: &[Change], cx: &mut Context<Self>) {
+        let Some(user) = &self.extensions_viewlet.user else { return };
+        if !changes.iter().any(|change| change.path == user.extensions_file) {
+            return;
+        }
+        self.extensions_viewlet.profile_change = Some(cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            let _ = workbench.update(cx, |workbench, cx| drop(workbench.apply_profile_extensions(cx)));
+        }));
+    }
+
+    /// `onDidChangeExtensionsByAnotherSource`, then `_handleDeltaExtensions`: the enabled user extensions that do not run
+    /// start (replacing another copy of their id), and running user extensions no longer installed stop (a built-in with
+    /// their id starts instead). What this window installed itself already runs, so it makes no delta.
+    pub(super) fn apply_profile_extensions(&mut self, cx: &mut Context<Self>) -> Outcome {
+        // A half-written extensions.json reads as an error; its next change brings the rest.
+        if !self.rescan_installed_extensions() {
+            return Outcome::done();
+        }
+        let viewlet = &self.extensions_viewlet;
+        let user_folder = viewlet.user.as_ref().expect("a scanned profile").folder.clone();
+        let is_user = |extension: &ScannedExtension| extension.location.starts_with(&user_folder);
+        let mut to_add = Vec::new();
+        let mut to_remove = Vec::new();
+        for extension in self.local_extensions() {
+            let Some(local) = extension.local else { continue };
+            if !extension.enablement.is_enabled() || viewlet.development.iter().any(|id| id.eq_ignore_ascii_case(&local.id)) {
+                continue;
+            }
+            let running = self.extensions.iter().find(|running| running.id.eq_ignore_ascii_case(&local.id));
+            match running {
+                None if is_user(&local) => to_add.push(local),
+                Some(running) if running.location != local.location && (is_user(&local) || is_user(running)) => {
+                    to_remove.push(running.id.clone());
+                    to_add.push(local);
+                }
+                _ => {}
+            }
+        }
+        for running in &self.extensions {
+            let installed = viewlet.installed.iter().any(|extension| extension.id.eq_ignore_ascii_case(&running.id));
+            if is_user(running) && !installed {
+                to_remove.push(running.id.clone());
+            }
+        }
+        self.refresh_extensions_views(cx);
+        if to_add.is_empty() && to_remove.is_empty() {
+            return Outcome::done();
+        }
+        self.run_extension_jobs(vec![Job::Delta(to_add, to_remove)], None, cx, |error| error)
     }
 
     /// The extension points the workbench reads, after `_doHandleExtensionPoints` with the running extensions.

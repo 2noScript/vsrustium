@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use config::registry::Registry;
 use config::service::Settings;
-use exthost::extension_management::Job;
+use exthost::extension_management::{Job, UserExtensions};
+use files::watcher::{Change, ChangeType};
 use exthost::gallery::test_support::{gallery_entry, serve_gallery};
 use exthost::gallery::{Gallery, extension_key};
 use gpui::{TestAppContext, VisualTestContext};
@@ -108,4 +110,45 @@ fn a_gallery_install_brings_its_dependencies_and_pack_first(cx: &mut TestAppCont
     workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery("a.root".into(), None, false, cx)));
     cx.run_until_parked();
     assert_eq!(sent_jobs(&fixture.messages), ["a.dep", "a.leaf", "a.member", "a.root"]);
+}
+
+/// The deltas sent to the host: the ids started and the ids stopped.
+fn sent_deltas(messages: &Receiver<HostMessage>) -> Vec<(Vec<String>, Vec<String>)> {
+    let mut deltas = Vec::new();
+    for message in messages.try_iter() {
+        if let Some((Job::Delta(to_add, to_remove), _)) = message.extensions {
+            deltas.push((to_add.into_iter().map(|extension| extension.id).collect(), to_remove));
+        }
+    }
+    deltas
+}
+
+/// extensionsWatcher.ts: an extension the CLI adds to the profile's extensions.json starts in the running window, one
+/// it removes stops, and one that already runs makes no delta.
+#[gpui::test]
+fn extensions_installed_by_another_source_start_and_stop(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("extensions-watcher", &[], cx);
+    let cli = UserExtensions::new(fixture.dir.join("extensions"), &crate::VERSION);
+    workbench.update(cx, |workbench, _| workbench.extensions_viewlet.user = Some(cli.clone_for_profile()));
+    let vsix = write_vsix(&fixture.dir, &[], &[]);
+    let changed = vec![Change { path: cli.extensions_file.clone(), kind: ChangeType::Updated }];
+
+    let installed = cli.install_vsix(&vsix).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.profile_extensions_changed(&changed, cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(sent_deltas(&fixture.messages), [(vec!["a.root".to_owned()], Vec::new())]);
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.extensions = vec![installed];
+        drop(workbench.apply_profile_extensions(cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(sent_deltas(&fixture.messages), []);
+
+    cli.uninstall("a.root").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.profile_extensions_changed(&changed, cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(sent_deltas(&fixture.messages), [(Vec::new(), vec!["a.root".to_owned()])]);
 }

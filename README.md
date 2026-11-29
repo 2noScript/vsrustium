@@ -19,7 +19,7 @@ pie showData
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| src/vs/platform | 68 | 1 | 30 | 13 | `████████████████████ 99%` |
+| src/vs/platform | 69 | 0 | 30 | 13 | `████████████████████ 100%` |
 | workbench contribution | 65 | 3 | 30 | 3 | `███████████████████░ 96%` |
 | built-in extension | 88 | 1 | 6 | 0 | `████████████████████ 99%` |
 | MainThread* shape (Rust side) | 58 | 1 | 30 | 0 | `████████████████████ 98%` |

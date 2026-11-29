@@ -237,6 +237,9 @@ pub struct ExtensionsViewlet {
     pub selected: Option<(usize, usize)>,
     pub(super) search_task: Option<Task<()>>,
     pub(super) update_check: Option<Task<()>>,
+    /// extensionsWatcher.ts: the folder of the profile's `extensions.json`, and the read 100 ms after its last change.
+    pub(super) profile_watcher: Option<files::watcher::Watcher>,
+    pub(super) profile_change: Option<Task<()>>,
 }
 
 impl ExtensionsViewlet {
@@ -262,6 +265,8 @@ impl ExtensionsViewlet {
             selected: None,
             search_task: None,
             update_check: None,
+            profile_watcher: None,
+            profile_change: None,
         }
     }
 
@@ -316,16 +321,19 @@ impl Workbench {
         self.schedule_workspace_recommendations_prompt(cx);
     }
 
-    pub(super) fn rescan_installed_extensions(&mut self) {
+    /// Answers whether the user extensions were read; without them only the built-ins are installed.
+    pub(super) fn rescan_installed_extensions(&mut self) -> bool {
         let viewlet = &mut self.extensions_viewlet;
         let mut installed = viewlet.builtins.clone();
         let user = viewlet.user.as_ref().map(|user| user.scan()).transpose();
+        let scanned = user.is_ok();
         match user {
             Ok(user) => add_user_extensions(&mut installed, user.unwrap_or_default()),
             Err(error) => eprintln!("[extensions] scanning the user extensions: {error:#}"),
         }
         viewlet.installed = installed;
         self.sync_language_packs();
+        scanned
     }
 
     /// The `Extension`s of the installed list (`extensionsWorkbenchService.local`) with their enablement and runtime state.
