@@ -121,7 +121,6 @@ impl Workbench {
                 // searchEditor.ts draws its query widget where a text editor has its breadcrumbs.
                 SEARCH_EDITOR_SCHEME if editor.document().open_error.is_some() => part,
                 SEARCH_EDITOR_SCHEME => part.child(self.search_editor_query(window, cx)),
-                crate::output::OUTPUT_SCHEME => part.child(self.output_title_actions(window, cx)),
                 _ if self.editors.active_multi_diff().is_some() => part.child(self.multi_diff_editor_body(window, cx)),
                 // The single tab draws them in its title; a compact part has none.
                 _ if !breadcrumbs || show_tabs == "single" || self.drawing_compact_part() => part,
@@ -987,8 +986,8 @@ impl Workbench {
         let overrides = config::configuration::Overrides { resource: Some(&editor.document().path), override_identifier: Some(&editor.document().language_id) };
         let setting = self.settings.lock().unwrap().get_value(Some("editor.lineNumbers"), &overrides);
         match editor.line_numbers_override.or_else(|| setting.as_ref().and_then(|value| value.as_str())) {
-            // outputView.ts `OutputEditor.getConfigurationOverrides`: output editors hide line numbers.
-            _ if editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
+            // outputView.ts `OutputEditor.getConfigurationOverrides`: the Output view's editor hides line numbers.
+            _ if self.editors.id == crate::editor::PANEL_GROUP && editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
             _ if self.zen_mode_hides_line_numbers() => LineNumbers::Off,
             // simpleEditorOptions.ts: an interactive window's or REPL editor's input has none.
             _ if self.is_interactive_input(editor) || is_comment_input(editor) => LineNumbers::Off,

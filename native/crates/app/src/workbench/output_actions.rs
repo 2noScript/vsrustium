@@ -312,15 +312,10 @@ impl Workbench {
         }
     }
 
-    // shortcut: opens the channel's file, where upstream opens its `output:` resource in a read-only text editor; the
-    // port's group hosts one output-scheme editor, the Output view.
     fn accept_output_pick(&mut self, pick: OutputPick, window: &mut Window, cx: &mut Context<Self>) {
         match pick {
             OutputPick::Show(id) => self.show_output_channel(&id, false, window, cx),
-            OutputPick::OpenFile(id) => {
-                let Some(channel) = self.output.channel(&id) else { return };
-                self.open_file(channel.file.clone(), true, window, cx);
-            }
+            OutputPick::OpenFile(id) => self.open_output_resource(&id, window, cx),
             OutputPick::Level(level) => self.set_log_level(level),
             OutputPick::LogChannel(id) => self.show_channel_log_level_picker(&id, window, cx),
             OutputPick::ChannelLevel(id, level) => self.set_output_log_level(&id, level),
@@ -349,7 +344,7 @@ impl Workbench {
     /// outputView.ts `OutputEditor.onDidChangeCursorPosition`: with `output.smartScroll.enabled`, a cursor on the
     /// last line turns auto scrolling on and any other line turns it off.
     pub(super) fn output_cursor_moved(&mut self) {
-        let Some(editor) = self.editors.active().filter(|editor| editor.document().scheme == OUTPUT_SCHEME) else { return };
+        let Some(editor) = self.editors.active().filter(|editor| self.editors.id == crate::editor::PANEL_GROUP && editor.document().scheme == OUTPUT_SCHEME) else { return };
         if self.setting("output.smartScroll.enabled") != true {
             return;
         }
