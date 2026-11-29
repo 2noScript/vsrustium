@@ -18,7 +18,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 |---|---:|---|
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 1 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 39 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 20 | branch `port-audit-views` |
+| [Gap audit: views](#gap-audit-views) | 19 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 31 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 13 | branch `port-audit-platform` |
 | [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
@@ -88,7 +88,6 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | local_history_actions.rs:133 | extension FS provider resources | contrib/localHistory | 3 | M |
 | webview_views.rs:76, :204, workbench.rs:1545 | badge; other view containers and `when`; webview views in view_panes | contrib/webviewView | 3 | L |
 | Files m12, explorer.rs:664, files/operations.rs:111 | unreadable folder error in the tree, non-file workspace folders, Finder file paste, reorder folders by drag, revert dirty editors on move, screen reader compact check | contrib/files | 3 | M |
-| Files m12 | explorer errors as dialog, Add Folder error, readonly: likely class 1, prove | contrib/files | 1 | S |
 | sticky tab | shrink with badge | contrib/files | 3 | S |
 | backup_tracker.rs:168, :278 | orphaned backups (services/workingCopy); interactive window backup (contrib/interactive) | services/workingCopy, contrib/interactive | 3 | M |
 | output_actions.rs:296 | open `output:` resource (the panel model holds the filtered text, so the editor needs its own model or hidden areas) | contrib/output | 3 | M |
