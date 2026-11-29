@@ -199,6 +199,49 @@ impl Workbench {
         Some((visible, included))
     }
 
+    /// testingExplorerView.ts `getTreeIncludeExclude` in `visible` mode: the roots (or `within`), each first test
+    /// below whose visible runnable children are most of its children, and the hidden tests under an included one.
+    pub(super) fn testing_include_exclude(&self, group: u64, within: Option<&[String]>) -> (Vec<String>, Vec<String>) {
+        let visible = self.testing_filtered_tests().map(|(visible, _)| visible);
+        let mut include = Vec::new();
+        let mut exclude = Vec::new();
+        for root in within.unwrap_or(&self.testing.collection.roots) {
+            if !self.testing.collection.items.contains_key(root) || include.contains(root) {
+                continue;
+            }
+            include.push(root.clone());
+            for child in self.testing.collection.children_of(root) {
+                self.include_or_exclude(child, true, group, visible.as_ref(), &mut include, &mut exclude);
+            }
+        }
+        (include, exclude)
+    }
+
+    fn include_or_exclude(&self, id: &str, mut included: bool, group: u64, visible: Option<&HashSet<String>>, include: &mut Vec<String>, exclude: &mut Vec<String>) {
+        let collection = &self.testing.collection;
+        if !collection.items.contains_key(id) {
+            return;
+        }
+        let is_visible = |id: &str| visible.is_none_or(|visible| visible.contains(id));
+        if !is_visible(id) {
+            if included {
+                exclude.push(id.to_owned());
+            }
+            return;
+        }
+        let runnable = |id: &str| collection.items.get(id).is_some_and(|test| crate::testing::default_profile(&self.testing.profiles, group, test).is_some());
+        let children = collection.children_of(id);
+        let visible_runnable = children.iter().filter(|child| is_visible(child) && runnable(child)).count();
+        // One visible child probably fans out later, so it is that child that gets included.
+        if !included && runnable(id) && (visible_runnable == 0 || visible_runnable * 2 >= children.len()) && visible_runnable != 1 {
+            include.push(id.to_owned());
+            included = true;
+        }
+        for child in children {
+            self.include_or_exclude(child, included, group, visible, include, exclude);
+        }
+    }
+
     /// The explorer's top level: index.ts shows a single root's children there.
     pub(super) fn testing_top_level(&self) -> Vec<String> {
         let collection = &self.testing.collection;

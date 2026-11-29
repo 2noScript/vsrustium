@@ -13,7 +13,7 @@ use super::panel::PanelView;
 use super::testing_filter::TestingFilter;
 use crate::editor::OpenEditor;
 use crate::menus::{MenuAction, MenuId, menu_group_actions};
-use crate::testing::{ExpandState, GROUP_DEBUG, GROUP_RUN, ResultState};
+use crate::testing::{ExpandState, GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, ResultState};
 
 /// testing.contribution.ts `Testing.ResultsPanelId`, the panel container of the Test Results view.
 pub const TEST_RESULTS_VIEW_ID: &str = "workbench.panel.testResults";
@@ -95,6 +95,15 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        // `ExecuteSelectedAction`: the view title's run of the tests the explorer shows.
+        for (id, group) in [("testing.runSelected", GROUP_RUN), ("testing.debugSelected", GROUP_DEBUG), ("testing.coverageSelected", GROUP_COVERAGE)] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                let (include, exclude) = workbench.testing_include_exclude(group, None);
+                workbench.run_tests(&include, Some(&exclude), group, window, cx);
+                cx.notify();
+                Outcome::done()
+            });
+        }
         for (id, group) in [("testing.runCurrentFile", GROUP_RUN), ("testing.debugCurrentFile", GROUP_DEBUG)] {
             self.commands.register(id, move |workbench, _, window, cx| {
                 let Some(path) = workbench.editors.active().map(|editor| editor.document().path.to_string_lossy().into_owned()) else { return Outcome::done() };
@@ -123,7 +132,7 @@ impl Workbench {
         self.commands.register("vscode.runTestsById", |workbench, args, window, cx| {
             let group = args.first().and_then(Value::as_u64).unwrap_or(GROUP_RUN);
             let ids: Vec<String> = args.iter().skip(1).filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
-            Outcome::Ready(Ok(json!(workbench.run_tests(&ids, group, window, cx))))
+            Outcome::Ready(Ok(json!(workbench.run_tests(&ids, None, group, window, cx))))
         });
         self.commands.register("testing.reRunLastRun", |workbench, _, window, cx| {
             let Some(last) = workbench.testing.results.first() else { return Outcome::done() };
@@ -162,7 +171,7 @@ impl Workbench {
 
     /// The command's tests, else testExplorerActions.ts's "No tests found here" notification.
     fn run_or_notify(&mut self, ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run_tests(ids, group, window, cx).is_none() {
+        if self.run_tests(ids, None, group, window, cx).is_none() {
             self.notify_error("No tests found here");
         }
         cx.notify();
@@ -229,9 +238,9 @@ impl Workbench {
             actions = actions.child(self.search_action("refresh", "testing.refreshTests", self.testing.controllers.values().any(|controller| controller.capabilities & 2 != 0), cx));
             actions = actions.child(match running {
                 true => self.search_action("debug-stop", "testing.cancelRun", true, cx),
-                false => self.search_action("run-all", "testing.runAll", true, cx),
+                false => self.search_action("run-all", "testing.runSelected", true, cx),
             });
-            actions = actions.child(self.search_action("debug-alt-small", "testing.debugAll", !running, cx));
+            actions = actions.child(self.search_action("debug-alt-small", "testing.debugSelected", !running, cx));
             // testExplorerActions.ts `continuousMenus`, ordered `RunUsing`.
             if self.testing.profiles.iter().any(|profile| profile.supports_continuous_run) {
                 actions = actions.child(match self.testing.is_continuous_for("") {
