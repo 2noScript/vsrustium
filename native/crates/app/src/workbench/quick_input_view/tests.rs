@@ -249,3 +249,94 @@ fn the_close_animation_ends_after_150ms_and_reopening_discards_it(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(state(cx), (false, true), "the old close timer changes nothing");
 }
+
+/// quickInputList.ts `_registerSeparatorActionShowingListeners`: a separator's buttons show while an item of its
+/// section is active, as the Open File button of Run Recent's `{shell} history` separator.
+#[gpui::test]
+fn a_separator_s_buttons_show_while_an_item_of_its_section_is_active(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Button, Entry, Header, Item, Kind, QuickInput};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let open_file = Button { handle: 0, codicon: Some("go-to-file".into()), tooltip: Some("Open File".into()), ..Button::default() };
+    let items = vec![
+        Entry::Header(Header { handle: -1, label: "current session".into(), ..Header::default() }),
+        Entry::Item(Item { handle: 0, label: "ls".into(), pickable: true, ..Item::default() }),
+        Entry::Header(Header { handle: -2, label: "zsh history".into(), buttons: vec![open_file], ..Header::default() }),
+        Entry::Item(Item { handle: 1, label: "pwd".into(), pickable: true, ..Item::default() }),
+    ];
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        let input = workbench.quick_inputs.get_mut(id).unwrap();
+        input.set_items(items);
+        input.set_active_items(&[0]);
+        id
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quick-input-header-button").is_none(), "another section's item is active");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.quick_inputs.get_mut(id).unwrap().set_active_items(&[1]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quick-input-header-button").is_some(), "an item of the separator's section is active");
+}
+
+/// quickInputList.ts `showHover` and `QuickInputHoverDelegate`: an item's tooltip shows right of its row after the
+/// hover delay and stays while the user types; an item without one has its description's hover.
+#[gpui::test]
+fn an_item_s_tooltip_is_its_row_s_hover_until_the_value_changes(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-item-hover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench
+    });
+    let items = vec![Entry::Item(Item { handle: 0, label: "Toggle Tab Key Moves Focus".into(), description: Some("ignored".into()), tooltip: Some("Moves focus around the workbench.".into()), pickable: true, ..Item::default() })];
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items(items);
+    });
+    cx.run_until_parked();
+    let shown = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+    let rest_on = |cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+        cx.run_until_parked();
+    };
+
+    let row = cx.debug_bounds("quick-input-label").unwrap();
+    rest_on(cx, row.center());
+    assert_eq!(shown(cx).as_deref(), Some("Moves focus around the workbench."));
+    let item_hover = cx.debug_bounds("workbench-hover").unwrap();
+    cx.simulate_keystrokes("left");
+    assert_eq!(shown(cx).as_deref(), Some("Moves focus around the workbench."), "hideOnKeyDown is off");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), None, "the hover goes with the quick input");
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items(vec![Entry::Item(Item { handle: 1, label: "main.rs".into(), description: Some("Moves focus around the workbench.".into()), pickable: true, ..Item::default() })]);
+    });
+    cx.run_until_parked();
+    let description = cx.debug_bounds("quick-input-description").unwrap();
+    rest_on(cx, description.center());
+    assert_eq!(shown(cx).as_deref(), Some("Moves focus around the workbench."));
+    assert_eq!(item_hover.size.width - cx.debug_bounds("workbench-hover").unwrap().size.width, gpui::px(12.), "the list's 6px scrollable padding");
+    cx.simulate_keystrokes("m");
+    assert_eq!(shown(cx), None, "hideHoverOnValueChange");
+}

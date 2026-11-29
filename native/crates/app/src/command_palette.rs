@@ -46,6 +46,9 @@ pub struct Pick {
     pub description: Option<String>,
     pub label_highlights: Matches,
     pub recently_used: bool,
+    /// commandsQuickAccess.ts `toCommandPick`: `commandDescription.value` as the row's hover.
+    // shortcut: a localized description's tooltip also shows its English original, split MenuItem.description when a language pack ships one.
+    pub tooltip: Option<String>,
 }
 
 /// `CommandsHistory`: an LRU of command ids, each with the counter value of its last run.
@@ -179,6 +182,7 @@ pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsH
             description: duplicate.then(|| candidate.command.id.clone()),
             label_highlights: candidate.label_highlights.clone(),
             recently_used,
+            tooltip: candidate.command.description.clone(),
         }));
     }
     entries

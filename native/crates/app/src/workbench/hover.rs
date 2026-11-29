@@ -82,17 +82,32 @@ pub struct HoverOptions {
     sticky: bool,
     /// `AnchorAlignment.RIGHT`: above or below, the hover's right edge meets the target's.
     anchor_right: bool,
+    /// `persistence.hideOnKeyDown`: a key no keybinding takes hides the hover.
+    hide_on_key_down: bool,
+    /// More horizontal padding inside the border, in px on each side.
+    extra_padding_x: f32,
 }
 
 impl HoverOptions {
     /// getDefaultHoverDelegate('mouse'): tabs and Explorer rows.
     pub fn mouse() -> Self {
-        HoverOptions { position: HoverPosition::Below, follows_mouse: true, instant: false, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false }
+        HoverOptions { position: HoverPosition::Below, follows_mouse: true, instant: false, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
+    }
+
+    /// quickInput.ts `QuickInputHoverDelegate`: WorkbenchHoverDelegate('mouse') whose hover a key down leaves shown.
+    pub fn quick_input() -> Self {
+        HoverOptions { hide_on_key_down: false, ..Self::mouse() }
+    }
+
+    /// quickInputList.ts `showHover`: an item's tooltip right of its row, with a pointer.
+    pub fn quick_input_item() -> Self {
+        // Its host sits in the list, so quickInput.css `.quick-input-list .monaco-scrollable-element { padding: 0 6px }` pads it too.
+        HoverOptions { position: HoverPosition::Right, follows_mouse: false, extra_padding_x: 6., ..Self::quick_input() }
     }
 
     /// createInstantHoverDelegate: the title bar's actions and command center.
     pub fn instant() -> Self {
-        HoverOptions { position: HoverPosition::Above, follows_mouse: false, instant: true, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false }
+        HoverOptions { position: HoverPosition::Above, follows_mouse: false, instant: true, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
     }
 
     /// statusbarPart.ts's WorkbenchHoverDelegate, with `maxHeightRatio: 0.9`.
@@ -128,7 +143,7 @@ impl HoverOptions {
 
     /// compositeBarActions.ts: `HoverStyle.Pointer` on the side away from the side bar.
     pub fn composite_bar(position: HoverPosition) -> Self {
-        HoverOptions { position, follows_mouse: false, instant: false, group: Some("composite-bar-actions"), max_height_ratio: 0.5, sticky: false, anchor_right: false }
+        HoverOptions { position, follows_mouse: false, instant: false, group: Some("composite-bar-actions"), max_height_ratio: 0.5, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
     }
 
     pub fn sticky(self) -> Self {
@@ -205,6 +220,11 @@ impl Hovers {
     /// `persistence.sticky`: the shown hover is locked and listens to no key (hoverService.ts `_createHover`).
     pub fn is_sticky(&self) -> bool {
         self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky)
+    }
+
+    /// The shown hover stays on a key down: sticky, or `hideOnKeyDown: false`.
+    pub fn stays_on_key_down(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.target.options.sticky || !shown.target.options.hide_on_key_down)
     }
 
     /// Called as the workbench renders: the frame about to paint records its targets again.
@@ -552,7 +572,8 @@ impl Workbench {
         if let Some(measured) = hover.measured.get() {
             (content_width, content_height) = (measured.width, measured.height);
         }
-        let size = Size { width: (content_width + 2. * PADDING_X).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH };
+        let padding_x = PADDING_X + hover.target.options.extra_padding_x;
+        let size = Size { width: (content_width + 2. * padding_x).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH };
         let viewport = window.viewport_size();
         // A tooltip shown by itself has no hovered target: it points at where the entry was laid out.
         let target = if update { self.update_entry_bounds()? } else { hover.target.bounds };
@@ -576,7 +597,7 @@ impl Workbench {
             .when(measuring, |panel| panel.invisible())
             .when(!measuring, |panel| panel.w(px(size.width)))
             .when(!update && !measuring, |panel| panel.h(px(size.height)))
-            .px(px(PADDING_X))
+            .px(px(padding_x))
             .py(px(PADDING_Y))
             .border_1()
             .border_color(border)

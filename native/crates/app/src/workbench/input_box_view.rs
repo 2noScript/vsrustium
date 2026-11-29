@@ -340,7 +340,15 @@ impl Workbench {
     pub(super) fn edit_input_box(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
         self.input_view_mut(id).caret_moved = Instant::now();
         match id {
-            InputId::QuickInput => self.with_current_quick_input(window, cx, |input| input.edit_input(edit)),
+            InputId::QuickInput => {
+                let before = self.quick_inputs.current().map(|input| input.input_box.value.clone());
+                let outcome = self.with_current_quick_input(window, cx, |input| input.edit_input(edit));
+                // quickInputBox.ts `hideHoverOnValueChange`: typing hides the hover a key down leaves.
+                if self.quick_inputs.current().map(|input| &input.input_box.value) != before.as_ref() {
+                    self.dismiss_hover(cx);
+                }
+                outcome
+            }
             InputId::Explorer => {
                 self.edit_explorer_input(edit, cx);
                 Outcome::done()
