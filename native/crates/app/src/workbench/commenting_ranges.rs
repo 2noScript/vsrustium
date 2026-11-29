@@ -266,8 +266,9 @@ impl Workbench {
         if let Some(owner) = self.comments.controllers.iter_mut().find(|candidate| candidate.handle == controller) {
             owner.threads.retain(|candidate| candidate.handle != thread);
         }
-        if self.comments.reply.as_ref().is_some_and(|reply| reply.controller == controller && reply.thread == thread) {
-            self.comments.reply = None;
+        let forms: Vec<Option<u64>> = self.comments.forms.iter().filter(|form| form.controller == controller && form.thread == thread).map(|form| form.comment).collect();
+        for comment in forms {
+            self.close_comment_editor(controller, thread, comment);
         }
         self.sync_comment_widgets();
         cx.notify();

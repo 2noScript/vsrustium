@@ -592,7 +592,7 @@ impl Workbench {
     }
 
     /// workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused element.
-    fn focus_outline(&self) -> Div {
+    pub(super) fn focus_outline(&self) -> Div {
         div().absolute().inset_0().border_1().border_color(self.color("focusBorder"))
     }
 
