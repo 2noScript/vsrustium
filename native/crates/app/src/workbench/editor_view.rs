@@ -137,7 +137,7 @@ impl Workbench {
                 None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),
                 None if editor.document().open_error.is_some() => part.child(self.editor_placeholder(cx)),
                 None => match (self.editors.active_merge(), secondary) {
-                    (Some(merge), _) => part.child(self.merge_editor_body(merge, editor, window, cx)),
+                    (Some(merge), _) => part.child(self.merge_editor_body(merge, window, cx)),
                     (None, Some(secondary)) => part.child(self.side_by_side_body(secondary, editor, window, cx)),
                     // The comment editor in it has the focus: it drew before the part, unfocused.
                     (None, None) if self.editors.active().is_some_and(|active| !std::ptr::eq(active, editor)) => part.children(self.unicode_banner(editor, cx)).children(self.code_editor_area(editor, window, cx)),
@@ -147,7 +147,7 @@ impl Workbench {
     }
 
     /// breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider (untitled, a
-    /// terminal), nor for the merge editor, nor where another editor draws its own row (search editor, output).
+    /// terminal), nor where another editor draws its own row (search editor, output).
     fn editor_has_breadcrumbs(&self, editor: &OpenEditor) -> bool {
         let document = editor.document();
         let scheme = document.scheme.as_str();
@@ -156,7 +156,6 @@ impl Workbench {
             && !self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled")
             && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
             && self.editors.active_multi_diff().is_none()
-            && self.editors.active_merge().is_none()
     }
 
     /// The active tab reaches into the part's top border, which Chrome still draws over it. A compact editor paints
@@ -428,7 +427,7 @@ impl Workbench {
                 }
                 // layoutActions.ts: the only workbench submenu here, with its `Codicon.gear` icon.
                 crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::NotebookEditorLayoutConfigure, .. } => {
-                    let button = self.submenu_button(*submenu, "gear", item.title.clone(), foreground, cx);
+                    let button = self.submenu_button(*submenu, Some(&crate::menus::CommandIcon::Codicon("gear".into())), item.title.clone(), context.clone(), Vec::new(), foreground, cx);
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
                 crate::menus::Entry::Submenu { .. } => {}
@@ -436,25 +435,6 @@ impl Workbench {
         }
         actions.sort_by(|a, b| a.0.total_cmp(&b.0));
         actions.into_iter().map(|(_, element)| element).collect()
-    }
-
-    /// A title icon whose dropdown shows `submenu` below it (WorkbenchToolBar's `SubmenuItemAction` dropdown).
-    fn submenu_button(&self, submenu: crate::menus::MenuId, icon: &str, title: String, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let measured = bounds.clone();
-        self.icon(icon, 22., 16., foreground)
-            .id(gpui::SharedString::from(format!("submenu-button-{submenu:?}")))
-            .rounded(px(4.))
-            .cursor_pointer()
-            .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
-            .on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
-                cx.stop_propagation();
-                let context = workbench.key_context(window);
-                let actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
-                workbench.show_context_menu_actions(actions, &context, bounds.get(), Vec::new(), window, cx);
-            }))
-            .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target(gpui::SharedString::from(format!("submenu-button-hover-{submenu:?}")), super::hover::HoverContent::Text(title), super::hover::HoverOptions::mouse()))
     }
 
     /// `--modern-ui-connected-tab-strip-background` (connectedEditorTabs.ts): the connected tabs background,
@@ -952,6 +932,10 @@ impl Workbench {
             metrics.decorations_width = self.diff_side_decorations_width(editor, DECORATIONS_WIDTH - 16.);
         } else if self.editors.active_diff().is_some() {
             metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
+        } else if self.editors.active_merge().is_some() {
+            // mergeEditor.ts `applyOptions`: glyphMargin false and lineNumbersMinChars 2 in the inputs and the result.
+            metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), 2);
+            metrics.glyph_margin = false;
         } else if self.is_interactive_input(editor) || is_comment_input(editor) {
             // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
             // editor also has no glyph margin (ui-pair steps-comment-reply-editor.json).
@@ -1120,7 +1104,8 @@ impl Workbench {
                 }
             }))
             .on_modifiers_changed(cx.listener(Self::sticky_modifiers_changed))
-            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, _, cx| {
+            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
+                workbench.debug_hover_modifiers_changed(event.modifiers, window, cx);
                 workbench.text_drag_modifiers_changed(event.modifiers, cx);
                 workbench.content_hover_modifiers_changed(event.modifiers, cx);
                 workbench.inline_completions_modifiers_changed(event.modifiers.shift, cx);
@@ -1134,6 +1119,7 @@ impl Workbench {
                     true => workbench.reveal_scrollbars(cx),
                     false => {
                         workbench.hide_scrollbars(cx);
+                        workbench.debug_hover_mouse_left(window.mouse_position(), window, cx);
                         workbench.content_hover_mouse_left(window.mouse_position(), window, cx);
                         workbench.definition_link_mouse_left();
                         workbench.commenting_hover_moved(None, cx);
@@ -1148,6 +1134,7 @@ impl Workbench {
                     Some((line, visible)) => super::content_hover::MouseTarget::Text { line, visible },
                     None => super::content_hover::MouseTarget::Other,
                 };
+                workbench.debug_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
                 workbench.content_hover_mouse_moved(target, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
             }))
             .capture_any_mouse_down(cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -1155,6 +1142,7 @@ impl Workbench {
                     workbench.focus_code_editor(id, window, cx);
                 }
                 workbench.hide_content_hover(cx);
+                workbench.debug_hover_mouse_down(event.position, window, cx);
                 if workbench.middle_scroll_mouse_down(event.button == MouseButton::Middle, event.position, cx) {
                     cx.stop_propagation();
                 }
@@ -1291,6 +1279,7 @@ impl Workbench {
                     .children(self.sticky_scroll_widget(editor, metrics, window, cx))
                     // Messages and the overlay widgets are the focused editor's; the hover is any code editor's.
                     .children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
+                    .children(self.debug_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .when(!inactive, |shifted| {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -1504,6 +1493,7 @@ impl Workbench {
         self.minimap_scrolled(cx);
         self.code_lens_scrolled(cx);
         self.inlay_hints_scrolled(cx);
+        self.debug_inline_values_scrolled(cx);
         cx.notify();
     }
 
@@ -1662,10 +1652,10 @@ impl Workbench {
     }
 
     pub(super) fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        // Of a notebook's cells, the playground's snippets or a (multi) diff's sides only the focused one has the code
-        // editor's focus.
+        // Of a notebook's cells, the playground's snippets, a (multi) diff's sides or a merge editor's inputs and result
+        // only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
-        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some();
+        let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some() || self.editors.active_merge().is_some();
         let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
         let layout = cursor_blink::Layout {
             width: self.editors.viewport.width,
@@ -1676,6 +1666,9 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
+        if !range.is_empty() {
+            editor.document().tokens.tokenize_viewport(&editor.document().lines, editor.segment(range.start).line, editor.segment(range.end - 1).line);
+        }
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
         let tab_size = editor.document().indentation.tab_size;
@@ -1765,7 +1758,7 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
-        range
+        let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
                 let index = segment.line;
@@ -1896,6 +1889,7 @@ impl Workbench {
                 let (find_whole_lines, find_matches, find_colors) = self.find_line_decorations(editor, index, char_width, scroll_left);
                 content = content.children(find_whole_lines);
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
+                content = content.children(self.merge_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.text_decoration_boxes(editor, index, scroll_left, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
@@ -1938,6 +1932,7 @@ impl Workbench {
                     content = content.child(highlight);
                 }
                 content = content.children(self.content_hover_highlight(editor, index, char_width));
+                content = content.children(self.debug_hover_highlight(editor, index, char_width));
                 content = content.children(self.code_action_highlights(editor, index, char_width));
                 content = content.children(self.snippet_placeholder_highlights(editor, index, char_width));
                 content = content.children(self.symbol_highlight(editor, index, char_width));
@@ -2182,6 +2177,7 @@ impl Workbench {
                         div()
                             .relative()
                             .flex_none()
+                            .on_mouse_move(cx.listener(|workbench, _: &MouseMoveEvent, _, _| workbench.debug_hover_glyph_margin_moved()))
                             .child(self.breakpoint_glyph_margin(editor, index, metrics.glyph_margin_width(), metrics.line_height, cx))
                             .children(self.lightbulb_glyph(editor, index, metrics.line_height, cx).map(|lightbulb| lightbulb.absolute().top_0().left_0()))
                             .children(self.edit_setting_glyph(editor, index, metrics.glyph_margin_width(), metrics.line_height, edit_setting_line, cx)),
@@ -2191,7 +2187,9 @@ impl Workbench {
                     .child(content)
                     .children(show_more)
             })
-            .collect()
+            .collect();
+        schedule_background_tokenization(&editor.model, cx);
+        drawn
     }
 
     /// The line decorations lane with the folding control of a region starting on `index`, collapsed or not
@@ -2527,11 +2525,12 @@ impl Workbench {
         editor.document().scheme == crate::notebook::CELL_SCHEME || self.is_interactive_input(editor)
     }
 
-    /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, walkThroughPart.ts
-    /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
+    /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, mergeEditor.ts
+    /// `applyOptions` in a merge editor's, walkThroughPart.ts `getEditorOptions` in the playground's editors,
+    /// simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
@@ -2846,10 +2845,14 @@ impl Workbench {
     /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff
     /// editor's modified side, also while its original side has the focus.
     fn active_text_editor_control(&self) -> Option<&OpenEditor> {
-        match self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
-            Some(modified) => Some(modified),
-            None => self.editors.pane_editor(),
+        if let Some(modified) = self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
+            return Some(modified);
         }
+        // mergeEditor.ts `getControl`: the result's editor, also while an input has the focus.
+        if self.editors.active_merge().is_some() {
+            return self.merge_result();
+        }
+        self.editors.pane_editor()
     }
 
     /// editorStatus.ts entries of the editor: text, tooltip, command and status bar id.
@@ -3238,6 +3241,33 @@ pub(super) fn erfc(x: f32) -> f32 {
     let t = 1. / (1. + 0.327_591_1 * x);
     let poly = t * (0.254_829_6 + t * (-0.284_496_74 + t * (1.421_413_7 + t * (-1.453_152_1 + t * 1.061_405_4))));
     poly * (-x * x).exp()
+}
+
+
+/// textModelTokens.ts `DefaultBackgroundTokenizer`: the lines of a drawn model still waiting for tokens are tokenized
+/// in 1 ms chunks with input and frames let in between, then the editor is drawn again.
+fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut Context<Workbench>) {
+    let scheduled = {
+        let model = model.borrow();
+        model.document.tokens.begin_background_tokenization(&model.document.lines)
+    };
+    if !scheduled {
+        return;
+    }
+    let model = Rc::downgrade(model);
+    cx.spawn(async move |workbench, cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(1)).await;
+            let Some(shared) = model.upgrade() else { return };
+            let mut model = shared.borrow_mut();
+            let document = &mut model.document;
+            if !document.tokens.tokenize_in_background(&document.lines, Duration::from_millis(1)) {
+                break;
+            }
+        }
+        let _ = workbench.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
 }
 
 #[cfg(test)]

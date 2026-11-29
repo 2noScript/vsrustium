@@ -145,6 +145,43 @@ fn show_hover_on_a_focused_list_row_shows_its_delayed_hover(cx: &mut TestAppCont
     assert!(workbench.update_in(cx, |_, window, cx| window.focused(cx).is_none()), "no lastFocusedElementBeforeOpen without trapFocus");
 }
 
+/// settingsTree.ts `selectBox.setEnabled(!hasPolicyValue)`: Focus Setting Control and Space leave a policy setting's
+/// select closed; the policy indicator's hover action "View policy settings" puts `@hasPolicy` before the query.
+#[gpui::test]
+fn a_policy_setting_disables_its_select_and_its_hover_applies_the_policy_filter(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    workbench.update(cx, |workbench, cx| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().set_policy_values([("UpdateMode".to_string(), json!("none"))].into());
+        workbench.configuration_changed(&change, before, cx);
+    });
+    cx.simulate_input("update.mode");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let editor = &workbench.settings_editor;
+        let index = editor.model.settings.iter().position(|setting| setting.key == "update.mode").expect("the setting");
+        let row = editor.rows.iter().position(|row| matches!(row, Row::Setting(setting, _) if *setting == index));
+        workbench.focus_settings_tree(row, window, cx);
+        workbench.focus_setting_control(window, cx);
+        let space = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("space").unwrap(), is_held: false, prefer_character_input: false };
+        workbench.setting_control_key(&space, window, cx);
+    });
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.dropdown), None, "a disabled select stays closed");
+    let indicator = cx.debug_bounds("setting-policy-update.mode").expect("the policy indicator");
+    cx.simulate_mouse_move(indicator.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    cx.run_until_parked();
+    let shown = workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+    assert_eq!(shown.as_deref(), Some("This setting is managed by your organization and its actual value cannot be changed."));
+    let action = cx.debug_bounds("hover-policy-action").expect("the hover's action");
+    cx.simulate_mouse_move(action.center(), None, gpui::Modifiers::none());
+    cx.simulate_click(action.center(), gpui::Modifiers::none());
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.search.value.clone()), "@hasPolicy update.mode");
+}
+
 #[test]
 fn filter_toggles_add_and_remove_their_word() {
     assert_eq!(apply_filter_action("", "modifiedSettingsSearch"), "@modified");

@@ -26,6 +26,23 @@ pub(super) const ROW_HEIGHT: f32 = 22.;
 pub(super) const INDENT: f32 = 8.;
 pub(super) const TWISTIE: f32 = 16.;
 
+/// scmViewService.ts `ISCMViewServiceState` but its sort key: the repositories by `getProviderStorageKey` and the
+/// shown ones by their index there.
+struct PreviousState {
+    all: Vec<String>,
+    visible: Vec<i64>,
+}
+
+const VISIBLE_REPOSITORIES_KEY: &str = "scm:view:visibleRepositories";
+
+/// `getProviderStorageKey`.
+fn scm_provider_storage_key(provider: &Provider) -> String {
+    match provider.root_uri.is_null() {
+        true => format!("{}:{}", provider.id, provider.label),
+        false => format!("{}:{}:{}", provider.id, provider.label, crate::debug::uri_string(&provider.root_uri)),
+    }
+}
+
 /// The view's state besides the model.
 pub struct ScmView {
     pub model: Scm,
@@ -55,6 +72,11 @@ pub struct ScmView {
     pub(super) visible: Vec<u64>,
     /// `toggleSortKey`: the Repositories view's sort key once picked, else `scm.repositories.sortOrder`'s.
     pub(super) sort_key: Option<&'static str>,
+    /// `didFinishLoadingRepositories`, and the debounced `eventuallyFinishLoading` that sets it.
+    pub(super) finished_loading: bool,
+    finish_loading: Option<gpui::Task<()>>,
+    previous_state: Option<PreviousState>,
+    did_select_repository: bool,
     pub(super) repositories: super::scm_repositories_view::RepositoriesView,
     pub(super) input_histories: super::scm_actions::InputHistories,
 }
@@ -78,6 +100,10 @@ impl ScmView {
             collapsed_repositories: HashSet::new(),
             visible: Vec::new(),
             sort_key: None,
+            finished_loading: false,
+            finish_loading: None,
+            previous_state: None,
+            did_select_repository: false,
             repositories: super::scm_repositories_view::RepositoriesView::new(cx),
             input_histories: Default::default(),
         }
@@ -151,6 +177,12 @@ impl Workbench {
         {
             self.refresh_scm_artifacts(handle, cx);
         }
+        // `artifactProvider` read by the view's repository autorun.
+        if method == "$updateSourceControl"
+            && let Some(handle) = args.first().and_then(Value::as_u64)
+        {
+            self.load_expanded_scm_artifacts(handle, cx);
+        }
         if !method.starts_with("$setInput") && !method.starts_with("$showValidation") {
             self.quick_diffs.generation += 1;
         }
@@ -183,10 +215,12 @@ impl Workbench {
         // scmViewService.ts `onDidRemoveRepository`: with none left shown the first repository shows, and the first
         // shown repository takes the removed one's focus.
         if method == "$unregisterSourceControl" {
+            self.eventually_finish_scm_loading(cx);
             self.scm.visible.retain(|visible| Some(*visible) != handle);
             if self.visible_scm_providers().is_empty() {
                 self.scm.visible.extend(self.scm_repositories().first().map(|provider| provider.handle));
             }
+            self.sync_scm_tree_selection();
             self.sync_scm_repository_menus();
         }
         if method == "$unregisterSourceControl" && self.scm.focused == handle {
@@ -203,24 +237,117 @@ impl Workbench {
     /// `$registerSourceControl`: the input box's text model (`createModelReference` of `inputBoxDocumentUri`, which
     /// the host then sees as a document) and the selection the host hears of for the first repository.
     fn scm_registered(&mut self, handle: u64, input_uri: Value, cx: &mut Context<Self>) {
+        self.eventually_finish_scm_loading(cx);
         if let Ok((scheme, path)) = uri_parts(&input_uri) {
             let document = TextDocument::from_text(scheme, &path, "", "utf8".into(), Some("scminput"), &self.languages, &self.settings.lock().unwrap());
             self.editors.open_model(document);
             self.scm.input_models.insert(handle, (scheme.to_string(), path));
             self.editors_changed(cx);
         }
-        // scmViewService.ts `onDidAddRepository`: it shows in `multiple` selection mode or as the first shown one, and
-        // is focused when none is.
-        // shortcut: no `previousState` from `scm:view:visibleRepositories`, port it with the workspace storage restore.
-        if !self.scm_single_selection() || self.scm.visible.is_empty() {
-            self.scm.visible.push(handle);
-        }
+        let focus = self.show_added_scm_repository(handle);
+        self.sync_scm_tree_selection();
         self.sync_scm_repository_menus();
         let visible = self.scm.model.provider(handle).is_some_and(|provider| !provider.hidden);
-        if visible && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
+        if focus && visible && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
             self.focus_scm_repository(Some(handle));
         }
         self.restore_scm_input(handle, cx);
+        self.load_expanded_scm_artifacts(handle, cx);
+    }
+
+    /// scmViewService.ts `onDidAddRepository`: until repositories finish loading, `previousState` picks the shown ones:
+    /// a repository it lacks shows them all, the first one it showed replaces those shown so far, and once one it
+    /// showed came, one it hid stays hidden. Else it shows in `multiple` selection mode or as the first shown one. False
+    /// when the focus stays as it is.
+    fn show_added_scm_repository(&mut self, handle: u64) -> bool {
+        let single = self.scm_single_selection();
+        if let Some(previous) = self.scm.previous_state.as_ref().filter(|_| !self.scm.finished_loading) {
+            let key = self.scm.model.provider(handle).map(scm_provider_storage_key);
+            match previous.all.iter().position(|stored| Some(stored) == key.as_ref()) {
+                None => {
+                    if !single || self.scm.visible.is_empty() {
+                        self.scm.visible = self.scm_repositories().iter().map(|provider| provider.handle).collect();
+                    }
+                    self.scm.did_select_repository = false;
+                    return false;
+                }
+                Some(index) if !previous.visible.contains(&(index as i64)) => {
+                    if self.scm.did_select_repository {
+                        return false;
+                    }
+                }
+                Some(_) => {
+                    if !self.scm.did_select_repository {
+                        self.scm.visible.clear();
+                        self.scm.focused = None;
+                        self.scm.did_select_repository = true;
+                    }
+                }
+            }
+        }
+        if !single || self.scm.visible.is_empty() {
+            self.scm.visible.push(handle);
+        }
+        true
+    }
+
+    /// `onWillSaveState`, once repositories finished loading: every repository and the shown ones by their index.
+    pub(super) fn store_scm_view_state(&mut self) {
+        if !self.scm.finished_loading {
+            return;
+        }
+        let all: Vec<String> = self.scm_repositories().into_iter().map(scm_provider_storage_key).collect();
+        let visible = self.visible_scm_providers().into_iter().map(|provider| {
+            let key = scm_provider_storage_key(provider);
+            all.iter().position(|stored| *stored == key).map_or(-1, |index| index as i64)
+        });
+        let state = PreviousState { visible: visible.collect(), all };
+        let stored = json!({ "all": state.all, "visible": state.visible, "sortKey": self.scm_repository_sort_key() });
+        self.workspace_storage.lock().unwrap().set(VISIBLE_REPOSITORIES_KEY, stored.to_string());
+        self.scm.previous_state = Some(state);
+    }
+
+    /// The service's constructor: `previousState` with its sort key, in `single` selection mode one shown repository.
+    pub(super) fn restore_scm_view_state(&mut self) {
+        let stored = self.workspace_storage.lock().unwrap().get(VISIBLE_REPOSITORIES_KEY).and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        let Some(stored) = stored else { return };
+        let strings = |key: &str| stored[key].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(String::from)).collect::<Vec<_>>();
+        let mut visible: Vec<i64> = stored["visible"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        if self.scm_single_selection() {
+            visible.truncate(1);
+        }
+        self.scm.sort_key = match stored["sortKey"].as_str() {
+            Some("name") => Some("name"),
+            Some("path") => Some("path"),
+            Some("discoveryTime") => Some("discoveryTime"),
+            _ => None,
+        };
+        self.scm.previous_state = Some(PreviousState { all: strings("all"), visible });
+    }
+
+    /// `extensionService.onWillStop`: the shown repositories are kept for the extension host's next repositories.
+    pub(super) fn scm_extension_host_stopping(&mut self) {
+        self.store_scm_view_state();
+        self.scm.finished_loading = false;
+        self.scm.visible.clear();
+    }
+
+    /// scmViewService.ts `eventuallyFinishLoading` (`@debounce(5000)`): `didFinishLoadingRepositories` turns true 5 s
+    /// after the last repository came or went, and the Repositories view then expands a lone repository.
+    fn eventually_finish_scm_loading(&mut self, cx: &mut Context<Self>) {
+        if self.scm.finished_loading {
+            return;
+        }
+        self.scm.finish_loading = Some(cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.scm.finished_loading = true;
+                if !workbench.scm.repositories.has_view_state {
+                    workbench.expand_lone_scm_repository(cx);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// scmViewService.ts `repositories`: every repository but hidden ones, in the sort key's order.
@@ -258,7 +385,13 @@ impl Workbench {
 
     /// The `visibleRepositories` setter: a focused repository no longer shown hands the focus to the first shown one.
     pub(super) fn set_visible_scm_repositories(&mut self, handles: Vec<u64>) {
+        // scmRepositoriesViewPane.ts `updateTreeSelection`: a change from outside the tree moves its focus to the
+        // shown repository.
+        if self.scm.visible != handles {
+            self.scm.repositories.focused = None;
+        }
         self.scm.visible = handles;
+        self.sync_scm_tree_selection();
         if self.scm.focused.is_some_and(|focused| !self.scm.visible.contains(&focused)) {
             self.scm.focused = None;
             let first = self.scm_repositories().into_iter().find(|provider| self.scm.visible.contains(&provider.handle));
@@ -483,6 +616,7 @@ impl Workbench {
         if self.side_bar_view == super::search_view::SideBarView::Scm {
             context.insert("activeViewlet".into(), json!("workbench.view.scm"));
         }
+        self.scm_repositories_list_context(window, context);
     }
 
     /// The `ISCMResource` argument a resource menu action gets, as `MainThreadSCMResource.toJSON`.
@@ -630,15 +764,36 @@ impl Workbench {
             let tooltip = command["tooltip"].as_str().map_or_else(|| label.clone(), str::to_string);
             let command = command.clone();
             let id = gpui::SharedString::from(format!("scm-repository-status-{menu:?}-{handle}-{index}"));
+            // util.ts `StatusBarActionViewItem`: each text run is a span, a flex item, so its outer whitespace
+            // collapses; scm.css gives it 2px margin-left.
+            let span = |text: &str| Some(text.trim()).filter(|text| !text.is_empty()).map(|text| div().ml(px(2.)).child(text.to_string()).into_any_element());
+            let chars: Vec<char> = label.chars().collect();
+            let mut parts = Vec::new();
+            let mut text = String::new();
+            let mut at = 0;
+            while at < chars.len() {
+                if let Some((name, length)) = super::quick_input_view::icon_at(&chars[at..]) {
+                    parts.extend(span(&std::mem::take(&mut text)));
+                    parts.push(self.icon(&name, 16., 16., foreground).into_any_element());
+                    at += length;
+                    continue;
+                }
+                text.push(chars[at]);
+                at += 1;
+            }
+            parts.extend(span(&text));
             toolbar = toolbar.child(
                 div()
                     .id(id.clone())
                     .ml(px(4.))
-                    .px(px(3.))
+                    // modernUI: the action label's padding is 2px.
+                    .px(px(2.))
                     .h(px(20.))
                     .flex()
                     .items_center()
                     .rounded(px(4.))
+                    // actionbar.css `.action-label`: 11px.
+                    .text_size(px(11.))
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
@@ -646,12 +801,31 @@ impl Workbench {
                         cx.stop_propagation();
                         drop(workbench.run_dto_command(&command, window, cx));
                     }))
-                    .child(self.highlighted_label(&label, &[], foreground, 16., foreground))
+                    .children(parts)
                     .child(self.hover_target(id.clone(), HoverContent::Text(tooltip), HoverOptions::mouse())),
             );
         }
         let context = self.scm_context(provider, None, None, window);
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
+        // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
+        let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
+        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != primary);
+        if !secondary.is_empty() {
+            let more = self.icon("toolbar-more", 22., 16., foreground);
+            let args = vec![Self::provider_arg(provider)];
+            let more = more.id(gpui::SharedString::from(format!("scm-repository-more-{menu:?}-{handle}"))).debug_selector(move || format!("scm-repository-more-{menu:?}-{handle}"));
+            toolbar = toolbar.child(
+                more.rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        workbench.show_context_menu_actions(secondary.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                    }))
+                    .child(self.hover_target(gpui::SharedString::from(format!("scm-repository-more-hover-{menu:?}-{handle}")), HoverContent::Text("More Actions...".into()), HoverOptions::action_item())),
+            );
+        }
         let count = provider.count();
         let show_count = match self.setting("scm.providerCountBadge").as_str() {
             Some("visible") => true,
@@ -930,16 +1104,15 @@ impl Workbench {
         let primary = if matches!(menu, MenuId::ScmTitle | MenuId::ScmSourceControlTitle | MenuId::ViewTitle) { "navigation" } else { "inline" };
         let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
-        let commands: Vec<(String, String)> = items
-            .into_iter()
-            .filter_map(|item| match &item.entry {
-                crate::menus::Entry::Command { id, .. } => Some((id.clone(), item.title.clone())),
-                crate::menus::Entry::Submenu { .. } => None,
-            })
-            .collect();
         let mut buttons = div().flex().items_center();
-        for (id, title) in commands {
-            let button = self.command_button(&id, title, args.clone(), foreground, cx);
+        for item in items {
+            let (id, button) = match &item.entry {
+                crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.clone(), foreground, cx)),
+                crate::menus::Entry::Submenu { submenu, .. } => {
+                    let button = self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), args.clone(), foreground, cx);
+                    (format!("{submenu:?}"), button)
+                }
+            };
             buttons = buttons.child(match bar {
                 Some(bar) => self.action_bar_item(bar, &id, button, cx),
                 None => button,
@@ -948,16 +1121,43 @@ impl Workbench {
         buttons
     }
 
-    /// A menu command as a toolbar button (`MenuEntryActionViewItem`): its icon, else its title, with its hover.
-    pub(in crate::workbench) fn command_button(&self, id: &str, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let icon = match self.command_icons.get(id) {
+    /// A command's or submenu's icon in a toolbar: its codicon or image, else its title.
+    fn command_icon(&self, icon: Option<&CommandIcon>, title: &str, foreground: Rgba) -> Div {
+        match icon {
             Some(CommandIcon::Codicon(name)) => self.icon(name, 22., 16., foreground),
             Some(CommandIcon::Image(light, dark)) => {
                 let path = if self.theme.kind == crate::theme::ThemeKind::Light { light } else { dark };
                 div().size(px(22.)).flex().items_center().justify_center().child(img(path.clone()).size(px(16.)))
             }
-            None => div().px(px(4.)).child(title.clone()),
-        };
+            None => div().px(px(4.)).child(title.to_string()),
+        }
+    }
+
+    /// A submenu as a toolbar button (`SubmenuEntryActionViewItem`): its icon opens the submenu below it, whose
+    /// commands get `args`.
+    pub(in crate::workbench) fn submenu_button(&self, submenu: MenuId, icon: Option<&CommandIcon>, title: String, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let key = format!("{submenu:?}-{}", args.first().map(Value::to_string).unwrap_or_default());
+        self.command_icon(icon, &title, foreground)
+            .id(gpui::SharedString::from(format!("submenu-button-{key}")))
+            .debug_selector(move || format!("submenu-button-{submenu:?}"))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
+            .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
+                workbench.show_context_menu_actions(actions, &context, bounds.get(), args.clone(), window, cx);
+            }))
+            .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(self.hover_target(gpui::SharedString::from(format!("submenu-button-hover-{key}")), HoverContent::Text(title), HoverOptions::action_item()))
+    }
+
+    /// A menu command as a toolbar button (`MenuEntryActionViewItem`): its icon, else its title, with its hover.
+    pub(in crate::workbench) fn command_button(&self, id: &str, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let icon = self.command_icon(self.command_icons.get(id), &title, foreground);
         let command = id.to_string();
         icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.first().map(Value::to_string).unwrap_or_default())))
             .rounded(px(4.))

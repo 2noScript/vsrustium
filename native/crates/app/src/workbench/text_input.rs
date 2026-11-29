@@ -69,6 +69,7 @@ impl Workbench {
             drop(document);
             self.search_model_changed(&scheme, &path);
             self.language_detection_content_changed(&scheme, &path, cx);
+            self.schedule_debug_inline_values(cx);
             if change.is_some() {
                 self.cell_status_bar_content_changed(&scheme, &path, cx);
             }

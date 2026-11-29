@@ -17,6 +17,7 @@ use super::search_view::SideBarView;
 use super::tree_view::static_id;
 use super::view_panes::{FILE_VIEW, HEADER_SIZE, OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
 use crate::commands::Outcome;
+use crate::notifications::Severity;
 
 pub(super) struct ViewContainer {
     /// `workbench.view.extension.<contributed id>`.
@@ -35,8 +36,8 @@ pub(super) enum ContainerIcon {
 /// `registerCustomViewContainers` for the activity bar, in extension order.
 pub(super) fn contributed_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ViewContainer> {
     let mut containers = Vec::new();
-    for extension in extensions {
-        for descriptor in extension.description["contributes"]["viewsContainers"]["activitybar"].as_array().into_iter().flatten() {
+    for (extension, location, descriptor) in valid_view_containers(extensions) {
+        if location == "activitybar" {
             let (Some(key), Some(title), Some(icon)) = (descriptor["id"].as_str(), descriptor["title"].as_str(), descriptor["icon"].as_str()) else { continue };
             let icon = match icon.strip_prefix("$(").and_then(|name| name.strip_suffix(')')) {
                 Some(name) => ContainerIcon::Codicon(name.to_owned()),
@@ -46,6 +47,46 @@ pub(super) fn contributed_view_containers(extensions: &[exthost::scan::ScannedEx
         }
     }
     containers
+}
+
+/// viewsExtensionPoint.ts `addCustomViewContainers`: the descriptors of every location whose array passes
+/// `isValidViewsContainer`, which reports why the others do not.
+pub(super) fn valid_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<(&exthost::scan::ScannedExtension, &str, &Value)> {
+    let mut valid = Vec::new();
+    for extension in extensions {
+        let Some(locations) = extension.description["contributes"]["viewsContainers"].as_object() else { continue };
+        for (location, descriptors) in locations {
+            if let Err((severity, message)) = validate_view_containers(descriptors) {
+                crate::perf::extension_point_message(&extension.id, severity, message);
+                if severity == Severity::Error {
+                    continue;
+                }
+            }
+            valid.extend(descriptors.as_array().into_iter().flatten().map(|descriptor| (extension, location.as_str(), descriptor)));
+        }
+    }
+    valid
+}
+
+/// viewsExtensionPoint.ts `isValidViewsContainer`; its warning for an empty title keeps the location.
+fn validate_view_containers(descriptors: &Value) -> Result<(), (Severity, String)> {
+    let Some(descriptors) = descriptors.as_array() else { return Err((Severity::Error, "views containers must be an array".into())) };
+    let id_error = "property `id` is mandatory and must be of type `string` with non-empty value. Only alphanumeric characters, '_', and '-' are allowed.";
+    for descriptor in descriptors {
+        let id = descriptor["id"].as_str().unwrap_or_default();
+        if id.is_empty() || !id.chars().all(|char| char.is_ascii_alphanumeric() || char == '_' || char == '-') {
+            return Err((Severity::Error, id_error.into()));
+        }
+        for property in ["title", "icon"] {
+            if !descriptor[property].is_string() {
+                return Err((Severity::Error, format!("property `{property}` is mandatory and must be of type `string`")));
+            }
+        }
+        if descriptor["title"].as_str().is_some_and(|title| title.trim().is_empty()) {
+            return Err((Severity::Warning, "property `title` is mandatory and must be of type `string` with non-empty value".into()));
+        }
+    }
+    Ok(())
 }
 
 impl Workbench {

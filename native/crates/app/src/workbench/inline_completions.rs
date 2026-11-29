@@ -223,7 +223,7 @@ impl Workbench {
             self.inline_completions.items.clear();
             self.inline_completions.suggest_widget_items.clear();
         }
-        for &(_, start, end, new_end) in model.edits.iter().filter(|(version, ..)| *version >= seen) {
+        for &(_, start, end, new_end, _) in model.edits.iter().filter(|(version, ..)| *version >= seen) {
             for item in self.inline_completions.items.iter_mut().chain(&mut self.inline_completions.suggest_widget_items) {
                 item.edit = rebased(&item.edit, start, end, new_end);
             }

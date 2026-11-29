@@ -208,6 +208,8 @@ mod comments_view;
 mod color_picker;
 mod standalone_color_picker;
 mod inlay_hints;
+mod debug_inline_values;
+mod debug_hover;
 mod rename;
 mod links;
 mod selection_ranges;
@@ -408,6 +410,8 @@ pub struct Workbench {
     paste_edits: paste_edits::PasteEdits,
     code_lenses: code_lens::CodeLenses,
     inlay_hints: inlay_hints::InlayHints,
+    debug_inline_values: debug_inline_values::DebugInlineValues,
+    debug_hover: debug_hover::DebugHover,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -434,10 +438,6 @@ pub struct Workbench {
     /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
     pub(crate) file_system_providers: HashSet<String>,
     pub editor_focus: FocusHandle,
-    /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
-    merge_input_focus: [FocusHandle; 2],
-    /// The window x of each merge input pane's lines, for a press's column.
-    merge_input_left: [Rc<Cell<f32>>; 2],
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
@@ -447,6 +447,7 @@ pub struct Workbench {
     status_bar_focus: FocusHandle,
     /// contentHoverWidget.ts: the hover's container is focusable (`tabIndex = 0`) inside the editor's DOM node.
     content_hover_focus: FocusHandle,
+    debug_hover_focus: FocusHandle,
     /// standaloneColorPickerWidget.ts: the standalone color picker's body is focusable (`tabIndex = 0`) inside the editor's DOM node.
     standalone_color_picker_focus: FocusHandle,
     /// hoverWidget.ts: the workbench hover's container is focusable (`tabIndex = 0`).
@@ -493,6 +494,7 @@ pub struct Workbench {
     pub(crate) github_clients: crate::main_thread_github::GitHubClients,
     /// `contributes.commands` icons, for the view toolbars.
     pub command_icons: HashMap<String, crate::menus::CommandIcon>,
+    pub submenu_icons: HashMap<crate::menus::MenuId, crate::menus::CommandIcon>,
     webview_views: webview_views::WebviewViews,
     pub extensions_viewlet: extensions_view::ExtensionsViewlet,
     pub extension_editors: Vec<extension_editor::ExtensionEditor>,
@@ -610,6 +612,7 @@ impl Render for Workbench {
         self.send_notebook_visible_ranges();
         self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
+        self.follow_debug_hover_editor(window, cx);
         self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
         self.follow_rename_editor_state(window, cx);
@@ -625,7 +628,7 @@ impl Render for Workbench {
         let window_border = self.theme.color("window.activeBorder");
         // The reference lays the grid out at the full window size and shifts it inside the 1px window border.
         let inset = if window_border.is_some() { 1. } else { 0. };
-        self.editors.sync_editors();
+        self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
         let editor = self.in_part(editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx));
@@ -785,6 +788,8 @@ impl Workbench {
             paste_edits: Default::default(),
             code_lenses: Default::default(),
             inlay_hints: Default::default(),
+            debug_inline_values: Default::default(),
+            debug_hover: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),
@@ -806,14 +811,13 @@ impl Workbench {
             urls: url_handler::Urls::default(),
             file_system_providers: HashSet::new(),
             editor_focus: cx.focus_handle(),
-            merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
-            merge_input_left: Default::default(),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),
             status_bar_focus: cx.focus_handle(),
             content_hover_focus: cx.focus_handle(),
+            debug_hover_focus: cx.focus_handle(),
             standalone_color_picker_focus: cx.focus_handle(),
             workbench_hover_focus: cx.focus_handle(),
             tab_focus_toggle: None,
@@ -848,6 +852,7 @@ impl Workbench {
             quick_diffs: Default::default(),
             github_clients: Default::default(),
             command_icons: HashMap::new(),
+            submenu_icons: HashMap::new(),
             webview_views: Default::default(),
             extensions_viewlet: extensions_view::ExtensionsViewlet::new(cx),
             extension_editors: Vec::new(),
@@ -973,6 +978,7 @@ impl Workbench {
         workbench.register_side_by_side_commands();
         workbench.register_editor_message_commands();
         workbench.register_content_hover_commands();
+        workbench.register_debug_hover_commands();
         workbench.register_hover_commands();
         workbench.register_suggest();
         workbench.register_settings_suggest_commands();
@@ -1074,6 +1080,8 @@ impl Workbench {
         .detach();
         cx.on_app_quit(|workbench, _| {
             workbench.store_explorer_view_state();
+            workbench.store_scm_repositories_view_state();
+            workbench.store_scm_view_state();
             workbench.store_editor_view_states();
             workbench.save_editor_part_state();
             workbench.persist_terminal_state();
@@ -1083,6 +1091,8 @@ impl Workbench {
         .detach();
         cx.on_release(|workbench, _| {
             workbench.store_explorer_view_state();
+            workbench.store_scm_repositories_view_state();
+            workbench.store_scm_view_state();
             workbench.store_editor_view_states();
             workbench.store_editor_resolver_cache();
         })
@@ -1194,6 +1204,7 @@ impl Workbench {
         self.sync_comment_widgets();
         self.refresh_commenting_ranges(false, cx);
         self.inlay_hints_model_changed(cx);
+        self.update_debug_inline_values(cx);
         self.color_detector_model_changed(cx);
         self.inline_completions_model_changed(cx);
         self.language_detection_model_changed(cx);
@@ -1932,8 +1943,8 @@ impl Workbench {
     }
 
     /// The composite title bar: the view's name and its actions.
-    fn side_bar_title(&self, name: &'static str) -> Div {
-        self.side_bar_title_text(name.to_owned())
+    fn side_bar_title(&self, container: &str, name: &'static str) -> Div {
+        self.side_bar_title_text(crate::nls::localize_in(container, name).into_owned())
     }
 
     fn side_bar_title_text(&self, name: String) -> Div {
@@ -1951,7 +1962,7 @@ impl Workbench {
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.border_b_1().border_color(border))
             // The h2 keeps its 32px line under the HC border-bottom, so it is laid out from the top, not centered.
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
-            .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(crate::nls::localize(&name).into_owned()))
+            .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
     }
 
     /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo

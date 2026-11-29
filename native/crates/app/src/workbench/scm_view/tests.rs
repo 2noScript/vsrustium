@@ -175,6 +175,42 @@ fn the_repositories_view_shows_on_focus_with_nested_repositories(cx: &mut TestAp
     });
 }
 
+/// abstractTree.ts and modernUI padding.css: the Repositories rows sit 4px in from the pane, a selected nested
+/// repository's parent draws its indent guide, and scmRepositoryRenderer.ts `connectPrimaryMenu` puts the menu's
+/// actions outside `inline` behind the row's "...".
+#[gpui::test]
+fn the_repositories_rows_draw_inset_guides_and_more_actions(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-guides", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut child = register(1, "/w/zeta/sub", false);
+        child[1] = json!(0);
+        for args in [register(0, "/w/zeta", false), child] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &args, window, cx));
+        }
+        let entry = Entry::Command { id: "git.fetch".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::ScmSourceControlInline, entry, title: "Fetch".into(), group: "1_more".into(), order: 0., when: None });
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", vec![], window, cx));
+        workbench.click_scm_tree_row("repo:1", Default::default());
+    });
+    cx.run_until_parked();
+    let body = cx.debug_bounds("scm-repositories").expect("the Repositories view draws");
+    let guide = cx.debug_bounds("tree-guide").expect("the selected child's parent draws its guide");
+    assert_eq!(f32::from(guide.origin.x - body.origin.x), 4. + 16.);
+    let more = cx.debug_bounds("scm-repository-more-ScmSourceControlInline-1").expect("the row draws its \"...\"");
+    assert_eq!(f32::from(body.origin.x + body.size.width - (more.origin.x + more.size.width)), 4. + 4.);
+    cx.simulate_mouse_down(more.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the \"...\" opens");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { id, .. }] if id == "git.fetch"), "{:?}", menu.levels[0].actions);
+        assert_eq!(menu.args, [json!({ "$mid": 5, "handle": 1 })]);
+    });
+}
+
 /// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
 /// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
 #[gpui::test]
@@ -186,9 +222,9 @@ fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
             drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
         }
         assert_eq!(shown(workbench), [0, 1, 2]);
-        workbench.select_scm_repository(1, false);
+        workbench.click_scm_tree_row("repo:1", Default::default());
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
-        workbench.select_scm_repository(2, true);
+        workbench.click_scm_tree_row("repo:2", gpui::Modifiers { platform: true, ..Default::default() });
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1, 2], Some(2)));
         drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.single", vec![], window, cx));
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
@@ -196,6 +232,158 @@ fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
         assert_eq!((shown(workbench), workbench.scm.focused), (vec![0], Some(0)));
         drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.multiple", vec![], window, cx));
         assert_eq!(shown(workbench), [0, 1, 2]);
+    });
+}
+
+/// listWidget.ts and listCommands.ts on the Repositories tree: Shift+click selects the range from the anchor and
+/// keeps the selection outside the anchor's run; the arrows move the focus, Enter selects, Shift+Up extends the
+/// selection and Cmd+A selects every row, each selection the shown repositories.
+#[gpui::test]
+fn the_repositories_tree_takes_shift_clicks_and_keys(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-keys", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+    let shift = gpui::Modifiers { shift: true, ..Default::default() };
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in [(0, "/w/zeta"), (1, "/w/alpha"), (2, "/w/beta"), (3, "/w/gamma")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        workbench.click_scm_tree_row("repo:0", Default::default());
+        workbench.click_scm_tree_row("repo:3", cmd);
+        workbench.click_scm_tree_row("repo:1", shift);
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![0, 1, 2, 3], Some(1)));
+        workbench.click_scm_tree_row("repo:1", Default::default());
+        window.focus(&workbench.scm.repositories.focus.clone(), cx);
+        let mut run = |workbench: &mut Workbench, id: &str| assert!(matches!(workbench.execute_command(id, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{id}");
+        run(workbench, "list.focusDown");
+        assert_eq!((shown(workbench), workbench.scm.repositories.focused.as_deref()), (vec![1], Some("repo:2")));
+        run(workbench, "list.select");
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![2], Some(2)));
+        run(workbench, "list.expandSelectionUp");
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![1, 2], Some(1)));
+        run(workbench, "list.focusLast");
+        run(workbench, "list.selectAll");
+        assert_eq!(shown(workbench), [0, 1, 2, 3]);
+    });
+}
+
+/// listCommands.ts `list.toggleSelection` and `list.clear` (Escape) on the Repositories tree change its selection, not
+/// the shown repositories; `updateTreeSelection` selects the shown ones again once they change.
+#[gpui::test]
+fn escape_and_toggle_selection_leave_the_shown_repositories(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-clear", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    let drawn = |workbench: &Workbench| ["repo:0", "repo:1", "repo:2"].into_iter().filter(|id| workbench.scm_tree_row_selected(id)).collect::<Vec<_>>();
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in [(0, "/w/alpha"), (1, "/w/beta"), (2, "/w/gamma")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        workbench.click_scm_tree_row("repo:0", Default::default());
+        window.focus(&workbench.scm.repositories.focus.clone(), cx);
+        let mut run = |workbench: &mut Workbench, id: &str| assert!(matches!(workbench.execute_command(id, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{id}");
+        run(workbench, "list.focusDown");
+        run(workbench, "list.toggleSelection");
+        assert_eq!((shown(workbench), drawn(workbench)), (vec![0], vec!["repo:0", "repo:1"]));
+        run(workbench, "list.clear");
+        assert_eq!((shown(workbench), drawn(workbench)), (vec![0], vec![]));
+        workbench.click_scm_tree_row("repo:2", Default::default());
+        workbench.set_visible_scm_repositories(vec![1]);
+        assert_eq!((shown(workbench), drawn(workbench)), (vec![1], vec!["repo:1"]));
+    });
+}
+
+/// scmRepositoriesViewPane.ts: turning explorer mode on expands a lone repository, so does `didFinishLoadingRepositories`
+/// without a stored view state, and `scm.repositoriesViewState` brings back the expanded rows with their children.
+#[gpui::test]
+fn explorer_mode_expands_a_lone_repository_and_restores_expanded_rows(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-repositories-view-state", cx);
+    let groups = json!([{ "id": "branches", "name": "Branches" }]);
+    let set = |workbench: &mut Workbench, key: &str, value: Value, cx: &mut gpui::Context<Workbench>| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        set(workbench, "scm.repositories.selectionMode", json!("single"), cx);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+        set(workbench, "scm.repositories.explorer", json!(true), cx);
+    });
+    answer(&receiver, [("$provideArtifactGroups", groups.clone())]);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, cx| {
+        assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +"]);
+        workbench.toggle_scm_artifact_row(0, Some("branches".into()), "artifactGroup:0/branches".into(), cx);
+    });
+    answer(&receiver, [("$provideArtifacts", json!([{ "id": "main", "name": "main" }]))]);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.store_scm_repositories_view_state();
+        drop(workbench.handle_scm_request("$unregisterSourceControl", &[json!(0)], window, cx));
+        workbench.scm.repositories = crate::workbench::scm_repositories_view::RepositoriesView::new(cx);
+        workbench.restore_scm_repositories_view_state();
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+    });
+    answer(&receiver, [("$provideArtifactGroups", groups.clone())]);
+    cx.run_until_parked();
+    answer(&receiver, [("$provideArtifacts", json!([{ "id": "main", "name": "main" }]))]);
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main"]));
+}
+
+/// scmViewService.ts `eventuallyFinishLoading`: 5 s after the last repository came, the autorun expands a lone one.
+#[gpui::test]
+fn a_lone_repository_expands_once_repositories_finish_loading(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-repositories-finish-loading", cx);
+    let groups = json!([{ "id": "branches", "name": "Branches" }]);
+    let set = |workbench: &mut Workbench, key: &str, value: Value, cx: &mut gpui::Context<Workbench>| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        set(workbench, "scm.repositories.selectionMode", json!("single"), cx);
+        set(workbench, "scm.repositories.explorer", json!(true), cx);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    assert!(receiver.try_iter().all(|message| message.method != "$provideArtifactGroups"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    answer(&receiver, [("$provideArtifactGroups", groups)]);
+}
+
+/// scmViewService.ts `scm:view:visibleRepositories`: stored once repositories finish loading, it picks the shown
+/// repositories of the next ones until they finish loading again; a repository it lacks shows them all.
+#[gpui::test]
+fn the_shown_repositories_come_back_with_their_sort_key(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-visible-repositories", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    let roots = [(0, "/w/alpha"), (1, "/w/beta"), (2, "/w/gamma")];
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in roots {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        workbench.click_scm_tree_row("repo:1", Default::default());
+        drop(workbench.execute_command("workbench.scm.action.repositories.setSortKey.name", vec![], window, cx));
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.scm_extension_host_stopping();
+        let stored: Value = serde_json::from_str(workbench.workspace_storage.lock().unwrap().get("scm:view:visibleRepositories").unwrap()).unwrap();
+        assert_eq!(stored, json!({ "all": ["git:Git:file:///w/alpha", "git:Git:file:///w/beta", "git:Git:file:///w/gamma"], "visible": [1], "sortKey": "name" }));
+        workbench.scm.model = Default::default();
+        workbench.scm.sort_key = None;
+        workbench.scm.previous_state = None;
+        workbench.restore_scm_view_state();
+        assert_eq!(workbench.scm_repository_sort_key(), "name");
+        for (handle, root) in roots.map(|(handle, root)| (handle + 10, root)) {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![11], Some(11)));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(13, "/w/delta", false), window, cx));
+        assert_eq!(shown(workbench), [10, 11, 13, 12], "by name: alpha, beta, delta, gamma");
     });
 }
 

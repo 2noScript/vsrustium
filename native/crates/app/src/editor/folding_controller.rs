@@ -12,6 +12,7 @@ impl OpenEditor {
     /// cursors leave the lines it hides. While extension providers fold the model their regions stay, moved by
     /// the edits, until the workbench applies their next answer (`apply_syntax_folding`).
     pub fn refresh_folding_ranges(&mut self) {
+        self.folding_stale = false;
         // folding.ts `onModelChanged`: a model too large for tokenization gets no folding model.
         if self.document().too_large_for_tokenization {
             return;
@@ -58,7 +59,7 @@ impl OpenEditor {
 
     /// `onHiddenRangesChanges`: a selection end on a hidden line moves to its fold line through `setSelections`,
     /// so the word highlights follow and Cursor Undo can bring the cursor back.
-    fn adjust_selections_to_folds(&mut self) {
+    pub(super) fn adjust_selections_to_folds(&mut self) {
         let mut selections = self.selections.clone();
         if self.folding.adjust_selections(&self.document().lines, &mut selections) {
             self.set_selections(selections);

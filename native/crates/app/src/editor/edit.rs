@@ -1106,8 +1106,8 @@ impl OpenEditor {
     }
 
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do
-    /// (`_onModelContentChanged`), or clamp to the text when the log no longer reaches back, and the
-    /// folding ranges are computed again.
+    /// (`_onModelContentChanged`), or clamp to the text when the log no longer reaches back. The folding regions
+    /// move with the edits and wait for the update Delayer (`folding_stale`); without the log they are computed again.
     pub fn sync_with_model(&mut self) {
         let model = self.model.borrow();
         if self.seen_version == model.version_id {
@@ -1117,7 +1117,8 @@ impl OpenEditor {
         let version = model.version_id;
         let logged = model.edits.first().is_some_and(|(version, ..)| *version <= seen);
         let mut selections = self.selections.clone();
-        for &(_, start, end, new_end) in model.edits.iter().filter(|(version, ..)| logged && *version >= seen) {
+        for &(_, start, end, new_end, start_line_len) in model.edits.iter().filter(|(version, ..)| logged && *version >= seen) {
+            self.folding.accept_edit(start, end, new_end, start_line_len);
             for selection in &mut selections {
                 selection.anchor = folding::tracked(selection.anchor, start, end, new_end, false);
                 selection.head = folding::tracked(selection.head, start, end, new_end, false);
@@ -1146,7 +1147,11 @@ impl OpenEditor {
         cursor::normalize(&mut self.selections, &mut self.last_added);
         self.leftovers.clear();
         self.highlights.clear();
-        self.refresh_folding_ranges();
+        if !logged {
+            return self.refresh_folding_ranges();
+        }
+        self.folding_stale = true;
+        self.adjust_selections_to_folds();
     }
 
     /// Word highlights stop while the text changes: wordHighlighter.ts ignores non-explicit cursor changes.
@@ -1165,14 +1170,16 @@ impl OpenEditor {
         drop(model);
         let version = self.text_model().version_id;
         self.seen_version = version;
-        self.refresh_folding_ranges();
+        // folding.ts computes the regions again in its update Delayer (workbench `trigger_folding_model_changed`).
+        self.adjust_selections_to_folds();
     }
 
     /// Replaces `start..end` with `text` in the lines and describes it in the text before it.
     fn replace(&mut self, start: Position, end: Position, text: &str) -> ContentChange {
         let mut model = self.model.borrow_mut();
         let version = model.version_id;
-        model.edits.push((version, start, end, end_of(start, text)));
+        let start_line_len = model.document.lines[start.line].chars().count();
+        model.edits.push((version, start, end, end_of(start, text), start_line_len));
         if model.edits.len() > MAX_LOGGED_EDITS {
             model.edits.remove(0);
         }
@@ -1188,7 +1195,7 @@ impl OpenEditor {
             range_length: removed.replace('\n', eol).encode_utf16().count(),
             text: text.replace('\n', eol),
         };
-        self.folding.accept_replace(lines, start, end, text);
+        self.folding.accept_edit(start, end, end_of(start, text), start_line_len);
         if let Some(anchor) = self.selection_anchor {
             self.selection_anchor = Some(anchor_select::anchor_after_edit(anchor, lines, start, end, text));
         }
@@ -1206,7 +1213,7 @@ impl OpenEditor {
         let joined = prefix + text + &suffix;
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
         self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
-        model.document.tokens.invalidate_from(start.line);
+        model.document.tokens.accept_edit(start.line, end.line, text.split('\n').count());
         model.semantic_tokens.accept_edit(&change);
         drop(model);
         change

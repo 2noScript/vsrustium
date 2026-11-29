@@ -51,7 +51,8 @@ pub fn reveal_scroll_top(list: ListScroll, index: usize, center: bool) -> Option
 pub fn page_focus(list: ListScroll, down: bool, focus: Option<usize>) -> Option<(usize, f32)> {
     let ListScroll { count, row_height, viewport, scroll_top } = list;
     let edge_row = |scroll_top: f32| -> usize {
-        let index = |y: f32| ((y / row_height).floor() as usize).min(count - 1);
+        // rangeMap.ts `indexAt`: `count` past the last row.
+        let index = |y: f32| ((y / row_height).floor() as usize).min(count);
         match down {
             true => index(scroll_top + viewport).saturating_sub(1),
             false if scroll_top <= 0. => 0,

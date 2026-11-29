@@ -35,9 +35,9 @@ fn request(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, meth
     drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)));
 }
 
-/// Waits out the update delay and answers the `$provideFoldingRanges` calls it sends, by provider handle.
+/// Waits out the update delay (`min * 1.5` before an update took a measured time) and answers the `$provideFoldingRanges` calls it sends, by provider handle.
 fn answer(receiver: &Receiver<HostMessage>, cx: &mut VisualTestContext, answers: &[(u64, Value)]) -> Vec<u64> {
-    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
     let mut asked = Vec::new();
     for message in receiver.try_iter() {
@@ -80,6 +80,70 @@ fn extension_providers_fold_the_model_and_indentation_is_the_fallback(cx: &mut T
     request(&workbench, cx, "$unregister", json!([1]));
     assert_eq!(answer(&receiver, cx, &[]), Vec::<u64>::new());
     assert_eq!(regions(&workbench, cx), [(4, 6, false)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// folding.ts `updateScheduler`: typing leaves the indentation regions as they were until the update delay, 300 ms
+/// (`min * 1.5`) first, then the 200 ms `min` its learned average is clamped to.
+#[gpui::test]
+fn an_edit_folds_by_indentation_again_after_the_update_delay(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = workbench_with("delay", cx);
+    let type_indent = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, line: usize| {
+        workbench.update(cx, |workbench, cx| {
+            let editor = workbench.editors.active_mut().unwrap();
+            editor.move_to(crate::editor::Position::new(line, 0), false);
+            editor.type_text("  ").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    type_indent(&workbench, cx, 1);
+    cx.executor().advance_clock(Duration::from_millis(299));
+    cx.run_until_parked();
+    assert_eq!(regions(&workbench, cx), [(4, 6, false)], "not before the first delay");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(regions(&workbench, cx), [(1, 2, false), (4, 6, false)]);
+    type_indent(&workbench, cx, 3);
+    cx.executor().advance_clock(Duration::from_millis(199));
+    cx.run_until_parked();
+    assert_eq!(regions(&workbench, cx), [(1, 2, false), (4, 6, false)]);
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(regions(&workbench, cx), [(1, 2, false), (3, 6, false)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// folding.ts `onDidChangeModelContent` in the other editor of a split: its regions move with the edit and are computed
+/// again by its own update Delayer, not on the frame that shows the edit.
+#[gpui::test]
+fn the_other_editor_of_a_split_folds_again_after_its_update_delay(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = workbench_with("split", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    cx.run_until_parked();
+    let left_regions = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let left = workbench.groups_in_grid_order()[0];
+            workbench.editors.group_tabs(left).0[0].folding.regions.ranges().iter().map(|range| (range.start, range.end)).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(left_regions(&workbench, cx), [(4, 6)]);
+    workbench.update(cx, |workbench, cx| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(crate::editor::Position::new(1, 0), false);
+        editor.type_text("  ").unwrap();
+        editor.move_to(crate::editor::Position::new(0, 0), false);
+        editor.type_text("\n").unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(left_regions(&workbench, cx), [(5, 7)], "the regions move with the edits, the new indentation waits");
+    cx.executor().advance_clock(Duration::from_millis(299));
+    cx.run_until_parked();
+    assert_eq!(left_regions(&workbench, cx), [(5, 7)], "not before the update delay");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(left_regions(&workbench, cx), [(2, 3), (5, 7)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

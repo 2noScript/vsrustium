@@ -14,8 +14,9 @@ use serde_json::Value;
 
 use crate::command_palette::locale_compare;
 use crate::contextkey::{Context, Expr};
+use crate::notifications::Severity;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(clippy::enum_variant_names, reason = "upstream MenuId names")]
 pub enum MenuId {
     MenubarMainMenu,
@@ -936,21 +937,31 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
         };
         for command in commands {
             let Some(id) = command["command"].as_str() else { continue };
-            let icon = match &command["icon"] {
-                Value::String(icon) => match icon.strip_prefix("$(").and_then(|icon| icon.strip_suffix(')')) {
-                    Some(codicon) => CommandIcon::Codicon(codicon.to_string()),
-                    None => CommandIcon::Image(extension.location.join(icon), extension.location.join(icon)),
-                },
-                Value::Object(paths) => {
-                    let path = |key: &str| extension.location.join(paths.get(key).and_then(Value::as_str).unwrap_or_default());
-                    CommandIcon::Image(path("light"), path("dark"))
-                }
-                _ => continue,
-            };
+            let Some(icon) = contributed_icon(extension, &command["icon"]) else { continue };
             icons.insert(id.to_string(), icon);
         }
     }
     icons
+}
+
+/// menusExtensionPoint.ts: a contributed submenu's `icon`, which its menu items show in toolbars.
+pub fn submenu_icons(extensions: &[ScannedExtension]) -> std::collections::HashMap<MenuId, CommandIcon> {
+    contributed_submenus(extensions).into_iter().filter_map(|(_, submenu, _, icon)| Some((submenu, icon?))).collect()
+}
+
+/// A contributed command's or submenu's `icon`: `$(codicon)`, a path for both themes, or `{ light, dark }` paths.
+fn contributed_icon(extension: &ScannedExtension, icon: &Value) -> Option<CommandIcon> {
+    match icon {
+        Value::String(icon) => match icon.strip_prefix("$(").and_then(|icon| icon.strip_suffix(')')) {
+            Some(codicon) => Some(CommandIcon::Codicon(codicon.to_string())),
+            None => Some(CommandIcon::Image(extension.location.join(icon), extension.location.join(icon))),
+        },
+        Value::Object(paths) => {
+            let path = |key: &str| extension.location.join(paths.get(key).and_then(Value::as_str).unwrap_or_default());
+            Some(CommandIcon::Image(path("light"), path("dark")))
+        }
+        _ => None,
+    }
 }
 
 /// A command's icon in a toolbar (`ICommandAction.icon`).
@@ -972,8 +983,16 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     let mut submenu_items: Vec<(MenuId, MenuId)> = Vec::new();
     for extension in extensions {
         let Some(menus) = extension.description["contributes"]["menus"].as_object() else { continue };
+        let message = |severity, text: String| crate::perf::extension_point_message(&extension.id, severity, text);
         for (key, entries) in menus {
-            let Some(entries) = entries.as_array().filter(|entries| entries.iter().all(is_valid_item)) else { continue };
+            let Some(entries) = entries.as_array() else {
+                message(Severity::Error, "submenu items must be an array".into());
+                continue;
+            };
+            if let Some(reject) = entries.iter().find_map(menu_item_reject) {
+                message(Severity::Error, reject);
+                continue;
+            }
             let api_menu = API_MENUS.iter().find(|(api_key, _)| api_key == key).map(|(_, menu)| *menu);
             // menusExtensionPoint.ts: the `proposed` menus need their API proposal.
             let proposal = match key.as_str() {
@@ -981,20 +1000,33 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
                 _ => None,
             };
-            if proposal.is_some_and(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {
+            if let Some(proposal) = proposal.filter(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {
+                message(Severity::Error, format!("{key} is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"{proposal}\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api {}", extension.id));
                 continue;
             }
-            let Some(menu) = api_menu.or_else(|| submenus.iter().find(|(id, ..)| id == key).map(|(_, menu, _)| *menu)) else { continue };
+            let Some(menu) = api_menu.or_else(|| submenus.iter().find(|(id, ..)| id == key).map(|(_, menu, ..)| *menu)) else { continue };
             for entry in entries {
                 let (entry_value, title) = match entry["command"].as_str() {
                     Some(id) => {
                         let Some(command) = find_command(id) else { continue };
                         let alt = entry["alt"].as_str().and_then(find_command).map(|alt| Alt { id: alt.id.clone(), title: alt.title.clone(), precondition: alt.precondition.clone() });
+                        if entry["alt"] == id {
+                            message(Severity::Info, "Menu item references the same command as default and alt-command".into());
+                        }
                         (Entry::Command { id: command.id.clone(), precondition: command.precondition.clone(), toggled: None, alt }, command.title.clone())
                     }
                     None => {
-                        let Some((_, submenu, label)) = submenus.iter().find(|(id, ..)| entry["submenu"] == **id) else { continue };
+                        if ["file/newFile", "comments/commentThread/context", "comments/comment/context"].contains(&key.as_str()) {
+                            message(Severity::Error, "Menu item references a submenu for a menu which doesn't have submenu support.".into());
+                            continue;
+                        }
+                        let submenu_id = entry["submenu"].as_str().expect("checked by menu_item_reject");
+                        let Some((_, submenu, label, _)) = submenus.iter().find(|(id, ..)| id == submenu_id) else {
+                            message(Severity::Error, format!("Menu item references a submenu `{submenu_id}` which is not defined in the 'submenus' section."));
+                            continue;
+                        };
                         if submenu_items.contains(&(menu, *submenu)) {
+                            message(Severity::Warning, format!("The `{submenu_id}` submenu was already contributed to the `{key}` menu."));
                             continue;
                         }
                         submenu_items.push((menu, *submenu));
@@ -1010,28 +1042,54 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     items
 }
 
-/// `contributes.submenus`: id, menu id and label; the first registration of an id wins. Icons are not kept: they
-/// show in toolbars (`editor/title`, view titles), which the port has no menus for yet.
-fn contributed_submenus(extensions: &[ScannedExtension]) -> Vec<(String, MenuId, String)> {
-    let mut submenus: Vec<(String, MenuId, String)> = Vec::new();
+/// `contributes.submenus`: id, menu id, label and icon; the first registration of an id wins.
+fn contributed_submenus(extensions: &[ScannedExtension]) -> Vec<(String, MenuId, String, Option<CommandIcon>)> {
+    let mut submenus: Vec<(String, MenuId, String, Option<CommandIcon>)> = Vec::new();
     for extension in extensions {
+        let message = |severity, text: String| crate::perf::extension_point_message(&extension.id, severity, text);
         for submenu in extension.description["contributes"]["submenus"].as_array().into_iter().flatten() {
-            let (Some(id), Some(label)) = (submenu["id"].as_str(), submenu["label"].as_str()) else { continue };
-            if id.is_empty() || label.is_empty() || submenus.iter().any(|(known, ..)| known == id) {
+            if matches!(submenu, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
+                message(Severity::Error, "submenu items must be an object".into());
                 continue;
             }
-            submenus.push((id.to_string(), MenuId::Api(submenus.len()), label.to_string()));
+            let Some(id) = submenu["id"].as_str() else {
+                message(Severity::Error, "property `id` is mandatory and must be of type `string`".into());
+                continue;
+            };
+            let Some(label) = submenu["label"].as_str() else {
+                message(Severity::Error, "property `label` is mandatory and must be of type `string`".into());
+                continue;
+            };
+            if id.is_empty() {
+                message(Severity::Warning, "`` is not a valid submenu identifier".into());
+                continue;
+            }
+            if submenus.iter().any(|(known, ..)| known == id) {
+                message(Severity::Info, format!("The `{id}` submenu was already previously registered."));
+                continue;
+            }
+            if label.is_empty() {
+                message(Severity::Warning, "`` is not a valid submenu label".into());
+                continue;
+            }
+            submenus.push((id.to_string(), MenuId::Api(submenus.len()), label.to_string(), contributed_icon(extension, &submenu["icon"])));
         }
     }
     submenus
 }
 
-/// `schema.isValidMenuItem` and `isValidSubmenuItem`: `command` or `submenu` a string, `alt`, `when` and
-/// `group` absent or strings.
-fn is_valid_item(item: &Value) -> bool {
-    let optional_string = |value: &Value| value.is_string() || value.is_null() || *value == false || *value == 0 || *value == "";
-    let required = if item["command"].is_string() { optional_string(&item["alt"]) } else { item["submenu"].is_string() };
-    required && optional_string(&item["when"]) && optional_string(&item["group"])
+/// `schema.isValidMenuItem` and `isValidSubmenuItem`: why the item is rejected. `command` or `submenu` is a
+/// string; `alt`, `when` and `group` are falsy or strings.
+fn menu_item_reject(item: &Value) -> Option<String> {
+    let (required, optional) = match item["command"].is_string() {
+        true => ("command", &["alt", "when", "group"][..]),
+        false => ("submenu", &["when", "group"][..]),
+    };
+    if !item[required].is_string() {
+        return Some(format!("property `{required}` is mandatory and must be of type `string`"));
+    }
+    let wrong = optional.iter().find(|key| crate::contextkey::truthy(item.get(**key)) && !item[**key].is_string())?;
+    Some(format!("property `{wrong}` can be omitted or must be of type `string`"))
 }
 
 /// `group@order`: the order after the last `@` (0 when it is not a number), the group alone otherwise.
@@ -1053,6 +1111,11 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
     let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
+    // The main menu's titles name its menus: electron-main/menubar.ts labels them with its own `localize` calls.
+    let localize = |title: String| match menu {
+        MenuId::MenubarMainMenu => title,
+        _ => crate::nls::localize_in(&format!("{menu:?}"), &title).into_owned(),
+    };
     let mut actions = Vec::new();
     let mut group: Option<&str> = None;
     for item in items {
@@ -1061,7 +1124,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                 let toggled = toggled.as_ref().filter(|toggled| toggled.condition.evaluate(context));
                 let title = toggled.and_then(|toggled| toggled.title.clone()).unwrap_or_else(|| item.title.clone());
                 let alt = alt.as_ref().filter(|alt| holds(&alt.precondition)).map(|alt| (alt.id.clone(), alt.title.clone()));
-                MenuAction::Command { id: id.clone(), title, enabled: holds(precondition), checked: toggled.is_some(), alt }
+                MenuAction::Command { id: id.clone(), title: localize(title), enabled: holds(precondition), checked: toggled.is_some(), alt }
             }
             Entry::Submenu { submenu, toggled } => {
                 let submenu_actions = menu_actions(registry, *submenu, context);
@@ -1069,7 +1132,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                     continue;
                 }
                 let checked = toggled.as_ref().is_some_and(|toggled| toggled.evaluate(context));
-                MenuAction::Submenu { title: item.title.clone(), actions: submenu_actions, checked }
+                MenuAction::Submenu { title: localize(item.title.clone()), actions: submenu_actions, checked }
             }
         };
         if group.is_some_and(|group| group != item.group) {

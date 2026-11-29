@@ -282,6 +282,7 @@ impl Workbench {
         self.menus = crate::menus::workbench_menus();
         self.menus.extend(crate::menus::extension_menus(&running));
         self.command_icons = crate::menus::command_icons(&running);
+        self.submenu_icons = crate::menus::submenu_icons(&running);
         self.set_default_keybindings(crate::keybindings::default_keybindings(&running));
         if let Some(file) = self.keybindings.user_file.clone() {
             self.set_user_keybindings(crate::keybindings::user_keybindings(&file));
@@ -292,6 +293,7 @@ impl Workbench {
             Err(error) => eprintln!("[extensions] reading color themes: {error:#}"),
         }
         self.set_tree_views(&running);
+        crate::extension_point_messages::report(&running);
         self.host.set_running_extensions(&running);
         self.extensions = running;
         self.register_webview_view_commands();

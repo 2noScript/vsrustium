@@ -3,7 +3,8 @@
 // (title, category, metadata description, precondition; extension commands left out, the port reads them from package.json), the labels and
 // preconditions of EditorExtensionsRegistry.getEditorActions(), the MenuId.CommandPalette items with their `when`, and the
 // CommandsRegistry ids with `metadata.args`. Palette items carry `titleKey`, `categoryKey` and `descriptionKey` (`module#key` of
-// the localize call that made the text, from a ref-nls-clone.ts clone) for the display language (src/nls.rs).
+// the localize call that made the text, from a ref-nls-clone.ts clone) for the display language (src/nls.rs); `nlsKeys` gives the
+// same keys for the menu bar's items and the views' titles.
 // Usage: port/tools/ref-commands [out.json]   (env REF as port/tools/ref-screenshot). Run on the Studio.
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,15 +63,59 @@ try {
 			labels[item.command.id] = label(item.command);
 			commandPalette.push({ id: item.command.id, title: text(item.command.title), titleKey: key(item.command.title), category: text(item.command.category), categoryKey: key(item.command.category), description: text(item.command.metadata?.description), descriptionKey: key(item.command.metadata?.description), when: item.when?.serialize(), precondition: item.command.precondition?.serialize() });
 		}
+		// menusExtensionPoint.ts reports an extension command whose id MenuRegistry.getCommand already knows.
+		const menuCommands = [];
 		for (const [id, command] of MenuRegistry.getCommands()) {
 			if (!command.source) {
 				labels[id] = label(command);
+				menuCommands.push(id);
 			}
 		}
+		menuCommands.sort();
 		// unboundCommands.ts leaves registered commands with metadata.args out of the unbound ones.
 		const commandsWithArgs = [...CommandsRegistry.getCommands()].filter(([, command]) => command.metadata?.args?.length).map(([id]) => id).sort();
 		const contextKeys = [...RawContextKey.all()].sort((a, b) => a.key.localeCompare(b.key));
-		return { labels, commandPalette, commandsWithArgs, contextKeys };
+		// Per menu bar menu (but the main menu, whose labels electron-main/menubar.ts makes), view and view container: the
+		// text of its items or titles (menubarControl.ts: mnemonicTitle, else value) to the key of the call that made it.
+		const nlsKeys = {};
+		const addTitle = (scope, title) => {
+			for (const value of [typeof title === 'string' ? title : title?.mnemonicTitle, text(title)]) {
+				const { text: label, key } = untag(value);
+				if (key) {
+					(nlsKeys[scope] ??= {})[label] = key;
+				}
+			}
+		};
+		for (const [id, menuId] of MenuId._instances) {
+			if (!id.startsWith('Menubar') || menuId === MenuId.MenubarMainMenu) {
+				continue;
+			}
+			for (const item of MenuRegistry.getMenuItems(menuId)) {
+				addTitle(id, isIMenuItem(item) ? item.command.title : item.title);
+				addTitle(id, isIMenuItem(item) ? item.command.toggled?.title : undefined);
+			}
+		}
+		const { Registry } = await load('/vs/platform/registry/common/platform.js');
+		const views = await load('/vs/workbench/common/views.js');
+		const viewsRegistry = Registry.as(views.Extensions.ViewsRegistry);
+		// viewsExtensionPoint.ts warns of views for a container it does not know and of an id already registered.
+		const viewContainers = [];
+		const viewIds = [];
+		for (const container of Registry.as(views.Extensions.ViewContainersRegistry).all) {
+			addTitle(container.id, container.title);
+			if (!container.extensionId) {
+				viewContainers.push(container.id);
+			}
+			for (const view of viewsRegistry.getViews(container)) {
+				if (!view.extensionId) {
+					viewIds.push(view.id);
+				}
+				addTitle(view.id, view.name);
+				addTitle(view.id, view.containerTitle);
+				addTitle(view.id, view.singleViewPaneContainerTitle);
+			}
+		}
+		return { labels, commandPalette, commandsWithArgs, menuCommands, viewContainers: viewContainers.sort(), viewIds: viewIds.sort(), nlsKeys, contextKeys };
 	})()`);
 	const { contextKeys, ...commands } = JSON.parse(JSON.stringify(dump).replace(/\uE000[\uE001-\uF000]{2}/g, ''));
 	writeFileSync(out, JSON.stringify(commands, null, '\t') + '\n');

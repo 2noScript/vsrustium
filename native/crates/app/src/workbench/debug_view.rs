@@ -102,7 +102,7 @@ impl Workbench {
     /// into the container.
     pub(super) fn debug_side_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("sideBar.foreground");
-        let mut title = self.side_bar_title("Run and Debug");
+        let mut title = self.side_bar_title(DEBUG_CONTAINER, "Run and Debug");
         if !self.debug_ux_simple() {
             title = title.child(self.start_debug_item(cx));
         }
@@ -362,7 +362,7 @@ impl Workbench {
     }
 
     /// debugExpressionRenderer.ts `renderExpressionValue`: numbers, strings and booleans in their token colors.
-    fn value_color(&self, variable: &Variable) -> Rgba {
+    pub(super) fn value_color(&self, variable: &Variable) -> Rgba {
         let value = variable.value.as_str();
         if variable.error {
             return self.color("debugTokenExpression.error");
@@ -383,9 +383,15 @@ impl Workbench {
     pub(super) fn expression_label(&self, variable: &Variable) -> Div {
         let mut label = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
         if !variable.name.is_empty() {
-            label = label.child(div().text_color(self.color("debugTokenExpression.name")).child(variable.name.clone())).child(div().child(": ").mr(px(0.)));
+            // debugExpressionRenderer.ts `renderVariable`: the name label is `name =`; debug.contribution.css puts the value 6px after it.
+            let hint = &variable.presentation_hint;
+            let dimmed = hint["kind"] == "virtual" || hint["visibility"] == "internal";
+            label = label.child(div().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).child(match variable.value.is_empty() {
+                true => variable.name.clone(),
+                false => format!("{} =", variable.name),
+            }));
         }
-        label.child(div().text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
+        label.child(div().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
     }
 
     fn variables_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {

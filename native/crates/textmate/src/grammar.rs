@@ -27,6 +27,19 @@ pub struct ScopeStack {
 }
 
 impl ScopeStack {
+    /// `AttributedScopeStack.equals`: the same scope names and attributes down the stack.
+    pub fn equals(a: &Rc<ScopeStack>, b: &Rc<ScopeStack>) -> bool {
+        let (mut a, mut b) = (Some(a), Some(b));
+        loop {
+            match (a, b) {
+                (Some(x), Some(y)) if Rc::ptr_eq(x, y) => return true,
+                (Some(x), Some(y)) if x.scope_name == y.scope_name && x.language == y.language && x.token_type == y.token_type => (a, b) = (x.parent.as_ref(), y.parent.as_ref()),
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+
     pub fn from_names(names: &[&str]) -> Rc<ScopeStack> {
         let mut stack: Option<Rc<ScopeStack>> = None;
         for name in names {
@@ -109,6 +122,20 @@ pub struct StateStack {
 pub type State = Rc<StateStack>;
 
 impl StateStack {
+    /// `StateStackImpl.equals`: the same rules and end rules down the stack, and the same content name scopes.
+    pub fn equals(self: &Rc<Self>, other: &Rc<Self>) -> bool {
+        let (mut a, mut b) = (Some(self), Some(other));
+        loop {
+            match (a, b) {
+                (Some(x), Some(y)) if Rc::ptr_eq(x, y) => break,
+                (Some(x), Some(y)) if x.rule_id == y.rule_id && x.end_rule == y.end_rule => (a, b) = (x.parent.as_ref(), y.parent.as_ref()),
+                (None, None) => break,
+                _ => return false,
+            }
+        }
+        ScopeStack::equals(&self.content_name_scopes, &other.content_name_scopes)
+    }
+
     fn push(self: &Rc<Self>, rule_id: usize, enter_pos: isize, anchor_pos: isize, begin_rule_captured_eol: bool, end_rule: Option<String>, name_scopes: Rc<ScopeStack>, content_name_scopes: Rc<ScopeStack>) -> State {
         Rc::new(StateStack { parent: Some(self.clone()), rule_id, enter_pos: Cell::new(enter_pos), anchor_pos: Cell::new(anchor_pos), begin_rule_captured_eol, end_rule, name_scopes, content_name_scopes })
     }

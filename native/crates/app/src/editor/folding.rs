@@ -5,7 +5,6 @@
 use std::ops::Range;
 
 use super::cursor::{Position, Selection};
-use super::edit::end_of;
 use super::indent_level;
 
 pub const MAX_FOLDING_REGIONS: usize = 0xFFFF;
@@ -751,13 +750,14 @@ impl FoldingModel {
         changed
     }
 
-    /// Moves each region's lines with an edit of `start..end` into `text` in `lines` (the lines before it), as
-    /// the decoration the region keeps does: collapsed and manual ones grow when typing at their edges.
-    pub fn accept_replace(&mut self, lines: &[String], start: Position, end: Position, text: &str) {
+    /// Moves each region's lines with an edit of `start..end` into text ending at `new_end`, as the decoration the
+    /// region keeps does: collapsed and manual ones grow when typing at their edges. `start_line_len` is the length
+    /// of the start line before the edit, the one column that decides where a decoration at a line's end goes.
+    pub fn accept_edit(&mut self, start: Position, end: Position, new_end: Position, start_line_len: usize) {
         if self.regions.len() == 0 {
             return;
         }
-        let new_end = end_of(start, text);
+        let line_end = |line: usize| Position::new(line, if line == start.line { start_line_len } else if line == end.line { end.column } else { 0 });
         let mut hidden_until = 0;
         let mut ranges = self.regions.ranges.clone();
         for range in ranges.iter_mut() {
@@ -767,12 +767,12 @@ impl FoldingModel {
             }
             // `AlwaysGrowsWhenTypingAtEdges` sticks the start to the char before, `NeverGrows...` the end.
             let grows = !is_hidden && (range.collapsed || range.source != FoldSource::Provider);
-            let decoration_start = Position::new(range.start - 1, lines[range.start - 1].chars().count());
-            let decoration_end = Position::new(range.end - 1, lines[range.end - 1].chars().count());
-            range.start = tracked(decoration_start, start, end, new_end, grows).line + 1;
-            range.end = tracked(decoration_end, start, end, new_end, !grows).line + 1;
+            range.start = tracked(line_end(range.start - 1), start, end, new_end, grows).line + 1;
+            range.end = tracked(line_end(range.end - 1), start, end, new_end, !grows).line + 1;
         }
         self.regions = FoldingRegions::new(ranges);
+        // The view model's hidden areas are decorations too: they move with the edit as the regions do.
+        self.update_hidden();
     }
 }
 

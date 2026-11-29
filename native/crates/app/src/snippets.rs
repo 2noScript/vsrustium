@@ -298,16 +298,7 @@ fn to_valid_snippet(extension_name: &str, extension_root: &Path, snippet: &Value
     {
         return Err(format!("Unknown language in `contributes.{extension_name}.language`. Provided value: {language}"));
     }
-    let mut location = extension_root.to_path_buf();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                location.pop();
-            }
-            segment => location.push(segment),
-        }
-    }
+    let location = crate::extension_point_messages::join_path(extension_root, path);
     if !location.starts_with(extension_root) {
         return Err(format!(
             "Expected `contributes.{extension_name}.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.",
@@ -439,7 +430,7 @@ pub fn resolve_snippet_completion(snippet: &Snippet) -> Value {
 }
 
 /// `appendEscapedMarkdownCodeBlockFence`: a fence longer than any backtick run starting a line of `code`.
-fn escaped_code_block_fence(code: &str, language: &str) -> String {
+pub(crate) fn escaped_code_block_fence(code: &str, language: &str) -> String {
     let longest = code
         .split(['\n', '\r'])
         .filter_map(|line| {

@@ -16,6 +16,7 @@ use config::service::Settings;
 use files::encoding;
 
 use crate::diff_editor::DiffInput;
+use crate::merge_editor::{Input, MergeInput};
 use crate::multi_diff_editor::MultiDiffInput;
 use crate::languages::Languages;
 use crate::syntax::Tokenization;
@@ -717,8 +718,9 @@ pub struct TextModel {
     pub markers: Vec<marker_decorations::MarkerDecoration>,
     /// More markers than `MAX_MARKER_DECORATIONS` (`_isMarkerLimitExceeded`): only that many are decorated.
     pub markers_truncated: bool,
-    /// Each replace as (version it applied to, start, end, new end), for the model's other editors to follow.
-    pub(crate) edits: Vec<(u32, Position, Position, Position)>,
+    /// Each replace as (version it applied to, start, end, new end, start line's length before it), for the model's
+    /// other editors to follow.
+    pub(crate) edits: Vec<(u32, Position, Position, Position, usize)>,
     /// The placeholder model of a custom document's webview editor: whether the document is dirty.
     pub custom_document_dirty: bool,
     pub semantic_tokens: crate::semantic_tokens::ModelSemanticTokens,
@@ -766,6 +768,9 @@ pub struct OpenEditor {
     pub syntax_folding: bool,
     /// folding.ts `_currentModelHasFoldedImports`: `editor.foldingImportsByDefault` already collapsed the imports.
     pub folded_imports: bool,
+    /// folding.ts `onDidChangeModelContent` from another editor of the model: the regions moved with its edits and
+    /// are computed again when the update Delayer runs (`EditorsState::refresh_stale_folding`).
+    pub folding_stale: bool,
     /// `editor.foldingMaximumRegions` of the indentation provider, and the limit its last regions were cut to.
     pub folding_limit: usize,
     pub folding_limited: Option<usize>,
@@ -820,7 +825,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -998,6 +1003,9 @@ impl EditorGroup {
         if let Some(diff) = self.diffs.get(&tab.model_id).filter(|diff| diff.modified_editor.is_some()) {
             return if diff.original_focused { diff.original_editor.as_ref() } else { diff.modified_editor.as_ref() };
         }
+        if let Some(input) = self.merges.get(&tab.model_id).and_then(MergeInput::focused_input_editor) {
+            return Some(input);
+        }
         match self.edited_side(tab.model_id) {
             Some(side) => self.model(&side.scheme, &side.path),
             None => Some(tab),
@@ -1035,6 +1043,9 @@ impl EditorGroup {
             let diff = self.diffs.get_mut(&id).expect("checked above");
             return if diff.original_focused { diff.original_editor.as_mut() } else { diff.modified_editor.as_mut() };
         }
+        if self.merges.get(&id).is_some_and(|merge| merge.focused_input_editor().is_some()) {
+            return self.merges.get_mut(&id).and_then(MergeInput::focused_input_editor_mut);
+        }
         match self.edited_side(id) {
             Some(modified) => self.model_mut(&modified.scheme, &modified.path),
             None => self.editors.iter_mut().find(|editor| editor.model_id == id),
@@ -1062,6 +1073,21 @@ impl EditorGroup {
         self.model_mut(&modified.scheme, &modified.path)
     }
 
+    /// Moves the focus of the active merge editor to the input whose code editor is `model_id`, or to the result when
+    /// it is the result's; false when `model_id` is neither.
+    pub fn focus_merge_side(&mut self, model_id: u32) -> bool {
+        let Some(id) = self.recent.first().copied().filter(|id| self.merges.contains_key(id)) else { return false };
+        let result = self.merges[&id].result.clone();
+        let is_result = self.model(&result.scheme, &result.path).is_some_and(|editor| editor.model_id == model_id);
+        let merge = self.merges.get_mut(&id).expect("checked above");
+        let input = [Input::One, Input::Two].into_iter().find(|input| merge.input_editors[*input as usize].as_ref().is_some_and(|editor| editor.model_id == model_id));
+        if input.is_none() && !is_result {
+            return false;
+        }
+        merge.focused_input = input;
+        true
+    }
+
     /// Moves the focus of the active diff editor to its original (`true`) or modified side editor.
     pub fn focus_diff_side(&mut self, original: bool) {
         let Some(diff) = self.recent.first().and_then(|id| self.diffs.get_mut(id)) else { return };
@@ -1078,7 +1104,9 @@ impl EditorGroup {
     }
 
     /// Opens a merge editor as `open_diff` opens a diff editor.
-    pub fn open_merge(&mut self, entry: TextDocument, input: crate::merge_editor::MergeInput, preview: bool) {
+    pub fn open_merge(&mut self, entry: TextDocument, input: MergeInput, preview: bool) {
+        let mut input = input;
+        input.input_editors = [self.side_editor(&input.input1.side), self.side_editor(&input.input2.side)];
         self.next_model_id += 1;
         self.merges.insert(self.next_model_id, input);
         let editor = OpenEditor::new(entry, preview, self.next_model_id, self.undo_redo.clone());
@@ -1186,13 +1214,15 @@ impl EditorGroup {
     pub fn code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
         let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
         let file_editors = self.multi_diffs.values().flat_map(MultiDiffInput::editors);
-        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors).chain(self.peek_editors.iter().map(|peek| &peek.editor))
+        let input_editors = self.merges.values().flat_map(|merge| &merge.input_editors).flatten();
+        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors).chain(input_editors).chain(self.peek_editors.iter().map(|peek| &peek.editor))
     }
 
     pub fn code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
         let side_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
-        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).chain(file_editors).chain(self.peek_editors.iter_mut().map(|peek| &mut peek.editor)).find(|editor| editor.model_id == model_id)
+        let input_editors = self.merges.values_mut().flat_map(|merge| &mut merge.input_editors).flatten();
+        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).chain(file_editors).chain(input_editors).chain(self.peek_editors.iter_mut().map(|peek| &mut peek.editor)).find(|editor| editor.model_id == model_id)
     }
 
     /// The active multi diff editor's file and side whose code editor is `model_id`.
@@ -1301,7 +1331,7 @@ impl EditorGroup {
     fn keep_or_dispose(&mut self, model: OpenEditor) {
         self.save_view_state(&model);
         // A diff's side editors hold the model too, but the model stays in `models` for `model` to find.
-        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors)).chain(self.peek_editors.iter().map(|peek| &peek.editor));
+        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors)).chain(self.merges.values().flat_map(|merge| &merge.input_editors).flatten()).chain(self.peek_editors.iter().map(|peek| &peek.editor));
         let diff_editors = side_editors.filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
         if Rc::strong_count(&model.model) - diff_editors > 1 {
             return;
@@ -1508,14 +1538,32 @@ impl EditorGroup {
         }
     }
 
-    /// Every editor's cursors follow the edits other editors of its model made (render calls it each frame).
-    pub fn sync_editors(&mut self) {
+    /// Every editor's cursors follow the edits other editors of its model made (render calls it each frame). Returns
+    /// the model of an editor whose folding regions now wait for the update Delayer.
+    pub fn sync_editors(&mut self) -> Option<(u32, SharedModel)> {
+        let mut stale = None;
+        for editor in self.synced_editors_mut() {
+            let seen = editor.seen_version;
+            editor.sync_with_model();
+            if editor.folding_stale && editor.seen_version != seen {
+                stale = Some((editor.model_id, editor.model.clone()));
+            }
+        }
+        stale
+    }
+
+    /// The update Delayer of the editors `sync_editors` left stale: their indentation regions are computed again.
+    pub fn refresh_stale_folding(&mut self) {
+        for editor in self.synced_editors_mut().filter(|editor| editor.folding_stale) {
+            editor.refresh_folding_ranges();
+        }
+    }
+
+    fn synced_editors_mut(&mut self) -> impl Iterator<Item = &mut OpenEditor> {
         let others = self.other_groups.iter_mut().flat_map(|group| &mut group.editors);
         let diff_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
-        for editor in self.editors.iter_mut().chain(others).chain(diff_editors).chain(file_editors) {
-            editor.sync_with_model();
-        }
+        self.editors.iter_mut().chain(others).chain(diff_editors).chain(file_editors)
     }
 
     /// Shows the model at `index` of `models` in a new editor.

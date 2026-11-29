@@ -195,9 +195,9 @@ pub(super) struct Shown {
 
 /// `editor.hover` of the model's language.
 pub(super) struct HoverSettings {
-    enabled: String,
+    pub(super) enabled: String,
     pub(super) delay: u64,
-    sticky: bool,
+    pub(super) sticky: bool,
     hiding_delay: u64,
     pub above: bool,
 }
@@ -219,7 +219,8 @@ impl Workbench {
         let overrides = Overrides { resource: Some(&resource), override_identifier: Some(&language) };
         let value = |key: &str| settings.get_value(Some(&format!("editor.hover.{key}")), &overrides).unwrap_or(Value::Null);
         HoverSettings {
-            enabled: value("enabled").as_str().unwrap_or("on").to_owned(),
+            // debugEditorContribution.ts `preventDefaultEditorHover` turns the hover off while the debug hover may show.
+            enabled: if self.debug_hover.lockout { "off".to_owned() } else { value("enabled").as_str().unwrap_or("on").to_owned() },
             delay: value("delay").as_u64().unwrap_or(300),
             sticky: value("sticky").as_bool().unwrap_or(true),
             hiding_delay: value("hidingDelay").as_u64().unwrap_or(300),
@@ -689,11 +690,12 @@ impl Workbench {
         self.start_showing_or_update_hover(Some(anchor), Mode::Immediate, HoverSource::Keyboard, focus, None, cx);
     }
 
-    /// `showContentHover` at `position` with `Immediate` mode (hoverColorPickerContribution.ts on a click).
-    pub(super) fn show_content_hover_at(&mut self, position: Position, source: HoverSource, cx: &mut Context<Self>) {
+    /// `showContentHover` at `position` with `Immediate` mode (hoverColorPickerContribution.ts on a click, the debug
+    /// hover's fallback).
+    pub(super) fn show_content_hover_at(&mut self, position: Position, source: HoverSource, focus: bool, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let anchor = Anchor { model_id: editor.model_id, line: position.line, start: position.column, end: position.column };
-        self.start_showing_or_update_hover(Some(anchor), Mode::Immediate, source, false, None, cx);
+        self.start_showing_or_update_hover(Some(anchor), Mode::Immediate, source, focus, None, cx);
     }
 
     /// `_startShowingOrUpdateHover`: whether the hover shows or will show for `anchor`.
@@ -892,6 +894,7 @@ impl Workbench {
                 parts.extend(self.link_hover_parts(editor, anchor));
                 parts.extend(self.definition_link_hover_parts(editor, anchor));
                 parts.extend(self.keybinding_mark_hover_parts(editor, anchor));
+                parts.extend(self.debug_inline_value_hover_parts(editor, anchor));
                 parts
             }
             None => Vec::new(),

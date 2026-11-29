@@ -12,6 +12,7 @@ use crate::commands::Commands;
 use crate::contextkey::{Context, Expr};
 use crate::filters::{Matches, matches_base_contiguous_sub_string, matches_words, try_normalize_to_base};
 use crate::keybindings::ExtensionSource;
+use crate::notifications::Severity;
 use crate::tf_idf::{Document, TfIdfCalculator, normalize_scores};
 
 const TFIDF_THRESHOLD: f64 = 0.5;
@@ -201,7 +202,7 @@ pub struct MenuItem {
 /// 1.147.0 by port/tools/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
 /// The dump's `productService.nameShort` (the update commands' category) and `applicationName` (the Shell Command
 /// titles) become the port's.
-static REFERENCE: LazyLock<Value> = LazyLock::new(|| {
+pub(crate) static REFERENCE: LazyLock<Value> = LazyLock::new(|| {
     let application_name = format!("'{}'", crate::product::get("applicationName").as_str().expect("product.json has applicationName"));
     let reference = include_str!("command_palette/reference-commands.json").replace("Code - OSS Dev", crate::product::name_short()).replace("'code-oss'", &application_name);
     serde_json::from_str(&reference).expect("valid JSON")
@@ -255,7 +256,22 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         let category = Some(crate::product::name_short().to_owned());
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: "Show Release Notes".into(), category, description: None, when: None, precondition: None, source: None });
     }
-    let commands: Vec<MenuItem> = extensions.iter().flat_map(contributed_commands).collect();
+    let mut commands: Vec<MenuItem> = Vec::new();
+    for extension in extensions {
+        for command in contributed_commands(extension) {
+            // menusExtensionPoint.ts `handleCommand`: an id `MenuRegistry.getCommand` already knows.
+            let owner = commands.iter().rev().find(|known| known.id == command.id).and_then(|known| known.source.as_ref()).and_then(|source| extensions.iter().find(|owner| owner.id == source.id));
+            let message = match owner {
+                Some(owner) => Some(format!("Command `{}` already registered by {} ({})", command.id, owner.description["displayName"].as_str().or(owner.description["name"].as_str()).unwrap_or_default(), owner.id)),
+                None if REFERENCE["menuCommands"].as_array().expect("an array").iter().any(|id| *id == command.id) => Some(format!("Command `{}` already registered", command.id)),
+                None => None,
+            };
+            if let Some(message) = message {
+                crate::perf::extension_point_message(&extension.id, Severity::Info, message);
+            }
+            commands.push(command);
+        }
+    }
     for extension in extensions {
         for entry in extension.description["contributes"]["menus"]["commandPalette"].as_array().into_iter().flatten() {
             // menusExtensionPoint.ts skips entries of commands nobody contributes.
@@ -276,13 +292,17 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
 pub fn contributed_commands(extension: &ScannedExtension) -> Vec<MenuItem> {
     let commands = match &extension.description["contributes"]["commands"] {
         Value::Array(commands) => commands.iter().collect(),
-        command @ Value::Object(_) => vec![command],
-        _ => Vec::new(),
+        Value::Null => Vec::new(),
+        command => vec![command],
     };
     let localized = |value: &Value| value.as_str().or_else(|| value["value"].as_str()).map(str::to_string);
     let mut items = Vec::new();
     for command in commands {
-        let (Some(id), Some(title)) = (command["command"].as_str(), localized(&command["title"])) else { continue };
+        if let Err(message) = validate_command(command) {
+            crate::perf::extension_point_message(&extension.id, Severity::Error, message);
+            continue;
+        }
+        let (Some(id), Some(title)) = (command["command"].as_str(), localized(&command["title"])) else { unreachable!("validate_command checked both") };
         items.push(MenuItem {
             id: id.to_string(),
             title,
@@ -294,6 +314,45 @@ pub fn contributed_commands(extension: &ScannedExtension) -> Vec<MenuItem> {
         });
     }
     items
+}
+
+/// menusExtensionPoint.ts `isValidCommand`; JSON null stands for undefined.
+fn validate_command(command: &Value) -> Result<(), String> {
+    let falsy_or_whitespace = |value: &Value| value.as_str().is_none_or(|text| text.trim().is_empty());
+    let truthy = |value: &Value| match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(number) => number.as_f64() != Some(0.),
+        Value::String(text) => !text.is_empty(),
+        _ => true,
+    };
+    let localized_string = |value: &Value, property: &str| match value {
+        Value::Null => Err(format!("property `{property}` is mandatory and must be of type `string` or `object`")),
+        Value::String(_) if falsy_or_whitespace(value) => Err(format!("property `{property}` is mandatory and must be of type `string`")),
+        Value::String(_) => Ok(()),
+        _ if falsy_or_whitespace(&value["original"]) || falsy_or_whitespace(&value["value"]) => Err(format!("properties `{property}.value` and `{property}.original` are mandatory and must be of type `string`")),
+        _ => Ok(()),
+    };
+    if !truthy(command) {
+        return Err("expected non-empty value.".into());
+    }
+    if falsy_or_whitespace(&command["command"]) {
+        return Err("property `command` is mandatory and must be of type `string`".into());
+    }
+    localized_string(&command["title"], "title")?;
+    if truthy(&command["shortTitle"]) {
+        localized_string(&command["shortTitle"], "shortTitle")?;
+    }
+    if truthy(&command["enablement"]) && !command["enablement"].is_string() {
+        return Err("property `precondition` can be omitted or must be of type `string`".into());
+    }
+    if truthy(&command["category"]) {
+        localized_string(&command["category"], "category")?;
+    }
+    let icon = &command["icon"];
+    if !icon.is_null() && !icon.is_string() && !(icon["dark"].is_string() && icon["light"].is_string()) {
+        return Err("property `icon` can be omitted or must be either a string or a literal like `{dark, light}`".into());
+    }
+    Ok(())
 }
 
 /// `getGlobalCommandPicks`: the items whose `when` holds and that are enabled, labelled "Category: Title".
