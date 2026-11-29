@@ -20,6 +20,18 @@ pub enum InjectionOwner {
     InlineProgress,
 }
 
+/// How monospaceLineBreaksComputer.ts measures an injected text when wrapping; the drawn width does not count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WrapWidth {
+    /// Each injected char its own column width, whatever font draws it.
+    Chars,
+    /// `widthInEm`: one piece `columns` wide that never breaks.
+    Fixed,
+    /// An inlay hint: its label chars between its `paddingLeft` and `paddingRight` whitespace (width-only
+    /// injections) of these columns; the `editor.inlayHints.padding` box and font size do not count.
+    Hint { left: f32, right: f32 },
+}
+
 /// One injected text before the char at `position` (after the line's last char at its length).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InjectedText {
@@ -28,6 +40,7 @@ pub struct InjectedText {
     pub columns: f32,
     /// `InjectedTextOptions.content`: the injected chars, which the tab stops after them count (`_renderLine`).
     pub content: String,
+    pub wrap: WrapWidth,
     pub owner: InjectionOwner,
     /// The owner's index of what it drew here.
     pub id: usize,

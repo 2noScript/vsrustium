@@ -45,7 +45,7 @@ fn tab_stops_count_the_injected_chars() {
 #[test]
 fn an_injection_moves_with_the_text_typed_before_it() {
     let mut editor = crate::editor::edit::tests::editor("let x = f(1);", "\n");
-    let hint = |column| InjectedText { position: Position::new(0, column), columns: 3., content: "abc".into(), owner: InjectionOwner::InlayHint, id: 0, at_range_start: true };
+    let hint = |column| InjectedText { position: Position::new(0, column), columns: 3., content: "abc".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::InlayHint, id: 0, at_range_start: true };
     editor.set_injected_text(InjectionOwner::InlayHint, vec![hint(10)]);
     editor.set_selections(vec![crate::editor::Selection::caret(Position::new(0, 0))]);
     editor.type_text("  ");
@@ -59,9 +59,8 @@ fn an_injection_moves_with_the_text_typed_before_it() {
     assert!(editor.injected_text_on(0).is_empty());
 }
 
-#[test]
-fn wrapping_counts_the_injected_width_and_breaks_before_it() {
-    let options = WrapOptions {
+fn wrap_options() -> WrapOptions {
+    WrapOptions {
         column: 10,
         viewport_wrapping: false,
         tab_size: 4,
@@ -72,12 +71,32 @@ fn wrapping_counts_the_injected_width_and_breaks_before_it() {
         two_cell_full_width: false,
         break_before: BREAK_BEFORE.into(),
         break_after: BREAK_AFTER.into(),
-    };
+    }
+}
+
+fn injection(column: usize, columns: f32, content: &str, wrap: WrapWidth) -> InjectedText {
+    InjectedText { position: Position::new(0, column), columns, content: content.into(), wrap, owner: InjectionOwner::InlayHint, id: 0, at_range_start: true }
+}
+
+#[test]
+fn wrapping_counts_the_injected_width_and_breaks_before_it() {
+    let options = wrap_options();
     let classifier = Classifier::new(BREAK_BEFORE, BREAK_AFTER);
     assert_eq!(line_breaks(&classifier, "aaaa bbbb", &options, &[]), None);
     // A 4 column hint before `bbbb` makes the line 13 columns: the hint goes to the second view line with it.
-    let breaks = line_breaks(&classifier, "aaaa bbbb", &options, &[(5, 4., "")]).unwrap();
+    let breaks = line_breaks(&classifier, "aaaa bbbb", &options, &[injection(5, 4., "", WrapWidth::Fixed)]).unwrap();
     assert_eq!(breaks.offsets, [5, 9]);
     // The tab after "a" + "xy" takes one column, so "a\tbbbbb" stays 9 columns wide.
-    assert_eq!(line_breaks(&classifier, "a\tbbbbb", &options, &[(1, 2., "xy")]), None);
+    assert_eq!(line_breaks(&classifier, "a\tbbbbb", &options, &[injection(1, 2., "xy", WrapWidth::Chars)]), None);
+}
+
+/// monospaceLineBreaksComputer.ts measures a hint's label chars and its `paddingLeft` whitespace, not its padding
+/// box: "ab |_cccc |dddd_|xy" breaks inside the hint before `dddd`, 1 + 5 label chars of drawn width in.
+#[test]
+fn wrapping_a_padded_inlay_hint_skips_its_padding_box() {
+    let classifier = Classifier::new(BREAK_BEFORE, BREAK_AFTER);
+    let hint = injection(3, 13., "cccc dddd", WrapWidth::Hint { left: 1., right: 1. });
+    let breaks = line_breaks(&classifier, "ab xy", &wrap_options(), &[hint]).unwrap();
+    assert_eq!(breaks.offsets, [3, 5]);
+    assert!((breaks.injected[0] - (1. + 5. * 11. / 9.)).abs() < 1e-4, "{:?}", breaks.injected);
 }
