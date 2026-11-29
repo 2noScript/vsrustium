@@ -3,6 +3,7 @@
 //! and the merged view extensions and the workbench read.
 
 pub mod configuration;
+pub mod debuggers;
 pub mod indentation;
 pub mod json;
 pub mod json_edit;

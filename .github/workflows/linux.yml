@@ -15,7 +15,9 @@ permissions:
 
 jobs:
   linux-x64:
-    runs-on: ubuntu-latest
+    # The binary needs the glibc it was linked with: ubuntu-latest (26.04) asks for GLIBC_2.43, which Debian 13 and
+    # Ubuntu 24.04 lack; 24.04's 2.39 matches the arm64 build (port/tools/linux/Dockerfile).
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

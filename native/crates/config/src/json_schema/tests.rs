@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{RESOURCE_LANGUAGE_SETTINGS_SCHEMA_ID, compressed_content, keybindings_schema, settings_schemas};
+use super::{REFERENCED_SCHEMAS, RESOURCE_LANGUAGE_SETTINGS_SCHEMA_ID, compressed_content, inline_definitions, keybindings_schema, referenced_schema, settings_schemas};
 use crate::registry::Registry;
 
 /// keybindingService.ts `updateSchema`: an extension's command is a command name and a removal; the code action
@@ -70,4 +70,62 @@ fn each_registered_language_gets_an_override_property() {
     assert_eq!(user["properties"]["[rust]"]["$ref"], json!(RESOURCE_LANGUAGE_SETTINGS_SCHEMA_ID));
     assert_eq!(user["properties"]["[rust]"]["default"], json!({}));
     assert_eq!(user["properties"]["[plaintext]"]["$ref"], json!(RESOURCE_LANGUAGE_SETTINGS_SCHEMA_ID));
+}
+
+/// Without contributions the dumped colors and token styling round-trip through expansion and compression.
+#[test]
+fn referenced_schemas_without_contributions_are_the_dump() {
+    let registry = Registry::with_extensions(&[]);
+    for uri in ["vscode://schemas/workbench-colors", "vscode://schemas/token-styling", "vscode://schemas/size-customizations"] {
+        let dump = REFERENCED_SCHEMAS.iter().find(|(id, _)| *id == uri).unwrap().1;
+        assert_eq!(referenced_schema(&registry, uri).unwrap(), dump, "{uri}");
+    }
+}
+
+/// colorExtensionPoint.ts, tokenClassificationExtensionPoint.ts and debugAdapterManager.ts `updateDebugAdapterSchema`:
+/// an installed extension's colors, token types and modifiers and debuggers are in the schemas.
+#[test]
+fn referenced_schemas_list_an_installed_extension_s_contributions() {
+    let description = json!({ "contributes": {
+        "colors": [
+            { "id": "port.highlight", "description": "Port highlight.", "defaults": { "dark": "#ABCF", "light": "#ffffff", "highContrast": null } },
+            { "id": "bad id", "description": "Invalid.", "defaults": { "dark": "#000000" } },
+        ],
+        "semanticTokenTypes": [{ "id": "portType", "description": "A port type." }],
+        "semanticTokenModifiers": [{ "id": "portModifier", "description": "A port modifier." }],
+        "debuggers": [{
+            "type": "port", "label": "Port Debug",
+            "configurationAttributes": { "launch": { "required": ["program"], "properties": { "program": { "type": "string" } } } },
+            "configurationSnippets": [{ "label": "Port: Launch", "body": { "type": "port", "request": "launch", "name": "Launch" } }],
+        }],
+    } });
+    let registry = Registry::with_extensions(&[("port.ext", &description)]);
+    let schema = |uri| -> Value {
+        let mut schema: Value = serde_json::from_str(&referenced_schema(&registry, uri).unwrap()).unwrap();
+        let definitions = schema["$defs"].take();
+        inline_definitions(&mut schema, &definitions);
+        schema
+    };
+
+    let colors = schema("vscode://schemas/workbench-colors");
+    let highlight = &colors["properties"]["port.highlight"];
+    assert_eq!(highlight["description"], "Port highlight.");
+    assert_eq!(highlight["oneOf"][0]["defaultSnippets"][0]["body"], "${1:#aabbcc}");
+    assert!(colors["properties"]["bad id"].is_null());
+
+    let tokens = schema("vscode://schemas/token-styling");
+    assert_eq!(tokens["properties"]["portType"]["description"], "A port type.");
+    assert_eq!(tokens["properties"]["*.portModifier"]["description"], "A port modifier.");
+
+    let launch = schema("vscode://schemas/launch");
+    let definition = &launch["definitions"]["port:launch"];
+    assert_eq!(definition["required"], json!(["name", "type", "request", "program"]));
+    assert_eq!(definition["properties"]["type"]["enumDescriptions"], json!(["Port Debug"]));
+    assert_eq!(definition["properties"]["program"]["pattern"], "^(?!.*\\$\\{(env|config|command)\\.)");
+    assert!(definition["properties"]["osx"].is_null());
+    assert_eq!(launch["definitions"]["port:launch:platform"]["properties"].as_object().unwrap().keys().any(|name| name == "type"), false);
+    let items = &launch["properties"]["configurations"]["items"];
+    assert_eq!(items["oneOf"].as_array().unwrap().len(), 1);
+    assert_eq!(items["oneOf"][0]["properties"]["osx"]["$ref"], "#/definitions/port:launch:platform");
+    assert_eq!(items["defaultSnippets"][0]["label"], "Port: Launch");
 }

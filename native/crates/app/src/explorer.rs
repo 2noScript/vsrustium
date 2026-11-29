@@ -669,7 +669,8 @@ struct Child {
 
 /// The items of `folder` in no order, excluded names too.
 fn read_children(folder: &Path) -> Vec<Child> {
-    // shortcut: an unreadable folder shows no children; the reference shows the error in the tree.
+    // shortcut: a workspace root that cannot be read shows no children; the reference shows a placeholder with the
+    // error in a single folder workspace and the root's "!" decoration in a multi-root one (explorerViewer.ts).
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut children = Vec::new();
     for entry in entries.flatten() {
@@ -834,6 +835,23 @@ mod tests {
         tree.click_select(&root.join("Docs"), true, false);
         assert_eq!(tree.context(true, false), [root.join("src/main.ts"), root.join("Docs")]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// fileService.ts `toFileStat`: a folder whose listing fails resolves with no children, without an error.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_folder_expands_to_no_children() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("explorer-unreadable-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("locked")).unwrap();
+        std::fs::write(root.join("locked/a.txt"), "").unwrap();
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
+        tree.toggle(&root.join("locked"));
+        let rows = names(&tree);
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(rows, [("locked".to_string(), 1)]);
     }
 
     /// explorerView.test.ts `getContext`.

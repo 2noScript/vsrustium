@@ -2,88 +2,16 @@
 //! launch.json (debugConfigurationManager.ts `Launch`), and the `${command:...}` and `${input:...}` references
 //! configurationResolver.ts resolves interactively (workbench/configuration_resolver.rs).
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use exthost::scan::ScannedExtension;
 
-/// A debug type with its merged contribution.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Debugger {
-    pub debug_type: String,
-    pub contribution: Value,
-    /// The extension of the main contribution (`label`, `program` or `runtime`).
-    pub extension_id: String,
-}
+pub use config::debuggers::Debugger;
 
-impl Debugger {
-    pub fn label(&self) -> &str {
-        self.contribution["label"].as_str().unwrap_or(&self.debug_type)
-    }
-
-    /// `interestedInLanguage`.
-    pub fn interested_in_language(&self, language_id: &str) -> bool {
-        self.contribution["languages"].as_array().is_some_and(|languages| languages.iter().any(|language| language == language_id))
-    }
-
-    pub fn when(&self) -> Option<&str> {
-        self.contribution["when"].as_str()
-    }
-
-    pub fn hidden_when(&self) -> Option<&str> {
-        self.contribution["hiddenWhen"].as_str()
-    }
-
-    pub fn has_initial_configuration(&self) -> bool {
-        !self.contribution["initialConfigurations"].is_null()
-    }
-}
-
-/// debugger.ts `isDebuggerMainContribution`.
-fn is_main_contribution(contribution: &Value) -> bool {
-    contribution["type"].is_string() && (contribution["label"].is_string() || !contribution["program"].is_null() || !contribution["runtime"].is_null())
-}
-
-/// The debuggers of `contributes.debuggers`, merged by type as the adapter manager does: built-in contributions
-/// keep their values, later ones only add keys.
+/// `config::debuggers::debuggers` over the scanned extensions.
 pub fn debuggers(extensions: &[ScannedExtension]) -> Vec<Debugger> {
-    let mut debuggers: Vec<Debugger> = Vec::new();
-    for extension in extensions {
-        let builtin = extension.description["isBuiltin"] == true;
-        for contribution in extension.description["contributes"]["debuggers"].as_array().into_iter().flatten() {
-            let Some(debug_type) = contribution["type"].as_str() else { continue };
-            let index = match debuggers.iter().position(|debugger| debugger.debug_type == debug_type) {
-                Some(index) => index,
-                None => {
-                    debuggers.push(Debugger { debug_type: debug_type.to_owned(), contribution: json!({}), extension_id: extension.id.clone() });
-                    debuggers.len() - 1
-                }
-            };
-            let debugger = &mut debuggers[index];
-            mixin(&mut debugger.contribution, contribution, builtin, 0);
-            if is_main_contribution(contribution) {
-                debugger.extension_id = extension.id.clone();
-            }
-        }
-    }
-    debuggers
-}
-
-/// debugger.ts `mixin`: objects merge deeply, other values overwrite only with `overwrite`; `type` stays.
-fn mixin(destination: &mut Value, source: &Value, overwrite: bool, level: usize) {
-    let (Value::Object(destination), Value::Object(source)) = (destination, source) else { return };
-    for (key, value) in source {
-        match destination.get_mut(key) {
-            Some(existing) if existing.is_object() && value.is_object() => mixin(existing, value, overwrite, level + 1),
-            Some(existing) => {
-                if overwrite && !(level == 0 && key == "type") {
-                    *existing = value.clone();
-                }
-            }
-            None => {
-                destination.insert(key.clone(), value.clone());
-            }
-        }
-    }
+    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+    config::debuggers::debuggers(&described)
 }
 
 /// A launch.json of a folder: its `configurations` and `compounds`.

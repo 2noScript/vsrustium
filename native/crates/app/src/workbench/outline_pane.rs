@@ -7,6 +7,7 @@ use std::time::Duration;
 use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, Task, Window, div, prelude::*, px};
 
 use super::Workbench;
+use super::custom_editors::custom_navigation;
 use super::hover::{HoverContent, HoverOptions};
 use super::outline_actions::SortOrder;
 use super::quick_access::goto_symbol::position_of;
@@ -39,7 +40,7 @@ pub(super) struct OutlinePane {
     pub(super) find: super::outline_find::OutlineFind,
     pub(super) view_state: super::outline_actions::OutlineViewState,
     /// The model and cursor `revealActiveElement` last followed.
-    followed: Option<(u32, crate::editor::Position)>,
+    followed: Option<(u32, (usize, usize))>,
     pub(super) scroll: gpui::ScrollHandle,
     _request: Option<Task<()>>,
     _loading: Option<Task<()>>,
@@ -92,7 +93,9 @@ impl Workbench {
     /// outline again; the previous tree stays until the answer, the loading message shows after 100ms.
     pub(super) fn refresh_outline_pane(&mut self, cx: &mut Context<Self>) {
         self.reveal_outline_active_element(false, cx);
-        let key = self.editors.pane_editor().map(|editor| (editor.model_id, editor.text_model().version_id));
+        // documentSymbolsOutline.ts `canCreateOutline`: a custom editor once its navigation resolved.
+        let has_outline = |editor: &&crate::editor::OpenEditor| self.custom_editor_over(editor).is_none_or(|panel| custom_navigation(panel).is_some());
+        let key = self.editors.pane_editor().filter(has_outline).map(|editor| (editor.model_id, editor.text_model().version_id));
         if self.outline_pane.key == key {
             return;
         }
@@ -350,8 +353,7 @@ impl Workbench {
         if *model_id != editor.model_id || symbol_path == "off" {
             return Vec::new();
         }
-        let head = editor.selection().head;
-        let position = (head.line + 1, crate::editor::utf16_column(&editor.document().lines[head.line], head.column) + 1);
+        let Some(position) = self.outline_position(editor) else { return Vec::new() };
         let path = outline.item_enclosing_position(position, None).map(|item| outline.path_to(&item.id).expect("an element of the outline")).unwrap_or_default();
         let mut symbols: Vec<(Option<u64>, String)> = path
             .into_iter()
@@ -392,14 +394,13 @@ impl Workbench {
     /// is revealed (its parents expanded) and selected, once per cursor move unless `force`.
     pub(super) fn reveal_outline_active_element(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.pane_editor() else { return };
-        let head = editor.selection().head;
+        let Some(position) = self.outline_position(editor) else { return };
         let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return };
-        let followed = Some((*model_id, head));
+        let followed = Some((*model_id, position));
         if !self.outline_pane.view_state.follow_cursor || *model_id != editor.model_id || (!force && self.outline_pane.followed == followed) {
             return;
         }
         self.outline_pane.followed = followed;
-        let position = (head.line + 1, crate::editor::utf16_column(&editor.document().lines[head.line], head.column) + 1);
         let Some(item) = outline.item_enclosing_position(position, None) else { return };
         let path: Vec<String> = outline.path_to(&item.id).expect("an element of the outline").iter().map(|element| element.id.clone()).collect();
         let model_id = *model_id;
@@ -412,6 +413,17 @@ impl Workbench {
         self.outline_pane.focused = Some(active.clone());
         self.outline_pane.selected = vec![active.clone()];
         cx.notify();
+    }
+
+    /// The position the outline and breadcrumbs follow: the cursor, or the navigation selection's position of the
+    /// custom editor over the tab (customTextEditorDocumentSymbolAdapter `getPosition`).
+    fn outline_position(&self, editor: &crate::editor::OpenEditor) -> Option<(usize, usize)> {
+        let Some(panel) = self.custom_editor_over(editor) else {
+            let head = editor.selection().head;
+            return Some((head.line + 1, crate::editor::utf16_column(&editor.document().lines[head.line], head.column) + 1));
+        };
+        let selection = custom_navigation(panel)?;
+        Some((selection["positionLineNumber"].as_u64()? as usize, selection["positionColumn"].as_u64()? as usize))
     }
 
     /// listCommands.ts `list.showHover`: the focused symbol's title hover, placed by its label as the row draws it.
@@ -477,6 +489,20 @@ impl Workbench {
             false => (element.symbol.selection_range.start, element.symbol.selection_range.start),
         };
         let model_id = *model_id;
+        let custom_editor = self.editors.active().filter(|editor| editor.model_id == model_id).and_then(|editor| self.custom_editor_over(editor)).map(|panel| panel.handle.clone());
+        if let Some(handle) = custom_editor {
+            // customTextEditorDocumentSymbolAdapter `reveal`; the panel takes the focus once the host revealed.
+            let Some(revealed) = self.reveal_custom_text_editor_range(&handle, range, Some(Range { start, end }), !select) else { return };
+            if select {
+                cx.spawn_in(window, async move |workbench, cx| {
+                    if let Ok(Ok(_)) = revealed.await {
+                        let _ = workbench.update_in(cx, |workbench, window, cx| workbench.focus_webview_panel(&handle, window, cx));
+                    }
+                })
+                .detach();
+            }
+            return;
+        }
         let viewport = self.editors.viewport;
         let Some(editor) = self.editors.active_mut().filter(|editor| editor.model_id == model_id) else { return };
         let (start, end) = (position_of(editor, start), position_of(editor, end));

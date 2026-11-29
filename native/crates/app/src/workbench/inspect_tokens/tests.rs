@@ -2,7 +2,6 @@ use std::path::Path;
 
 use gpui::TestAppContext;
 use serde_json::json;
-use textmate::StandardTokenType;
 
 use super::*;
 use crate::host_sync::HostSync;
@@ -17,33 +16,46 @@ fn token_text_shows_tabs_as_arrows_spaces_as_dots_and_elides_past_40_characters(
     assert_eq!(render_token_text(&long), format!("{}…{}", "a".repeat(20), "b".repeat(20)));
 }
 
+fn decoded(foreground: &str, background: &str) -> Decoded {
+    Decoded { foreground: Some(foreground.into()), background: Some(background.into()), ..Default::default() }
+}
+
+fn row(key: &str, value: &str) -> (String, Value_) {
+    (key.to_string(), Value_::text(value))
+}
+
 #[test]
 fn metadata_rows_list_the_colors_their_contrast_and_the_font_styles() {
-    let rows = metadata_rows("typescript", StandardTokenType::Comment, "#FFFFFF", "#000000", textmate::ITALIC | textmate::BOLD);
-    let expected = [
-        ("language", "typescript"),
-        ("standard token type", "Comment"),
-        ("foreground", "#FFFFFF"),
-        ("background", "#000000"),
-        ("contrast ratio", "21.00"),
-        ("font style", "bold italic"),
-    ];
-    assert_eq!(rows, expected.map(|(key, value)| (key, value.to_string())));
+    let textmate = Decoded { bold: true, italic: true, ..decoded("#FFFFFF", "#000000") };
+    let rows = format_metadata(None, Some(&textmate));
+    let expected = [row("foreground", "#FFFFFF"), row("background", "#000000"), row("contrast ratio", "21.00")];
+    assert_eq!(rows[..3], expected);
+    assert_eq!(rows[3], ("font style".to_string(), Value_::Runs(vec![("bold".into(), false), (" ".into(), false), ("italic".into(), false)])));
 }
 
 #[test]
 fn a_translucent_background_has_no_contrast_ratio_and_no_font_style_has_no_row() {
-    let rows = metadata_rows("plaintext", StandardTokenType::Other, "#D4D4D4", "#1E1E1E80", 0);
-    assert_eq!(rows[4], ("Contrast ratio cannot be precise for background colors that use transparency", String::new()));
-    assert_eq!(rows.len(), 5);
+    let rows = format_metadata(None, Some(&decoded("#D4D4D4", "#1E1E1E80")));
+    assert_eq!(rows[2], ("Contrast ratio cannot be precise for background colors that use transparency".to_string(), Value_::Runs(Vec::new())));
+    assert_eq!(rows.len(), 3);
 }
 
 #[test]
 fn a_translucent_foreground_is_blended_onto_the_background_for_the_contrast_ratio() {
-    let rows = metadata_rows("plaintext", StandardTokenType::Other, "#FFFFFF80", "#000000", 0);
+    let rows = format_metadata(None, Some(&decoded("#FFFFFF80", "#000000")));
     let blended = make_opaque(parse_hex("#FFFFFF80").unwrap(), parse_hex("#000000").unwrap());
     assert_eq!(blended, parse_hex("#808080").unwrap());
-    assert_eq!(rows[4], ("contrast ratio", format!("{:.2}", contrast_ratio(blended, parse_hex("#000000").unwrap()))));
+    assert_eq!(rows[2], row("contrast ratio", &format!("{:.2}", contrast_ratio(blended, parse_hex("#000000").unwrap()))));
+}
+
+#[test]
+fn what_the_semantic_token_sets_wins_and_shows_in_italics() {
+    let semantic = Decoded { foreground: Some("#4FC1FF".into()), background: None, bold: true, ..Default::default() };
+    let textmate = Decoded { italic: true, ..decoded("#9CDCFE", "#1F1F1F") };
+    let rows = format_metadata(Some(&semantic), Some(&textmate));
+    assert_eq!(rows[0], ("foreground".to_string(), Value_::Runs(vec![("#4FC1FF".into(), true)])));
+    assert_eq!(rows[1], row("background", "#1F1F1F"));
+    assert_eq!(rows[3], ("font style".to_string(), Value_::Runs(vec![("bold".into(), true), (" ".into(), false), ("italic".into(), false)])));
 }
 
 #[test]
@@ -81,13 +93,41 @@ fn a_typescript_comment_shows_its_scopes_innermost_first_and_the_theme_comment_r
     let document = TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
     std::fs::remove_file(&path).unwrap();
 
-    let inspection = inspect(&document, Position::new(1, 4), &theme).unwrap();
+    let inspection = inspect(&document, Position::new(1, 4), &theme, None).unwrap();
     assert_eq!(inspection.text, "\u{00B7}note");
     assert_eq!(inspection.length, 5);
-    assert_eq!(&inspection.metadata[..2], &[("language", "typescript".to_string()), ("standard token type", "Comment".to_string())]);
-    assert_eq!(inspection.metadata[2], ("foreground", "#6A9955".to_string()));
-    assert_eq!(inspection.scopes, ["comment.line.double-slash.ts", "source.ts"]);
-    assert_eq!(inspection.theme_rule, Some(("comment".into(), "{\n\t\"foreground\": \"#6A9955\"\n}".into())));
+    assert_eq!(&inspection.tables[0][..3], &[row("language", "typescript"), row("standard token type", "Comment"), row("foreground", "#6A9955")]);
+    let scopes = Value_::Scopes(vec!["comment.line.double-slash.ts".into(), "source.ts".into()]);
+    let rule = Value_::ThemeRule { selector: "comment".into(), settings: "{\n\t\"foreground\": \"#6A9955\"\n}".into(), struck: false };
+    assert_eq!(inspection.tables[1], [("textmate scopes".to_string(), scopes), ("foreground".to_string(), rule)]);
+    assert_eq!(inspection.tables.len(), 2);
+}
+
+#[test]
+fn a_semantic_token_adds_its_table_and_strikes_the_textmate_rule_it_overrides() {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
+    let languages = Languages::new(&extensions);
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let path = std::env::temp_dir().join(format!("code-gpui-inspect-semantic-{}.ts", std::process::id()));
+    std::fs::write(&path, "const answer = 1;\n").unwrap();
+    let document = TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let legend = SemanticTokensLegend { token_types: vec!["variable".into()], token_modifiers: vec!["declaration".into(), "readonly".into()] };
+    // `answer` at 0:6, a variable declaration, which Dark Modern colors apart from the TextMate constant.
+    let tokens = (vec![0, 6, 6, 0, 0b01], legend);
+
+    let inspection = inspect(&document, Position::new(0, 8), &theme, Some(&tokens)).unwrap();
+    assert_eq!((inspection.text.as_str(), inspection.length), ("answer", 6));
+    assert_eq!(inspection.tables[0][2], ("foreground".to_string(), Value_::Runs(vec![("#9CDCFE".into(), true)])));
+    assert_eq!(&inspection.tables[1][..2], &[row("semantic token type", "variable"), row("modifiers", "declaration")]);
+    let foreground = &inspection.tables[1][2];
+    assert_eq!(foreground.0, "foreground");
+    let Value_::ScopeRule { scope, selectors, .. } = &foreground.1 else { panic!("a TextMate rule styles {foreground:?}") };
+    assert_eq!(scope, "variable.other.readwrite");
+    assert!(selectors.contains(&"variable".to_string()), "{selectors:?}");
+    let textmate = inspection.tables[2].iter().find(|(key, _)| key == "foreground").expect("the TextMate rule row");
+    assert!(matches!(textmate.1, Value_::ThemeRule { struck: true, .. }), "{textmate:?}");
 }
 
 #[gpui::test]

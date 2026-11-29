@@ -50,12 +50,17 @@ pub struct Languages {
     pub grammars: textmate::Registry,
     pub brackets: HashMap<String, LanguageBrackets>,
     rules: HashMap<String, LanguageRules>,
+    /// Each language's configuration file, the priority 0 entry of languageConfigurationRegistry.ts.
+    file_configurations: HashMap<String, Value>,
+    /// `setLanguageConfiguration`s by handle in registration order, priority 100: each wins over the file and
+    /// the ones before it.
+    api_configurations: Vec<(u64, String, Value)>,
 }
 
 impl Languages {
     pub fn new(extensions: &[ScannedExtension]) -> Self {
         let grammars = textmate::Registry::new(extensions.iter().map(|extension| (extension.location.as_path(), &extension.description)));
-        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars, brackets: HashMap::new(), rules: HashMap::new() };
+        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars, brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
         languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": ["Plain Text", "text"] }), None);
         // files.contribution.ts: BINARY_TEXT_FILE_MODE, the language of a binary file opened as text anyway.
         languages.register(&serde_json::json!({ "id": BINARY_TEXT_FILE_MODE, "aliases": ["Binary"], "mimetypes": ["text/x-code-binary"] }), None);
@@ -113,11 +118,15 @@ impl Languages {
                 .and_then(|text| serde_json::from_str::<Value>(&strip_jsonc(&text)).ok())
                 .unwrap_or_default();
             self.configure(id, &config);
+            self.file_configurations.insert(id.into(), config);
         }
     }
 
     /// `LanguageConfigurationFileHandler._handleConfig`: the language configuration file of a language.
     pub(crate) fn configure(&mut self, id: &str, config: &Value) {
+        self.block_comments.remove(id);
+        self.line_comments.remove(id);
+        self.folding_markers.remove(id);
         self.off_side.insert(id.into(), config["folding"]["offSide"].as_bool() == Some(true));
         if let (Some(start), Some(end)) = (config["comments"]["blockComment"][0].as_str(), config["comments"]["blockComment"][1].as_str()) {
             self.block_comments.insert(id.into(), (start.into(), end.into()));
@@ -139,6 +148,41 @@ impl Languages {
         }
         self.brackets.insert(id.into(), LanguageBrackets::new(id, config));
         self.rules.insert(id.into(), LanguageRules::new(id, config));
+    }
+
+    /// mainThreadLanguageFeatures.ts `$setLanguageConfiguration`: an extension's configuration over the file's, false
+    /// for a language not registered.
+    pub fn set_extension_configuration(&mut self, handle: u64, id: &str, dto: &Value) -> bool {
+        if !self.ids.iter().any(|known| known == id) {
+            return false;
+        }
+        self.api_configurations.push((handle, id.into(), configuration_of_dto(dto)));
+        self.combine_configurations(id);
+        true
+    }
+
+    /// The registration's disposal: the language it configured, now back to the remaining configurations.
+    pub fn remove_extension_configuration(&mut self, handle: u64) -> Option<String> {
+        let index = self.api_configurations.iter().position(|(registered, _, _)| *registered == handle)?;
+        let (_, id, _) = self.api_configurations.remove(index);
+        self.combine_configurations(&id);
+        Some(id)
+    }
+
+    /// `combineLanguageConfigurations`: key by key, the last entry that sets it.
+    fn combine_configurations(&mut self, id: &str) {
+        let mut combined = self.file_configurations.get(id).filter(|config| config.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
+        for (_, language, config) in &self.api_configurations {
+            if language != id {
+                continue;
+            }
+            for (key, value) in config.as_object().into_iter().flatten() {
+                if !value.is_null() {
+                    combined[key] = value.clone();
+                }
+            }
+        }
+        self.configure(id, &combined);
     }
 
     /// The language of a file by its path, else by the `firstLine` pattern its first line matches. No
@@ -307,12 +351,57 @@ pub(crate) fn marker_pattern(value: &Value) -> Option<(&str, &str)> {
     }
 }
 
+/// `$setLanguageConfiguration`'s revival into the language-configuration.json shape `configure` reads: the
+/// regexes stay `{ pattern, flags }`, an onEnter action's `indentAction` enum becomes `indent`, and
+/// `__characterPairSupport` stands in for missing `autoClosingPairs`.
+fn configuration_of_dto(dto: &Value) -> Value {
+    let mut config = serde_json::json!({
+        "comments": dto["comments"],
+        "brackets": dto["brackets"],
+        "wordPattern": dto["wordPattern"],
+        "indentationRules": dto["indentationRules"],
+        "autoClosingPairs": if dto["autoClosingPairs"].is_null() { &dto["__characterPairSupport"]["autoClosingPairs"] } else { &dto["autoClosingPairs"] },
+    });
+    if let Some(rules) = dto["onEnterRules"].as_array() {
+        let mut on_enter_rules = Vec::new();
+        for rule in rules {
+            let mut rule = rule.clone();
+            // languageConfiguration.ts `IndentAction`: None, Indent, IndentOutdent, Outdent.
+            let indent = ["none", "indent", "indentOutdent", "outdent"].get(rule["action"]["indentAction"].as_u64().unwrap_or(u64::MAX) as usize);
+            rule["action"]["indent"] = indent.map_or(Value::Null, |indent| Value::from(*indent));
+            on_enter_rules.push(rule);
+        }
+        config["onEnterRules"] = Value::Array(on_enter_rules);
+    }
+    config
+}
+
 /// languagesAssociations.ts parses `filepattern` with `{ ignoreCase: true }`.
 const IGNORE_CASE: glob::Options = glob::Options { trim_for_exclusions: false, ignore_case: true };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// languageConfigurationRegistry.ts `combineLanguageConfigurations`: an extension's configuration replaces only
+    /// the keys it sets, the latest registration wins, and disposing one goes back to what remains.
+    #[test]
+    fn extension_configurations_combine_key_by_key_over_the_file() {
+        let mut languages = Languages::new(&[]);
+        let file = serde_json::json!({ "comments": { "lineComment": "#" }, "folding": { "offSide": true } });
+        languages.configure(PLAINTEXT, &file);
+        languages.file_configurations.insert(PLAINTEXT.into(), file);
+        let line = |languages: &Languages| languages.comments(PLAINTEXT).line.map(str::to_owned);
+
+        assert!(languages.set_extension_configuration(1, PLAINTEXT, &serde_json::json!({ "comments": { "lineComment": "//" } })));
+        assert!(languages.set_extension_configuration(2, PLAINTEXT, &serde_json::json!({ "comments": { "lineComment": "--" }, "brackets": null })));
+        assert_eq!((line(&languages), languages.off_side(PLAINTEXT)), (Some("--".into()), true));
+        assert_eq!(languages.remove_extension_configuration(2).as_deref(), Some(PLAINTEXT));
+        assert_eq!(line(&languages).as_deref(), Some("//"));
+        languages.remove_extension_configuration(1);
+        assert_eq!(line(&languages).as_deref(), Some("#"));
+        assert_eq!(languages.remove_extension_configuration(1), None);
+    }
 
     #[test]
     fn detects_languages_like_the_reference() {

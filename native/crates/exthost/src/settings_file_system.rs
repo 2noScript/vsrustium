@@ -4,7 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use config::json_schema::{INLINE_COMPLETION_PROVIDERS_SCHEMA_ID, KEYBINDINGS_SCHEMA_ID, REFERENCED_SCHEMAS, compressed_content, keybindings_schema, settings_schemas};
+use config::json_schema::{INLINE_COMPLETION_PROVIDERS_SCHEMA_ID, KEYBINDINGS_SCHEMA_ID, REFERENCED_SCHEMAS, compressed_content, keybindings_schema, referenced_schema, settings_schemas};
 use config::service::Settings;
 use files::{FILE, FILE_NOT_FOUND, PROVIDER_READONLY, READONLY, Resource, Stat};
 
@@ -16,8 +16,8 @@ const SCHEMA_ASSOCIATIONS: &str = "vscode://schemas-associations/schemas-associa
 pub fn read_file(settings: &Settings, resource: &Resource, default_settings_content: Option<String>) -> files::Result<Vec<u8>> {
     let content = match resource.authority.as_str() {
         // `getSchemaContent`: an unregistered schema is the empty schema.
-        "schemas" => match referenced_schema(resource) {
-            Some(content) => content.to_string(),
+        "schemas" => match referenced_schema(&settings.registry, &uri_string(resource)) {
+            Some(content) => content,
             None if uri_string(resource) == KEYBINDINGS_SCHEMA_ID => keybindings_schema(&settings.registry).to_string(),
             None if uri_string(resource) == INLINE_COMPLETION_PROVIDERS_SCHEMA_ID => serde_json::json!({ "enum": settings.registry.inline_completion_providers }).to_string(),
             None => schema(settings, resource).map_or_else(|| "{}".to_string(), |schema| compressed_content(&schema)),
@@ -33,7 +33,7 @@ pub fn read_file(settings: &Settings, resource: &Resource, default_settings_cont
 pub fn stat(settings: &Settings, resource: &Resource, default_settings_content: Option<String>) -> files::Result<Stat> {
     let uri = uri_string(resource);
     let is_default_settings = resource.authority == "defaultsettings" && default_settings_content.is_some();
-    if !is_default_settings && referenced_schema(resource).is_none() && schema(settings, resource).is_none() && uri != SCHEMA_ASSOCIATIONS && uri != KEYBINDINGS_SCHEMA_ID && uri != INLINE_COMPLETION_PROVIDERS_SCHEMA_ID {
+    if !is_default_settings && !REFERENCED_SCHEMAS.iter().any(|(id, _)| *id == uri) && schema(settings, resource).is_none() && uri != SCHEMA_ASSOCIATIONS && uri != KEYBINDINGS_SCHEMA_ID && uri != INLINE_COMPLETION_PROVIDERS_SCHEMA_ID {
         return Err(not_found(resource));
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_millis() as u64;
@@ -44,11 +44,6 @@ fn schema(settings: &Settings, resource: &Resource) -> Option<serde_json::Value>
     let uri = uri_string(resource);
     let in_workspace = settings.workspace.as_ref().is_some_and(|workspace| workspace.file.is_some());
     settings_schemas(&settings.registry, in_workspace).into_iter().find(|(id, _)| *id == uri).map(|(_, schema)| schema)
-}
-
-fn referenced_schema(resource: &Resource) -> Option<&'static str> {
-    let uri = uri_string(resource);
-    REFERENCED_SCHEMAS.iter().find(|(id, _)| *id == uri).map(|(_, content)| *content)
 }
 
 fn uri_string(resource: &Resource) -> String {
