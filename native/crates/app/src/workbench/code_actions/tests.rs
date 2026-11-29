@@ -228,6 +228,7 @@ fn a_problems_marker_gets_its_quick_fixes_once_its_file_opens(cx: &mut TestAppCo
         workbench.problems_marker_hovered(&marker, cx);
         marker
     });
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
     cx.run_until_parked();
     assert!(answer(&receiver, json!([]), cx).is_empty(), "no model, no request");
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.clone(), true, window, cx));
@@ -235,6 +236,39 @@ fn a_problems_marker_gets_its_quick_fixes_once_its_file_opens(cx: &mut TestAppCo
     let contexts = answer(&receiver, json!([edit_action("Fix", "f")]), cx);
     assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": INVOKE })), "{contexts:?}");
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.problems_quick_fix_icon(&marker), Some("lightbulb")));
+}
+
+/// markersTreeViewer.ts `MarkerViewModel`: each marker keeps the fixes it got, asked once, until its resource's markers
+/// change.
+#[gpui::test]
+fn each_problems_marker_keeps_its_quick_fixes(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x = y\n", cx);
+    answer(&receiver, json!([]), cx);
+    let path = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("a.ts");
+    let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
+    let first = json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 });
+    let second = json!({ "severity": 8, "message": "bad y", "startLineNumber": 1, "startColumn": 9, "endLineNumber": 1, "endColumn": 10 });
+    let markers = workbench.update_in(cx, |workbench, _, cx| {
+        workbench.change_many_markers("test", &json!([[uri, [first, second]]]), cx);
+        workbench.diagnostics.service.read(crate::markers::ReadOptions::default())
+    });
+    let (first, second) = (markers[0].clone(), markers[1].clone());
+    for marker in [&first, &second] {
+        workbench.update_in(cx, |workbench, _, cx| workbench.problems_marker_hovered(marker, cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        answer(&receiver, json!([edit_action("Fix", "f")]), cx);
+    }
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.problems_quick_fix_icon(&first), Some("lightbulb"), "the first marker keeps its fixes");
+        assert_eq!(workbench.problems_quick_fix_icon(&second), Some("lightbulb"));
+    });
+    workbench.update_in(cx, |workbench, _, cx| workbench.problems_marker_hovered(&first, cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(answer(&receiver, json!([]), cx).is_empty(), "asked once");
+    workbench.update_in(cx, |workbench, _, cx| workbench.change_many_markers("test", &json!([[uri, [json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 })]]]), cx));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.problems_quick_fix_icon(&first), None, "a changed resource's markers are new ones"));
 }
 
 #[gpui::test]
