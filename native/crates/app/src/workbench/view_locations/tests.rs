@@ -225,6 +225,28 @@ fn outline_moved_into_problems_lies_beside_it_in_the_bottom_panel(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_moved_view_is_hidden_by_the_state_of_the_container_it_is_in(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile.clone(), cx);
+    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.movable_view_shown(&workbench.movable_view(OUTLINE_VIEW).unwrap()));
+    workbench.update(cx, |workbench, cx| {
+        workbench.toggle_view_visibility("explorer", OUTLINE_VIEW, cx);
+        workbench.move_view_to_container(OUTLINE_VIEW, SCM_CONTAINER, cx);
+    });
+    // viewContainerModel.ts `add`: Source Control has no state for Outline, which is not `hideByDefault`.
+    assert!(shown(&workbench, cx));
+    workbench.update(cx, |workbench, cx| workbench.toggle_view_visibility("scm", OUTLINE_VIEW, cx));
+    assert!(!shown(&workbench, cx));
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.move_view_to_container(OUTLINE_VIEW, MARKERS_CONTAINER_ID, cx);
+        workbench.toggle_view_visibility(pane_container(MARKERS_CONTAINER_ID).key(), OUTLINE_VIEW, cx);
+    });
+    assert!(!shown(&workbench, cx));
+    assert!(profile.lock().unwrap().get("workbench.panel.markers.hidden").is_some());
+}
+
+#[gpui::test]
 fn a_header_dropped_on_another_container_takes_the_drop_position(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile, cx);
