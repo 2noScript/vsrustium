@@ -808,7 +808,7 @@ impl Workbench {
             inlay_hints: Default::default(),
             debug_inline_values: Default::default(),
             debug_hover: Default::default(),
-            disassembly_view: Default::default(),
+            disassembly_view: disassembly_view::DisassemblyView::new(cx),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),

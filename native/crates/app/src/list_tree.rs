@@ -49,10 +49,23 @@ pub fn reveal_scroll_top(list: ListScroll, index: usize, center: bool) -> Option
 /// listWidget.ts `focusNextPage` and `focusPreviousPage`: the last (first) row of the page, else one page on. Gives
 /// the row to focus and the new scroll top, none when the list cannot move.
 pub fn page_focus(list: ListScroll, down: bool, focus: Option<usize>) -> Option<(usize, f32)> {
-    let ListScroll { count, row_height, viewport, scroll_top } = list;
+    page_focus_rows(&vec![list.row_height; list.count], list.viewport, list.scroll_top, down, focus)
+}
+
+/// `page_focus` over rows of their own heights.
+pub fn page_focus_rows(heights: &[f32], viewport: f32, scroll_top: f32, down: bool, focus: Option<usize>) -> Option<(usize, f32)> {
+    let count = heights.len();
+    let max_scroll_top = (heights.iter().sum::<f32>() - viewport).max(0.);
     let edge_row = |scroll_top: f32| -> usize {
         // rangeMap.ts `indexAt`: `count` past the last row.
-        let index = |y: f32| ((y / row_height).floor() as usize).min(count);
+        let index = |y: f32| {
+            let mut top = 0.;
+            heights.iter().position(|height| {
+                top += height;
+                top > y
+            })
+            .unwrap_or(count)
+        };
         match down {
             true => index(scroll_top + viewport).saturating_sub(1),
             false if scroll_top <= 0. => 0,
@@ -67,8 +80,8 @@ pub fn page_focus(list: ListScroll, down: bool, focus: Option<usize>) -> Option<
     if focus != Some(edge) && on_page {
         return Some((edge, scroll_top));
     }
-    let step = if down && focus.is_some_and(|focus| edge > focus) { viewport - row_height } else { viewport };
-    let next_scroll_top = if down { scroll_top + step } else { scroll_top - step }.clamp(0., list.max_scroll_top());
+    let step = if down && focus.is_some_and(|focus| edge > focus) { viewport - heights[edge] } else { viewport };
+    let next_scroll_top = if down { scroll_top + step } else { scroll_top - step }.clamp(0., max_scroll_top);
     (next_scroll_top != scroll_top).then(|| (edge_row(next_scroll_top), next_scroll_top))
 }
 
