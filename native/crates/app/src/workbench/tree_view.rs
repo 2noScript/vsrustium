@@ -191,9 +191,10 @@ pub(super) fn accessibility_help_content(extension: &exthost::scan::ScannedExten
 
 impl Workbench {
     pub(crate) fn set_tree_views(&mut self, extensions: &[exthost::scan::ScannedExtension]) {
+        let mut previous: Vec<_> = self.tree_views.containers.iter().map(|container| container.id.to_owned()).collect();
+        previous.extend(self.tree_views.views.iter().map(|view| format!("{}.focus", view.id)));
+        self.quick_access.menu.retain(|item| !previous.contains(&item.id));
         self.tree_views.views = contributed_views(extensions);
-        let previous: Vec<_> = self.tree_views.containers.iter().map(|container| container.id).collect();
-        self.quick_access.menu.retain(|item| !previous.contains(&item.id.as_str()));
         self.tree_views.containers = super::view_containers::contributed_view_containers(extensions);
         self.register_view_container_commands();
     }

@@ -125,7 +125,7 @@ impl Workbench {
     /// The container a `contributes.views` key names, with its codicon, which a contributed view takes as its
     /// `containerIcon`.
     // A view's own `icon` and a container's file icon draw as the window codicon (port/notes.md, milestone 11).
-    fn tree_view_default_container(&self, key: &str) -> Option<(&'static str, &'static str)> {
+    pub(super) fn tree_view_default_container(&self, key: &str) -> Option<(&'static str, &'static str)> {
         match key {
             "explorer" => Some((EXPLORER_CONTAINER, "files")),
             "scm" => Some((SCM_CONTAINER, "source-control")),
@@ -167,6 +167,7 @@ impl Workbench {
     fn container_ids(&self) -> Vec<&'static str> {
         let mut ids = self.side_bar_container_ids();
         ids.extend(self.panel.views.iter().map(|view| view.id));
+        ids.extend(self.contributed_panel_containers());
         ids.extend(self.generated_containers());
         ids
     }
@@ -181,7 +182,7 @@ impl Workbench {
     fn side_bar_container_ids(&self) -> Vec<&'static str> {
         let mut ids = SIDE_BAR_CONTAINERS.to_vec();
         ids.push(TESTING_CONTAINER);
-        ids.extend(self.tree_views.containers.iter().map(|container| container.id));
+        ids.extend(self.tree_views.containers.iter().filter(|container| container.location == Part::SideBar).map(|container| container.id));
         ids
     }
 
@@ -293,7 +294,7 @@ impl Workbench {
         let container = self.view_container(&view);
         match self.container_location(container) {
             Part::SideBar => self.side_bar_visible_container() == Some(container) && self.view_pane_expanded(pane_container(container), id),
-            part => self.is_part_visible(part) && self.active_container_in(part) == Some(container) && (self.views_in(container).len() == 1 || self.view_pane_expanded(PaneContainer::Generated(container), id)),
+            part => self.is_part_visible(part) && self.active_container_in(part) == Some(container) && (self.views_in(container).len() == 1 || self.view_pane_expanded(pane_container(container), id)),
         }
     }
 
@@ -470,7 +471,7 @@ impl Workbench {
         for part in [Part::SideBar, Part::Panel, Part::AuxiliaryBar] {
             let mut ids: Vec<&'static str> = match part {
                 Part::SideBar => self.side_bar_container_ids(),
-                _ => self.panel.views.iter().filter(|view| self.view_container_part(view.id) == part).map(|view| view.id).collect(),
+                _ => self.panel.views.iter().map(|view| view.id).chain(self.contributed_panel_containers()).filter(|id| self.view_container_part(id) == part).collect(),
             };
             ids.extend(self.generated_containers_in(part));
             for id in ids {
@@ -481,7 +482,7 @@ impl Workbench {
     }
 
     /// `ViewContainerModel.title`.
-    fn container_title(&self, id: &str) -> String {
+    pub(super) fn container_title(&self, id: &str) -> String {
         if let Some(container) = self.tree_views.containers.iter().find(|container| container.id == id) {
             return container.title.clone();
         }
