@@ -43,6 +43,8 @@ fn install_links_the_command_to_the_apps_script() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// osascript: the Linux install is the M23 Linux row of shell_command.rs.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_privileged_script_quotes_every_path() {
     let dir = temp_dir("quote");

@@ -28,8 +28,11 @@ const CORRUPT_ZIP_MESSAGE: &str = "end of central directory record signature not
 /// `getExtensionBlockedMessage` for a gallery block.
 const BLOCKED_MESSAGE: &str = "This extension has been blocked by the Extension Marketplace and must not be used.";
 
-/// `getTargetPlatform(platform, arch)` on macOS.
+/// `getTargetPlatform(platform, arch)`; also the update feed's platform name.
+#[cfg(target_os = "macos")]
 pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "darwin-arm64" } else { "darwin-x64" };
+#[cfg(target_os = "linux")]
+pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "linux-arm64" } else { "linux-x64" };
 const UNDEFINED: &str = "undefined";
 const UNIVERSAL: &str = "universal";
 const UNKNOWN: &str = "unknown";
@@ -97,6 +100,8 @@ impl GalleryExtension {
 /// `TargetPlatformToString`.
 fn target_platform_label(platform: &str) -> &str {
     match platform {
+        "linux-x64" => "Linux 64 bit",
+        "linux-arm64" => "Linux ARM 64",
         "darwin-x64" => "Mac",
         "darwin-arm64" => "Mac Silicon",
         platform => platform,

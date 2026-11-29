@@ -173,16 +173,20 @@ fn main() -> anyhow::Result<()> {
         None => default_user_data()?,
     };
     std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
-    // Packaged as VSRustium.app (port/tools/package-app) the app files sit in Contents/Resources/app; run from the
+    // Packaged (product::BUNDLED_APP) the app files sit beside the binary's folder; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
-    let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app")).filter(|app| app.join("product.json").is_file());
+    #[cfg(target_os = "macos")]
+    let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app"));
+    #[cfg(target_os = "linux")]
+    let bundled = std::env::current_exe()?.parent().map(|root| root.join("resources/app"));
+    let bundled = bundled.filter(|app| app.join("product.json").is_file());
     // process.ts `cwd()`: cli.rs passes its folder in `VSCODE_CWD`, `open` starts the app in `/`.
     let working_dir = match std::env::var_os("VSCODE_CWD") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir()?,
     };
     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
-    product::load(&app_root, app_root.ends_with("Contents/Resources/app"));
+    product::load(&app_root, product::is_bundled(&app_root));
     if product::is_stable() {
         config::registry::use_stable_quality();
     }
@@ -398,7 +402,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     }
     let proposed_api = exthost::proposed_api::ProposedApi::new(
         &exthost::proposed_api::Environment {
-            is_built: app_root.ends_with("Contents/Resources/app"),
+            is_built: product::is_bundled(&app_root),
             is_extension_development: development.is_some(),
             quality: product::quality(),
             enabled_proposed_api: exthost::proposed_api::enabled_proposed_api(&args),
@@ -712,7 +716,7 @@ fn run_extension_host(
     let mut init = init_data(&paths, &extensions, &VERSION);
     init["quality"] = json!(product::quality());
     // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
-    init["consoleForward"]["includeStack"] = json!(!(app_root.ends_with("Contents/Resources/app") && product::is_stable()));
+    init["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
     // StateService of main.ts: `storage.json` in the global storage folder.
     let global_storage = user_data.join("User/globalStorage");
     std::fs::create_dir_all(&global_storage)?;

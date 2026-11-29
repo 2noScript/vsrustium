@@ -340,6 +340,18 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.newWithProfile", |workbench, args, window, cx| {
+            // `{ profileName, location? }` creates the named profile from `availableProfiles` (no contributed ones).
+            if let Some(name) = args.first().and_then(|args| args.get("profileName")) {
+                let Some(profile) = workbench.terminal_profiles().into_iter().find(|profile| *name == profile.name) else {
+                    return Outcome::error(format!("Could not find terminal profile \"{}\"", name.as_str().unwrap_or_default()));
+                };
+                if args[0]["location"] == "editor" {
+                    workbench.create_terminal_editor(Some(profile), super::terminal_editor::EditorTarget::Active, window, cx);
+                } else {
+                    workbench.create_terminal(Some(profile), false, window, cx);
+                }
+                return Outcome::done();
+            }
             workbench.show_terminal_profiles(false, super::terminal_editor::profile_location_is_editor(&args), window, cx);
             Outcome::done()
         });

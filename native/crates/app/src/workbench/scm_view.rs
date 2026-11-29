@@ -125,6 +125,12 @@ impl Workbench {
     /// One `MainThreadSCM` request.
     pub(crate) fn handle_scm_request(&mut self, method: &str, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.record_scm_input_value(method, args);
+        if method == "$onDidChangeHistoryProviderHistoryItemRefs" {
+            if let (Some(handle), Some(changes)) = (args.first().and_then(Value::as_u64), args.get(1)) {
+                self.scm_history_item_refs_changed(handle, changes["silent"] == true, cx);
+            }
+            return Outcome::done();
+        }
         let change = self.scm.model.apply(method, args);
         if !method.starts_with("$setInput") && !method.starts_with("$showValidation") {
             self.quick_diffs.generation += 1;
