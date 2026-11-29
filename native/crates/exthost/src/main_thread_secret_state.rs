@@ -5,15 +5,24 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(target_os = "macos")]
 use security_framework::base::Error as KeychainError;
+#[cfg(target_os = "macos")]
 use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+#[cfg(target_os = "macos")]
 use security_framework::os::macos::keychain::SecKeychain;
 use serde_json::{Value, json};
 
 use crate::rpc::{Arg, Message, Reply};
 
+/// Linux has no keychain here yet: secrets stay in memory, as secrets.ts does without encryption.
+#[cfg(target_os = "linux")]
+type KeychainError = std::io::Error;
+
+#[cfg(target_os = "macos")]
 const SERVICE: &str = "Code - OSS Secret Storage";
 /// errSecItemNotFound.
+#[cfg(target_os = "macos")]
 const ITEM_NOT_FOUND: i32 = -25300;
 
 pub struct MainThreadSecretState {
@@ -21,12 +30,19 @@ pub struct MainThreadSecretState {
 }
 
 enum Secrets {
+    #[cfg(target_os = "macos")]
     Keychain(SecKeychain),
     /// Extension tests: application storage is in memory, and so are the secrets kept in it.
     Memory(BTreeMap<String, String>),
 }
 
 impl MainThreadSecretState {
+    #[cfg(target_os = "linux")]
+    pub fn keychain() -> Result<Self, KeychainError> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the Secret Service is not supported yet"))
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn keychain() -> Result<Self, KeychainError> {
         Ok(MainThreadSecretState { secrets: Secrets::Keychain(SecKeychain::default()?) })
     }
@@ -88,6 +104,7 @@ impl MainThreadSecretState {
     fn get(&self, account: &str) -> Result<Option<String>, KeychainError> {
         match &self.secrets {
             Secrets::Memory(secrets) => Ok(secrets.get(account).cloned()),
+            #[cfg(target_os = "macos")]
             Secrets::Keychain(keychain) => match keychain.find_generic_password(SERVICE, account) {
                 Ok((password, _)) => Ok(Some(String::from_utf8_lossy(&password).into_owned())),
                 Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
@@ -102,6 +119,7 @@ impl MainThreadSecretState {
                 secrets.insert(account.to_owned(), value.to_owned());
                 Ok(())
             }
+            #[cfg(target_os = "macos")]
             Secrets::Keychain(keychain) => keychain.set_generic_password(SERVICE, account, value.as_bytes()),
         }
     }
@@ -110,6 +128,7 @@ impl MainThreadSecretState {
     fn delete(&mut self, account: &str) -> Result<bool, KeychainError> {
         match &mut self.secrets {
             Secrets::Memory(secrets) => Ok(secrets.remove(account).is_some()),
+            #[cfg(target_os = "macos")]
             Secrets::Keychain(keychain) => match keychain.find_generic_password(SERVICE, account) {
                 Ok((_, item)) => {
                     item.delete();
@@ -122,6 +141,14 @@ impl MainThreadSecretState {
     }
 
     /// The account of every secret, for `secretStorageService.keys()`.
+    #[cfg(target_os = "linux")]
+    fn accounts(&self) -> Result<Vec<String>, KeychainError> {
+        let Secrets::Memory(secrets) = &self.secrets;
+        Ok(secrets.keys().cloned().collect())
+    }
+
+    /// The account of every secret, for `secretStorageService.keys()`.
+    #[cfg(target_os = "macos")]
     fn accounts(&self) -> Result<Vec<String>, KeychainError> {
         let keychain = match &self.secrets {
             Secrets::Memory(secrets) => return Ok(secrets.keys().cloned().collect()),
@@ -147,6 +174,7 @@ impl MainThreadSecretState {
 /// login keychain is never touched.
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     use security_framework::os::macos::keychain::CreateOptions;
 
     use super::*;
@@ -179,6 +207,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn secrets_in_a_keychain() {
         let dir = std::env::temp_dir().join(format!("code-gpui-keychain-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

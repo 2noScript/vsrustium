@@ -5,7 +5,6 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Bounds, Context, Window, canvas, div, point, prelude::*, px, size};
-use objc2::rc::Retained;
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -13,7 +12,7 @@ use super::webview_panels::local_resource_roots;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, Position};
 use crate::host_sync::snapshot_id;
-use crate::webview::{ClipView, Webview, WebviewEvent};
+use crate::webview::{self, ClipView, Retained, Webview, WebviewEvent};
 
 /// The prefix of an inset webview's id, which routes its host page's events here.
 pub(super) const INSET_ID_PREFIX: &str = "editor-inset-";
@@ -38,7 +37,7 @@ pub(super) struct EditorInset {
 impl Drop for EditorInset {
     fn drop(&mut self) {
         if let Some(clip) = &self.clip {
-            clip.removeFromSuperview();
+            clip.remove();
         }
     }
 }
@@ -135,13 +134,12 @@ impl Workbench {
                 (None, _, true) => created.push(index),
                 (Some(webview), Some(clip), false) => {
                     webview.hide();
-                    clip.setHidden(true);
+                    clip.hide();
                 }
                 _ => {}
             }
         }
-        // gpui tests run off the main thread, where AppKit views cannot be made.
-        if created.is_empty() || cfg!(test) {
+        if created.is_empty() || !webview::supported() {
             return;
         }
         let events = self.webview_events(window, cx);
@@ -173,6 +171,7 @@ impl Workbench {
                     let frame = Bounds { origin: point(px(0.), px(top - visible.start)), size: size(bounds.size.width, px(zone_height)) };
                     let whole_clip = Bounds { origin: point(px(0.), px(0.)), size: bounds.size };
                     clip.place(&view, window, bounds, frame, vec![whole_clip], None);
+                    #[cfg(target_os = "macos")]
                     view.setHidden(false);
                 },
                 |_, _, _, _| {},
