@@ -1172,6 +1172,7 @@ impl Workbench {
         self.show_editor_if_hidden(cx);
         self.send_notebook_changes();
         self.host.send_changes(&self.editors);
+        self.problems_quick_fix_model_opened(cx);
         cx.notify();
     }
 

@@ -1,7 +1,6 @@
 //! markersViewActions.ts `QuickFixAction` with markersTreeViewer.ts `MarkerViewModel`: a hovered marker row asks for
 //! the quick fixes of its range after 300 ms; with fixes, the row shows the light bulb in place of the severity icon,
 //! and a click lists their titles. Running one opens the marker's file and applies the fix.
-// shortcut: only markers of a model the window has open get fixes; upstream also waits for the model to open.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,14 +39,26 @@ impl Workbench {
         if let Some(set) = fixes.set.take() {
             self.release_code_action_set(set);
         }
-        let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.document().uri_string() == marker.resource) else {
-            self.problems_quick_fixes.request = None;
-            return;
-        };
-        let request = self.request_marker_quick_fixes(editor, marker);
-        let marker = marker.clone();
+        self.problems_quick_fixes.request = None;
+        self.request_problems_quick_fixes(Some(HOVER_DELAY), cx);
+    }
+
+    /// `getModel(waitForModel)`: a hovered marker without a model gets its fixes once its model opens.
+    pub(super) fn problems_quick_fix_model_opened(&mut self, cx: &mut Context<Self>) {
+        if self.problems_quick_fixes.marker.is_some() && self.problems_quick_fixes.request.is_none() {
+            self.request_problems_quick_fixes(None, cx);
+        }
+    }
+
+    /// Asks for the hovered marker's fixes after `delay`; without a model of the marker's file, `request` stays `None`.
+    fn request_problems_quick_fixes(&mut self, delay: Option<Duration>, cx: &mut Context<Self>) {
+        let Some(marker) = self.problems_quick_fixes.marker.clone() else { return };
+        let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.document().uri_string() == marker.resource) else { return };
+        let request = self.request_marker_quick_fixes(editor, &marker);
         self.problems_quick_fixes.request = Some(cx.spawn(async move |workbench, cx| {
-            cx.background_executor().timer(HOVER_DELAY).await;
+            if let Some(delay) = delay {
+                cx.background_executor().timer(delay).await;
+            }
             let set = request.await;
             let _ = workbench.update(cx, |workbench, cx| {
                 if workbench.problems_quick_fixes.marker.as_ref() != Some(&marker) || set.valid.is_empty() {
