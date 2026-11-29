@@ -156,12 +156,13 @@ fn wrapping_counts_the_injected_width_and_breaks_before_it() {
 }
 
 /// monospaceLineBreaksComputer.ts measures a hint's label chars and its `paddingLeft` whitespace, not its padding
-/// box: "ab |_cccc |dddd_|xy" breaks inside the hint before `dddd`, 1 + 5 label chars of drawn width in.
+/// box: "ab |_[cccc |dddd]_|xy" breaks inside the hint before `dddd`, past the whitespace, the box's left side and 5
+/// label chars, as the hint draws them.
 #[test]
 fn wrapping_a_padded_inlay_hint_skips_its_padding_box() {
     let classifier = Classifier::new(BREAK_BEFORE, BREAK_AFTER);
-    let hint = injection(3, 13., "cccc dddd", WrapWidth::Hint { left: 1., right: 1. });
+    let hint = injection(3, 13., "cccc dddd", WrapWidth::Hint { left: 1., right: 1., padding: 1. });
     let breaks = line_breaks(&classifier, "ab xy", &wrap_options(), &[hint]).unwrap();
     assert_eq!(breaks.offsets, [3, 5]);
-    assert!((breaks.injected[0] - (1. + 5. * 11. / 9.)).abs() < 1e-4, "{:?}", breaks.injected);
+    assert!((breaks.injected[0] - 7.).abs() < 1e-4, "{:?}", breaks.injected);
 }

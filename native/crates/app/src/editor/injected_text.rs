@@ -87,8 +87,9 @@ pub enum WrapWidth {
     /// `widthInEm`: one piece `columns` wide that never breaks.
     Fixed,
     /// An inlay hint: its label chars between its `paddingLeft` and `paddingRight` whitespace (width-only
-    /// injections) of these columns; the `editor.inlayHints.padding` box and font size do not count.
-    Hint { left: f32, right: f32 },
+    /// injections) of these columns; the `editor.inlayHints.padding` box (`padding` columns each side) and font size
+    /// do not count.
+    Hint { left: f32, right: f32, padding: f32 },
 }
 
 /// One injected text before the char at `position` (after the line's last char at its length).
