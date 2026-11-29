@@ -49,7 +49,7 @@ fn location_of_code(code: u64) -> Part {
 }
 
 /// `ViewContainerLocationToString`.
-fn location_name(part: Part) -> &'static str {
+pub(super) fn location_name(part: Part) -> &'static str {
     match part {
         Part::Panel => "panel",
         Part::AuxiliaryBar => "auxiliarybar",

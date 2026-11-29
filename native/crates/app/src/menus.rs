@@ -136,6 +136,8 @@ pub enum MenuId {
     /// timeline.contribution.ts "Filter Timeline": a toggle per timeline source.
     TimelineFilterSubMenu,
     ViewTitle,
+    /// `MenuId.ViewContainerTitle`: a view container's title actions and `...`, read with `viewContainer` set.
+    ViewContainerTitle,
     ViewItemContext,
     EditorContent,
     /// suggest.ts `suggestWidgetStatusbarMenu`.
@@ -462,6 +464,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.restartFrame", "Restart Frame", "navigation", 10., Some("callStackItemType == 'stackFrame' && restartFrameSupported"), Some("stackFrameSupportsRestart")),
     (MenuId::DebugCallStackContext, None, "debug.copyStackTrace", "Copy Call Stack", "3_modification", 20., Some("callStackItemType == 'stackFrame'"), None),
     (MenuId::DebugCallStackContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "z_commands", 50., Some("inDebugMode && debugState == 'stopped' && callStackItemType == 'stackFrame' && disassembleRequestSupported"), Some("focusedStackFrameHasInstructionReference")),
+    // debugViewlet.ts: the Run and Debug container's title. shortcut: the docked toolbar's items (debugToolBar.ts) wait for `debug.toolBarLocation` docked (ledger debug row).
+    (MenuId::ViewContainerTitle, None, "workbench.action.debug.start", "Start Debugging", "navigation", 10., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked') && (!config.debug.hideLauncherWhileDebugging || !inDebugMode)"), Some("debugState != 'initializing'")),
+    (MenuId::ViewContainerTitle, None, "workbench.action.debug.configure", "Open 'launch.json'", "navigation", 20., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked')"), Some("debugUx != 'simple'")),
+    (MenuId::ViewContainerTitle, None, "workbench.action.debug.configure", "Open 'launch.json'", "", 20., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && config.debug.toolBarLocation == 'docked'"), Some("debugUx != 'simple'")),
+    (MenuId::ViewContainerTitle, None, "workbench.action.debug.selectandstart", "Start Additional Session", "", 10., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && (config.debug.toolBarLocation == 'docked' || config.debug.hideLauncherWhileDebugging)"), None),
     // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugVariablesContext/DebugHoverContext/DebugWatchContext, ...)`.
     // shortcut: Set Value, View Binary Data and Break on Value Read/Change/Access wait for their commands (ledger debug row).
     (MenuId::DebugVariablesContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "5_cutcopypaste", 10., None, None),
@@ -902,7 +909,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 48] = [
+const API_MENUS: [(&str, MenuId); 49] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -936,6 +943,7 @@ const API_MENUS: [(&str, MenuId); 48] = [
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),
     ("view/title", MenuId::ViewTitle),
+    ("viewContainer/title", MenuId::ViewContainerTitle),
     ("view/item/context", MenuId::ViewItemContext),
     ("editor/context/copy", MenuId::EditorContextCopy),
     ("editor/context/share", MenuId::EditorContextShare),
@@ -1052,6 +1060,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "editor/content" => Some("contribEditorContentMenu"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
+                "viewContainer/title" => Some("contribViewContainerTitle"),
                 _ => None,
             };
             if let Some(proposal) = proposal.filter(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {
@@ -1088,6 +1097,10 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                     }
                 };
                 let (group, order) = group_and_order(entry["group"].as_str().unwrap_or_default());
+                if menu == MenuId::ViewContainerTitle && !entry["when"].as_str().is_some_and(|when| when.contains("viewContainer == workbench.view.debug")) {
+                    message(Severity::Error, "The `viewContainer/title` menu contribution must check `viewContainer == workbench.view.debug` in its \"when\" clause.".into());
+                    continue;
+                }
                 let when = entry["when"].as_str().and_then(Expr::deserialize);
                 items.push(MenuItem { menu, entry: entry_value, title, group, order, when });
             }
