@@ -1650,7 +1650,7 @@ impl Workbench {
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {
-            return self.testing_side_bar(cx).children(self.testing_contributed_sections(window, cx));
+            return self.testing_side_bar(window, cx).children(self.testing_contributed_sections(window, cx));
         }
         let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         self.explorer_view_container(window, cx)
