@@ -18,7 +18,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 |---|---:|---|
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 19 | branch `port-audit-views` |
+| [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 30 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
 | [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
@@ -99,7 +99,6 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | media_preview.rs:101, :127, :156 | non-file resources; several previews per file; mediaCodecs.ts | contrib/mediaPreview | 3 | M |
 | terminal_view.rs:776, :890 | Ctrl+D exit exception; contributed profiles | contrib/terminal | 3 | M |
 | custom_editors.rs:142, :303, :480, :548 | ask between two defaults; replacement in the closed one's place; user associations; several panels per resource | contrib/customEditor | 3 | M |
-| problems_view.rs:5 | indent guides, focus (multi-select exists) | contrib/markers | 3 | S |
 
 Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays (NSView over Metal); explorer_find.rs:362 filterMatchBorder; logs_actions.rs:46 focus marker; files tooltip line wrapper, pin hover after Cmd+W, compact row folder. logs_actions.rs:56 main.log: one process, no main log; the Open Logs picker lists only logs that exist. Class 4: notebook "Add Cell Output to Chat" (AI).
 
