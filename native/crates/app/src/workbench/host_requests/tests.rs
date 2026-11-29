@@ -4,7 +4,7 @@ use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
-use crate::editor::injected_text::{InjectedText, InjectionOwner};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{Position, Selection};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -83,7 +83,7 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     assert_eq!((decorations.len(), decorations[0].start, decorations[0].end), (1, Position::new(1, 0), Position::new(1, 3)));
     // The `after` text is an inline span: it takes room after "two" instead of being drawn over the line.
     let content = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text_on(1).to_vec());
-    let after = InjectedText { position: Position::new(1, 3), columns: 17., content: " (Current Change)".into(), owner: InjectionOwner::DecorationContent, id: 1, at_range_start: false };
+    let after = InjectedText { position: Position::new(1, 3), columns: 17., content: " (Current Change)".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id: 1, at_range_start: false };
     assert_eq!(content, [after]);
     // A second set replaces the type's decorations; removing the type clears them.
     request("$trySetDecorations", vec![json!(id), json!("TextEditorDecorationType1"), json!([])], cx).unwrap();

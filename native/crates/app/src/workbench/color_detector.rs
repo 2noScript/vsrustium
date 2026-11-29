@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::default_document_colors::{compute_default_document_colors, default_color_presentations};
-use crate::editor::injected_text::{InjectedText, InjectionOwner};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{OpenEditor, Position, char_column, utf16_column};
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
@@ -201,7 +201,7 @@ impl Workbench {
         };
         let limit = self.suggest_setting(editor, "editor.colorDecoratorsLimit").as_u64().unwrap_or(500) as usize;
         let columns = (INNER_WIDTH_EM + 2. * MARGIN_EM) / EDITOR_CHAR_EM;
-        let injections = colors.iter().take(limit).enumerate().map(|(id, color)| InjectedText { position: color.start, columns, content: "\u{a0}".into(), owner: InjectionOwner::Color, id, at_range_start: true }).collect();
+        let injections = colors.iter().take(limit).enumerate().map(|(id, color)| InjectedText { position: color.start, columns, content: "\u{a0}".into(), wrap: WrapWidth::Fixed, owner: InjectionOwner::Color, id, at_range_start: true }).collect();
         let detector = self.color_detector.editors.get_mut(&model_id).expect("checked by the caller");
         detector.limited = (colors.len() > limit).then_some(limit);
         detector.colors = colors;

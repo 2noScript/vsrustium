@@ -339,6 +339,7 @@ fn a_line_breaks_inside_its_injected_text() {
         position: Position::new(0, 3),
         columns: 9.,
         content: "cccc dddd".into(),
+        wrap: crate::editor::injected_text::WrapWidth::Chars,
         owner: crate::editor::injected_text::InjectionOwner::InlayHint,
         id: 0,
         at_range_start: true,

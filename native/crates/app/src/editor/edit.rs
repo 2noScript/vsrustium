@@ -230,7 +230,7 @@ impl OpenEditor {
 
     /// Moves every cursor's head with `step`, which also gets and returns the head's vertical leftover;
     /// a selecting move keeps the anchor's (`SingleCursorState.move`).
-    fn move_cursors(&mut self, select: bool, step: impl Fn(&[String], Selection, isize) -> (Position, isize)) {
+    fn move_cursors(&mut self, select: bool, mut step: impl FnMut(&[String], Selection, isize) -> (Position, isize)) {
         let mut leftovers = Vec::new();
         let mut selections = Vec::new();
         for (index, &selection) in self.selections.iter().enumerate() {
@@ -248,17 +248,26 @@ impl OpenEditor {
         self.leftovers.get(index).copied().unwrap_or_default()
     }
 
-    /// `cursorLeft`/`cursorRight`: a selection collapses to its start or end before the cursor moves.
+    /// `cursorLeft`/`cursorRight`: a selection collapses to its start or end before the cursor moves. A move lands
+    /// after the injections at its new column (`normalizePosition`), then at their cursor stop: going right stops
+    /// after an inlay hint and goes past it with the next char, going left from there skips the stop before it.
     pub fn move_horizontally(&mut self, right: bool, select: bool) {
-        self.move_cursors(select, |lines, selection, _| {
-            let head = match (select || selection.is_empty(), right) {
-                (true, false) => cursor::left(lines, selection.head),
-                (true, true) => cursor::right(lines, selection.head),
-                (false, false) => selection.start(),
-                (false, true) => selection.end(),
+        let mut heads = Vec::new();
+        for (index, &selection) in self.selections.iter().enumerate() {
+            let lines = &self.document().lines;
+            let edge_past = |edge: Position| if edge == selection.head { self.head_past_injections(index) } else { 0 };
+            let (head, past) = match (select || selection.is_empty(), right) {
+                (true, false) if selection.head == Position::default() => (selection.head, 0),
+                (true, false) => (cursor::left(lines, selection.head), usize::MAX),
+                (true, true) => (cursor::right(lines, selection.head), usize::MAX),
+                (false, false) => (selection.start(), edge_past(selection.start())),
+                (false, true) => (selection.end(), edge_past(selection.end())),
             };
-            (head, 0)
-        });
+            heads.push((folding::shown_position(lines, self.folding.hidden(), head, head > selection.head), past));
+        }
+        let mut moved = heads.iter();
+        self.move_cursors(select, |_, _, _| (moved.next().expect("one head per cursor").0, 0));
+        self.set_heads_past_injections(heads);
     }
 
     /// `cursorUp`/`cursorDown`: from a selection's start or end, keeping the visible column through short lines.
@@ -276,6 +285,14 @@ impl OpenEditor {
             };
             cursor::vertical(lines, &hidden, from, leftover, down, tab_size)
         });
+        self.set_heads_past_all_injections(down);
+    }
+
+    /// Every head after the injections at it or before them, then at their cursor stop: `MoveOperations.down` and
+    /// the line's or document's end land after them (`RightOfInjectedText`, the view line's max column).
+    pub(super) fn set_heads_past_all_injections(&mut self, after: bool) {
+        let heads: Vec<_> = self.selections.iter().map(|selection| (selection.head, if after { usize::MAX } else { 0 })).collect();
+        self.set_heads_past_injections(heads);
     }
 
     /// wordOperations.ts `MoveWordCommand`: every cursor's head by word; without `select` the cursor collapses there.
@@ -302,12 +319,14 @@ impl OpenEditor {
             return self.move_to_line_edge_in_view(end, select);
         }
         self.move_cursors(select, |lines, selection, _| (if end { cursor::line_end(lines, selection.head) } else { cursor::line_start(lines, selection.head) }, 0));
+        self.set_heads_past_all_injections(end);
     }
 
     /// `cursorTop`/`cursorBottom`: the primary cursor only.
     pub fn move_to_document_edge(&mut self, end: bool, select: bool) {
         let head = if end { self.last_shown_position() } else { Position::default() };
         self.move_to(head, select);
+        self.set_heads_past_all_injections(end);
     }
 
     pub fn select_all(&mut self) {
