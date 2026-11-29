@@ -642,6 +642,16 @@ fn ghost_text_shows_after_a_trigger(cx: &mut TestAppContext) {
     assert_eq!(view(&workbench, cx), "foo[bar]");
 }
 
+/// `getDefaultRange` (provideInlineCompletions.ts): an item without a range replaces from the word start to the line end.
+#[gpui::test]
+fn an_item_without_a_range_replaces_up_to_the_line_end(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-default-range", "foo)");
+    set_carets(&workbench, cx, &[(0, 3)]);
+    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+    provide(&receiver, json!([{ "insertText": "foobar)", "idx": 0 }]), cx);
+    assert_eq!(view(&workbench, cx), "foo[bar])");
+}
+
 /// "Ghost text is shown automatically when configured".
 #[gpui::test]
 fn ghost_text_shows_while_typing(cx: &mut TestAppContext) {
