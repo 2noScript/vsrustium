@@ -18,7 +18,7 @@ use super::Workbench;
 use super::content_hover::{Anchor, HoverSource, MouseTarget, anchor_at};
 use super::debug_service::{answer, on_workbench};
 use crate::debug::session::{State, Variable};
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, utf16_column};
+use crate::editor::{LINE_HEIGHT, OpenEditor, Position, column_x, utf16_column};
 use crate::language_features::Candidate;
 
 #[cfg(test)]
@@ -130,6 +130,14 @@ impl Workbench {
                 }
             });
         }));
+    }
+
+    /// `onEditorMouseMove` on `GUTTER_GLYPH_MARGIN` without Alt: the glyph hover may show, so the lockout clears,
+    /// a held button included; the editor's own listener then hides the debug hover.
+    pub(super) fn debug_hover_glyph_margin_moved(&mut self) {
+        if self.debug.state() == State::Stopped && !self.debug_hover.alt_pressed {
+            self.debug_hover.lockout = false;
+        }
     }
 
     /// `onMouseLeave`: leaving the editor for anywhere but the widget hides it.
@@ -729,11 +737,13 @@ pub(super) fn exact_expression_start_and_end(line: &str, loose_start: usize, loo
 }
 
 /// mouseTarget.ts `createMouseTargetFromHitTestPosition`'s position on the text: the caret position nearest the
-/// mouse, as the empty anchor there; `None` past the line's end.
-// shortcut: a tab's nearest boundary is taken half a column from the mouse, not half the tab; upgrade when a hover misses after a tab.
+/// mouse, the character's end once the mouse passes its middle, as the empty anchor there; `None` past the line's end.
 fn hover_position(editor: &OpenEditor, line: usize, visible: f32) -> Option<Anchor> {
     let under = anchor_at(editor, line, visible)?;
-    let column = anchor_at(editor, line, visible + 0.5).map_or(under.end.max(under.start), |nearest| nearest.start);
+    let text = &editor.document().lines[line];
+    let tab_size = editor.document().indentation.tab_size;
+    let (left, right) = (column_x(text, under.start, tab_size), column_x(text, under.end, tab_size));
+    let column = if visible - left < (right - left) / 2. { under.start } else { under.end };
     Some(Anchor { start: column, end: column, ..under })
 }
 
