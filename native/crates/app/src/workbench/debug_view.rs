@@ -12,7 +12,7 @@ use super::Workbench;
 use super::call_stack_menu::CallStackItem;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
-use crate::debug::session::{State, Variable};
+use crate::debug::session::{Session, StackFrame, State, Variable};
 use crate::input_box::InputBox;
 
 pub(super) const DEBUG_CONTAINER: &str = "workbench.view.debug";
@@ -493,26 +493,34 @@ impl Workbench {
     fn call_stack_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut rows = Vec::new();
         let call_stack_menu = |item: CallStackItem| cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_call_stack_menu(&item, gpui::Bounds::new(event.position, Default::default()), window, cx));
-        let several = self.debug.sessions.iter().filter(|session| session.parent.is_none() || session.options["compact"] != true).count() > 1;
+        let sessions = &self.debug.sessions;
+        // callStackView.ts `getChildren`: one session shows its threads; more show the root sessions as rows.
+        // shortcut: no sticky `isMultiSessionView`, a parent left alone by its ended child loses its row.
+        let several = sessions.len() > 1;
+        let mut shown = Vec::new();
+        match several {
+            true => sessions.iter().filter(|session| session.parent.is_none()).for_each(|root| shown_call_stack_sessions(sessions, root, 0, &mut shown)),
+            false => shown.extend(sessions.first().map(|session| (session, 0))),
+        }
         let label_background = self.color("debugView.stateLabelBackground");
         let label_foreground = self.color("debugView.stateLabelForeground");
         let description = self.color("descriptionForeground");
         let state_label = |text: String| div().ml_auto().mr(px(8.)).px(px(4.)).rounded(px(3.)).text_size(px(10.)).bg(label_background).text_color(label_foreground).child(text.to_uppercase());
-        for session in &self.debug.sessions {
-            let depth = usize::from(several);
+        for (session, session_depth) in shown {
+            let depth = session_depth + usize::from(several);
             if several {
-                let state = match session.state(None) {
-                    State::Stopped => "Paused".to_owned(),
-                    State::Running => "Running".into(),
-                    State::Initializing => "Initializing".into(),
-                    State::Inactive => String::new(),
-                };
+                // `SessionsRenderer`: the state of the session's first stopped thread.
+                let state = session.threads.iter().find(|thread| thread.stopped).map_or_else(|| "Running".to_owned(), |thread| thread.state_label());
+                // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label1`.
+                let state = state.split(' ').map(|word| word.chars().next().map_or_else(String::new, |first| first.to_uppercase().chain(word.chars().skip(1)).collect())).collect::<Vec<_>>().join(" ");
+                let state = div().flex_none().ml_auto().mr(px(8.)).px(px(4.)).rounded(px(3.)).text_size(px(12.)).bg(label_background).text_color(label_foreground).child(state);
                 let item = CallStackItem::Session(session.id.clone());
-                rows.push(self.debug_row(format!("session/{}", session.id), 0, Some(true)).child(self.icon("debug-alt-small", 16., 16., self.foreground_or("icon.foreground"))).child(session.name.clone()).child(state_label(state)).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
+                rows.push(self.debug_row(format!("session/{}", session.id), session_depth, Some(true)).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
             }
             for thread in &session.threads {
                 let thread_key = format!("thread/{}/{}", session.id, thread.id);
-                let show_thread = session.threads.len() > 1 || several;
+                // "Only show the threads in the call stack if there is more than 1 thread."
+                let show_thread = session.threads.len() > 1;
                 if show_thread {
                     let item = CallStackItem::Thread(session.id.clone(), thread.id);
                     rows.push(self.debug_row(thread_key.clone(), depth, Some(true)).child(thread.name.clone()).child(state_label(thread.state_label())).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
@@ -527,12 +535,14 @@ impl Workbench {
                     let shown_key = format!("deemphasized/{}/{}", session.id, frame.id);
                     let run = frames[index - 1..].iter().take_while(|frame| frame.deemphasized() && frame.source.is_object()).count();
                     if run > 1 && !self.debug_view.expanded.contains(&shown_key) {
-                        let keys: Vec<String> = frames[index - 1..index - 1 + run].iter().map(|frame| format!("deemphasized/{}/{}", session.id, frame.id)).collect();
+                        let folded = &frames[index - 1..index - 1 + run];
+                        let keys: Vec<String> = folded.iter().map(|frame| format!("deemphasized/{}/{}", session.id, frame.id)).collect();
+                        let label = show_more_label(folded);
                         rows.push(
                             self.debug_row(format!("more-frames/{}/{}", session.id, frame.id), frame_depth, None)
                                 .justify_center()
-                                .text_color(self.color("descriptionForeground"))
-                                .child(format!("Show {run} More Stack Frames"))
+                                .text_color(self.color("textLink.foreground"))
+                                .child(div().opacity(0.5).child(label))
                                 .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                                     workbench.debug_view.expanded.extend(keys.iter().cloned());
                                     cx.notify();
@@ -763,6 +773,38 @@ impl Workbench {
     }
 }
 
+/// The session rows under `session` with their depth, merging a session into its only child session when that one is
+/// compressible, as `CallStackCompressionDelegate` does: the merged row shows the last session.
+fn shown_call_stack_sessions<'a>(sessions: &'a [Session], session: &'a Session, depth: usize, shown: &mut Vec<(&'a Session, usize)>) {
+    let children = |parent: &Session| sessions.iter().filter(|child| child.parent.as_deref() == Some(parent.id.as_str())).collect::<Vec<_>>();
+    let compressible = |session: &Session| session.options["compact"] == true || sessions.iter().any(|child| child.parent.as_deref() == Some(session.id.as_str()) && child.options["compact"] == true);
+    let mut last = session;
+    loop {
+        let child_sessions = children(last);
+        let other_children = match last.threads.as_slice() {
+            [thread] => thread.frames.len(),
+            threads => threads.len(),
+        };
+        match child_sessions.as_slice() {
+            [only] if other_children == 0 && compressible(only) => last = only,
+            _ => break,
+        }
+    }
+    shown.push((last, depth));
+    for child in children(last) {
+        shown_call_stack_sessions(sessions, child, depth + 1, shown);
+    }
+}
+
+/// `ShowMoreRenderer`: the folded frames' common source `origin`, as js-debug's "Skipped by skipFiles", else their count.
+fn show_more_label(frames: &[StackFrame]) -> String {
+    let origin = frames[0].source["origin"].as_str().filter(|origin| frames.iter().all(|frame| frame.source["origin"].as_str() == Some(*origin)));
+    match origin {
+        Some(origin) => format!("Show {} More: {origin}", frames.len()),
+        None => format!("Show {} More Stack Frames", frames.len()),
+    }
+}
+
 /// `command:` links of welcome content: the id and its JSON arguments.
 fn command_link(link: &str) -> (String, Vec<Value>) {
     let link = link.strip_prefix("command:").unwrap_or(link);
@@ -870,6 +912,32 @@ mod tests {
         };
         assert!(!hint_after(3999, cx), "the hint waits for the 4s hintDelayer");
         assert!(hint_after(1, cx));
+    }
+
+    /// callStackView.ts `ShowMoreRenderer`.
+    #[test]
+    fn folded_frames_name_their_common_origin() {
+        let frame = |source: Value| StackFrame { source, ..Default::default() };
+        let skipped = || frame(json!({ "path": "/n.js", "origin": "Skipped by skipFiles" }));
+        assert_eq!(show_more_label(&[skipped(), skipped()]), "Show 2 More: Skipped by skipFiles");
+        assert_eq!(show_more_label(&[skipped(), frame(json!({ "path": "/a.js" }))]), "Show 2 More Stack Frames");
+        assert_eq!(show_more_label(&[frame(json!({ "path": "/a.js" }))]), "Show 1 More Stack Frames");
+    }
+
+    /// callStackView.ts `getChildren` with `CallStackCompressionDelegate`: js-debug's parent session and its compact
+    /// child are one row showing the child; a session that is not compact keeps its own row.
+    #[test]
+    fn a_compact_child_session_merges_into_its_parent_row() {
+        let session = |id: &str, options: Value| crate::debug::session::Session::new(id.into(), 1, json!({ "name": id }), json!({}), None, options);
+        let mut child = session("app.js", json!({ "parentSessionID": "launch", "compact": true }));
+        child.set_threads(&[json!({ "id": 1, "name": "main" })]);
+        let sessions = [session("launch", json!({})), child, session("worker", json!({ "parentSessionID": "app.js" })), session("other", json!({}))];
+        let mut shown = Vec::new();
+        for root in sessions.iter().filter(|session| session.parent.is_none()) {
+            shown_call_stack_sessions(&sessions, root, 0, &mut shown);
+        }
+        let shown: Vec<_> = shown.iter().map(|(session, depth)| (session.id.as_str(), *depth)).collect();
+        assert_eq!(shown, [("app.js", 0), ("worker", 1), ("other", 0)]);
     }
 
     #[test]
