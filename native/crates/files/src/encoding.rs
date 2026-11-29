@@ -229,23 +229,23 @@ pub fn encode(text: &str, encoding: &str, add_bom: bool) -> Vec<u8> {
 }
 
 /// `EncodingOracle.getPreferredReadEncoding`: the encoding a resource is read with, from the requested encoding,
-/// the detected one and `files.encoding`.
-pub fn read_encoding(settings: &Settings, path: Option<&Path>, requested: Option<&str>, detected: Option<&str>) -> String {
+/// the detected one and `files.encoding` of the resource's file and language.
+pub fn read_encoding(settings: &Settings, resource: &Overrides, requested: Option<&str>, detected: Option<&str>) -> String {
     let preferred = match (requested, detected) {
         // A file read as UTF-8 keeps its BOM.
         (Some(UTF8), Some(UTF8_WITH_BOM)) => Some(UTF8_WITH_BOM),
         (Some(requested), _) => Some(requested),
         (None, Some(detected)) => Some(detected),
         // Without a detected BOM a `utf8bom` file can only be UTF-8.
-        (None, None) if configured(settings, path) == UTF8_WITH_BOM => Some(UTF8),
+        (None, None) if configured(settings, resource) == UTF8_WITH_BOM => Some(UTF8),
         (None, None) => None,
     };
-    validated(settings, path, preferred)
+    validated(settings, resource, preferred)
 }
 
 /// `EncodingOracle.getWriteEncoding`: the encoding a resource is written with, and whether a BOM goes first.
-pub fn write_encoding(settings: &Settings, path: Option<&Path>, requested: Option<&str>) -> (String, bool) {
-    let encoding = validated(settings, path, requested);
+pub fn write_encoding(settings: &Settings, resource: &Overrides, requested: Option<&str>) -> (String, bool) {
+    let encoding = validated(settings, resource, requested);
     let add_bom = has_bom(&encoding);
     (encoding, add_bom)
 }
@@ -257,11 +257,11 @@ pub fn has_bom(encoding: &str) -> bool {
 
 /// `getValidatedEncodingForResource`: the override, else the preferred encoding, else `files.encoding`; UTF-8 when
 /// iconv-lite does not know it.
-fn validated(settings: &Settings, path: Option<&Path>, preferred: Option<&str>) -> String {
-    let encoding = match (is_utf8_override(settings, path), preferred) {
+fn validated(settings: &Settings, resource: &Overrides, preferred: Option<&str>) -> String {
+    let encoding = match (is_utf8_override(settings, resource.resource), preferred) {
         (true, _) => UTF8.to_string(),
         (false, Some(preferred)) => preferred.to_string(),
-        (false, None) => configured(settings, path),
+        (false, None) => configured(settings, resource),
     };
     match encoding.as_str() {
         "" => UTF8.to_string(),
@@ -270,9 +270,9 @@ fn validated(settings: &Settings, path: Option<&Path>, preferred: Option<&str>) 
     }
 }
 
-// shortcut: `files.encoding` of a language (`"[lang]": {...}`) is not read; textResourceConfigurationService resolves the resource's language first.
-pub fn configured(settings: &Settings, path: Option<&Path>) -> String {
-    let value = settings.get_value(Some("files.encoding"), &Overrides { resource: path, ..Overrides::default() });
+/// textResourceConfigurationService `getValue(resource, 'files.encoding')`: `resource` names the file and its language.
+pub fn configured(settings: &Settings, resource: &Overrides) -> String {
+    let value = settings.get_value(Some("files.encoding"), resource);
     value.as_ref().and_then(|value| value.as_str()).unwrap_or_default().to_string()
 }
 
@@ -385,6 +385,20 @@ mod tests {
         assert_eq!(decode(&[0xB0, 0xE1], "cp437"), "░ß");
         assert_eq!(encode("░ß", "cp437", false), [0xB0, 0xE1]);
         assert_eq!(encode("Hello", "foobar123", false), b"Hello");
+    }
+
+    #[test]
+    fn files_encoding_of_the_resource_language_wins() {
+        let user_home = std::env::temp_dir().join(format!("vsrustium-encoding-language-{}", std::process::id()));
+        std::fs::create_dir_all(&user_home).unwrap();
+        std::fs::write(user_home.join("settings.json"), r#"{ "files.encoding": "windows1252", "[markdown]": { "files.encoding": "iso88591" } }"#).unwrap();
+        let settings = Settings::load(config::registry::Registry::with_extensions(&[]), user_home.clone(), None);
+        let path = Path::new("/tmp/notes.md");
+        let markdown = Overrides { resource: Some(path), override_identifier: Some("markdown") };
+        assert_eq!(read_encoding(&settings, &markdown, None, None), "iso88591");
+        assert_eq!(write_encoding(&settings, &markdown, None).0, "iso88591");
+        assert_eq!(read_encoding(&settings, &Overrides { resource: Some(path), override_identifier: None }, None, None), "windows1252");
+        std::fs::remove_dir_all(user_home).unwrap();
     }
 
     #[test]

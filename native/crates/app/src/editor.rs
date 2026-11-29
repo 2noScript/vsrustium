@@ -127,6 +127,14 @@ impl Indentation {
 #[cfg(test)]
 const DEFAULT_INDENTATION: Indentation = Indentation { tab_size: 4, indent_size: None, insert_spaces: true };
 
+/// textResourceConfiguration.ts `getLanguage` of a resource without a model: `files.associations`, else
+/// `guessLanguageIdByFilepathOrFirstLine` by its path alone.
+pub fn language_of_path(scheme: &str, path: &Path, languages: &Languages, settings: &Settings) -> Option<String> {
+    let associations = settings.get_value(Some("files.associations"), &Overrides::default()).unwrap_or_default();
+    let (uri_path, _) = split_query(scheme, path);
+    Languages::configured_language(&associations, uri_path).or_else(|| languages.guess_language(uri_path, "").map(str::to_string))
+}
+
 impl TextDocument {
     pub fn read(path: &Path, languages: &Languages, settings: &Settings) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
@@ -138,14 +146,15 @@ impl TextDocument {
     pub fn from_bytes(scheme: &str, path: &Path, bytes: &[u8], requested: Option<&str>, languages: &Languages, settings: &Settings) -> Self {
         let resource = on_disk(scheme).then_some(path);
         let detected = crate::encoding_guess::detect(bytes, settings, resource, false);
-        let encoding = encoding::read_encoding(settings, resource, requested, detected.as_deref());
+        let language = language_of_path(scheme, path, languages, settings);
+        let encoding = encoding::read_encoding(settings, &Overrides { resource, override_identifier: language.as_deref() }, requested, detected.as_deref());
         let text = encoding::decode(bytes, &encoding);
         Self::from_text(scheme, path, &text, encoding, None, languages, settings)
     }
 
     /// An untitled model (untitledTextEditorModel.ts): `language_id` or the language of its name and first line.
     pub fn untitled(path: &Path, text: &str, language_id: Option<&str>, languages: &Languages, settings: &Settings) -> Self {
-        let (encoding, _) = encoding::write_encoding(settings, None, None);
+        let (encoding, _) = encoding::write_encoding(settings, &Overrides { resource: None, override_identifier: language_id }, None);
         Self::from_text("untitled", path, text, encoding, language_id, languages, settings)
     }
 
