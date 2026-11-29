@@ -16,6 +16,7 @@ use super::text_files::SaveOptions;
 use serde_json::json;
 
 use crate::editor::save_participants::SaveParticipants;
+use crate::editor::edit_stack::UndoElement;
 use crate::editor::{ContentChanged, Position, uri_string, utf16_column};
 use crate::local_history;
 
@@ -162,10 +163,22 @@ impl Workbench {
     }
 
     /// workingCopyHistoryTracker.ts `onDidSave`: the saved file goes into the local history with its modification
-    /// time. shortcut: every save has the "File Saved" source, where upstream names a save after an undo or redo
-    /// with the undo stack's label (`resolveSourceFromUndoRedo`).
+    /// time, its source from the undo stack (`resolveSourceFromUndoRedo`).
     pub(super) fn add_local_history_entry(&self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
         let Ok(metadata) = std::fs::metadata(path) else { return };
+        let source = self.editors.model(scheme, path).and_then(|model| {
+            let undo_redo = model.text_model().undo_redo.clone();
+            let undo_redo = undo_redo.borrow();
+            let key = model.undo_key();
+            match undo_redo.last_element_and_label(&key) {
+                // Typing and workspace text edits are `undoredo.textBufferEdit`: a plain save.
+                // shortcut: rename's and code actions' own codes and labels are not ported, so they save plainly too.
+                Some((UndoElement::Model(_) | UndoElement::MultiModel(_), _)) => None,
+                Some((_, label)) => Some(label.to_owned()),
+                None if undo_redo.has_elements(&key) => Some("undoRedo.source".to_owned()),
+                None => None,
+            }
+        });
         let settings = self.settings.lock().unwrap();
         let Some(limits) = local_history::tracked(&settings, path, metadata.len()) else { return };
         let history_home = settings.user_home().join("History");
@@ -173,7 +186,7 @@ impl Workbench {
         let timestamp = metadata.modified().ok().and_then(|modified| modified.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as i64);
         let (resource, path) = (uri_string(scheme, path), path.to_path_buf());
         let added = cx.background_executor().spawn(async move {
-            if let Err(error) = local_history::add_entry(&history_home, &resource, &path, None, None, timestamp, &limits) {
+            if let Err(error) = local_history::add_entry(&history_home, &resource, &path, source.as_deref(), None, timestamp, &limits) {
                 eprintln!("local history of {}: {error}", path.display());
             }
         });
