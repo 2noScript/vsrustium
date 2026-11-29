@@ -176,7 +176,7 @@ fn failed_update_version(user_data: &Path, commit: &str) -> Option<String> {
 }
 
 /// unattendedRestartScheduler.ts `SESSION_ARGUMENTS`: the relaunch drops them or discards the saved layout.
-const SESSION_ARGUMENTS: [&str; 9] = ["disable-extensions", "disable-extension", "disable-layout-restore", "enable-proposed-api", "inspect-extensions", "inspect-brk-extensions", "profile", "profile-temp", "use-inmemory-secretstorage"];
+pub(crate) const SESSION_ARGUMENTS: [&str; 9] = ["disable-extensions", "disable-extension", "disable-layout-restore", "enable-proposed-api", "inspect-extensions", "inspect-brk-extensions", "profile", "profile-temp", "use-inmemory-secretstorage"];
 
 /// updateRelaunchArguments.ts `RELAUNCH_STRING_ARGUMENTS` and `RELAUNCH_FLAG_ARGUMENTS`, which the macOS updater's
 /// relaunch drops (it passes no arguments).
@@ -210,9 +210,11 @@ fn window_blockers(workbench: &Workbench) -> Vec<&'static str> {
     if workbench.user_data_profiles.state.as_ref().is_some_and(|state| state.current.is_transient) {
         blockers.push("window.temporaryProfile");
     }
-    // The window's own `SESSION_ARGUMENTS`: the port's windows keep only `--profile` and `--profile-temp`.
-    if workbench.cli_profile.name.is_some() || workbench.cli_profile.temp {
+    if workbench.cli_profile.session_arguments {
         blockers.push("window.launchArguments");
+    }
+    if workbench.cli_profile.launched_from_cli {
+        blockers.push("window.launchedFromCli");
     }
     blockers
 }
@@ -498,9 +500,13 @@ mod tests {
         let (workbench, cx) = workbench(cx);
         workbench.update(cx, |workbench, _| {
             assert_eq!(window_blockers(workbench), Vec::<&str>::new());
+            // NewWindowWithProfileAction: a profile picked in the window is no argument of a command line.
+            workbench.cli_profile = crate::CliProfile { name: Some("Work".into()), ..Default::default() };
+            assert_eq!(window_blockers(workbench), Vec::<&str>::new());
             workbench.extension_development = true;
-            workbench.cli_profile.temp = true;
-            assert_eq!(window_blockers(workbench), ["window.extensionDevelopment", "window.launchArguments"]);
+            let command_line = ["code", "--disable-extensions", "."].map(String::from);
+            workbench.cli_profile = crate::CliProfile::from_args(&command_line, true);
+            assert_eq!(window_blockers(workbench), ["window.extensionDevelopment", "window.launchArguments", "window.launchedFromCli"]);
         });
     }
 

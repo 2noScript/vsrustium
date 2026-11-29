@@ -257,7 +257,7 @@ fn main() -> anyhow::Result<()> {
         true => Arc::new(Mutex::new(storage::Storage::in_memory())),
         false => Arc::new(Mutex::new(open_shared_storage(flag_value("--shared-data-dir").map(PathBuf::from))?)),
     };
-    let cli_profile = CliProfile::from_args(&args);
+    let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
     // app.ts: a start with a forced profile opens only its new empty window.
     let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     let app = AppState { args: args.clone(), runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
@@ -364,17 +364,25 @@ pub(crate) struct WindowRequest {
 }
 
 /// `--profile <name>` and `--profile-temp`: windowsMainService.ts `forceProfile` and `forceTempProfile`, given only
-/// to the windows a command line opens, never to the ones opened later from the menu.
+/// to the windows a command line opens, never to the ones opened later from the menu. With what the window's
+/// `config` tells unattendedRestartScheduler.ts `getWindowBlockers` of that command line.
 #[derive(Default, Clone)]
 pub(crate) struct CliProfile {
     pub name: Option<String>,
     pub temp: bool,
+    /// `hasSessionArguments(window.config)`.
+    pub session_arguments: bool,
+    /// `isLaunchedFromCli(window.config.userEnv)`.
+    pub launched_from_cli: bool,
 }
 
 impl CliProfile {
-    pub fn from_args(args: &[String]) -> CliProfile {
+    /// `args` with the program first, as `std::env::args`.
+    pub fn from_args(args: &[String], launched_from_cli: bool) -> CliProfile {
         let name = args.iter().position(|arg| arg == "--profile").and_then(|i| args.get(i + 1)).cloned();
-        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp") }
+        let parsed = argv::parse_and_validate(args.get(1..).unwrap_or_default()).map(|(parsed, _)| parsed).unwrap_or_default();
+        let session_arguments = workbench::unattended_restart::SESSION_ARGUMENTS.iter().any(|id| parsed.flag(id));
+        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli }
     }
 
     pub fn is_forced(&self) -> bool {

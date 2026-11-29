@@ -51,6 +51,21 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "c" }] }"#).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
     assert_eq!(folder_names(cx), ["a", "c"], "an edit of the workspace file on disk changes the folders");
+
+    // workspaceCommands.ts PICK_WORKSPACE_FOLDER_COMMAND_ID: each folder shows the theme's ROOT_FOLDER icon.
+    let icons = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.removeRootFolder", Vec::new(), window, cx);
+        let picker = workbench.quick_inputs.current().expect("the folder picker shows");
+        assert_eq!(picker.placeholder.as_deref(), Some("Select workspace folder"));
+        let mut icons = Vec::new();
+        for entry in picker.items() {
+            if let crate::quick_input::Entry::Item(item) = entry {
+                icons.push((item.file_icon.clone(), item.root_folder_icon));
+            }
+        }
+        icons
+    });
+    assert_eq!(icons, [(Some(dir.join("a")), true), (Some(dir.join("c")), true)]);
 }
 
 /// nativeWorkspaceEditingService.ts `enterWorkspace`: a folder added to a folder window enters an untitled workspace
@@ -105,4 +120,37 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "saved (Workspace)");
     assert!(!untitled.exists(), "entering the saved workspace deletes the untitled one");
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+}
+
+/// abstractWorkspaceEditingService.ts `createAndEnterWorkspace` and `saveWorkspaceAs`: a window on a profile other
+/// than the default gives it to the untitled workspace it creates and to the file it saves the workspace as.
+#[gpui::test]
+fn a_new_workspace_keeps_the_window_profile(cx: &mut TestAppContext) {
+    use crate::user_data_profile::UserDataProfilesService;
+    let user_data = crate::workbench::user_data_profile::tests::profiles_service(&crate::test_name(), cx);
+    let dir = user_data.join("folders");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    cx.update(|cx| {
+        let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+    });
+    let mut request = crate::WindowRequest::default();
+    request.profile.name = Some("Work".into());
+    let handle = cx.update(|cx| crate::workbench::user_data_profile::tests::open_window(request, cx));
+    let profile_of = |file: &Path, cx: &mut TestAppContext| {
+        let workspace = storage::profiles::WorkspaceId::Uri(crate::editor_history::file_uri_string(file));
+        cx.read(|cx| cx.global::<UserDataProfilesService>().profiles.profile_for_workspace(&workspace).map(|profile| profile.name.clone()))
+    };
+
+    handle.update(cx, |workbench, window, cx| workbench.create_and_enter_workspace(vec![(dir.join("a"), None)], None, window, cx)).unwrap();
+    // The folder change restarts the file watcher, whose thread reports to the test scheduler.
+    cx.executor().allow_parking();
+    cx.run_until_parked();
+    let untitled = handle.read_with(cx, |workbench, _| workbench.workspace().unwrap().file.clone().unwrap()).unwrap();
+    assert_eq!(profile_of(&untitled, cx).as_deref(), Some("Work"));
+
+    let target = dir.join("saved.code-workspace");
+    handle.update(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(profile_of(&target, cx).as_deref(), Some("Work"));
 }

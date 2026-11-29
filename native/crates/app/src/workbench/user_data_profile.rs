@@ -39,7 +39,7 @@ impl Workbench {
         self.commands.register("workbench.profiles.actions.deleteProfile", |workbench, _, window, cx| workbench.show_delete_profiles(window, cx));
         self.commands.register("workbench.profiles.actions.newWindowWithProfile", |workbench, _, window, cx| workbench.show_new_window_with_profile(window, cx));
         self.commands.register("workbench.profiles.actions.createTemporaryProfile", |_, _, _, cx| {
-            open_profile_window(CliProfile { name: None, temp: true }, cx);
+            open_profile_window(CliProfile { temp: true, ..CliProfile::default() }, cx);
             Outcome::done()
         });
         self.commands.register("workbench.profiles.actions.cleanupProfiles", |workbench, _, _, cx| {
@@ -181,7 +181,7 @@ impl Workbench {
             let open_id = open_profile_command(&profile.name);
             let name = profile.name.clone();
             let registration = self.commands.register(open_id.clone(), move |_, _, _, cx| {
-                open_profile_window(CliProfile { name: Some(name.clone()), temp: false }, cx);
+                open_profile_window(CliProfile { name: Some(name.clone()), ..CliProfile::default() }, cx);
                 Outcome::done()
             });
             registrations.push((open_id, registration));
@@ -268,7 +268,7 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(handle))) = picked.await else { return };
             let name = profiles[handle.as_u64().expect("a handle") as usize].name.clone();
-            let _ = workbench.update(cx, |_, cx| open_profile_window(CliProfile { name: Some(name), temp: false }, cx));
+            let _ = workbench.update(cx, |_, cx| open_profile_window(CliProfile { name: Some(name), ..CliProfile::default() }, cx));
         })
         .detach();
         Outcome::done()

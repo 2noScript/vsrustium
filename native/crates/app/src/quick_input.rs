@@ -104,6 +104,8 @@ pub struct Item {
     pub file_icon: Option<PathBuf>,
     /// `FileKind.FOLDER` for `file_icon`: the folder icon of the theme.
     pub folder_icon: bool,
+    /// `FileKind.ROOT_FOLDER` for `file_icon`: the root folder icon of the theme.
+    pub root_folder_icon: bool,
     /// `iconClasses` of a language (`getIconClassesForLanguageId`).
     pub language_icon: Option<String>,
     pub buttons: Vec<Button>,
