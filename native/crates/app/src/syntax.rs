@@ -9,7 +9,7 @@ use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, StrikethroughStyle
 use serde_json::{Map, Value, json};
 use textmate::{Grammar, State, Token};
 
-use crate::brackets::{BracketGuide, BracketGuideOptions, BracketRange, DocumentBrackets, Span};
+use crate::brackets::{BracketGuide, BracketGuideOptions, BracketRange, DocumentBrackets, LineBracket, Span, line_brackets};
 use crate::languages::Languages;
 use crate::theme::{Theme, ThemeKind};
 
@@ -103,6 +103,10 @@ struct TokenStore {
     tokens: Vec<Vec<Token>>,
     end_states: Vec<Option<State>>,
     invalid: InvalidLines,
+    /// Each line's brackets under the drawing theme, and under the empty theme `pairs` reads, until its text or
+    /// tokens change.
+    brackets: Vec<Option<Vec<LineBracket>>>,
+    plain_brackets: Vec<Option<Vec<LineBracket>>>,
 }
 
 impl TokenStore {
@@ -112,6 +116,8 @@ impl TokenStore {
         self.end_states = vec![None; line_count];
         self.invalid = InvalidLines::default();
         self.invalid.add_range(0..line_count);
+        self.brackets = vec![None; line_count];
+        self.plain_brackets = vec![None; line_count];
     }
 
     /// `setEndState`: an end state that changed makes the next line's end state untrusted.
@@ -309,10 +315,10 @@ impl Tokenization {
     }
 
     /// The bracket pairs of the document in `language`, also without a grammar.
-    // shortcut: pairs the whole document per call, where upstream queries its incremental bracket tree.
+    // shortcut: pairs all lines' brackets per call, where upstream queries its incremental bracket tree.
     pub fn pairs(&self, languages: &Languages, lines: &[String], language: &str) -> DocumentBrackets {
         if self.grammar.is_some() {
-            return self.document_brackets(&textmate::Theme::new(&[]), languages, lines);
+            return self.document_brackets(&textmate::Theme::new(&[]), languages, lines, true);
         }
         // nullTokenize: one Other token over each line, in the model's language.
         let style = textmate::Style { font_style: 0, foreground: 0, background: 0 };
@@ -346,8 +352,8 @@ impl Tokenization {
     /// `acceptChange` after an edit that replaced lines `start..=end` by `new_line_count` lines: their end states
     /// are untrusted, the last one kept to compare with; the first line keeps its stale tokens, the others have none
     /// until tokenized. The bracket pairs are dropped.
-    // shortcut: re-pairs all brackets, where upstream updates its BracketPairsTree incrementally; upgrade when typing in
-    // large files lags.
+    // shortcut: pairs the brackets of all lines again (6.5 ms for 78k brackets), where upstream's BracketPairsTree reuses
+    // the unchanged nodes; upgrade when the typing_latency_on_a_large_file gate fails on the pairing.
     pub fn accept_edit(&mut self, start: usize, end: usize, new_line_count: usize) {
         self.brackets = OnceCell::new();
         let store = self.lines.get_mut();
@@ -357,6 +363,8 @@ impl Tokenization {
         store.tokens.splice(start + 1..=end, (1..new_line_count).map(|_| Vec::new()));
         store.end_states.splice(start..end, (1..new_line_count).map(|_| None));
         store.invalid.add_range_and_resize(start..end + 1, new_line_count);
+        store.brackets.splice(start..=end, (0..new_line_count).map(|_| None));
+        store.plain_brackets.splice(start..=end, (0..new_line_count).map(|_| None));
     }
 
     /// tokenization.ts `ForceRetokenizeAction`: `resetTokenization`, then `forceTokenization` of every line.
@@ -381,21 +389,27 @@ impl Tokenization {
     /// The bracket pairs hold token styles of the theme they were paired under.
     pub fn theme_changed(&mut self) {
         self.brackets = OnceCell::new();
+        self.lines.get_mut().brackets.fill(None);
     }
 
     fn brackets(&self, theme: &Theme, languages: &Languages, lines: &[String]) -> &DocumentBrackets {
-        self.brackets.get_or_init(|| self.document_brackets(&theme.tokens, languages, lines))
+        self.brackets.get_or_init(|| self.document_brackets(&theme.tokens, languages, lines, false))
     }
 
     /// The bracket pairs over the tokens as they are, as bracketPairsTree.ts reads the token store while the background
     /// tokenizer runs: a line not tokenized yet holds no brackets. The lines an edit left untrusted are tokenized first,
-    /// `BRACKET_TOKENIZE_LINES` at most, so the edited line's brackets count.
-    fn document_brackets(&self, theme: &textmate::Theme, languages: &Languages, lines: &[String]) -> DocumentBrackets {
+    /// `BRACKET_TOKENIZE_LINES` at most, so the edited line's brackets count. Only lines whose text or tokens changed
+    /// are read again; `plain` picks the brackets under the empty theme.
+    fn document_brackets(&self, theme: &textmate::Theme, languages: &Languages, lines: &[String], plain: bool) -> DocumentBrackets {
         self.tokenize_for(lines, Duration::MAX, BRACKET_TOKENIZE_LINES);
-        let tokenized = self.synced(lines);
-        let mut spans = Vec::new();
-        for (text, tokens) in lines.iter().zip(&tokenized.tokens) {
-            let line_spans = tokens
+        let mut store = self.synced(lines);
+        let store = &mut *store;
+        let cache = if plain { &mut store.plain_brackets } else { &mut store.brackets };
+        for ((text, tokens), brackets) in lines.iter().zip(&store.tokens).zip(cache.iter_mut()) {
+            if brackets.is_some() {
+                continue;
+            }
+            let spans: Vec<_> = tokens
                 .iter()
                 .map(|token| Span {
                     end: token.end,
@@ -405,9 +419,11 @@ impl Tokenization {
                     style: theme.style(&token.scopes),
                 })
                 .collect();
-            spans.push((text.as_str(), line_spans));
+            *brackets = Some(line_brackets(text, &spans, &languages.brackets));
         }
-        DocumentBrackets::new(&spans, &languages.brackets)
+        let found: Vec<_> = cache.iter().map(|brackets| brackets.as_deref().expect("every line's brackets were just read")).collect();
+        let document_end = lines.last().map_or((0, 0), |text| (lines.len() - 1, text.len()));
+        DocumentBrackets::from_lines(&found, document_end)
     }
 
     /// `updateTokensUntilLine`: tokenizes each line with an untrusted end state up to line `index`.
@@ -486,6 +502,8 @@ impl Tokenization {
             (None, None) => (Vec::new(), grammar.tokenize_line("", None).expect("an empty line tokenizes").1),
         };
         store.tokens[line] = tokens;
+        store.brackets[line] = None;
+        store.plain_brackets[line] = None;
         store.set_end_state(line, state);
     }
 }
@@ -639,6 +657,22 @@ mod tests {
         tokens.accept_edit(1, 2, 1);
         assert_eq!(tokens.lines.borrow().tokens.len(), 3);
         assert_eq!(tokens.line_tokens(&lines, 2).iter().find(|(_, token_type, _)| *token_type == textmate::StandardTokenType::Comment), None);
+    }
+
+    /// Each line's brackets are found again after an edit to it, and after a retokenizing that changed its tokens.
+    #[test]
+    fn a_line_s_brackets_are_read_again_when_its_text_or_tokens_change() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let mut lines: Vec<String> = ["f(1);", "g(2);"].map(String::from).into();
+        let mut tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs.len(), 2);
+        lines[0] = "f((1);".into();
+        tokens.accept_edit(0, 0, 1);
+        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs.len(), 3);
+        lines[0] = "/* f(1);".into();
+        tokens.accept_edit(0, 0, 1);
+        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs.len(), 0, "the comment opened above hides line 2's brackets");
     }
 
     /// Typing latency on a 52k-line TypeScript file (textModel.ts repeated): the median per edit of one typed char
