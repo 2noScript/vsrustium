@@ -9,8 +9,10 @@ pub mod lists;
 pub mod validation;
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use config::configuration::{Configuration, Inspected, Overrides};
 use config::model::ConfigurationModel;
@@ -587,22 +589,35 @@ const KNOWN_TERM_MAPPINGS: &[(&str, &str)] = &[
     ("resharper", "ReSharper"),
 ];
 
+struct WordifyPatterns {
+    dots: regex::Regex,
+    camel: regex::Regex,
+    capitals: regex::Regex,
+    words: regex::Regex,
+    terms: Vec<(regex::Regex, &'static str)>,
+}
+
+// Compiled once: the tree wordifies every visible row's key each frame, and compiling these took 90% of a scroll frame.
+static WORDIFY_PATTERNS: LazyLock<WordifyPatterns> = LazyLock::new(|| WordifyPatterns {
+    dots: regex::Regex::new(r"\.([a-z0-9])").expect("valid"),
+    camel: regex::Regex::new(r"([a-z0-9])([A-Z])").expect("valid"),
+    capitals: regex::Regex::new(r"([A-Z]+)([A-Z][a-z])").expect("valid"),
+    words: regex::Regex::new(r"\b\w+\b").expect("valid"),
+    terms: KNOWN_TERM_MAPPINGS.iter().map(|(term, replacement)| (regex::RegexBuilder::new(&format!(r"\b{term}\b")).case_insensitive(true).build().expect("valid"), *replacement)).collect(),
+});
+
 /// `wordifyKey`.
 pub fn wordify_key(key: &str) -> String {
-    let dots = regex::Regex::new(r"\.([a-z0-9])").expect("valid");
-    let key = dots.replace_all(key, |captures: &regex::Captures| format!(" \u{203A} {}", captures[1].to_uppercase()));
-    let camel = regex::Regex::new(r"([a-z0-9])([A-Z])").expect("valid");
-    let key = camel.replace_all(&key, "$1 $2");
-    let capitals = regex::Regex::new(r"([A-Z]+)([A-Z][a-z])").expect("valid");
-    let key = capitals.replace_all(&key, "$1 $2");
+    let patterns = &*WORDIFY_PATTERNS;
+    let key = patterns.dots.replace_all(key, |captures: &regex::Captures| format!(" \u{203A} {}", captures[1].to_uppercase()));
+    let key = patterns.camel.replace_all(&key, "$1 $2");
+    let key = patterns.capitals.replace_all(&key, "$1 $2");
     let mut key = key.into_owned();
     if let Some(first) = key.chars().next().filter(char::is_ascii_lowercase) {
         key.replace_range(..1, &first.to_ascii_uppercase().to_string());
     }
-    let words = regex::Regex::new(r"\b\w+\b").expect("valid");
-    let mut key = words.replace_all(&key, |captures: &regex::Captures| if KNOWN_ACRONYMS.contains(&captures[0].to_lowercase().as_str()) { captures[0].to_uppercase() } else { captures[0].to_string() }).into_owned();
-    for (term, replacement) in KNOWN_TERM_MAPPINGS {
-        let pattern = regex::RegexBuilder::new(&format!(r"\b{term}\b")).case_insensitive(true).build().expect("valid");
+    let mut key = patterns.words.replace_all(&key, |captures: &regex::Captures| if KNOWN_ACRONYMS.contains(&captures[0].to_lowercase().as_str()) { captures[0].to_uppercase() } else { captures[0].to_string() }).into_owned();
+    for (pattern, replacement) in &patterns.terms {
         key = pattern.replace_all(&key, *replacement).into_owned();
     }
     key
@@ -641,8 +656,12 @@ pub fn setting_key_to_display_format(key: &str, group_id: &str, is_language_tag_
 
 /// `trimCategoryForGroup`: drops the leading part of the category the group id already names.
 fn trim_category_for_group(category: &str, group_id: &str) -> String {
-    let insiders = regex::RegexBuilder::new("-?insiders$").case_insensitive(true).build().expect("valid");
-    let group_id = if category.to_lowercase().ends_with("insiders") { group_id.to_string() } else { insiders.replace(group_id, "").into_owned() };
+    static INSIDERS: LazyLock<regex::Regex> = LazyLock::new(|| regex::RegexBuilder::new("-?insiders$").case_insensitive(true).build().expect("valid"));
+    // Patterns come from group ids, a few hundred at most; compiling them per visible row cost a third of a scroll frame.
+    thread_local! {
+        static GROUP_PATTERNS: RefCell<HashMap<String, Option<regex::Regex>>> = RefCell::default();
+    }
+    let group_id = if category.to_lowercase().ends_with("insiders") { group_id.to_string() } else { INSIDERS.replace(group_id, "").into_owned() };
     let parts: Vec<String> = group_id
         .split('.')
         .map(|part| {
@@ -653,11 +672,13 @@ fn trim_category_for_group(category: &str, group_id: &str) -> String {
     for forward in [true, false] {
         let mut parts = parts.clone();
         while !parts.is_empty() {
-            let pattern = regex::RegexBuilder::new(&format!(r"^{}(\.|$)", parts.join(r"\."))).case_insensitive(true).build();
-            if let Ok(pattern) = pattern
-                && pattern.is_match(category)
-            {
-                return pattern.replace(category, "").into_owned();
+            let source = format!(r"^{}(\.|$)", parts.join(r"\."));
+            let trimmed = GROUP_PATTERNS.with_borrow_mut(|patterns| {
+                let pattern = patterns.entry(source).or_insert_with_key(|source| regex::RegexBuilder::new(source).case_insensitive(true).build().ok());
+                pattern.as_ref().filter(|pattern| pattern.is_match(category)).map(|pattern| pattern.replace(category, "").into_owned())
+            });
+            if let Some(trimmed) = trimmed {
+                return trimmed;
             }
             if forward {
                 parts.pop();

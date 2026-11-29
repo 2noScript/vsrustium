@@ -26,6 +26,8 @@ pub struct Configuration {
     /// `_workspaceConsolidatedConfiguration`, `_foldersConsolidatedConfigurations` and `overrideConfigurations`:
     /// the merged model per folder and language. A write to a layer field must call `layers_changed`.
     pub(crate) consolidated: RefCell<HashMap<FolderAndLanguage, ConfigurationModel>>,
+    /// `context_keys`, dropped with the merged models.
+    pub(crate) context_keys: RefCell<Option<HashMap<String, Value>>>,
 }
 
 type FolderAndLanguage = (Option<PathBuf>, Option<String>);
@@ -68,6 +70,22 @@ impl Configuration {
     /// Drops the merged models after a layer changed.
     pub fn layers_changed(&mut self) {
         self.consolidated.get_mut().clear();
+        *self.context_keys.get_mut() = None;
+    }
+
+    /// contextKeyService.ts `ConfigAwareContextValuesContainer`: `config.<setting>` is the setting's value, one key per
+    /// value that is not an object. Kept until a layer changes: the workbench asks for them several times a frame.
+    pub fn context_keys(&self) -> HashMap<String, Value> {
+        let mut cached = self.context_keys.borrow_mut();
+        cached
+            .get_or_insert_with(|| {
+                let mut keys = HashMap::new();
+                if let Some(Value::Object(sections)) = self.get_value(None, &Overrides::default()) {
+                    insert_context_keys("config", sections, &mut keys);
+                }
+                keys
+            })
+            .clone()
     }
 
     /// `inspect(key, overrides)`, the layers MainThreadConfiguration and `updateValue` decide a write target from.
@@ -189,6 +207,16 @@ impl Configuration {
     }
 }
 
+/// The settings below `prefix` as `prefix.<section>.<key>` context keys, one per value that is not an object.
+fn insert_context_keys(prefix: &str, sections: serde_json::Map<String, Value>, context: &mut HashMap<String, Value>) {
+    for (key, value) in sections {
+        let key = format!("{prefix}.{key}");
+        match value {
+            Value::Object(children) => insert_context_keys(&key, children, context),
+            value => drop(context.insert(key, value)),
+        }
+    }
+}
 /// `UriComponents` of a `file:` URI, as the extension host revives it.
 fn file_uri(path: &Path) -> Value {
     json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" })

@@ -858,6 +858,15 @@ mod tests {
     }
 
     #[test]
+    fn context_keys_follow_a_write() {
+        let mut fixture = Fixture::new("context-keys", false);
+        let key = "config.configurationEditing.service.testSetting";
+        assert_eq!(fixture.settings.configuration.context_keys()[key], json!("isSet"));
+        fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::User).unwrap();
+        assert_eq!(fixture.settings.configuration.context_keys()[key], json!("written"));
+    }
+
+    #[test]
     fn user_settings_are_written_atomically_and_folder_settings_in_place() {
         use std::os::unix::fs::MetadataExt;
         let mut fixture = Fixture::new("atomic", true);

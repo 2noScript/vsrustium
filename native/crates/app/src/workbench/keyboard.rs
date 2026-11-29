@@ -398,12 +398,7 @@ impl Workbench {
 
     /// The context keys the keybindings' `when` clauses see: the keys extensions set, then the focused part's.
     pub fn key_context(&self, window: &Window) -> HashMap<String, Value> {
-        // contextKeyService.ts `ConfigAwareContextValuesContainer`: `config.<setting>` is the setting's value.
-        let mut context = HashMap::new();
-        let configuration = self.settings.lock().unwrap().get_value(None, &config::configuration::Overrides::default());
-        if let Some(Value::Object(sections)) = configuration {
-            insert_config_keys("config", sections, &mut context);
-        }
+        let mut context = self.settings.lock().unwrap().configuration.context_keys();
         context.extend(self.context_keys.clone());
         // update.ts CONTEXT_UPDATE_STATE.
         context.insert("updateState".into(), json!(self.update_state.type_name()));
@@ -718,17 +713,6 @@ pub(super) fn report_failure(outcome: Outcome, cx: &mut Context<Workbench>) {
         }
     })
     .detach();
-}
-
-/// The settings below `prefix` as `prefix.<section>.<key>` context keys, one per value that is not an object.
-fn insert_config_keys(prefix: &str, sections: serde_json::Map<String, Value>, context: &mut HashMap<String, Value>) {
-    for (key, value) in sections {
-        let key = format!("{prefix}.{key}");
-        match value {
-            Value::Object(children) => insert_config_keys(&key, children, context),
-            value => drop(context.insert(key, value)),
-        }
-    }
 }
 
 #[cfg(test)]
