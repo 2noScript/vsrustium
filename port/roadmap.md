@@ -20,7 +20,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 | [Gap audit: editor](#gap-audit-editor) | 39 | branch `port-audit-editor` |
 | [Gap audit: views](#gap-audit-views) | 20 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 31 | branch `port-audit-shell` |
-| [Gap audit: platform](#gap-audit-platform) | 11 | branch `port-audit-platform` |
+| [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
 | [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
 
@@ -150,7 +150,6 @@ Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs
 | config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
 | host_sync.rs:179 | notebook cells: only rendered ones | MainThreadTextEditors | 3 | M |
 | nls.rs:29 | per-module messages | workbench/services/localization | 3 | M |
-| keybindings_editor.rs:213 | command args metadata | workbench/services/keybinding | 3 | M |
 | settings_editor.rs:935 | `@lang:` value | workbench/contrib/preferences | 3 | M |
 | webview.rs:398 | non-file resources | workbench/contrib/webview | 3 | M |
 | output.rs:265 | logger group and `when` | workbench/services/output | 3 | M |
