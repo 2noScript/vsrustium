@@ -324,7 +324,7 @@ impl Workbench {
                 // walkThroughPart.css: h1 to h3 `font-weight: lighter`, h4 `text-transform: uppercase`.
                 let weight = if *level < 4 { FontWeight::THIN } else { FontWeight::NORMAL };
                 let inline = if *level == 4 { &uppercase(inline) } else { inline };
-                div().text_size(px(size)).line_height(px(line_height)).child(self.page_inline(id, inline, weight, cx)).into_any_element()
+                div().debug_selector(|| format!("walkthrough-heading {}", inline.text)).text_size(px(size)).line_height(px(line_height)).child(self.page_inline(id, inline, weight, cx)).into_any_element()
             }
             Block::Code { .. } => {
                 let snippet = snippets.get(*next_snippet).copied();

@@ -35,6 +35,31 @@ fn the_hover_message_names_the_gesture() {
     assert_eq!(injected["value"], json!("[Follow link](https://a.b/\\(x\\)[y]\\(command:z\\)) (cmd + click)"));
 }
 
+/// links.ts `openLinkOccurrence` opens with `fromWorkspace`: in a trusted workspace a web link opens without the
+/// trusted domains prompt, which refuses in tests.
+#[gpui::test]
+fn an_editor_link_opens_without_the_domain_prompt_in_a_trusted_workspace(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-links-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "see https://example.com/a now\n").unwrap();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 8))]);
+        workbench
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.links.list.len()), 1);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.openLink", vec![], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn the_worker_finds_urls_with_utf16_columns() {
     let lines = vec!["é see https://x.y/z now".to_string()];
