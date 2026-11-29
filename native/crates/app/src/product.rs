@@ -42,6 +42,11 @@ pub fn get(key: &str) -> &'static Value {
     &PRODUCT.get().unwrap_or(&OVERLAY)[key]
 }
 
+/// The windows' X11 WM_CLASS and Wayland app id, which the .desktop file's `StartupWMClass` names (package-linux).
+pub fn linux_desktop_name() -> Option<String> {
+    get("linuxDesktopName").as_str().map(Into::into)
+}
+
 /// `productService.quality`: `stable` on a latest build, `insider` on a pre-release, none on a dev build.
 pub fn quality() -> Option<&'static str> {
     #[cfg(test)]
