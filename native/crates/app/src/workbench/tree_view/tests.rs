@@ -147,3 +147,51 @@ fn a_markdown_message_draws_its_button_icons_and_a_string_one_stays_text(cx: &mu
     draw(cx);
     assert!(cx.debug_bounds("codicon-info").is_some(), "markdownRenderer.ts renders a paragraph's theme icons");
 }
+
+/// viewsExtensionPoint.ts `isValidViewsContainer`, `addViews` and `isValidViewDescriptors` collector messages.
+#[test]
+fn invalid_views_and_view_containers_are_extension_messages() {
+    use crate::notifications::Severity::{Error, Warning};
+    let extension = |id: &str, contributes: Value| exthost::scan::ScannedExtension { id: id.into(), location: "/x".into(), description: json!({ "contributes": contributes }) };
+    let first = extension("test.view-messages", json!({
+        "viewsContainers": {
+            "activitybar": [{ "id": "good", "title": "Good", "icon": "$(beaker)" }],
+            "panel": [{ "id": "bad id", "title": "Bad", "icon": "x.svg" }],
+            "secondarySidebar": [{ "id": "untitled", "title": " ", "icon": "x.svg" }],
+            "other": {},
+        },
+        "views": {
+            "good": [{ "id": "test.one", "name": "One" }, { "id": "test.one", "name": "Again" }, { "id": "test.web", "name": "Web", "type": "webview" }, { "id": "test.odd", "name": "Odd", "type": "grid" }],
+            "untitled": [{ "id": "test.two", "name": "Two" }],
+            "missing": [{ "id": "test.moved", "name": "Moved" }],
+            "explorer": [{ "id": "outline", "name": "Outline" }],
+            "test": [{ "id": "test.three", "name": 3 }],
+            "scm": [{ "id": "test.four", "name": "Four", "visibility": "open" }],
+            "debug": { "id": "test.five" },
+            "remote": [{ "id": "test.remote", "name": "Remote" }],
+        },
+    }));
+    let second = extension("test.view-messages-2", json!({ "views": { "explorer": [{ "id": "test.one", "name": "Elsewhere" }, { "id": "test.seven", "name": "Seven" }], "scm": [{ "id": "test.six", "name": "Six", "when": true }] } }));
+    let views = super::contributed_views(&[first, second]);
+    let shown: Vec<(&str, &str)> = views.iter().map(|view| (view.id, view.container.as_str())).collect();
+    assert_eq!(shown, [("test.one", "good"), ("test.web", "good"), ("test.two", "untitled"), ("test.moved", "explorer"), ("test.seven", "explorer")]);
+    let messages = crate::perf::messages;
+    let expected = |messages: &[(crate::notifications::Severity, &str)]| messages.iter().map(|(severity, message)| (*severity, message.to_string())).collect::<Vec<_>>();
+    assert_eq!(messages("test.view-messages"), expected(&[
+        (Error, "property `id` is mandatory and must be of type `string` with non-empty value. Only alphanumeric characters, '_', and '-' are allowed."),
+        (Warning, "property `title` is mandatory and must be of type `string` with non-empty value"),
+        (Error, "views containers must be an array"),
+        (Error, "Cannot register multiple views with same id `test.one`"),
+        (Error, "Unknown view type `grid`."),
+        (Warning, "View container 'missing' does not exist and all views registered to it will be added to 'Explorer'."),
+        (Error, "A view with id `outline` is already registered."),
+        (Error, "property `name` is mandatory and must be of type `string`"),
+        (Error, "property `visibility` can be omitted or must be one of visible, hidden, collapsed"),
+        (Error, "views must be an array"),
+        (Warning, "View container 'remote' requires 'enabledApiProposals: [\"contribViewsRemote\"]' to be added to 'Remote'."),
+    ]));
+    assert_eq!(messages("test.view-messages-2"), expected(&[
+        (Error, "Cannot register multiple views with same id `test.one`"),
+        (Error, "property `when` can be omitted or must be of type `string`"),
+    ]));
+}

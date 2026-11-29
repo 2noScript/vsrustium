@@ -465,6 +465,7 @@ impl Workbench {
         self.action_widget_context(&mut context);
         self.problems_context(window, &mut context);
         self.comments_filter_context(window, &mut context);
+        self.testing_filter_context(window, &mut context);
         self.view_containers_context(&mut context);
         self.refactor_preview_context(&mut context);
         self.modal_group_context(window, &mut context);
@@ -496,10 +497,10 @@ impl Workbench {
             context.insert("activeEditorIsPinned".into(), json!(self.editors.editors[index].sticky));
         }
         if let Some(editor) = self.editors.active() {
-            // breadcrumbsControl.ts `update`: every editor with a resource has breadcrumbs but untitled and merge editors.
-            let breadcrumbs_possible = !matches!(editor.document().scheme.as_str(), "untitled" | super::terminal_editor::TERMINAL_EDITOR_SCHEME) && self.editors.active_merge().is_none();
+            let breadcrumbs_possible = self.breadcrumbs_possible(editor);
             context.insert("breadcrumbsPossible".into(), json!(breadcrumbs_possible));
-            context.insert("breadcrumbsVisible".into(), json!(breadcrumbs_possible && !self.drawing_compact_part() && self.setting("breadcrumbs.enabled") != json!(false)));
+            context.insert("breadcrumbsVisible".into(), json!(self.breadcrumbs_visible(editor)));
+            context.insert("breadcrumbsActive".into(), json!(self.breadcrumbs.focus.is_focused(window)));
             context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && !self.breadcrumb_symbols(editor).is_empty()));
             let pane = match editor.document().scheme.as_str() {
                 _ if self.playground_active() => "workbench.editor.walkThroughPart",
@@ -667,14 +668,16 @@ impl Workbench {
             workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info_json(), window, cx);
             Outcome::done()
         });
-        self.commands.register("_setContext", |workbench, args, _, _| {
+        self.commands.register("_setContext", |workbench, args, _, cx| {
             let mut args = args.into_iter();
             let key = match args.next() {
                 Some(Value::String(key)) => key,
                 Some(key) => key.to_string(),
                 None => return Outcome::error("setContext needs a key"),
             };
-            workbench.context_keys.insert(key, args.next().unwrap_or(Value::Null));
+            workbench.context_keys.insert(key, stringify_uris(args.next().unwrap_or(Value::Null)));
+            // contextKeyService.ts fires `onDidChangeContext`: menus with `when` clauses update.
+            cx.notify();
             Outcome::done()
         });
         // contextKeyService.ts `getContextKeyInfo`: the reference's RawContextKey.all() (port/tools/ref-commands).
@@ -687,6 +690,16 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
+    }
+}
+
+/// contextKeyService.ts `stringifyURIs`: a context value's URIs become their `toString()`, which `in` compares.
+fn stringify_uris(value: Value) -> Value {
+    match value {
+        Value::Object(uri) if uri.get("$mid") == Some(&json!(1)) => Value::String(crate::debug::uri_string(&Value::Object(uri))),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, value)| (key, stringify_uris(value))).collect()),
+        Value::Array(items) => Value::Array(items.into_iter().map(stringify_uris).collect()),
+        other => other,
     }
 }
 

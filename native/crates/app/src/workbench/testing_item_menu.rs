@@ -18,6 +18,7 @@ use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile, ResultStat
 const TEST_ITEM_CONTEXT_MID: u64 = 16;
 /// testTypes.ts `TestRunProfileBitset.HasNonDefaultProfile`.
 const HAS_NON_DEFAULT_PROFILE: u64 = 1 << 4;
+const EXCLUDED_KEY: &str = "excludedTestItems";
 
 /// The tests a test command runs on: test ids, or a row's `TestItemTreeElement.toJSON` (its chain of serialized
 /// tests below the controller, or `{ controllerId }` for a controller's root).
@@ -35,10 +36,11 @@ pub(super) fn test_ids(args: &[Value]) -> Vec<String> {
 
 impl Workbench {
     pub(super) fn register_test_item_commands(&mut self) {
-        // `RunVisibleAction`; the port hides no tests, so `getTreeIncludeExclude` includes them all.
+        // `RunVisibleAction`: the shown tests within the row's.
         for (id, group) in [("testing.run", GROUP_RUN), ("testing.debug", GROUP_DEBUG), ("testing.coverage", GROUP_COVERAGE)] {
             self.commands.register(id, move |workbench, args, window, cx| {
-                workbench.run_tests(&test_ids(&args), group, window, cx);
+                let (include, exclude) = workbench.testing_include_exclude(group, Some(&test_ids(&args)));
+                workbench.run_tests(&include, Some(&exclude), group, window, cx);
                 cx.notify();
                 Outcome::done()
             });
@@ -47,6 +49,20 @@ impl Workbench {
             if let Some(id) = test_ids(&args).first() {
                 workbench.reveal_test(id, window, cx);
             }
+            Outcome::done()
+        });
+        // `HideTestAction`, `UnhideTestAction` and `UnhideAllTestsAction`.
+        for (id, exclude) in [("testing.hideTest", true), ("testing.unhideTest", false)] {
+            self.commands.register(id, move |workbench, args, _, cx| {
+                for test in test_ids(&args) {
+                    workbench.set_test_excluded(&test, exclude, cx);
+                }
+                Outcome::done()
+            });
+        }
+        self.commands.register("testing.unhideAllTests", |workbench, _, _, cx| {
+            workbench.testing.excluded.clear();
+            workbench.store_test_exclusions(cx);
             Outcome::done()
         });
         // `RunUsingProfileAction`: a profile of the first test's, then the tests that profile can run.
@@ -87,6 +103,8 @@ impl Workbench {
         add("testing.continuousRunUsingForTest", "Start Continous Run Using...", "builtin@2", 14., "testing.supportsContinuousRun && !testing.isContinuousModeOn", None, None);
         add("testing.runUsing", "Execute Using Profile...", "builtin@2", 15., "testing.hasNonDefaultProfile", None, None);
         add("testing.editFocusedTest", "Go to Test", "builtin@1", 20., "testing.testItemHasUri", None, None);
+        add("testing.hideTest", "Hide Test", "builtin@2", 0., "testing.testItemIsHidden == false", None, None);
+        add("testing.unhideTest", "Unhide Test", "", 21., "testing.testItemIsHidden == true", None, None);
         items.extend(self.menus.iter().filter(|item| item.menu == MenuId::TestItem).cloned());
         items
     }
@@ -127,7 +145,7 @@ impl Workbench {
             ("testing.hasCoverableTests", json!(capabilities & GROUP_COVERAGE != 0)),
             ("view", json!("workbench.view.testing")),
             ("testing.canRefresh", json!(refreshable && id == controller)),
-            ("testing.testItemIsHidden", json!(false)),
+            ("testing.testItemIsHidden", json!(testing.excluded.iter().any(|excluded| excluded == id))),
             ("testing.isContinuousModeOn", json!(supports_continuous && testing.is_continuous_for(id))),
             ("testing.isParentRunningContinuously", json!(supports_continuous && testing.is_continuous_for_a_parent_of(id))),
             ("testing.supportsContinuousRun", json!(supports_continuous)),
@@ -137,6 +155,28 @@ impl Workbench {
             context.insert(key.to_owned(), value);
         }
         context
+    }
+
+    /// testExclusions.ts `toggle` with `exclude` given.
+    fn set_test_excluded(&mut self, id: &str, exclude: bool, cx: &mut Context<Self>) {
+        let excluded = &mut self.testing.excluded;
+        match excluded.iter().position(|test| test == id) {
+            Some(index) if !exclude => _ = excluded.remove(index),
+            None if exclude => excluded.push(id.to_owned()),
+            _ => return,
+        }
+        self.store_test_exclusions(cx);
+    }
+
+    /// The `excludedTestItems` workspace value.
+    fn store_test_exclusions(&mut self, cx: &mut Context<Self>) {
+        self.workspace_storage.lock().unwrap().set(EXCLUDED_KEY, json!(self.testing.excluded).to_string());
+        cx.notify();
+    }
+
+    pub(super) fn restore_test_exclusions(&mut self) {
+        let stored = self.workspace_storage.lock().unwrap().get(EXCLUDED_KEY).and_then(|raw| serde_json::from_str(raw).ok());
+        self.testing.excluded = stored.unwrap_or_default();
     }
 
     /// `TestItemTreeElement.toJSON`, which the host revives as the `TestItem`.

@@ -111,8 +111,8 @@ impl ScmView {
 }
 
 impl Workbench {
-    // shortcut: the Extensions and webview view headers are drawn here, not as panes of view_panes.rs; a container
-    // moves there with a `PaneContainer` variant.
+    // shortcut: the Extensions view headers are drawn here, not as panes of view_panes.rs; the viewlet moves there
+    // with a `PaneContainer` variant.
     pub(super) fn section_header(&self, title: &str, expanded: bool, separated: bool) -> Div {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         let border = self.theme.color("sideBarSectionHeader.border").or(self.theme.color("surface.border")).filter(|_| separated);
@@ -764,15 +764,36 @@ impl Workbench {
             let tooltip = command["tooltip"].as_str().map_or_else(|| label.clone(), str::to_string);
             let command = command.clone();
             let id = gpui::SharedString::from(format!("scm-repository-status-{menu:?}-{handle}-{index}"));
+            // util.ts `StatusBarActionViewItem`: each text run is a span, a flex item, so its outer whitespace
+            // collapses; scm.css gives it 2px margin-left.
+            let span = |text: &str| Some(text.trim()).filter(|text| !text.is_empty()).map(|text| div().ml(px(2.)).child(text.to_string()).into_any_element());
+            let chars: Vec<char> = label.chars().collect();
+            let mut parts = Vec::new();
+            let mut text = String::new();
+            let mut at = 0;
+            while at < chars.len() {
+                if let Some((name, length)) = super::quick_input_view::icon_at(&chars[at..]) {
+                    parts.extend(span(&std::mem::take(&mut text)));
+                    parts.push(self.icon(&name, 16., 16., foreground).into_any_element());
+                    at += length;
+                    continue;
+                }
+                text.push(chars[at]);
+                at += 1;
+            }
+            parts.extend(span(&text));
             toolbar = toolbar.child(
                 div()
                     .id(id.clone())
                     .ml(px(4.))
-                    .px(px(3.))
+                    // modernUI: the action label's padding is 2px.
+                    .px(px(2.))
                     .h(px(20.))
                     .flex()
                     .items_center()
                     .rounded(px(4.))
+                    // actionbar.css `.action-label`: 11px.
+                    .text_size(px(11.))
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
@@ -780,7 +801,7 @@ impl Workbench {
                         cx.stop_propagation();
                         drop(workbench.run_dto_command(&command, window, cx));
                     }))
-                    .child(self.highlighted_label(&label, &[], foreground, 16., foreground))
+                    .children(parts)
                     .child(self.hover_target(id.clone(), HoverContent::Text(tooltip), HoverOptions::mouse())),
             );
         }

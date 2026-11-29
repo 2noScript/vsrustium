@@ -59,8 +59,7 @@ pub struct Languages {
 
 impl Languages {
     pub fn new(extensions: &[ScannedExtension]) -> Self {
-        let grammars = textmate::Registry::new(extensions.iter().map(|extension| (extension.location.as_path(), &extension.description)));
-        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars, brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
+        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
         languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": ["Plain Text", "text"] }), None);
         // files.contribution.ts: BINARY_TEXT_FILE_MODE, the language of a binary file opened as text anyway.
         languages.register(&serde_json::json!({ "id": BINARY_TEXT_FILE_MODE, "aliases": ["Binary"], "mimetypes": ["text/x-code-binary"] }), None);
@@ -78,7 +77,51 @@ impl Languages {
                 }
             }
         }
+        for extension in extensions {
+            for grammar in extension.description["contributes"]["grammars"].as_array().into_iter().flatten() {
+                let report = |severity, message| crate::perf::extension_point_message(&extension.id, severity, message);
+                match languages.validate_grammar(&extension.location, grammar) {
+                    Err(error) => report(crate::notifications::Severity::Error, error),
+                    Ok(warning) => {
+                        if let Some(warning) = warning {
+                            report(crate::notifications::Severity::Warning, warning);
+                        }
+                        languages.grammars.register(&extension.location, grammar);
+                    }
+                }
+            }
+        }
         languages
+    }
+
+    /// textMateTokenizationFeatureImpl.ts `validateGrammarExtensionPoint`: the error that rejects the grammar, or
+    /// the warning of a grammar outside the extension's folder.
+    fn validate_grammar(&self, extension_location: &Path, grammar: &Value) -> Result<Option<String>, String> {
+        use crate::contextkey::{js_string, truthy};
+        let present = |key: &str| truthy(grammar.get(key));
+        let language = &grammar["language"];
+        if present("language") && !language.as_str().is_some_and(|language| self.ids.iter().any(|id| id == language)) {
+            return Err(format!("Unknown language in `contributes.grammars.language`. Provided value: {}", js_string(grammar.get("language"))));
+        }
+        if !present("scopeName") || !grammar["scopeName"].is_string() {
+            return Err(format!("Expected string in `contributes.grammars.scopeName`. Provided value: {}", js_string(grammar.get("scopeName"))));
+        }
+        let Some(path) = grammar["path"].as_str().filter(|path| !path.is_empty()) else {
+            return Err(format!("Expected string in `contributes.grammars.path`. Provided value: {}", js_string(grammar.get("path"))));
+        };
+        if present("injectTo") && !grammar["injectTo"].as_array().is_some_and(|scopes| scopes.iter().all(Value::is_string)) {
+            return Err(format!("Invalid value in `contributes.grammars.injectTo`. Must be an array of language scope names. Provided value: {}", grammar["injectTo"]));
+        }
+        if present("embeddedLanguages") && !grammar["embeddedLanguages"].is_object() {
+            return Err(format!("Invalid value in `contributes.grammars.embeddedLanguages`. Must be an object map from scope name to language. Provided value: {}", grammar["embeddedLanguages"]));
+        }
+        if present("tokenTypes") && !grammar["tokenTypes"].is_object() {
+            return Err(format!("Invalid value in `contributes.grammars.tokenTypes`. Must be an object map from scope name to token type. Provided value: {}", grammar["tokenTypes"]));
+        }
+        let location = crate::extension_point_messages::join_path(extension_location, path);
+        Ok((!location.starts_with(extension_location)).then(|| {
+            format!("Expected `contributes.grammars.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.", location.display(), extension_location.display())
+        }))
     }
 
     fn register(&mut self, language: &Value, location: Option<&Path>) {
@@ -444,6 +487,39 @@ mod tests {
         let messages = |id: &str| crate::perf::messages(id).into_iter().map(|(_, message)| message).collect::<Vec<_>>();
         assert_eq!(messages("test.languages-object"), ["Invalid `contributes.languages`. Expected an array."]);
         assert_eq!(messages("test.languages-invalid"), ["property `extensions` can be omitted and must be of type `string[]`", "property `icon` can be omitted and must be of type `object` with properties `light` and `dark` of type `string`"]);
+    }
+
+    /// textMateTokenizationFeatureImpl.ts `validateGrammarExtensionPoint`: an invalid grammar is an error message of the
+    /// extension and stays unregistered; one outside the extension's folder is a warning and registers.
+    #[test]
+    fn invalid_grammars_are_extension_messages() {
+        let grammars = serde_json::json!([
+            { "language": "unknown", "scopeName": "source.a", "path": "a.json" },
+            { "language": 1, "scopeName": "source.a", "path": "a.json" },
+            { "scopeName": "", "path": "a.json" },
+            { "scopeName": "source.b", "path": 2 },
+            { "scopeName": "source.b", "path": "b.json", "injectTo": ["source.x", 3] },
+            { "scopeName": "source.b", "path": "b.json", "embeddedLanguages": ["x"] },
+            { "scopeName": "source.b", "path": "b.json", "tokenTypes": "string" },
+            { "language": "g", "scopeName": "source.g", "path": "../g.json" },
+        ]);
+        let extension = ScannedExtension { id: "test.grammars-invalid".into(), location: "/x/ext".into(), description: serde_json::json!({ "contributes": { "languages": [{ "id": "g" }], "grammars": grammars } }) };
+        let languages = Languages::new(&[extension]);
+        assert_eq!(languages.grammars.scope_name("g"), Some("source.g"));
+        let messages = crate::perf::messages("test.grammars-invalid").into_iter().map(|(_, message)| message).collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            [
+                "Unknown language in `contributes.grammars.language`. Provided value: unknown",
+                "Unknown language in `contributes.grammars.language`. Provided value: 1",
+                "Expected string in `contributes.grammars.scopeName`. Provided value: ",
+                "Expected string in `contributes.grammars.path`. Provided value: 2",
+                "Invalid value in `contributes.grammars.injectTo`. Must be an array of language scope names. Provided value: [\"source.x\",3]",
+                "Invalid value in `contributes.grammars.embeddedLanguages`. Must be an object map from scope name to language. Provided value: [\"x\"]",
+                "Invalid value in `contributes.grammars.tokenTypes`. Must be an object map from scope name to token type. Provided value: \"string\"",
+                "Expected `contributes.grammars.path` (/x/g.json) to be included inside extension's folder (/x/ext). This might make the extension non-portable.",
+            ]
+        );
     }
 
     #[test]

@@ -169,8 +169,7 @@ type Fetched = oneshot::Receiver<Vec<Task>>;
 
 impl TaskService {
     pub fn new(contributions: &[(&str, &Value)]) -> Self {
-        let contributes: Vec<&Value> = contributions.iter().map(|(_, contributes)| *contributes).collect();
-        TaskService { definitions: definitions(contributions), matchers: Registry::new(&contributes), ..Default::default() }
+        TaskService { definitions: definitions(contributions), matchers: Registry::new(contributions), ..Default::default() }
     }
 
     fn definition(&self, task_type: &str) -> Option<&TaskDefinition> {
@@ -705,7 +704,12 @@ impl Workbench {
         for reference in &task.problem_matchers {
             let matcher = match reference {
                 Value::String(name) => self.tasks.matchers.get(name.trim_start_matches('$')).cloned(),
-                description => self.tasks.matchers.parse(description),
+                description => {
+                    let mut messages = Vec::new();
+                    let matcher = self.tasks.matchers.parse(description, &mut messages);
+                    messages.iter().for_each(|(_, message)| self.log_task_error(message));
+                    matcher
+                }
             };
             let Some(mut matcher) = matcher else {
                 self.log_task_error(&format!("Problem matcher {reference} can't be resolved. The matcher will be ignored"));

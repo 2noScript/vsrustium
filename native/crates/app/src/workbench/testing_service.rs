@@ -27,6 +27,8 @@ pub struct TestingService {
     /// Newest first, as testResultService.ts keeps them.
     pub results: Vec<TestResult>,
     pub continuous: Vec<super::testing_continuous::ContinuousRun>,
+    /// testExclusions.ts: the hidden tests' ids, in the order they were hidden.
+    pub excluded: Vec<String>,
     subscribed: bool,
     next_run: u64,
 }
@@ -217,7 +219,8 @@ impl Workbench {
     }
 
     /// testServiceImpl.ts `runTests`: the tests grouped by the profile of the group that runs each of them.
-    pub(crate) fn run_tests(&mut self, test_ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+    /// Without `exclude`, the run excludes the hidden tests (`runResolvedTests`).
+    pub(crate) fn run_tests(&mut self, test_ids: &[String], exclude: Option<&[String]>, group: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let mut targets: Vec<(String, i64, Vec<String>)> = Vec::new();
         for id in test_ids {
             let Some(test) = self.testing.collection.items.get(id) else { continue };
@@ -231,12 +234,19 @@ impl Workbench {
             return None;
         }
         let targets: Vec<Value> = targets.into_iter().map(|(controller, profile, ids)| json!({ "controllerId": controller, "profileId": profile, "testIds": ids })).collect();
-        Some(self.run_resolved_tests(json!({ "group": group, "targets": targets }), window, cx))
+        let mut request = json!({ "group": group, "targets": targets });
+        if let Some(exclude) = exclude {
+            request["exclude"] = json!(exclude);
+        }
+        Some(self.run_resolved_tests(request, window, cx))
     }
 
     /// `runResolvedTests`: a live result, the workspace trust request, then `$runControllerTests` for each
     /// controller; the result completes when every controller answers, or at once without trust.
-    pub(super) fn run_resolved_tests(&mut self, request: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
+    pub(super) fn run_resolved_tests(&mut self, mut request: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
+        if request.get("exclude").is_none() {
+            request["exclude"] = json!(self.testing.excluded);
+        }
         let run = self.testing.create_result(None, request.clone());
         self.show_test_results_on_start(&run, cx);
         let trust = match self.request_workspace_trust(&json!({ "message": "Running tests may execute code in your workspace." }), window, cx) {

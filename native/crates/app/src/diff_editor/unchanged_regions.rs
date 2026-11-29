@@ -198,7 +198,7 @@ fn tracked_lines(range: LineRange, model: &TextModel, seen: u32) -> LineRange {
     }
     // The end column stands for `Number.MAX_SAFE_INTEGER` clamped to the line's end: past every edit on that line.
     let (mut start, mut end) = (Position::new(range.start - 1, 0), Position::new(range.end - 2, u32::MAX as usize));
-    for &(_, edit_start, edit_end, new_end) in model.edits.iter().filter(|(version, ..)| *version >= seen) {
+    for &(_, edit_start, edit_end, new_end, _) in model.edits.iter().filter(|(version, ..)| *version >= seen) {
         start = tracked(start, edit_start, edit_end, new_end, true);
         end = tracked(end, edit_start, edit_end, new_end, false);
     }

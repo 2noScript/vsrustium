@@ -19,12 +19,12 @@ use crate::contextkey::Expr;
 use crate::custom_tree::{Collapsible, CustomTree, TreeItem};
 use crate::markdown::MarkdownString;
 use crate::menus::MenuId;
-use crate::notifications::{Node, parse_linked_text};
+use crate::notifications::{Node, Severity, parse_linked_text};
 
 #[cfg(test)]
 mod tests;
 
-/// A tree view of `contributes.views`.
+/// A tree or webview view of `contributes.views`.
 pub(super) struct ContributedView {
     pub id: &'static str,
     pub name: String,
@@ -37,6 +37,8 @@ pub(super) struct ContributedView {
     pub collapsed: bool,
     /// `accessibilityHelpContent`, read only with the `contribAccessibilityHelpContent` proposal enabled.
     pub accessibility_help_content: Option<String>,
+    /// `type: webview`: a webview view (webview_views.rs), whose pane holds a webview, not a tree.
+    pub webview: bool,
 }
 
 #[derive(Default)]
@@ -92,24 +94,94 @@ pub(super) fn static_id(id: &str) -> &'static str {
     interned
 }
 
-/// viewsExtensionPoint.ts: the tree views of every container, in extension order. Webview views (`type: webview`)
-/// are webview_views.rs's.
+/// viewsExtensionPoint.ts: the tree and webview views of every container, in extension order.
 pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ContributedView> {
+    let mut known_containers: HashSet<String> = ["explorer", "debug", "scm", "remote"].map(String::from).into();
+    known_containers.extend(super::view_containers::valid_view_containers(extensions).into_iter().filter(|(_, location, _)| ["activitybar", "panel", "secondarySidebar"].contains(location)).filter_map(|(_, _, descriptor)| descriptor["id"].as_str().map(String::from)));
+    known_containers.extend(crate::command_palette::REFERENCE["viewContainers"].as_array().expect("an array").iter().filter_map(|id| id.as_str()?.strip_prefix("workbench.view.extension.").map(String::from)));
+    let built_in_views = crate::command_palette::REFERENCE["viewIds"].as_array().expect("an array");
+    let mut ids = HashSet::new();
     let mut views = Vec::new();
     for extension in extensions {
         let Some(containers) = extension.description["contributes"]["views"].as_object() else { continue };
-        for (container, container_views) in containers {
-            for view in container_views.as_array().into_iter().flatten() {
-                let (Some(id), Some(name)) = (view["id"].as_str(), view["name"].as_str()) else { continue };
-                if view["type"] == "webview" {
+        let report = |severity, message| crate::perf::extension_point_message(&extension.id, severity, message);
+        let proposed = |proposal: &str| extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal));
+        for (key, container_views) in containers {
+            if let Err(message) = validate_view_descriptors(container_views) {
+                report(Severity::Error, message);
+                continue;
+            }
+            if key == "remote" && !proposed("contribViewsRemote") {
+                report(Severity::Warning, format!("View container '{key}' requires 'enabledApiProposals: [\"contribViewsRemote\"]' to be added to 'Remote'."));
+                continue;
+            }
+            if key == "agentSessions" && !proposed("chatSessionsProvider") {
+                report(Severity::Warning, format!("View container '{key}' requires 'enabledApiProposals: [\"chatSessionsProvider\"]'."));
+                continue;
+            }
+            let container = if known_containers.contains(key) {
+                key.clone()
+            } else {
+                report(Severity::Warning, format!("View container '{key}' does not exist and all views registered to it will be added to 'Explorer'."));
+                "explorer".to_owned()
+            };
+            for view in container_views.as_array().expect("validated") {
+                let id = view["id"].as_str().expect("validated");
+                if ids.contains(id) {
+                    report(Severity::Error, format!("Cannot register multiple views with same id `{id}`"));
                     continue;
                 }
+                if built_in_views.iter().any(|built_in| built_in == id) {
+                    report(Severity::Error, format!("A view with id `{id}` is already registered."));
+                    continue;
+                }
+                // `getViewType`: a falsy type is a tree.
+                let webview = match &view["type"] {
+                    Value::Null | Value::Bool(false) => false,
+                    Value::String(kind) if kind.is_empty() || kind == "tree" => false,
+                    Value::String(kind) if kind == "webview" => true,
+                    Value::Number(number) if number.as_f64() == Some(0.) => false,
+                    kind => {
+                        report(Severity::Error, format!("Unknown view type `{}`.", kind.as_str().map_or_else(|| kind.to_string(), String::from)));
+                        continue;
+                    }
+                };
+                ids.insert(id);
                 let (hide_by_default, collapsed) = super::view_visibility::initial_visibility(view);
-                views.push(ContributedView { id: static_id(id), name: name.to_owned(), container: container.clone(), when: view["when"].as_str().and_then(Expr::deserialize), hide_by_default, collapsed, accessibility_help_content: accessibility_help_content(extension, view) });
+                views.push(ContributedView { id: static_id(id), name: view["name"].as_str().expect("validated").to_owned(), container: container.clone(), when: view["when"].as_str().and_then(Expr::deserialize), hide_by_default, collapsed, accessibility_help_content: accessibility_help_content(extension, view), webview });
             }
         }
     }
     views
+}
+
+/// viewsExtensionPoint.ts `isValidViewDescriptors`.
+fn validate_view_descriptors(views: &Value) -> Result<(), String> {
+    let Some(views) = views.as_array() else { return Err("views must be an array".into()) };
+    // `descriptor.x && typeof descriptor.x !== 'string'`: a JS-truthy value that is not a string.
+    let truthy_non_string = |value: &Value| match value {
+        Value::Null | Value::Bool(false) | Value::String(_) => false,
+        Value::Number(number) => number.as_f64() != Some(0.),
+        _ => true,
+    };
+    for view in views {
+        for property in ["id", "name"] {
+            if !view[property].is_string() {
+                return Err(format!("property `{property}` is mandatory and must be of type `string`"));
+            }
+        }
+        for property in ["when", "icon", "contextualTitle"] {
+            if truthy_non_string(&view[property]) {
+                return Err(format!("property `{property}` can be omitted or must be of type `string`"));
+            }
+        }
+        let visibility = &view["visibility"];
+        let falsy = matches!(visibility, Value::Null | Value::Bool(false)) || visibility == "" || visibility.as_f64() == Some(0.);
+        if !falsy && !["visible", "hidden", "collapsed"].iter().any(|value| visibility == value) {
+            return Err("property `visibility` can be omitted or must be one of visible, hidden, collapsed".into());
+        }
+    }
+    Ok(())
 }
 
 /// A view's `accessibilityHelpContent`, read only with the `contribAccessibilityHelpContent` proposal enabled.
@@ -196,7 +268,7 @@ impl Workbench {
 
     /// The `$setBadge` value of a contributed view (`{ value, tooltip }`).
     pub(super) fn tree_view_badge(&self, id: &str) -> Option<&Value> {
-        self.tree_views.trees.get(id).and_then(|tree| tree.badge.as_ref())
+        self.tree_views.trees.get(id).and_then(|tree| tree.badge.as_ref()).or_else(|| self.webview_view_badge(id))
     }
 
     fn update_tree(&mut self, id: &str, update: impl FnOnce(&mut CustomTree), cx: &mut Context<Self>) {
@@ -388,8 +460,12 @@ impl Workbench {
     /// The pane of a contributed view: its title (the view's `name`, or `TreeView.title`), title actions, message
     /// and rows.
     pub(super) fn tree_view_pane(&self, id: &'static str, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
+        let view = self.tree_views.views.iter().find(|view| view.id == id);
+        let name = view.map(|view| view.name.clone()).unwrap_or_default();
+        if view.is_some_and(|view| view.webview) {
+            return self.webview_view_pane(id, name, window, cx);
+        }
         let focus = self.tree_views.focus[id].clone();
-        let name = self.tree_views.views.iter().find(|view| view.id == id).map(|view| view.name.clone()).unwrap_or_default();
         let empty = CustomTree::default();
         let tree = self.tree_views.trees.get(id).unwrap_or(&empty);
         let title = tree.title.clone().unwrap_or(name);

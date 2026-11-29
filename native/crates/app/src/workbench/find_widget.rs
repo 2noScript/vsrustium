@@ -451,6 +451,10 @@ impl Workbench {
             self.show_comments_filter_history_value(previous, window, cx);
             return Outcome::done();
         }
+        if id == InputId::TestingFilter {
+            self.show_testing_filter_history_value(previous, window, cx);
+            return Outcome::done();
+        }
         if id == InputId::DebugConsoleFilter {
             self.show_debug_console_filter_history_value(previous, window, cx);
             return Outcome::done();

@@ -37,6 +37,7 @@ pub(crate) mod debug_task_runner;
 mod debug_view;
 mod disassembly_view;
 mod testing_continuous;
+mod testing_filter;
 mod testing_item_menu;
 pub(crate) mod testing_service;
 mod testing_view;
@@ -53,6 +54,7 @@ mod editor_commands;
 mod editor_menus;
 mod side_by_side_editor;
 mod editor_type_picker;
+mod breadcrumbs;
 mod editor_message;
 pub mod editor_status;
 mod editor_view;
@@ -532,6 +534,7 @@ pub struct Workbench {
     centered_layout: centered_layout::CenteredLayout,
     side_by_side_splits: side_by_side_editor::SideBySideSplits,
     editor_type_picker: editor_type_picker::EditorTypePicker,
+    breadcrumbs: breadcrumbs::Breadcrumbs,
     edit_setting: preferences::edit_setting::EditSetting,
     editor_groups: editor_groups::EditorGroups,
     auxiliary_windows: auxiliary_windows::AuxiliaryWindows,
@@ -629,7 +632,7 @@ impl Render for Workbench {
         let window_border = self.theme.color("window.activeBorder");
         // The reference lays the grid out at the full window size and shifts it inside the 1px window border.
         let inset = if window_border.is_some() { 1. } else { 0. };
-        self.editors.sync_editors();
+        self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
         let editor = self.in_part(editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx));
@@ -881,6 +884,7 @@ impl Workbench {
             centered_layout: Default::default(),
             side_by_side_splits: Default::default(),
             editor_type_picker: Default::default(),
+            breadcrumbs: breadcrumbs::Breadcrumbs::new(cx),
             edit_setting: Default::default(),
             editor_groups: Default::default(),
             auxiliary_windows: Default::default(),
@@ -910,7 +914,7 @@ impl Workbench {
             refactor_preview: Default::default(),
             breakpoint_widget: None,
             testing: Default::default(),
-            testing_view: Default::default(),
+            testing_view: testing_view::TestingView::new(cx),
             multi_diff_layout_logs: Vec::new(),
             multi_diff_sash: Default::default(),
         };
@@ -928,6 +932,7 @@ impl Workbench {
         workbench.register_scroll_locking_commands();
         workbench.register_scm_view_mode_commands();
         workbench.register_merge_editor_commands();
+        workbench.register_breadcrumbs_commands();
         workbench.register_empty_editor_hint_commands();
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
@@ -1668,10 +1673,7 @@ impl Workbench {
         if self.side_bar_view == SideBarView::Testing {
             return self.testing_side_bar(window, cx).children(self.testing_contributed_sections(window, cx));
         }
-        let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         self.explorer_view_container(window, cx)
-            // shortcut: extension webview views sit below the Explorer's panes, not in view_panes.rs; milestone 11 moves them in.
-            .when(has_folder, |container| container.children(self.webview_view_panes(cx)))
             // The pane view is laid out 5px shorter than the side bar content.
             .child(div().h(px(5.)).flex_none())
     }

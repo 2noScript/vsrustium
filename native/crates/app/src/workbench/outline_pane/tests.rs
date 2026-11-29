@@ -249,6 +249,34 @@ fn the_keys_move_the_focus_and_the_list_commands_act_on_it(cx: &mut TestAppConte
     assert_eq!(state(cx), (None, Vec::new()));
 }
 
+/// listView.ts renders only the rows in view: a long outline draws the first rows, and the last ones once revealed,
+/// in their place below the rows above them.
+#[gpui::test]
+fn the_outline_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
+    let source: String = (0..2000).map(|line| format!("const s{line} = 1;\n")).collect();
+    let (workbench, cx, receiver, _) = open(cx, "outline-virtual", &source);
+    workbench.update(cx, |workbench, cx| {
+        workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]);
+        workbench.language_providers_changed(crate::workbench::document_symbols::REGISTER, cx);
+    });
+    let range = |line: usize| json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 20 });
+    let symbols: Vec<_> = (0..2000).map(|index| json!({ "name": format!("s{index}"), "detail": "", "kind": 13, "range": range(index + 1), "selectionRange": range(index + 1), "children": [] })).collect();
+    answer(&receiver, "$provideDocumentSymbols", json!(symbols), cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("outline.focus", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("outline-row-0").is_some());
+    assert!(cx.debug_bounds("outline-row-1999").is_none(), "a row far below the view is not drawn");
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.outline_key_down("end", window, cx);
+    });
+    cx.run_until_parked();
+    let list = workbench.read_with(cx, |workbench, _| workbench.outline_pane.scroll.bounds());
+    let last = cx.debug_bounds("outline-row-1999").expect("the revealed row is drawn");
+    assert!(cx.debug_bounds("outline-row-0").is_none(), "a row scrolled out of view is not drawn");
+    assert_eq!(last.bottom(), list.bottom(), "the last row ends the scrolled list");
+}
+
 /// breadcrumbsWidget.css: a symbol item is its icon, 3px, its label at the label's exact width and the 16px separator.
 #[gpui::test]
 fn the_breadcrumb_separator_follows_the_label_s_exact_width(cx: &mut TestAppContext) {

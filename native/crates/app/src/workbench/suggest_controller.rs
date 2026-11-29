@@ -851,7 +851,7 @@ impl Workbench {
                 if model.edits.first().is_none_or(|(first, ..)| *first > version) {
                     return;
                 }
-                let earliest = model.edits.iter().filter(|(edit_version, ..)| *edit_version >= version).map(|&(_, _, end, _)| end).min();
+                let earliest = model.edits.iter().filter(|(edit_version, ..)| *edit_version >= version).map(|&(_, _, end, ..)| end).min();
                 drop(model);
                 if earliest.is_some_and(|earliest| edits.iter().any(|(start, ..)| earliest < *start)) {
                     return;

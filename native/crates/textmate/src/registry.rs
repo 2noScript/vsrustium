@@ -41,7 +41,8 @@ impl Registry {
         registry
     }
 
-    fn register(&mut self, location: &Path, grammar: &Value) {
+    /// One `contributes.grammars` entry of the extension in `location`.
+    pub fn register(&mut self, location: &Path, grammar: &Value) {
         let (Some(scope_name), Some(path)) = (grammar["scopeName"].as_str(), grammar["path"].as_str()) else { return };
         let pairs = |key: &str| grammar[key].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect::<Vec<_>>();
         let embedded_languages = pairs("embeddedLanguages");

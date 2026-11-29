@@ -505,7 +505,7 @@ impl MergeModel {
 
     /// utils.ts `join` of the ranges and the result diffs touching them: result diffs before a range form a row of
     /// their own; those after the last range are left out, as upstream.
-    fn join_result_diffs(&self) -> Vec<(Option<usize>, Vec<&LineRangeMapping>)> {
+    pub fn join_result_diffs(&self) -> Vec<(Option<usize>, Vec<&LineRangeMapping>)> {
         let mut rows = Vec::new();
         let mut diffs = self.result_diffs.iter().peekable();
         for (index, range) in self.ranges.iter().enumerate() {

@@ -39,6 +39,37 @@ fn the_runtime_status_lists_uncaught_errors_and_messages() {
     assert_eq!(markdown, "### Activation\n\nNot yet activated\n ### Uncaught Errors (2)\n$(error)&nbsp;boom\n\n$(error)&nbsp;TypeError: bad\n\n\n ### Messages (1)\n$(warning)&nbsp;a warning\n\n");
 }
 
+/// configurationExtensionPoint.ts collector messages of both points.
+#[test]
+fn invalid_configuration_is_an_extension_message() {
+    use crate::notifications::Severity::{Error, Warning};
+    let first = json!({ "contributes": {
+        "configuration": [
+            { "title": 5, "properties": { "test.ok": { "type": "string" }, " ": {}, "[json]": {}, "editor.fontSize": {}, "test.both": { "policy": { "name": "A" }, "policyReference": "B" }, "test.number": 3, "test.agents": { "agentsWindow": { "default": 1 }, "agentHost": { "key": "x" } } } },
+            { "properties": "none", "allOf": [{ "properties": { "test.ok": {}, "test.nested": { "type": "boolean" } } }] },
+        ],
+        "configurationDefaults": { "editor.fontSize": 20, "chat.useAgentsMdFile": false, "update.mode": "none" },
+    } });
+    let registry = config::registry::Registry::with_extensions(&[("Test.Configuration", &first)]);
+    assert!(registry.property("test.nested").is_some(), "an allOf node's properties register");
+    let expected = |messages: &[(crate::notifications::Severity, &str)]| messages.iter().map(|(severity, message)| (*severity, message.to_string())).collect::<Vec<_>>();
+    assert_eq!(super::extension_messages("test.configuration", &registry), expected(&[
+        (Error, "'configuration.title' must be a string"),
+        (Warning, "Cannot register an empty property"),
+        (Warning, "Cannot register '[json]'. This matches property pattern '\\[.*\\]$' for describing language specific editor settings. Use 'configurationDefaults' contribution."),
+        (Warning, "Cannot register 'editor.fontSize'. This property is already registered."),
+        (Warning, "Cannot register 'test.both'. A setting must not declare both 'policy' and 'policyReference'."),
+        (Error, "configuration.properties property 'test.number' must be an object"),
+        (Error, "Extension 'Test.Configuration' CANNOT use 'agentsWindow' property on configuration 'test.agents' without enabling the 'agentsWindowConfiguration' API proposal."),
+        (Error, "Extension 'Test.Configuration' CANNOT use the 'agentHost' property on configuration 'test.agents'."),
+        (Error, "'configuration.properties' must be an object"),
+        (Error, "'configuration.allOf' is deprecated and should no longer be used. Instead, pass multiple configuration sections as an array to the 'configuration' contribution point."),
+        (Warning, "Cannot register 'test.ok'. This property is already registered."),
+        (Warning, "Cannot register configuration defaults for 'chat.useAgentsMdFile'. This setting does not allow contributing configuration defaults."),
+        (Warning, "Cannot register configuration defaults for 'update.mode'. Only defaults for machine-overridable, window, resource and language overridable scoped settings are supported."),
+    ]));
+}
+
 #[test]
 fn commands_list_their_keybindings_and_menus_with_the_implicit_command_palette() {
     let manifest = json!({ "contributes": {

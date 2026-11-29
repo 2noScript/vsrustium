@@ -37,7 +37,7 @@ pub fn renderers(extensions: &[ScannedExtension]) -> Vec<Renderer> {
     let mut renderers = Vec::new();
     for extension in extensions {
         for contribution in extension.description["contributes"]["notebookRenderer"].as_array().into_iter().flatten() {
-            let (Some(id), Some(mime_types)) = (contribution["id"].as_str(), contribution["mimeTypes"].as_array()) else { continue };
+            let Some(id) = contribution["id"].as_str() else { continue };
             let entrypoint = &contribution["entrypoint"];
             let (path, extends) = match entrypoint.as_str() {
                 Some(path) => (path, None),
@@ -47,7 +47,7 @@ pub fn renderers(extensions: &[ScannedExtension]) -> Vec<Renderer> {
                 id: id.to_owned(),
                 entrypoint: extension.location.join(path),
                 extends,
-                mime_types: mime_types.iter().filter_map(|mime| mime.as_str()).map(str::to_owned).collect(),
+                mime_types: contribution["mimeTypes"].as_array().into_iter().flatten().filter_map(|mime| mime.as_str()).map(str::to_owned).collect(),
                 has_dependencies: contribution["dependencies"].as_array().is_some_and(|list| !list.is_empty()) || contribution["optionalDependencies"].as_array().is_some_and(|list| !list.is_empty()),
                 messaging: contribution["requiresMessaging"].as_str().is_some_and(|messaging| messaging != "never"),
                 is_builtin: extension.description["isBuiltin"] == true,
@@ -62,6 +62,9 @@ pub fn renderers(extensions: &[ScannedExtension]) -> Vec<Renderer> {
 pub fn static_preloads(extensions: &[ScannedExtension]) -> Vec<StaticPreload> {
     let mut preloads = Vec::new();
     for extension in extensions {
+        if !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|proposal| proposal == "contribNotebookStaticPreloads")) {
+            continue;
+        }
         for contribution in extension.description["contributes"]["notebookPreload"].as_array().into_iter().flatten() {
             let (Some(view_type), Some(entrypoint)) = (contribution["type"].as_str(), contribution["entrypoint"].as_str()) else { continue };
             let roots = contribution["localResourceRoots"].as_array().into_iter().flatten().filter_map(|root| root.as_str()).map(|root| extension.location.join(root)).collect();

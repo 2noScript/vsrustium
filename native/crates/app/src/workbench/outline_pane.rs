@@ -172,11 +172,15 @@ impl Workbench {
         let group = gpui::SharedString::from("outline-tree");
         let guides = self.tree_guides_in_group(group.clone(), rows.iter().map(|row| row.depth).collect(), &active);
         let inset = self.pane_row_inset();
-        let elements: Vec<AnyElement> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset)).into_any_element())
-            .collect();
+        // listView.ts renders only the rows in view; the window's height bounds the view before its first paint.
+        let list_scroll = self.outline_list_scroll(rows.len());
+        let first = ((list_scroll.scroll_top.max(0.) / ROW_HEIGHT) as usize).min(rows.len());
+        let end = (first + (f32::from(window.viewport_size().height) / ROW_HEIGHT).ceil() as usize + 1).min(rows.len());
+        let mut elements = vec![div().h(px(ROW_HEIGHT * first as f32)).flex_none().into_any_element()];
+        for (index, row) in rows.iter().enumerate().take(end).skip(first) {
+            elements.push(div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset)).into_any_element());
+        }
+        elements.push(div().h(px(ROW_HEIGHT * (rows.len() - end) as f32)).flex_none().into_any_element());
         let list = super::list_scroll::ListId::Outline;
         let sticky = if self.outline_pane.find.is_open() { Vec::new() } else { self.tree_sticky_rows(list, &rows.iter().map(|row| row.depth).collect::<Vec<_>>()) };
         let sticky_elements = sticky.iter().map(|sticky_row| self.outline_row(model_id, &rows[sticky_row.index], sticky_row.index, focused, focused_row == Some(rows[sticky_row.index].id), query.as_ref(), cx)).collect();
@@ -223,8 +227,11 @@ impl Workbench {
     /// The rows the tree shows: the groups of several providers, then each element below its expanded parent,
     /// siblings in the Sort By order (`OutlineTreeSorter`).
     pub(super) fn outline_rows<'a>(&self, model_id: u32, outline: &'a OutlineModel) -> Vec<Row<'a>> {
-        let expanded = |id: &str| self.outline_row_expanded(model_id, id);
-        let shown_kind = |element: &OutlineElement| self.shows_symbol_kind("outline", element.symbol.kind);
+        // Read each setting once: a lookup per symbol made the rows of a large outline cost a frame.
+        let collapsed_by_default = self.setting("outline.collapseItems") == "alwaysCollapse";
+        let expanded = |id: &str| collapsed_by_default == self.outline_pane.toggled.contains(&(model_id, id.to_string()));
+        let shown_kinds: Vec<bool> = (0..SHOW_KIND.len() as u64).map(|kind| self.shows_symbol_kind("outline", kind)).collect();
+        let shown_kind = |element: &OutlineElement| shown_kinds.get(element.symbol.kind as usize).copied().unwrap_or(true);
         let filter = self.outline_query().filter(|query| query.filter_mode);
         let shown = |element: &OutlineElement| shown_kind(element) && filter.as_ref().is_none_or(|query| query.keeps(element, &shown_kind));
         let sort_by = self.outline_pane.view_state.sort_by;
@@ -348,25 +355,32 @@ impl Workbench {
     /// cursor from the outermost, up to the first filtered one, as (kind, name); none around the cursor in a
     /// non-empty outline is `…` without a kind (breadcrumbsModel.ts `_getOutlineElements`).
     pub(super) fn breadcrumb_symbols(&self, editor: &crate::editor::OpenEditor) -> Vec<(Option<u64>, String)> {
-        let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return Vec::new() };
-        let symbol_path = self.setting("breadcrumbs.symbolPath");
-        if *model_id != editor.model_id || symbol_path == "off" {
-            return Vec::new();
-        }
-        let Some(position) = self.outline_position(editor) else { return Vec::new() };
-        let path = outline.item_enclosing_position(position, None).map(|item| outline.path_to(&item.id).expect("an element of the outline")).unwrap_or_default();
-        let mut symbols: Vec<(Option<u64>, String)> = path
-            .into_iter()
-            .take_while(|element| self.shows_symbol_kind("breadcrumbs", element.symbol.kind))
-            .map(|element| (Some(element.symbol.kind), element.symbol.name.clone()))
-            .collect();
-        if symbols.is_empty() && !outline.groups.is_empty() {
+        let Some((path, outline_is_empty)) = self.breadcrumb_outline_path(editor) else { return Vec::new() };
+        if path.is_empty() && !outline_is_empty {
             return vec![(None, "\u{2026}".into())];
         }
-        if symbol_path == "last" {
-            symbols.drain(..symbols.len().saturating_sub(1));
+        path.into_iter().map(|element| (Some(element.symbol.kind), element.symbol.name.clone())).collect()
+    }
+
+    /// The outline ids of `breadcrumb_symbols`' symbols; the `…` item has none.
+    pub(super) fn breadcrumb_symbol_ids(&self, editor: &crate::editor::OpenEditor) -> Vec<String> {
+        self.breadcrumb_outline_path(editor).map(|(path, _)| path.into_iter().map(|element| element.id.clone()).collect()).unwrap_or_default()
+    }
+
+    /// The breadcrumbs' outline elements and whether the outline is empty; none without an outline of `editor`.
+    fn breadcrumb_outline_path(&self, editor: &crate::editor::OpenEditor) -> Option<(Vec<&crate::outline_model::OutlineElement>, bool)> {
+        let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return None };
+        let symbol_path = self.setting("breadcrumbs.symbolPath");
+        if *model_id != editor.model_id || symbol_path == "off" {
+            return None;
         }
-        symbols
+        let position = self.outline_position(editor)?;
+        let path = outline.item_enclosing_position(position, None).map(|item| outline.path_to(&item.id).expect("an element of the outline")).unwrap_or_default();
+        let mut elements: Vec<_> = path.into_iter().take_while(|element| self.shows_symbol_kind("breadcrumbs", element.symbol.kind)).collect();
+        if symbol_path == "last" {
+            elements.drain(..elements.len().saturating_sub(1));
+        }
+        Some((elements, outline.groups.is_empty()))
     }
 
     /// listWidget.ts `.monaco-list:focus .monaco-list-row.selected .codicon`: `list.activeSelectionIconForeground`,

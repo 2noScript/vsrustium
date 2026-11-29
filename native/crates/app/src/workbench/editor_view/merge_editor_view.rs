@@ -2,8 +2,6 @@
 //! and commands/commands.ts): input 1 and input 2 as read-only code editors beside each other, the result model in
 //! the group's code editor, and base on request, in the mixed or the column layout; an action row above each modified base range,
 //! accept checkboxes in the inputs' gutters and spacers that line the panes up.
-// shortcut: the result shows no base-to-result diff backgrounds and base no "Comparing with" highlights: the group's
-// code editor takes no merge decorations yet. Add them with a decoration provider hook in the text area.
 
 use std::path::Path;
 
@@ -25,8 +23,10 @@ use crate::workbench::hover::{HoverContent, HoverOptions};
 
 /// mergeEditor.css `.code-view > .title` height.
 const TITLE_HEIGHT: f32 = 24.;
+/// mergeEditor.css `.code-view > .container > .gutter`.
+const GUTTER_WIDTH: f32 = 24.;
 /// mergeEditor.css `.merge-accept-gutter-marker`: 28px wide with a 4px left margin.
-const GUTTER_WIDTH: f32 = 32.;
+const MARKER_WIDTH: f32 = 32.;
 /// viewZones.ts `Placeholder` height in base.
 const PLACEHOLDER_HEIGHT: f32 = 16.;
 
@@ -469,7 +469,7 @@ impl Workbench {
     }
 
     /// The active merge editor's result code editor, whichever of its code editors has the focus.
-    fn merge_result(&self) -> Option<&OpenEditor> {
+    pub(super) fn merge_result(&self) -> Option<&OpenEditor> {
         let result = &self.editors.active_merge()?.result;
         self.editors.model(&result.scheme, &result.path)
     }
@@ -656,7 +656,7 @@ impl Workbench {
             let message = format!("Do you want to complete the merge of {}?", result.name());
             let detail = Some("The file contains unhandled conflicts.".to_string());
             if unhandled && !crate::workbench::explorer_actions::confirm(&workbench, cx, gpui::PromptLevel::Info, message, detail, "Complete with Conflicts").await {
-                drop(sender.send(Ok(json!(false))));
+                drop(sender.send(Ok(json!({ "successful": false }))));
                 return;
             }
             let saved = workbench.update(cx, |workbench, cx| workbench.save_model(result.scheme.clone(), result.path.clone(), crate::workbench::auto_save::SaveReason::Explicit, cx));
@@ -670,7 +670,7 @@ impl Workbench {
                     drop(workbench.execute_command("workbench.action.closeActiveEditor", vec![json!({ "editorIndex": index })], window, cx));
                 }
             });
-            drop(sender.send(closed.map(|_| json!(saved)).map_err(|_| exthost::main_thread::serialized_error("Canceled"))));
+            drop(sender.send(closed.map(|_| json!({ "successful": saved })).map_err(|_| exthost::main_thread::serialized_error("Canceled"))));
         })
         .detach();
         Outcome::Pending(receiver)
@@ -856,39 +856,38 @@ impl Workbench {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_size(px(13.))
-            .child(label(title, foreground))
-            .children(description.map(|description| label(description, dim)))
+            .child(label(title, foreground).flex_none())
+            .children(description.map(|description| label(description, dim).flex_none()))
             .children(detail.map(|detail| label(detail, dim)))
     }
 
-    /// resultCodeEditorView.ts title: "Result", the result's path, the remaining conflicts counter, and Complete
-    /// Merge (the `MergeToolbar` button).
+    /// resultCodeEditorView.ts title: "Result", the result's path, the remaining conflicts counter and Reset. Complete
+    /// Merge is git's `git.acceptMerge` in the result's `editor/content` floating menu.
     fn merge_result_title(&self, merge: &MergeInput, result: &OpenEditor, cx: &mut Context<Self>) -> Div {
         let count = merge.model.as_ref().map_or(0, MergeModel::unhandled_count);
         let counter = if count == 1 { "1 Conflict Remaining".to_string() } else { format!("{count} Conflicts Remaining") };
-        let path = crate::quick_input::path_label(&result.document().path, None);
-        self.merge_title("Result", Some(&path), None)
+        let path = self.merge_result_path(result);
+        // mergeEditor.css `.code-view.result > .header > .description`: the path alone shrinks, cut with an ellipsis.
+        let path = div().debug_selector(|| "merge-result-path".into()).min_w_0().overflow_hidden().text_ellipsis().text_color(self.color("descriptionForeground")).child(path);
+        self.merge_title("Result", None, None)
+            .child(path)
             .child(
                 div()
                     .id("merge-counter")
+                    .debug_selector(|| "merge-counter".into())
+                    .flex_none()
                     .ml_auto()
                     .text_color(self.color("descriptionForeground"))
                     .when(count > 0, |counter| counter.cursor_pointer().on_click(cx.listener(|workbench, _, _, cx| workbench.go_to_unhandled_conflict(true, cx))))
                     .child(counter),
             )
             // `MergeInputResultToolbar`: Reset.
-            .child(self.merge_toolbar_button("mergeEditor.resetResultToBaseAndAutoMerge", "discard", "Reset Result", cx))
-            .child(
-                div()
-                    .id("merge-complete")
-                    .cursor_pointer()
-                    .px(px(8.))
-                    .rounded(px(2.))
-                    .bg(self.color("button.background"))
-                    .text_color(self.color("button.foreground"))
-                    .child("Complete Merge")
-                    .on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("mergeEditor.acceptMerge", Vec::new(), window, cx)))),
-            )
+            .child(self.merge_toolbar_button("mergeEditor.resetResultToBaseAndAutoMerge", "discard", "Reset Result", cx).flex_none())
+    }
+
+    /// resultCodeEditorView.ts `getUriLabel(resultUri, { relative: true })`.
+    fn merge_result_path(&self, result: &OpenEditor) -> String {
+        crate::quick_input::path_label(&result.document().path, self.workspace())
     }
 
     /// The result's code editor with each range's action row and spacer fill in its view zones and its block border.
@@ -922,8 +921,9 @@ impl Workbench {
         let blocks: Vec<(usize, LineRange, bool)> = (0..model.ranges.len()).filter(|&index| model.shows_actions(index, show_non_conflicting)).map(|index| (index, model.ranges[index].range(input), handled(index))).collect();
         let viewport = self.merge_viewport(editor);
         let active = self.active_merge_range();
-        let mut gutter = div().w(px(GUTTER_WIDTH)).flex_none().relative().overflow_hidden().bg(self.color("editor.background"));
-        for &(index, lines, handled) in blocks.iter().filter(|(index, _, _)| !model.ranges[*index].diffs(input).is_empty()) {
+        let mut gutter = div().debug_selector(move || format!("merge-input{}-gutter", input as usize + 1)).w(px(GUTTER_WIDTH)).flex_none().relative().overflow_hidden().bg(self.color("editor.background"));
+        let checkboxes_visible = self.setting("mergeEditor.showCheckboxes") == json!(true);
+        for &(index, lines, handled) in blocks.iter().filter(|(index, _, _)| checkboxes_visible && !model.ranges[*index].diffs(input).is_empty()) {
             let (top, height) = merge_block_span(editor, viewport, lines);
             gutter = gutter.child(self.merge_checkbox(model, index, input, lines, handled, active == Some(index), height, cx).absolute().left_0().top(px(top)));
         }
@@ -944,7 +944,7 @@ impl Workbench {
             let below: f32 = placed[position..].iter().filter(|(_, other)| other.after_line == zone.after_line).map(|(_, other)| self.merge_zone_height(other.kind)).sum();
             let zone_top = editor.line_top(editor.view_line(zone.after_line), viewport) - editor.scroll.top - below;
             let element = match zone.kind {
-                ZoneKind::Actions(index) => self.merge_action_row((id, index), actions(index), cx),
+                ZoneKind::Actions(index) => self.merge_action_row((id, index), actions(index), cx).debug_selector(move || format!("{id}-row-{index}")),
                 ZoneKind::Spacer(_) | ZoneKind::Placeholder => div().relative().children(fill.map(|fill| diagonal_fill(fill).absolute().inset_0())),
             };
             overlays.push(element.absolute().left(px(content_left)).right_0().top(px(zone_top)).h(px(self.merge_zone_height(zone.kind))));
@@ -952,25 +952,52 @@ impl Workbench {
         let active = self.active_merge_range();
         for &(index, lines, handled) in blocks {
             let (top, height) = merge_block_span(editor, viewport, lines);
-            overlays.push(self.merge_block(handled, active == Some(index)).left(px(content_left)).right_0().top(px(top)).h(px(height)));
+            overlays.push(self.merge_block(handled, active == Some(index)).debug_selector(move || format!("{id}-block-{index}")).left(px(content_left)).right_0().top(px(top)).h(px(height)));
         }
         overlays
     }
 
-    /// inputCodeEditorView.ts `decorations` of a merge editor's input: `merge-editor-diff`
-    /// (`mergeEditor.change.background`) on the changed lines of the shown ranges, `merge-editor-diff-word` on their
-    /// changed characters.
+    /// inputCodeEditorView.ts and resultCodeEditorView.ts `decorations`: `merge-editor-diff`
+    /// (`mergeEditor.change.background`) on the changed lines, `merge-editor-diff-word` on their changed characters. An
+    /// input shows the diffs of its shown ranges, the result its base-to-result diffs outside a range or touching a
+    /// conflicting one.
     pub(super) fn merge_line_decorations(&self, editor: &OpenEditor, index: usize, char_width: f32, scroll_left: f32) -> Vec<Div> {
         let Some(merge) = self.editors.active_merge() else { return Vec::new() };
-        let shows = |input: &Input| merge.input_editors[*input as usize].as_ref().is_some_and(|shown| shown.model_id == editor.model_id);
-        let (Some(input), Some(model)) = ([Input::One, Input::Two].into_iter().find(shows), merge.model.as_ref()) else { return Vec::new() };
+        let Some(model) = merge.model.as_ref() else { return Vec::new() };
         let line_number = index + 1;
-        let shown = model.ranges.iter().enumerate().filter(|(index, range)| range.is_conflicting() || !model.is_handled(*index));
-        let Some(change) = shown.flat_map(|(_, range)| range.diffs(input)).find(|diff| diff.modified.contains(line_number)) else { return Vec::new() };
+        let shows = |input: &Input| merge.input_editors[*input as usize].as_ref().is_some_and(|shown| shown.model_id == editor.model_id);
+        let change = if let Some(input) = [Input::One, Input::Two].into_iter().find(shows) {
+            let shown = model.ranges.iter().enumerate().filter(|(index, range)| range.is_conflicting() || !model.is_handled(*index));
+            shown.flat_map(|(_, range)| range.diffs(input)).find(|diff| diff.modified.contains(line_number))
+        } else if self.merge_result().is_some_and(|result| result.model_id == editor.model_id) {
+            let rows = model.join_result_diffs().into_iter().filter(|(range, _)| range.is_none_or(|index| model.ranges[index].is_conflicting()));
+            rows.flat_map(|(_, diffs)| diffs).find(|diff| diff.modified.contains(line_number))
+        } else {
+            None
+        };
+        let Some(change) = change else { return Vec::new() };
+        self.merge_change_decorations(change, ZoneSide::Modified, &editor.document().lines[index], editor.document().indentation.tab_size, line_number, char_width, scroll_left)
+    }
+
+    /// baseCodeEditorView.ts `decorations`: while an input was focused last (`baseShowDiffAgainst`), base's lines and
+    /// characters that input changes, in `merge-editor-diff base` and `merge-editor-diff-word base`. mergeEditor.css's
+    /// `.monaco-workbench .merge-editor .merge-editor-diff` outranks `.merge-editor-diff.base`: the colors are the inputs'.
+    fn merge_base_decorations(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
+        let Some(merge) = self.editors.active_merge() else { return Vec::new() };
+        let (Some(input), Some(model)) = (merge.focused_input, merge.model.as_ref()) else { return Vec::new() };
+        let show_non_conflicting = self.merge_show_non_conflicting();
+        let line_number = index + 1;
+        let shown = model.ranges.iter().enumerate().filter(|(index, range)| range.is_conflicting() || !model.is_handled(*index) || show_non_conflicting);
+        let Some(change) = shown.flat_map(|(_, range)| range.diffs(input)).find(|diff| diff.original.contains(line_number)) else { return Vec::new() };
+        self.merge_change_decorations(change, ZoneSide::Original, &editor.document().lines[index], editor.document().indentation.tab_size, line_number, char_width, 0.)
+    }
+
+    /// The whole-line background of `change` on one line, then its changed characters on `side`.
+    #[allow(clippy::too_many_arguments)]
+    fn merge_change_decorations(&self, change: &diff::LineRangeMapping, side: ZoneSide, text: &str, tab_size: usize, line_number: usize, char_width: f32, scroll_left: f32) -> Vec<Div> {
         let mut decorations = vec![div().absolute().inset_0().left(px(scroll_left)).bg(self.color("mergeEditor.change.background"))];
         let word = self.color("mergeEditor.change.word.background");
-        let (text, tab_size) = (&editor.document().lines[index], editor.document().indentation.tab_size);
-        for (left, width) in char_ranges(change, ZoneSide::Modified, line_number, text, tab_size, char_width, false) {
+        for (left, width) in char_ranges(change, side, line_number, text, tab_size, char_width, false) {
             decorations.push(div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(word));
         }
         decorations
@@ -1014,7 +1041,8 @@ impl Workbench {
 
     /// baseCodeEditorView.ts: the title bar over base's read-only lines, its zones and range blocks.
     fn merge_base_pane(&self, merge: &MergeInput, zones: &[Zone], scroll_top: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let container = div().flex().flex_col().child(self.merge_title("Base", None, None));
+        let comparing = merge.focused_input.map(|input| format!("Comparing with {}", input_title(merge, input)));
+        let container = div().flex().flex_col().child(self.merge_title("Base", comparing.as_deref(), None));
         let (Some(editor), Some(model)) = (self.editors.model(&merge.base.scheme, &merge.base.path), merge.model.as_ref()) else { return container };
         container.child(self.merge_base_lines(model, editor, zones, scroll_top, window, cx))
     }
@@ -1054,8 +1082,10 @@ impl Workbench {
                 continue;
             }
             let lines = range.base;
-            let block_top = self.merge_line_top(zones, lines.start) - scroll_top;
-            let block_height = if lines.is_empty() { 2. } else { self.merge_line_top(zones, lines.end - 1) + line_height - scroll_top - block_top };
+            // blockDecorations.ts: from the top of the zones above the first line to the bottom of the zones below the last.
+            let top_above_zones = if lines.start > 1 { self.merge_line_top(zones, lines.start - 1) + line_height } else { 0. };
+            let bottom = self.merge_line_top(zones, if lines.is_empty() { lines.start } else { lines.end });
+            let (block_top, block_height) = (top_above_zones - scroll_top, bottom - top_above_zones);
             if block_top + block_height < 0. || block_top > height {
                 continue;
             }
@@ -1094,7 +1124,8 @@ impl Workbench {
         let target_state = state.with_input(input, !checked, false);
         let id = if input == Input::One { ("merge-checkbox1", index) } else { ("merge-checkbox2", index) };
         div()
-            .w(px(GUTTER_WIDTH))
+            .debug_selector(move || format!("{}-{}", id.0, id.1))
+            .w(px(MARKER_WIDTH))
             .h(px(block_height.max(size)))
             .when(multi_line, |marker| marker.child(border.border_r_0().rounded_l(px(3.)).left(px(12.)).w(px(10.)).top_0().bottom_0()))
             .child(
@@ -1123,7 +1154,7 @@ impl Workbench {
         let text = &editor.document().lines[index];
         let tab_size = editor.document().indentation.tab_size;
         let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
-        let content = div().absolute().top_0().bottom_0().right_0().left(px(metrics.content_left())).child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+        let content = div().absolute().top_0().bottom_0().right_0().left(px(metrics.content_left())).children(self.merge_base_decorations(editor, index, metrics.char_width)).child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
         div()
             .h(px(metrics.line_height))
             .flex()
@@ -1172,12 +1203,13 @@ async fn open_initial_result(workbench: &gpui::WeakEntity<Workbench>, cx: &mut g
     }
 }
 
-/// The top and height of the block around `lines` in `editor`, below the zones above it.
+/// blockDecorations.ts `render` of the block around `lines` in `editor`, its top and height: from the top of the zones
+/// above the first line to the bottom of the zones below the last; an empty range takes only the zones above it.
 fn merge_block_span(editor: &OpenEditor, viewport: crate::editor::Viewport, lines: LineRange) -> (f32, f32) {
-    let top = |index: usize| editor.line_top(editor.view_line(index), viewport) - editor.scroll.top;
-    let block_top = top(lines.start - 1);
-    let height = if lines.is_empty() { 2. } else { top(lines.end - 2) + viewport.line_height - block_top };
-    (block_top, height)
+    let first = editor.view_line(lines.start - 1);
+    let top_above_zones = if first == 0 { viewport.line_top(0) } else { editor.line_top(first - 1, viewport) + viewport.line_height };
+    let bottom = if lines.is_empty() { editor.line_top(first, viewport) } else { editor.line_top(editor.view_line(lines.end - 2) + 1, viewport) };
+    (top_above_zones - editor.scroll.top, bottom - top_above_zones)
 }
 
 /// viewModel.ts `getRangeOfModifiedBaseRange`: range `index` in the focused input, else in the result.

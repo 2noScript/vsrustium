@@ -114,6 +114,39 @@ fn an_edit_folds_by_indentation_again_after_the_update_delay(cx: &mut TestAppCon
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// folding.ts `onDidChangeModelContent` in the other editor of a split: its regions move with the edit and are computed
+/// again by its own update Delayer, not on the frame that shows the edit.
+#[gpui::test]
+fn the_other_editor_of_a_split_folds_again_after_its_update_delay(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = workbench_with("split", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    cx.run_until_parked();
+    let left_regions = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let left = workbench.groups_in_grid_order()[0];
+            workbench.editors.group_tabs(left).0[0].folding.regions.ranges().iter().map(|range| (range.start, range.end)).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(left_regions(&workbench, cx), [(4, 6)]);
+    workbench.update(cx, |workbench, cx| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(crate::editor::Position::new(1, 0), false);
+        editor.type_text("  ").unwrap();
+        editor.move_to(crate::editor::Position::new(0, 0), false);
+        editor.type_text("\n").unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(left_regions(&workbench, cx), [(5, 7)], "the regions move with the edits, the new indentation waits");
+    cx.executor().advance_clock(Duration::from_millis(299));
+    cx.run_until_parked();
+    assert_eq!(left_regions(&workbench, cx), [(5, 7)], "not before the update delay");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(left_regions(&workbench, cx), [(2, 3), (5, 7)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// folding.ts `_executeFoldingRangeProvider`: a provider's ranges with their kind, the indentation ranges without one.
 #[gpui::test]
 fn execute_folding_range_provider_answers_the_ranges(cx: &mut TestAppContext) {

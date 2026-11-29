@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use std::time::{Duration, Instant};
@@ -76,7 +76,7 @@ enum TabRow {
     /// The sticky tabs' bar above it (`pinnedTabsOnSeparateRow`).
     Upper,
 }
-const BREADCRUMBS_HEIGHT: f32 = 22.;
+pub(super) const BREADCRUMBS_HEIGHT: f32 = 22.;
 /// scrollableElement.ts `HIDE_TIMEOUT`; scrollbars.css fades in over 100ms and out over 800ms.
 const SCROLLBAR_HIDE_TIMEOUT: Duration = Duration::from_millis(500);
 const SCROLLBAR_FADE_IN: Duration = Duration::from_millis(100);
@@ -148,7 +148,7 @@ impl Workbench {
     }
 
     /// breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider (untitled, a
-    /// terminal), nor for the merge editor, nor where another editor draws its own row (search editor, output).
+    /// terminal), nor where another editor draws its own row (search editor, output).
     fn editor_has_breadcrumbs(&self, editor: &OpenEditor) -> bool {
         let document = editor.document();
         let scheme = document.scheme.as_str();
@@ -157,7 +157,6 @@ impl Workbench {
             && !self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled")
             && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
             && self.editors.active_multi_diff().is_none()
-            && self.editors.active_merge().is_none()
     }
 
     /// The active tab reaches into the part's top border, which Chrome still draws over it. A compact editor paints
@@ -839,16 +838,20 @@ impl Workbench {
         self.breadcrumbs_widget(editor, true).ml(px(13. * 0.45)).h_full().text_color(self.color("breadcrumb.foreground")).when(editor.preview, |crumbs| crumbs.italic())
     }
 
-    fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool) -> Div {
-        let foreground = self.color("breadcrumb.foreground");
-        let line_height = if inline { SINGLE_TAB_TITLE_HEIGHT } else { BREADCRUMBS_HEIGHT };
-        // A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
+    /// A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
+    pub(super) fn notebook_breadcrumbs_of(&self, editor: &OpenEditor, foreground: Rgba, line_height: f32) -> Option<(PathBuf, Vec<(Option<Div>, String)>)> {
         let is_notebook = matches!(editor.document().scheme.as_str(), crate::notebook::CELL_SCHEME | crate::notebook::NOTEBOOK_EDITOR_SCHEME);
-        let (notebook_path, notebook_items) = self.notebook_breadcrumbs(foreground, line_height).filter(|_| is_notebook).unzip();
-        let document = editor.document();
-        // A custom editor's breadcrumbs are its resource's (`EditorResourceAccessor.getOriginalUri`).
-        let custom_resource = self.webview_resource(&document.path);
-        let path = notebook_path.as_ref().or(custom_resource.as_ref()).unwrap_or(&document.path);
+        self.notebook_breadcrumbs(foreground, line_height).filter(|_| is_notebook)
+    }
+
+    /// The resource the breadcrumbs show: a custom editor's is its resource's (`EditorResourceAccessor.getOriginalUri`).
+    pub(super) fn breadcrumbs_resource(&self, editor: &OpenEditor, notebook_path: Option<PathBuf>) -> PathBuf {
+        notebook_path.or_else(|| self.webview_resource(&editor.document().path)).unwrap_or_else(|| editor.document().path.clone())
+    }
+
+    /// breadcrumbsModel.ts `_initFilePathInfo`: the path's items as labels, whether the first is relative to a folder or
+    /// the home, and whether the first is a root folder.
+    pub(super) fn breadcrumb_file_segments(&self, path: &Path) -> (Vec<String>, bool, bool) {
         let workspace = self.workspace();
         let folder = workspace.and_then(|workspace| workspace.folder_of(path));
         let home = std::env::home_dir().filter(|home| folder.is_none() && path.starts_with(home));
@@ -866,6 +869,15 @@ impl Workbench {
         }
         // The `~` and a workspace's folder are FileKind.ROOT_FOLDER items.
         let has_root_folder = home.is_some() || folder.is_some_and(|_| workspace.is_some_and(|workspace| workspace.file.is_some()));
+        (segments, is_relative, has_root_folder)
+    }
+
+    fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool) -> Div {
+        let foreground = self.color("breadcrumb.foreground");
+        let line_height = if inline { SINGLE_TAB_TITLE_HEIGHT } else { BREADCRUMBS_HEIGHT };
+        let (notebook_path, notebook_items) = self.notebook_breadcrumbs_of(editor, foreground, line_height).unzip();
+        let path = self.breadcrumbs_resource(editor, notebook_path.clone());
+        let (segments, is_relative, has_root_folder) = self.breadcrumb_file_segments(&path);
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
             Some(items) => items,
@@ -894,14 +906,23 @@ impl Workbench {
         });
         // breadcrumbsWidget.css: an item is its icon, its label and the 16px separator codicon, without gaps; the
         // first one starts 16px in, measured against the reference with ui-pair.
+        let focused = self.breadcrumbs_focused();
+        // breadcrumbsWidget.ts `_style`: the focused item and a hovered other one in `breadcrumb.focusForeground`.
+        let focus_foreground = self.color("breadcrumb.focusForeground");
         let items = file_items.chain(symbol_items).enumerate().map(|(index, (icon, segment))| {
             let root_folder = has_root_folder && index == 0;
             let slash = !root_folder && !(index == 0 && is_relative) && !(index == 1 && has_root_folder);
+            let is_focused = focused == Some(index);
+            // breadcrumbscontrol.css: the focused item's label is underlined.
+            let segment = div().when(is_focused, |label| label.underline()).child(segment);
+            let foreground = if is_focused { focus_foreground } else { foreground };
             div()
                 .debug_selector(move || format!("breadcrumb-item-{index}"))
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
+                .text_color(foreground)
+                .when(!is_focused, |item| item.hover(|item| item.text_color(focus_foreground)))
                 .map(|item| match inline {
                     true => item.when(slash, |item| item.child(div().text_size(px(13. * 0.9)).child("/"))),
                     false => item.when(index == 0, |item| item.pl(px(16.))),
@@ -918,6 +939,7 @@ impl Workbench {
             .min_w_0()
             .h_full()
             .overflow_hidden()
+            .when(focused.is_some(), |widget| widget.track_focus(&self.breadcrumbs.focus))
             // The breadcrumbs sit in the title (editortabscontrol.css) and each item is pointer (breadcrumbsWidget.css).
             .cursor_pointer()
             .flex()
@@ -1672,6 +1694,9 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
+        if !range.is_empty() {
+            editor.document().tokens.tokenize_viewport(&editor.document().lines, editor.segment(range.start).line, editor.segment(range.end - 1).line);
+        }
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
         let tab_size = editor.document().indentation.tab_size;
@@ -1741,7 +1766,7 @@ impl Workbench {
         let view_line_count = editor.view_line_count();
         // viewLines.ts linesVisibleRangesForRange: a selected line break is one typicalHalfwidthCharacterWidth wide.
         // With word wrap each view line gets the part of the selection on its segment, in the view line's x.
-        let selection_range = |selection: Selection, view_line: usize| {
+        let selection_range = |index: usize, selection: Selection, view_line: usize| {
             let segment = editor.segment(view_line);
             let text = &editor.document().lines[segment.line];
             let (start, end, line_break) = selected_columns(selection, segment.line, text)?;
@@ -1751,7 +1776,7 @@ impl Workbench {
                 return None;
             }
             let layout = editor.line_layout(segment.line);
-            let (left, right) = layout.range(start, end);
+            let (left, right) = editor.selection_x(index, &layout, segment.line, start, end);
             let segment_left = segment.indent as f32 - segment.start_x(&layout);
             Some(((segment_left + left) * char_width, (segment_left + right) * char_width + if line_break { char_width } else { 0. }))
         };
@@ -1794,11 +1819,11 @@ impl Workbench {
                 // selections.ts: inner corner pieces of every selection go before the rest (issue #77777).
                 let mut inner_corners = Vec::new();
                 let mut pieces = Vec::new();
-                for selection in selections {
+                for (index, selection) in selections.iter().enumerate() {
                     let in_line_x = |(left, right): (f32, f32)| (left + shift, right + shift);
-                    let Some((left, right)) = selection_range(*selection, view_line).map(in_line_x) else { continue };
-                    let above = view_line.checked_sub(1).and_then(|above| selection_range(*selection, above)).map(in_line_x);
-                    let below = if view_line + 1 < view_line_count { selection_range(*selection, view_line + 1).map(in_line_x) } else { None };
+                    let Some((left, right)) = selection_range(index, *selection, view_line).map(in_line_x) else { continue };
+                    let above = view_line.checked_sub(1).and_then(|above| selection_range(index, *selection, above)).map(in_line_x);
+                    let below = if view_line + 1 < view_line_count { selection_range(index, *selection, view_line + 1).map(in_line_x) } else { None };
                     // `hasMultipleSelections` insets the first line by 1px at the top, the last (not also first) at the bottom.
                     let multiple = selections.len() > 1;
                     let top = if multiple && above.is_none() { 1. } else { 0. };
@@ -2064,8 +2089,9 @@ impl Workbench {
                 }
                 let segment_columns = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
                 // The click handlers take the model text's visible column; the injected text's x is left out here.
+                let layout_x_at = move |workbench: &Workbench, x: gpui::Pixels| ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
                 let visible_at = move |workbench: &Workbench, x: gpui::Pixels| {
-                    let x = ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
+                    let x = layout_x_at(workbench, x);
                     workbench.editors.active().map_or(x, |editor| editor.line_layout(index).model_visible(x))
                 };
                 let content = div()
@@ -2091,6 +2117,10 @@ impl Workbench {
                         workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         workbench.click_text(index, visible, modifiers, modifiers.shift, event.click_count, cx);
+                        let layout_x = layout_x_at(workbench, event.position.x);
+                        if let Some(editor) = workbench.editors.active_mut().filter(|_| event.click_count == 1) {
+                            editor.click_past_injections(index, layout_x);
+                        }
                         workbench.keep_click_at_row_end(view_line, visible);
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
@@ -2847,11 +2877,15 @@ impl Workbench {
 
     /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff
     /// editor's modified side, also while its original side has the focus.
-    fn active_text_editor_control(&self) -> Option<&OpenEditor> {
-        match self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
-            Some(modified) => Some(modified),
-            None => self.editors.pane_editor(),
+    pub(super) fn active_text_editor_control(&self) -> Option<&OpenEditor> {
+        if let Some(modified) = self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
+            return Some(modified);
         }
+        // mergeEditor.ts `getControl`: the result's editor, also while an input has the focus.
+        if self.editors.active_merge().is_some() {
+            return self.merge_result();
+        }
+        self.editors.pane_editor()
     }
 
     /// editorStatus.ts entries of the editor: text, tooltip, command and status bar id.

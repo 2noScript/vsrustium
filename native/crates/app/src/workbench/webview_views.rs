@@ -1,18 +1,18 @@
-//! mainThreadWebviewViews.ts with contrib/webviewView: the webview views extensions contribute to the Explorer, each a
-//! pane under the folder's tree whose webview lives in the webview panels' list (handled by the same
-//! MainThreadWebviews calls), resolved once the pane first shows and its provider is registered.
+//! mainThreadWebviewViews.ts with contrib/webviewView: the webview views extensions contribute (`type: webview`), panes of
+//! their containers like the tree views (tree_view.rs), whose webview lives in the webview panels' list (handled by the
+//! same MainThreadWebviews calls), resolved once the pane first shows and its provider is registered.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use exthost::scan::ScannedExtension;
-use gpui::{ClickEvent, Context, Div, Window, div, prelude::*, px};
+use gpui::{Context, Window, prelude::*};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::search_view::SideBarView;
+use super::view_panes::ViewPane;
 use super::webview_panels::WebviewPanel;
 use crate::commands::Outcome;
+use crate::menus::MenuId;
 
 /// The scheme of a webview view's entry in the webview panels' list; its path is the view id.
 pub const WEBVIEW_VIEW_SCHEME: &str = "webview-view";
@@ -30,25 +30,15 @@ pub struct WebviewViews {
 
 #[derive(Default)]
 struct Pane {
-    /// The header's toggle; until clicked, the contribution's `visibility`.
-    collapsed: Option<bool>,
     /// `$setWebviewViewTitle`, shown in place of the contributed name.
     title: Option<String>,
     description: Option<String>,
-    /// `$setWebviewViewBadge` (`{ value, tooltip }`), shown on the Explorer's activity bar item.
+    /// `$setWebviewViewBadge` (`{ value, tooltip }`), shown on its container's activity bar item.
     badge: Option<Value>,
     /// Set once `$resolveWebviewView` is sent; the webview is the panel entry with this handle.
     handle: Option<String>,
     /// The body visibility the extension host last heard.
     visible: bool,
-}
-
-/// A `contributes.views.explorer` entry of `type: webview`.
-struct ViewContribution {
-    id: String,
-    name: String,
-    collapsed: bool,
-    accessibility_help_content: Option<String>,
 }
 
 impl Workbench {
@@ -93,37 +83,25 @@ impl Workbench {
         self.open_webview_view(&view_id, preserve_focus, window, cx);
     }
 
-    /// `viewsService.openView`: a pane not resolved yet takes the focus once its webview exists.
+    /// `viewsService.openView`: shows the view's container and expands its pane.
     pub(super) fn open_webview_view(&mut self, view_id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = self.webview_views.panes.entry(view_id.to_owned()).or_default();
-        pane.collapsed = Some(false);
-        let handle = pane.handle.clone();
-        self.side_bar_view = SideBarView::Explorer;
-        cx.notify();
-        match handle.filter(|_| !preserve_focus) {
-            Some(handle) => self.focus_webview_panel(&handle, window, cx),
-            None => self.update_webview_panels(window, cx),
-        }
+        self.open_tree_view(view_id, !preserve_focus, window, cx);
     }
 
-    /// views.ts registers `<view id>.focus` for every contributed view (`viewsService.openView(id, true)`).
-    pub(crate) fn register_webview_view_commands(&mut self) {
-        for contribution in webview_view_contributions(&self.extensions) {
-            let id = contribution.id;
-            self.commands.register(format!("{id}.focus"), move |workbench, _, window, cx| {
-                workbench.open_webview_view(&id, false, window, cx);
-                Outcome::done()
-            });
+    /// The focus of `openView(id, true)`: the resolved webview; a pane not resolved yet takes the focus once its webview exists.
+    pub(super) fn focus_webview_view(&mut self, view_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.webview_views.panes.get(view_id).and_then(|pane| pane.handle.clone()) {
+            Some(handle) => self.focus_webview_panel(&handle, window, cx),
+            None => self.update_webview_panels(window, cx),
         }
     }
 
     /// Runs before the webview panels update each render (webviewViewPane.ts `updateTreeVisibility`): a pane whose body
     /// shows activates `onView:<id>` and is resolved once its provider is there; the host hears visibility changes.
     pub(super) fn update_webview_views(&mut self) {
-        let container_visible = self.side_bar_view == SideBarView::Explorer && self.side_bar_visible();
-        for contribution in webview_view_contributions(&self.extensions) {
-            let pane = self.webview_views.panes.entry(contribution.id.clone()).or_default();
-            let visible = container_visible && !pane.collapsed.unwrap_or(contribution.collapsed);
+        let views: Vec<_> = self.tree_views.views.iter().filter(|view| view.webview).map(|view| (view.id, view.name.clone(), self.tree_view_body_visible(view.id))).collect();
+        for (id, name, visible) in views {
+            let pane = self.webview_views.panes.entry(id.to_owned()).or_default();
             if let Some(handle) = &pane.handle
                 && pane.visible != visible
             {
@@ -131,28 +109,28 @@ impl Workbench {
             }
             pane.visible = visible;
             if visible && pane.handle.is_none() {
-                self.resolve_webview_view(&contribution);
+                self.resolve_webview_view(id, name);
             }
         }
     }
 
     /// webviewViewPane.ts `activate`, then mainThreadWebviewViews.ts `resolve`.
-    fn resolve_webview_view(&mut self, contribution: &ViewContribution) {
-        drop(self.host.activate_by_event(&format!("onView:{}", contribution.id)));
-        let Some((extension, retain)) = self.webview_views.providers.get(&contribution.id).cloned() else { return };
+    fn resolve_webview_view(&mut self, id: &str, name: String) {
+        drop(self.host.activate_by_event(&format!("onView:{id}")));
+        let Some((extension, retain)) = self.webview_views.providers.get(id).cloned() else { return };
         self.webview_views.next_handle += 1;
         let handle = format!("webview-view-{}", self.webview_views.next_handle);
-        let state_key = view_state_key(&contribution.id);
+        let state_key = view_state_key(id);
         let memento = self.workspace_storage.lock().unwrap().get(&state_key).and_then(|text| serde_json::from_str::<Value>(text).ok());
         let state = memento.map_or(Value::Null, |memento| memento[WEBVIEW_STATE_KEY].clone());
-        let pane = self.webview_views.panes.get_mut(&contribution.id).expect("the pane of a contributed view");
+        let pane = self.webview_views.panes.get_mut(id).expect("the pane of a contributed view");
         pane.handle = Some(handle.clone());
-        let mut panel = WebviewPanel::new(handle.clone(), WEBVIEW_VIEW_SCHEME.into(), PathBuf::from(&contribution.id), &contribution.id, contribution.name.clone(), &extension, json!({}), retain, None);
+        let mut panel = WebviewPanel::new(handle.clone(), WEBVIEW_VIEW_SCHEME.into(), PathBuf::from(id), id, name, &extension, json!({}), retain, None);
         panel.state = state.clone();
         self.webview_panels.panels.push(panel);
         let parsed = state.as_str().and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null);
         let title = pane.title.clone().map_or(Value::Null, Value::String);
-        self.host.send("ExtHostWebviewViews", "$resolveWebviewView", vec![json!(handle), json!(contribution.id), title, parsed]);
+        self.host.send("ExtHostWebviewViews", "$resolveWebviewView", vec![json!(handle), json!(id), title, parsed]);
     }
 
     /// The webview view whose webview has the keyboard: its pane is the focused view.
@@ -161,13 +139,9 @@ impl Workbench {
         Some(super::tree_view::static_id(&panel.view_type))
     }
 
-    pub(super) fn webview_view_accessibility_help_content(&self, view: &str) -> Option<String> {
-        webview_view_contributions(&self.extensions).into_iter().find(|contribution| contribution.id == view)?.accessibility_help_content
-    }
-
-    /// The `$setWebviewViewBadge` values of the webview views, all in the Explorer.
-    pub(super) fn webview_view_badges(&self) -> impl Iterator<Item = u64> + '_ {
-        self.webview_views.panes.values().filter_map(|pane| pane.badge.as_ref()?["value"].as_u64())
+    /// The `$setWebviewViewBadge` value of a webview view.
+    pub(super) fn webview_view_badge(&self, view_id: &str) -> Option<&Value> {
+        self.webview_views.panes.get(view_id)?.badge.as_ref()
     }
 
     /// The view ids whose pane body shows, as the paths of their webview panel entries.
@@ -181,31 +155,24 @@ impl Workbench {
         self.workspace_storage.lock().unwrap().set(&view_state_key(view_id), memento.to_string());
     }
 
-    /// The Explorer's contributed webview view panes, after its own sections.
-    pub(super) fn webview_view_panes(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let mut panes = Vec::new();
-        for contribution in webview_view_contributions(&self.extensions) {
-            let pane = self.webview_views.panes.get(&contribution.id);
-            let expanded = !pane.and_then(|pane| pane.collapsed).unwrap_or(contribution.collapsed);
-            let title = pane.and_then(|pane| pane.title.clone()).unwrap_or(contribution.name.clone());
-            let description = pane.and_then(|pane| pane.description.clone());
-            let id = contribution.id.clone();
-            let header = self
-                .section_header(&title, expanded, true)
-                .when_some(description, |header, description| {
-                    header.child(div().ml(px(4.)).text_size(px(11.)).text_color(self.color("descriptionForeground")).child(description))
-                })
-                .id(format!("webview-view-header-{id}"))
-                .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
-                    let pane = workbench.webview_views.panes.entry(id.clone()).or_default();
-                    pane.collapsed = Some(expanded);
-                    cx.notify();
-                }));
-            let handle = pane.and_then(|pane| pane.handle.as_deref());
-            let body = expanded.then(|| self.webview_body(|panel| Some(panel.handle.as_str()) == handle));
-            panes.push(div().flex().flex_col().when(expanded, |pane| pane.flex_1().min_h_0()).child(header).children(body));
+    /// webviewViewPane.ts: the view's title (`$setWebviewViewTitle`, else its `name`), description, title actions
+    /// and the box its webview is placed over.
+    pub(super) fn webview_view_pane(&self, id: &'static str, name: String, window: &Window, cx: &mut Context<Self>) -> ViewPane {
+        let pane = self.webview_views.panes.get(id);
+        let mut context = self.key_context(window);
+        context.insert("view".into(), json!(id));
+        // paneCompositePart.css: 4px after each title action.
+        let actions = self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), self.foreground_or("sideBar.foreground"), cx).gap(gpui::px(4.)).into_any_element();
+        let handle = pane.and_then(|pane| pane.handle.as_deref());
+        ViewPane {
+            id,
+            title: pane.and_then(|pane| pane.title.clone()).unwrap_or(name),
+            description: pane.and_then(|pane| pane.description.clone()),
+            actions: Some(actions),
+            draws_more: false,
+            show_actions: self.focused_webview_view() == Some(id),
+            body: self.webview_body(|panel| Some(panel.handle.as_str()) == handle).into_any_element(),
         }
-        panes
     }
 }
 
@@ -213,19 +180,5 @@ fn view_state_key(view_id: &str) -> String {
     format!("memento/webviewView.{view_id}")
 }
 
-/// viewsExtensionPoint.ts: the `views.explorer` entries of `type: webview`.
-// shortcut: views in other containers wait for contributed view containers (milestone 11); `when` is not evaluated.
-// Every Explorer view starts collapsed, whatever its `visibility` (viewsExtensionPoint.ts `showCollapsed`).
-fn webview_view_contributions(extensions: &[ScannedExtension]) -> Vec<ViewContribution> {
-    let mut contributions = Vec::new();
-    for extension in extensions {
-        for view in extension.description["contributes"]["views"]["explorer"].as_array().into_iter().flatten() {
-            let (Some(id), Some(name)) = (view["id"].as_str(), view["name"].as_str()) else { continue };
-            if view["type"] != "webview" {
-                continue;
-            }
-            contributions.push(ViewContribution { id: id.to_owned(), name: name.to_owned(), collapsed: true, accessibility_help_content: super::tree_view::accessibility_help_content(extension, view) });
-        }
-    }
-    contributions
-}
+#[cfg(test)]
+mod tests;
