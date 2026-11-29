@@ -7,6 +7,7 @@ use serde_json::json;
 use super::Workbench;
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
+use crate::debug::ansi::AnsiColor;
 use crate::debug::session::{ReplElement, Severity, Variable};
 use super::panel::PanelView;
 use crate::input_box::InputBox;
@@ -166,6 +167,38 @@ impl Workbench {
             .child(input)
     }
 
+    /// debugANSIHandling.ts `handleANSIOutput` with repl.css's `code-*` rules; the theme's ANSI colors keep a
+    /// contrast ratio of 4 against the panel, as its theming participant does.
+    fn ansi_output(&self, value: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>) {
+        let palette = crate::terminal::colors::TerminalColors::new(&self.theme).palette;
+        let background = self.color("panel.background");
+        let resolve = |color: AnsiColor| -> gpui::Hsla {
+            match color {
+                AnsiColor::Rgb(r, g, b) => gpui::Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: 1. }.into(),
+                AnsiColor::Theme(index) => crate::terminal::colors::ensure_contrast_ratio(background, palette[index], 4.).unwrap_or(palette[index]).into(),
+            }
+        };
+        let mut text = String::new();
+        let mut highlights = Vec::new();
+        for (run, style) in crate::debug::ansi::parse(value) {
+            let start = text.len();
+            text.push_str(&run);
+            let highlight = gpui::HighlightStyle {
+                color: style.foreground.map(resolve),
+                background_color: style.background.map(resolve),
+                font_weight: style.bold.then_some(gpui::FontWeight::BOLD),
+                font_style: style.italic.then_some(gpui::FontStyle::Italic),
+                underline: style.underline.then(|| gpui::UnderlineStyle { thickness: px(1.), color: style.underline_color.map(resolve), wavy: false }),
+                strikethrough: style.strike_through.then(|| gpui::StrikethroughStyle { thickness: px(1.), color: None }),
+                fade_out: if style.hidden { Some(1.) } else { style.dim.then_some(0.6) },
+            };
+            if highlight != gpui::HighlightStyle::default() {
+                highlights.push((start..text.len(), highlight));
+            }
+        }
+        (text, highlights)
+    }
+
     fn repl_element(&self, index: usize, element: &ReplElement, _session: Option<&str>, line_height: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let severity_color = |severity: Severity| match severity {
             Severity::Warning => self.color("debugConsole.warningForeground"),
@@ -175,12 +208,12 @@ impl Workbench {
         };
         match element {
             ReplElement::Output { value, severity, source, count, .. } => {
-                let text = strip_ansi(value.strip_suffix('\n').unwrap_or(value));
+                let (text, highlights) = self.ansi_output(value.strip_suffix('\n').unwrap_or(value));
                 let mut row = div().flex().items_start().min_h(px(line_height));
                 if *count > 1 {
                     row = row.child(div().flex_none().mr(px(6.)).px(px(4.)).rounded(px(8.)).bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(count.to_string()));
                 }
-                row = row.child(div().flex_1().min_w_0().text_color(severity_color(*severity)).whitespace_normal().child(text));
+                row = row.child(div().flex_1().min_w_0().text_color(severity_color(*severity)).whitespace_normal().child(gpui::StyledText::new(text).with_highlights(highlights)));
                 if let Some((path, line)) = source {
                     let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                     let (path, line) = (std::path::PathBuf::from(path), *line as usize);
@@ -221,8 +254,7 @@ impl Workbench {
     }
 }
 
-/// debugANSIHandling.ts draws ANSI styles; the console shows the text without its escape sequences.
-// shortcut: SGR colors and styles are dropped instead of drawn.
+/// The text without its escape sequences, for views that draw no ANSI styles.
 pub(super) fn strip_ansi(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -239,4 +271,30 @@ pub(super) fn strip_ansi(text: &str) -> String {
         result.push(c);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn output_draws_its_sgr_styles_with_the_themes_ansi_colors(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let (text, highlights) = workbench.read_with(cx, |workbench, _| workbench.ansi_output("ok \u{1b}[1;31mfailed\u{1b}[0m done"));
+        assert_eq!(text, "ok failed done");
+        assert_eq!(highlights.len(), 1);
+        let (range, style) = &highlights[0];
+        assert_eq!(&text[range.clone()], "failed");
+        assert_eq!(style.font_weight, Some(gpui::FontWeight::BOLD));
+        let red = workbench.read_with(cx, |workbench, _| crate::terminal::colors::TerminalColors::new(&workbench.theme).palette[1]);
+        let red = workbench.read_with(cx, |workbench, _| crate::terminal::colors::ensure_contrast_ratio(workbench.color("panel.background"), red, 4.).unwrap_or(red));
+        assert_eq!(style.color, Some(red.into()));
+    }
 }

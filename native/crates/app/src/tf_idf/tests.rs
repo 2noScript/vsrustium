@@ -101,5 +101,7 @@ fn does_not_match_document_after_delete() {
 #[test]
 fn words_follow_the_javascript_regex() {
     assert_eq!(words("café is a naïve word2 _bad x1y"), ["caf", "naïve", "word2", "x1y"]);
+    // Roman numerals are letter numbers, alphabetic but not `\p{Letter}`.
+    assert_eq!(words("aⅫⅫb abc"), ["abc"]);
     assert_eq!(split_terms("fishCatFish"), ["fishcatfish", "fish", "cat", "fish"]);
 }

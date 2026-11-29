@@ -63,10 +63,14 @@ fn summarize(completions: &[TerminalCompletion]) -> Vec<Summary> {
     completions.iter().map(|c| (c.label.clone(), c.detail.clone().unwrap_or_default(), c.kind.unwrap_or(Folder), c.replacement_range)).collect()
 }
 
-/// `assertCompletions`: exactly these completions in this order.
+/// `assertCompletions`: exactly these completions. Sorted, since a real folder lists its children in readdir order
+/// where upstream's mock file service keeps insertion order.
 fn assert_completions(actual: Option<Vec<TerminalCompletion>>, expected: &[(&str, String, TerminalCompletionItemKind)], range: (usize, usize)) {
-    let expected: Vec<Summary> = expected.iter().map(|(label, detail, kind)| (label.to_string(), detail.clone(), *kind, Some(range))).collect();
-    assert_eq!(summarize(&actual.expect("completions")), expected);
+    let mut expected: Vec<Summary> = expected.iter().map(|(label, detail, kind)| (label.to_string(), detail.clone(), *kind, Some(range))).collect();
+    let mut actual = summarize(&actual.expect("completions"));
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    actual.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(actual, expected);
 }
 
 /// `assertPartialCompletionsExist`: the first completion with each expected detail matches it.

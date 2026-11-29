@@ -12,8 +12,7 @@ const UNDERLINES: Flags = Flags::ALL_UNDERLINES;
 
 impl TerminalInstance {
     /// `serialize({ scrollback })` of the normal buffer: the last `scrollback` lines over the screen, then the cursor.
-    // shortcut: alacritty keeps the inactive grid private, so a terminal on the alternate screen serializes that one;
-    // upstream serializes the normal buffer, upgrade when alacritty exposes it.
+    // alacritty_terminal keeps `inactive_grid` private, so a terminal on the alternate screen serializes that one.
     pub fn serialize_buffer(&self, scrollback: usize) -> String {
         let history = self.term.history_size();
         let rows = self.term.screen_lines();

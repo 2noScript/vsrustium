@@ -8,6 +8,7 @@ use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::debug_task_runner::DebugTasks;
 use super::search_view::SideBarView;
 use crate::commands::Outcome;
 use crate::debug::BreakpointData;
@@ -23,7 +24,7 @@ impl Workbench {
             move |workbench: &mut Workbench, _: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| {
                 let (folder, name) = workbench.selected_launch();
                 let target = name.map_or(Value::Null, Value::String);
-                Outcome::Pending(workbench.start_debugging(folder, target, json!({ "noDebug": no_debug, "startedByUser": true }), window, cx))
+                Outcome::Pending(workbench.start_debugging(folder, target, json!({ "noDebug": no_debug, "startedByUser": true }), DebugTasks::PreLaunch, window, cx))
             }
         };
         self.commands.register("workbench.action.debug.start", start(false));
@@ -52,7 +53,7 @@ impl Workbench {
             let stop = workbench.stop_session(Some(session), false, window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let _ = stop.await;
-                let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.start_debugging(folder, configuration, options, window, cx)));
+                let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.start_debugging(folder, configuration, options, DebugTasks::Restart, window, cx)));
             })
             .detach();
             Outcome::done()
@@ -214,40 +215,117 @@ impl Workbench {
 
     /// Continue and the step commands on the focused thread (debugSession.ts `next`, `stepIn`, `stepOut`):
     /// the thread runs again at once, before the adapter's `continued` event.
-    fn run_thread_command(&mut self, command: &str, granularity: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    fn run_thread_command(&mut self, command: &str, granularity: bool, _window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (Some(session_id), Some(thread)) = (self.debug.focus.session.clone(), self.debug.focus.thread) else { return Outcome::done() };
+        self.thread_command(&session_id, thread, command, granularity, cx)
+    }
+
+    fn thread_command(&mut self, session_id: &str, thread: i64, command: &str, granularity: bool, cx: &mut Context<Self>) -> Outcome {
         let mut arguments = json!({ "threadId": thread });
-        if granularity && self.debug.session(&session_id).is_some_and(|session| session.capabilities["supportsSteppingGranularity"] == true) {
+        if granularity && self.debug.session(session_id).is_some_and(|session| session.capabilities["supportsSteppingGranularity"] == true) {
             arguments["granularity"] = json!("statement");
         }
-        let reply = self.dap_request(&session_id, command, arguments);
+        let reply = self.dap_request(session_id, command, arguments);
         let all_threads = command == "continue";
-        if let Some(session) = self.debug.session_mut(&session_id) {
+        if let Some(session) = self.debug.session_mut(session_id) {
             session.continue_threads(if all_threads { None } else { Some(thread) });
         }
         self.debug.focus.frame = None;
         self.debug.scopes.clear();
         self.debug.children.clear();
-        let _ = window;
         cx.notify();
         Outcome::Pending(reply)
     }
 
-    /// debugEditorActions.ts RunToCursorAction: a breakpoint only this session sees at the cursor, then continue.
-    // shortcut: the temporary breakpoint is a normal one removed at the next stop, not a session-only breakpoint.
+    /// debugEditorActions.ts RunToCursorAction and debugService.ts `runTo`: a breakpoint at the cursor unless one is
+    /// there (at the cursor's column on the focused frame's line), sent to the sessions; then the best thread
+    /// continues, or with no session the selected configuration starts.
     fn run_to_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(editor) = self.editors.active() else { return Outcome::done() };
-        let line = editor.selections[0].head.line as u32 + 1;
-        let uri = editor.document().uri();
-        let uri_string = editor.document().uri_string();
-        if self.debug.model.breakpoints_in(&uri_string).any(|breakpoint| breakpoint.line_number() == line) {
-            return self.run_thread_command("continue", false, window, cx);
+        let head = editor.selections[0].head;
+        let line = head.line as u32 + 1;
+        let (uri, uri_string, path) = (editor.document().uri(), editor.document().uri_string(), editor.document().path.clone());
+        let on_focused_frame = self.debug.focused_frame().is_some_and(|frame| frame.line == line && frame.path().map(PathBuf::from) == Some(path.clone()));
+        let column = on_focused_frame.then_some(head.column as u32 + 1);
+        let exists = self.debug.model.breakpoints_in(&uri_string).any(|breakpoint| breakpoint.line_number() == line && (column.is_none() || breakpoint.column() == column));
+        let mut breakpoint = None;
+        let mut sends = Vec::new();
+        if !exists {
+            let change = self.debug.model.add_breakpoints(&uri, vec![BreakpointData { column, ..BreakpointData::at(line) }]);
+            breakpoint = change.added.first().cloned();
+            self.breakpoints_changed(change, false, cx);
+            let sessions: Vec<String> = self.debug.sessions.iter().map(|session| session.id.clone()).collect();
+            sends = sessions.iter().map(|session| self.send_breakpoints(session, &uri_string, false, cx)).collect();
         }
-        let change = self.debug.model.add_breakpoints(&uri, vec![BreakpointData::at(line)]);
-        let id = change.added[0].clone();
-        self.debug_view.run_to_cursor = Some(id);
+        cx.spawn_in(window, async move |this, cx| {
+            for send in sends {
+                let _ = send.await;
+            }
+            // addAndValidateBreakpoints: an unverified breakpoint gets 2 s to verify (`raceTimeout`), checked every 50 ms.
+            if let Some(id) = &breakpoint {
+                for _ in 0..40 {
+                    let verified = this.read_with(cx, |workbench, _| workbench.debug.model.breakpoint(id).is_none_or(|breakpoint| breakpoint.base.verified()));
+                    if !matches!(verified, Ok(false)) {
+                        break;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                }
+            }
+            let _ = this.update_in(cx, |workbench, window, cx| workbench.run_to(breakpoint, &path, window, cx));
+        })
+        .detach();
+        Outcome::done()
+    }
+
+    /// The rest of `runTo` once the breakpoint is in place: it is removed at the next stop or end.
+    fn run_to(&mut self, breakpoint: Option<String>, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        match self.debug.state() {
+            State::Inactive => {
+                self.debug_view.run_to_cursor = breakpoint;
+                let (folder, name) = self.selected_launch();
+                drop(self.start_debugging(folder, name.map_or(Value::Null, Value::String), json!({}), DebugTasks::PreLaunch, window, cx));
+            }
+            State::Stopped => {
+                let Some((session, thread)) = self.thread_to_continue(breakpoint.as_deref(), path) else { return };
+                if self.debug.focus.session.is_none() {
+                    return;
+                }
+                self.debug_view.run_to_cursor = breakpoint;
+                drop(self.thread_command(&session, thread, "continue", false, cx));
+            }
+            _ => {}
+        }
+    }
+
+    /// addAndValidateBreakpoints's thread: of the sessions that verified the breakpoint, the focused thread when
+    /// stopped there, else a thread paused in the file, else the first stopped thread; the focused thread otherwise.
+    fn thread_to_continue(&self, breakpoint: Option<&str>, path: &std::path::Path) -> Option<(String, i64)> {
+        let focused = self.debug.focus.session.clone().zip(self.debug.focus.thread);
+        let Some(breakpoint) = breakpoint.and_then(|id| self.debug.model.breakpoint(id)) else { return focused };
+        let (mut best, mut score) = (focused.clone(), 0);
+        for session_id in breakpoint.base.sessions_that_verified() {
+            let Some(session) = self.debug.session(session_id) else { continue };
+            let threads: Vec<i64> = session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect();
+            if score < 3 && let Some((focused_session, focused_thread)) = &focused && focused_session == session_id && threads.contains(focused_thread) {
+                (best, score) = (focused.clone(), 3);
+            }
+            let in_file = session.threads.iter().filter(|thread| thread.stopped).find(|thread| thread.frames.first().and_then(|frame| frame.path()).map(PathBuf::from).as_deref() == Some(path));
+            if score < 2 && let Some(thread) = in_file {
+                (best, score) = (Some((session_id.to_owned(), thread.id)), 2);
+            }
+            // Upstream scores the first stopped thread as paused in the file too.
+            if score < 1 {
+                (best, score) = (threads.first().map(|thread| (session_id.to_owned(), *thread)), 2);
+            }
+        }
+        best
+    }
+
+    /// `removeTempBreakPoint` on a stop or a session's end.
+    pub(super) fn remove_run_to_cursor_breakpoint(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.debug_view.run_to_cursor.take() else { return };
+        let change = self.debug.model.remove_breakpoints(&[id]);
         self.breakpoints_changed(change, true, cx);
-        self.run_thread_command("continue", false, window, cx)
     }
 
     /// TOGGLE_BREAKPOINT for one line (or one column): removes the line's breakpoints, else adds one when the
@@ -348,7 +426,7 @@ impl Workbench {
             let _ = this.update_in(cx, |workbench, window, cx| {
                 workbench.debug.selected = Some((folder.clone(), name.clone()));
                 workbench.store_selected_configuration();
-                drop(workbench.start_debugging(folder, json!(name), json!({ "startedByUser": true }), window, cx));
+                drop(workbench.start_debugging(folder, json!(name), json!({ "startedByUser": true }), DebugTasks::PreLaunch, window, cx));
             });
         })
         .detach();
@@ -386,5 +464,66 @@ impl Workbench {
         if self.side_bar_view == SideBarView::Debug {
             context.insert("activeViewlet".into(), json!(VIEWLET_ID));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use exthost::session::ForwardedRequest;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::debug::session::Session;
+    use crate::editor::{Position, Selection};
+
+    #[gpui::test]
+    fn run_to_cursor_continues_the_thread_that_verified_and_removes_its_breakpoint_at_the_stop(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-run-to-cursor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.js");
+        std::fs::write(&file, "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (id, handle, thread) in [("focused", 1, 1), ("other", 2, 5)] {
+                let mut session = Session::new(id.into(), handle, json!({ "name": id, "type": "node", "request": "launch" }), json!({}), None, json!({}));
+                session.initialized = true;
+                session.set_threads(&[json!({ "id": thread, "name": "main" })]);
+                session.stop_threads(&json!({ "reason": "pause", "threadId": thread }));
+                workbench.debug.sessions.push(session);
+            }
+            workbench.debug.focus.session = Some("focused".into());
+            workbench.debug.focus.thread = Some(1);
+            workbench.open_file(file.clone(), true, window, cx);
+            workbench.editors.active_mut().unwrap().selections = vec![Selection { anchor: Position::new(6, 0), head: Position::new(6, 0) }];
+            drop(workbench.run_to_cursor(window, cx));
+        });
+        cx.run_until_parked();
+        let requests = |host: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>| -> Vec<(Value, Value)> { host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| (message.args[0].clone(), message.args[1].clone())).collect() };
+        let sent = requests(&host);
+        assert!(!sent.iter().any(|(_, request)| request["command"] == "continue"), "the thread waits for the breakpoint");
+        let accept = |handle: &Value, message: Value| ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![handle.clone(), message] };
+        for (handle, request) in sent.iter().filter(|(_, request)| request["command"] == "setBreakpoints") {
+            // Only the other session's adapter binds the breakpoint.
+            let breakpoints = if *handle == 2 { json!([{ "verified": true, "line": 7 }]) } else { json!([]) };
+            let response = json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": true, "command": "setBreakpoints", "body": { "breakpoints": breakpoints } });
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept(handle, response), window, cx)));
+        }
+        cx.run_until_parked();
+        let continued: Vec<(Value, Value)> = requests(&host).into_iter().filter(|(_, request)| request["command"] == "continue").collect();
+        assert_eq!(continued.len(), 1);
+        assert_eq!((continued[0].0.clone(), continued[0].1["arguments"]["threadId"].clone()), (json!(2), json!(5)), "the stopped thread of the session that verified, not the focused one");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoints.len()), 1);
+
+        let stopped = json!({ "type": "event", "seq": 0, "event": "stopped", "body": { "reason": "breakpoint", "threadId": 5 } });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept(&json!(2), stopped), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoints.len()), 0, "the stop removes the breakpoint");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

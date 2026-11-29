@@ -198,7 +198,7 @@ fn compare_completions(leading_line_content: &str, a: &TerminalCompletionItem, b
         }
     }
 
-    // shortcut: any `git` command line boosts main and master, not only branch completions (upstream HACK).
+    // Any `git` command line boosts main and master, not only branch completions, as upstream's HACK does.
     if a_kind == Some(Argument) && b_kind == Some(Argument) && starts_with_git(leading_line_content) {
         let is_main_or_master = |item: &TerminalCompletionItem| matches!(item.completion.label.as_str(), "main" | "master");
         match (is_main_or_master(a), is_main_or_master(b)) {
@@ -271,7 +271,7 @@ fn compare_completions(leading_line_content: &str, a: &TerminalCompletionItem, b
 }
 
 /// `localeCompare(b, undefined, { ignorePunctuation: true })`: whitespace and Unicode punctuation do not count.
-/// shortcut: ASCII punctuation only; non-ASCII punctuation still counts, fine for file names and flags.
+/// ASCII punctuation only: Rust std has no ICU punctuation class, so non-ASCII punctuation still counts.
 fn compare_ignoring_punctuation(a: &str, b: &str) -> Ordering {
     let strip = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace() && !"!\"#%&'()*,-./:;?@[\\]_{}".contains(*c)).collect() };
     locale_compare(&strip(a), &strip(b))

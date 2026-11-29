@@ -6,11 +6,14 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Role, SharedString, Size, Stateful, Toggled, Window, canvas, div, img, prelude::*, px, relative};
+use config::configuration::Overrides;
 use regex::Regex;
+use search::ripgrep::Cancellation;
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -50,6 +53,8 @@ pub struct WelcomePage {
     first_launch: bool,
     /// Events from `execute_command`, applied in the next frame where the window's context keys are at hand.
     pending_events: Vec<String>,
+    /// Walkthroughs with `featuredFor` globs, checked against the workspace in the next frame.
+    pending_featured: Vec<(String, Vec<String>)>,
     /// The `onSettingChanged:` keys with their last values.
     settings: Vec<(String, Value)>,
     contexts: Vec<(String, bool)>,
@@ -197,6 +202,9 @@ impl Workbench {
         }
         let mut events = std::mem::take(&mut self.welcome.pending_events);
         events.extend(self.track_walkthrough_extensions(window, cx));
+        for (id, globs) in std::mem::take(&mut self.welcome.pending_featured) {
+            self.check_walkthrough_featured(id, globs, cx);
+        }
         for index in 0..self.welcome.settings.len() {
             let value = self.setting(&self.welcome.settings[index].0);
             if value != self.welcome.settings[index].1 {
@@ -322,6 +330,7 @@ impl Workbench {
                 model.note_seen(&walkthrough, now);
                 model.register(walkthrough, &context);
             }
+            self.welcome.pending_featured.extend(walkthroughs::featured_for(&extension.id, &extension.description));
             self.welcome.pending_events.push(format!("extensionInstalled:{}", extension.id.to_lowercase()));
         }
         self.profile_storage.lock().unwrap().set(walkthroughs::METADATA_KEY, model.metadata_json());
@@ -359,6 +368,7 @@ impl Workbench {
                 }
                 model.register(walkthrough, &context);
             }
+            self.welcome.pending_featured.extend(walkthroughs::featured_for(&extension.id, &extension.description));
             events.push(format!("extensionInstalled:{}", extension.id.to_lowercase()));
         }
         let metadata = model.metadata_json();
@@ -374,6 +384,39 @@ impl Workbench {
             });
         }
         events
+    }
+
+    /// gettingStartedService.ts `isFeatured`: `checkGlobFileExists` over the folders, cancelled after 2 s. Upstream
+    /// registers the walkthrough after the check; here it shows at once and ranks as featured when a file matches.
+    fn check_walkthrough_featured(&mut self, id: String, globs: Vec<String>, cx: &mut Context<Self>) {
+        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.path.clone()).collect();
+        let settings = self.settings.clone();
+        let query = search::query::file_query(&folders, &json!({ "includePattern": globs, "exists": true }), &|folder, key| {
+            settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null)
+        });
+        let rg = search::ripgrep::rg_path(&self.app_root);
+        let cancellation = Arc::new(Cancellation::default());
+        let search_cancellation = cancellation.clone();
+        cx.spawn(async move |workbench, cx| {
+            let timeout = cx.background_executor().timer(std::time::Duration::from_secs(2));
+            cx.background_spawn(async move {
+                timeout.await;
+                cancellation.cancel();
+            })
+            .detach();
+            let limit_hit = cx.background_spawn(async move { search::file_search::search(&query, &rg, &search_cancellation, &mut |_, _| {}) }).await;
+            if limit_hit != Ok(true) {
+                return;
+            }
+            workbench
+                .update(cx, |workbench, cx| {
+                    let Some(walkthrough) = workbench.welcome.model.as_mut().and_then(|model| model.walkthroughs.iter_mut().find(|walkthrough| walkthrough.id == id)) else { return };
+                    walkthrough.is_featured = true;
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// The window's context keys with the desktop values of keys only the web or remote workbench sets.
@@ -1674,5 +1717,28 @@ mod tests {
         assert_eq!(run(1200., cx), (2, false), "wide: a group beside the page");
         let page_group = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order()[0]);
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.group_active_tab(page_group).unwrap().document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH))));
+    }
+
+    #[gpui::test]
+    fn a_walkthrough_is_featured_when_the_workspace_has_a_featured_for_file(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
+        let step = json!({ "id": "one", "title": "One", "description": "", "media": { "image": "x.png", "altText": "x" } });
+        let manifest = json!({ "contributes": { "walkthroughs": [
+            { "id": "docs", "title": "Docs", "description": "", "featuredFor": ["**/guide.md"], "steps": [step] },
+            { "id": "other", "title": "Other", "description": "", "featuredFor": ["**/missing.txt"], "steps": [step] },
+        ] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let workspace = Some(config::workspace::Workspace::folder(folder.clone()));
+            let mut workbench = Workbench::new(theme, app_root, workspace, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#docs")), window, cx)));
+        cx.run_until_parked();
+        let featured = workbench.read_with(cx, |workbench, _| workbench.walkthroughs().walkthroughs.iter().map(|walkthrough| (walkthrough.id.clone(), walkthrough.is_featured)).collect::<HashMap<_, _>>());
+        assert_eq!(featured["pub.ext#docs"], true);
+        assert_eq!(featured["pub.ext#other"], false);
     }
 }
