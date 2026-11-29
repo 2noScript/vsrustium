@@ -928,7 +928,7 @@ impl Workbench {
         // floatingPanels.css: the right edge label's padding is 4px in compact density.
         let size = if !left && self.compact_density() { 24. } else { 28. };
         let item = self
-            .icon(icon, size, 16., foreground)
+            .status_item_icon(icon, size, foreground)
             .id("status.notifications")
             .h_full()
             .cursor_pointer()

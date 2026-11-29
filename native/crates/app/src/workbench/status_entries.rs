@@ -25,6 +25,7 @@ const TOGGLE_ENTRY_PREFIX: &str = "workbench.statusBar.toggleEntry.";
 const HIDE_ENTRY_PREFIX: &str = "workbench.statusBar.hideEntry.";
 /// statusbarActions.ts `ManageExtensionAction`, one command per extension.
 const MANAGE_EXTENSION_PREFIX: &str = "statusbar.manage.extension.";
+const STATUS_ITEM_GROUP: &str = "status-item";
 
 /// An entry the status bar drew or hid: statusbarModel.ts's `id`, `name` and `extensionId`.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,14 +96,25 @@ impl Workbench {
     }
 
     /// statusbarpart.css `.statusbar-item a:hover:not(.disabled)`: the label of an entry with a command takes its kind's
-    /// hover colors, in modernUI statusBar.css's cornerRadius.small (4px).
+    /// hover colors, in modernUI statusBar.css's cornerRadius.small (4px), and in high contrast a 1px dashed
+    /// `contrastActiveBorder` outline inside it.
     pub(super) fn status_item_hover(&self, item: Stateful<Div>, kind: Option<&str>) -> Stateful<Div> {
         let key = |part: &str| match kind {
             Some(kind) => format!("statusBarItem.{kind}Hover{part}"),
             None => format!("statusBarItem.hover{part}"),
         };
         let (background, foreground) = (self.color(&key("Background")), self.color(&key("Foreground")));
-        item.rounded(px(4.)).hover(move |item| item.bg(background).text_color(foreground))
+        let outline = self.theme.color("contrastActiveBorder").map(|border| {
+            div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(border).invisible().group_hover(STATUS_ITEM_GROUP, |outline| outline.visible())
+        });
+        item.group(STATUS_ITEM_GROUP).rounded(px(4.)).hover(move |item| item.bg(background).text_color(foreground)).children(outline)
+    }
+
+    /// statusbarpart.css `span.codicon { color: inherit }`: an icon of a `status_item_hover` label takes the hovered
+    /// label's `statusBarItem.hoverForeground`.
+    pub(super) fn status_item_icon(&self, name: &str, box_size: f32, foreground: Rgba) -> Div {
+        let hover = self.color("statusBarItem.hoverForeground");
+        self.styled_icon(name, box_size, 16., |icon| icon.text_color(foreground).group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)))
     }
 
     pub(super) fn status_bar_extension_entry(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {

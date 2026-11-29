@@ -219,6 +219,37 @@ fn the_status_bar_has_no_remote_indicator(cx: &mut TestAppContext) {
     assert_eq!(shown(&workbench, cx).as_deref(), Some("No Problems"));
 }
 
+/// statusbarpart.css `.statusbar-item a:hover`: in high contrast the hovered label gets a 1px dashed
+/// `contrastActiveBorder` outline, and its codicons (`color: inherit`) take `statusBarItem.hoverForeground`.
+#[gpui::test]
+fn a_hovered_status_item_is_outlined_and_its_icons_take_the_hover_foreground(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-status-hc", cx);
+    let (scale, border) = workbench.update_in(cx, |workbench, window, cx| {
+        let themes = scan_extension(&workbench.app_root.join("extensions/theme-defaults"), true).unwrap();
+        workbench.theme = load_theme(&[themes], "Default High Contrast").unwrap();
+        workbench.theme.set_customizations(&serde_json::json!({ "statusBarItem.hoverForeground": "#FF0000" }), &serde_json::json!({}));
+        cx.notify();
+        (window.scale_factor(), workbench.theme.color("contrastActiveBorder").unwrap())
+    });
+    cx.run_until_parked();
+    let problems = cx.debug_bounds("status-bar-entry-status.problems").expect("the problems entry is drawn");
+    let inside = |bounds: Bounds<gpui::ScaledPixels>| problems.contains(&bounds.center().map(|v| px(v.0 / scale)));
+    let painted = |cx: &mut gpui::VisualTestContext| {
+        cx.read_rendered_frame(|scene, _| {
+            let outlined = scene.quads.iter().any(|quad| inside(quad.bounds) && quad.border_style == gpui::BorderStyle::Dashed && quad.border_color == border.into() && quad.border_widths.top == gpui::ScaledPixels(scale));
+            let icons: Vec<gpui::Hsla> = scene.monochrome_sprites.iter().filter(|sprite| inside(sprite.bounds) && sprite.bounds.size.width.0 >= 16. * scale).map(|sprite| sprite.color).collect();
+            (outlined, icons)
+        })
+    };
+    let (outlined, icons) = painted(cx);
+    assert!(!outlined && !icons.is_empty() && !icons.contains(&gpui::rgb(0xFF0000).into()), "not hovered: {icons:?}");
+    cx.simulate_mouse_move(problems.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    let (outlined, icons) = painted(cx);
+    assert!(outlined, "the hovered problems entry has the dashed outline");
+    assert!(!icons.is_empty() && icons.iter().all(|color| *color == gpui::rgb(0xFF0000).into()), "{icons:?}");
+}
+
 #[gpui::test]
 fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover", cx);
