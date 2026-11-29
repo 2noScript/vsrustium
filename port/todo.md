@@ -128,7 +128,6 @@ Class 3:
 - [ ] exthost/request.rs `http.proxyStrictSSL` not applied: needs an NSURLSession delegate accepting the server trust (platform/request) S
 - [ ] config/workspace.rs:101 folders of non-file schemes (platform/workspace) L
 - [ ] exthost/settings_file_system.rs:3 `vscode://defaultsettings` only through openTextDocument (MainThreadFileSystem) M
-- [ ] exthost/zip.rs:37 zip64 VSIX refused (platform/extensionManagement) S
 - [ ] search/text_search.rs:129, search/file_search.rs:90 symlink loop rerun (workbench/services/search) S
 - [ ] files/encoding.rs:251 language-scoped `files.encoding` S; :286 cp950 table as data, 1:1 with iconv-lite M (workbench/services/textfile)
 - [ ] config/json_schema.rs:13 schema registries of installed extensions (platform/jsonschemas) L
