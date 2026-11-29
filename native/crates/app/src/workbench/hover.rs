@@ -33,6 +33,8 @@ const PADDING_X: f32 = 8.;
 const PADDING_Y: f32 = 2.;
 const MAX_WIDTH: f32 = 700.;
 const TEXT_MAX_WIDTH: f32 = 500.;
+const STATUS_BAR_HEIGHT: f32 = 22.;
+const POLICY_ACTION: &str = "View policy settings";
 /// CompositeMouseTracker's `_eventDebounceDelay` and WorkbenchHoverDelegate's `timeLimit`.
 const MOUSE_OUT_DELAY: Duration = Duration::from_millis(200);
 /// `.with-pointer` has 3px corners; roundedCorners.css gives other hovers cornerRadius.large.
@@ -60,6 +62,9 @@ pub enum HoverContent {
     LanguageStatus,
     /// updateTooltip.ts, pointing at the title bar's update entry.
     Update,
+    /// settingsEditorSettingIndicators.ts' policy indicator: the text, then the "View policy settings" action in the
+    /// hover's status bar.
+    Policy(String),
 }
 
 /// What the target's hover delegate decides.
@@ -499,7 +504,7 @@ impl Workbench {
 
     fn hover_text(&self, content: &HoverContent, window: &Window) -> String {
         match content {
-            HoverContent::Text(text) | HoverContent::Preview(text) => text.clone(),
+            HoverContent::Text(text) | HoverContent::Preview(text) | HoverContent::Policy(text) => text.clone(),
             HoverContent::Markdown(markdown) => MarkdownString::from_value(markdown).value.to_owned(),
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(title, command, &self.key_context(window)),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
@@ -520,7 +525,8 @@ impl Workbench {
             HoverContent::Update => Some(self.update_tooltip(window, cx)),
             _ => None,
         };
-        let interactive_rows = language_status.is_some();
+        let policy = matches!(hover.target.content, HoverContent::Policy(_));
+        let interactive_rows = language_status.is_some() || policy;
         let is_markdown = markdown.is_some();
         // Markdown is measured as it draws.
         let mut content_width = if is_markdown { 0. } else { text_width(&hover.text, false, window) };
@@ -533,6 +539,11 @@ impl Workbench {
         if wraps && content_width > TEXT_MAX_WIDTH {
             content_width = TEXT_MAX_WIDTH;
             content_height = wrapped_lines(&hover.text, window) as f32 * LINE_HEIGHT;
+        }
+        // hoverWidget.css `.hover-row.status-bar`: a 1px top border over 22px lines, the action 8px in and 16px before the end.
+        if policy {
+            content_width = content_width.max(text_width(POLICY_ACTION, false, window) + 2. * PADDING_X);
+            content_height += 1. + STATUS_BAR_HEIGHT;
         }
         if let Some((content_size, _)) = &language_status {
             (content_width, content_height) = (content_size.width, content_size.height);
@@ -588,6 +599,7 @@ impl Workbench {
             .when_some(language_status.map(|(_, rows)| rows), |panel, rows| panel.child(rows))
             .when_some(markdown, |panel, markdown| panel.child(self.hover_markdown(markdown, hover, cx)))
             .when(wraps, |panel| panel.child(div().whitespace_normal().child(hover.text.clone())))
+            .when(policy, |panel| panel.child(self.policy_status_bar(cx)))
             .when(preview, |panel| panel.child(
                 div()
                     .relative()
@@ -638,7 +650,7 @@ impl Workbench {
                 span.focused = true;
             }
         }
-        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None };
+        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")) };
         let measured = hover.measured.clone();
         let measure = canvas(
             move |bounds, window, _| {
@@ -652,6 +664,31 @@ impl Workbench {
         .absolute()
         .inset_0();
         div().relative().max_w(px(TEXT_MAX_WIDTH)).whitespace_normal().child(self.markdown_blocks("workbench-hover", &blocks, style, "", cx)).child(measure)
+    }
+
+    /// hoverWidget.ts `HoverAction` in `.hover-row.status-bar`, over the panel's padding; hoverService.ts gives the row a top
+    /// border of the hover border at half alpha.
+    fn policy_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut separator = self.color("editorHoverWidget.border");
+        separator.a *= 0.5;
+        let action = div()
+            .id("hover-policy-action")
+            .debug_selector(|| "hover-policy-action".into())
+            .mr(px(16.))
+            .cursor_pointer()
+            .text_color(self.color("textLink.foreground"))
+            .child(POLICY_ACTION)
+            .on_click(cx.listener(|workbench, _, window, cx| {
+                workbench.dismiss_hover(cx);
+                workbench.apply_settings_filter("@hasPolicy", window, cx);
+            }));
+        div()
+            .mt(px(PADDING_Y))
+            .mx(px(-PADDING_X))
+            .mb(px(-PADDING_Y))
+            .border_t_1()
+            .border_color(separator)
+            .child(div().flex().px(px(PADDING_X)).line_height(px(STATUS_BAR_HEIGHT)).bg(self.color("editorHoverWidget.statusBarBackground")).child(action))
     }
 
     /// A hover link clicked or opened with Enter: the hover hides, then the opener opens the link. Links the markdown

@@ -7,52 +7,38 @@ Not a fork of VS Code's TypeScript: this repository holds the port only. Upstrea
 ## Coverage
 
 <!-- coverage:start -->
-Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (586 rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.
+Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (585 rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.
 
 ```mermaid
 pie showData
-    "verified" : 404
-    "ported" : 28
+    "verified" : 408
+    "ported" : 23
     "removed" : 126
     "n/a" : 28
 ```
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| workbench contribution | 56 | 14 | 30 | 3 | `████████████████░░░░ 80%` |
 | src/vs/platform | 68 | 1 | 30 | 13 | `████████████████████ 99%` |
+| workbench contribution | 58 | 11 | 30 | 3 | `█████████████████░░░ 84%` |
 | built-in extension | 88 | 1 | 6 | 0 | `████████████████████ 99%` |
-| MainThread* shape (Rust side) | 58 | 1 | 30 | 0 | `████████████████████ 98%` |
+| MainThread* shape (Rust side) | 59 | 0 | 30 | 0 | `████████████████████ 100%` |
 | workbench service | 59 | 6 | 23 | 7 | `██████████████████░░ 91%` |
-| src/vs/editor/contrib | 52 | 2 | 2 | 1 | `███████████████████░ 96%` |
+| src/vs/editor/contrib | 53 | 1 | 2 | 1 | `████████████████████ 98%` |
 | workbench part | 10 | 1 | 2 | 0 | `██████████████████░░ 91%` |
 | extension host seam | 7 | 0 | 0 | 0 | `████████████████████ 100%` |
 | cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **404** | **28** | **126** | **28** | `███████████████████░ 94%` |
+| **all** | **408** | **23** | **126** | **28** | `███████████████████░ 95%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
 
 ## Download
 
-Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, one zip per Mac:
-
-| Mac | file |
-|---|---|
-| Apple silicon (arm64), M1 and later | `VSRustium-<version>-darwin-arm64.zip` |
-| Intel (x64) | `VSRustium-<version>-darwin-x64.zip` |
-
-The app updates itself from there, with the build for its Mac:
-
-| channel | builds | setting |
-|---|---|---|
-| latest | stable releases | `update.releaseChannel: latest` (default) |
-| pre-release | Insiders builds, `1.147.0-insider` | `update.releaseChannel: pre-release` |
-
-Settings, keybindings, snippets and extensions can be imported from VS Code, Cursor and VSCodium on first start.
+Download it from [Releases](https://github.com/rokartur/vsrustium/releases): [latest](https://github.com/rokartur/vsrustium/releases/latest) or [pre-release](https://github.com/rokartur/vsrustium/releases?q=prerelease%3Atrue).
 
 ## Build
 
@@ -69,17 +55,6 @@ cd native && cargo run --release -p app -- <folder>
 ```
 
 `VSCODE_SRC` points the build and the tools at another VS Code checkout than `upstream/`; `VSCODE_GPUI_EXTENSIONS` at another compiled copy of the built-in extensions. The checks and `port/tools/package-app` (the signed `VSRustium.app`, its update zip and feed entry; header of the script for its options) take the built-in extensions, the test extensions and the Info.plist document types from a compiled reference checkout of the same tag, `REF` (default `~/Developer/vscode-ref`, with `pnpm run compile` and `pnpm run electron` run in it).
-
-## Repository
-
-| path | what |
-|---|---|
-| `native/crates/app` | the app: workbench, editor, services, the main-thread side of the extension API |
-| `native/crates/exthost` | the extension host seam: framing, RPC and handshake with VS Code's host |
-| `native/crates/{config,diff,files,search,storage,textmate,pixeldiff}` | configuration, diff, file system, search, storage, TextMate grammars, pixel comparison |
-| `port/ledger.md` | the port's state in one file: the work (decisions, milestones and their done-when checks) and one row per unit of VS Code 1.147.0 with its milestone, status, open gaps and the check behind it |
-| `port/notes.md` | design notes and accepted platform differences |
-| `port/tools` | build, packaging and the checks against the reference: api-tests, pixel-check, ui-pair, settings-check |
 
 ## License
 

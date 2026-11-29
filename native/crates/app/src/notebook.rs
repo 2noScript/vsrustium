@@ -9,6 +9,8 @@ pub mod renderers;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE};
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -144,6 +146,51 @@ pub struct NotebookEditor {
     pub input_focused: bool,
     /// The visible cell ranges the host last heard of, None before the first frame.
     pub visible_ranges: Option<Vec<(usize, usize)>>,
+    pub cell_list: CellList,
+}
+
+/// The rows notebookCellList.ts renders and the code editors they hold: the cells (handle, code) in the render range,
+/// each code cell template (rowCache.ts) with the cell whose model its editor last got, and the released templates.
+#[derive(Default)]
+pub struct CellList {
+    rendered: Vec<(u64, bool)>,
+    row_templates: HashMap<u64, usize>,
+    templates: Vec<u64>,
+    released: Vec<usize>,
+    editing_markup: Vec<u64>,
+}
+
+impl CellList {
+    /// listView.ts `render` for the rows (handle, code cell, markup in edit mode) now in the render range: rows that
+    /// left it release their template first, then the new rows take one, the last row first; a code cell's editor
+    /// gets its model (codeCell.ts `setModel`), a released template's editor keeps it. Whether an editor's model
+    /// changed.
+    pub fn render(&mut self, rows: &[(u64, bool, bool)]) -> bool {
+        let before = (self.templates.clone(), self.editing_markup.clone());
+        let range: Vec<(u64, bool)> = rows.iter().map(|&(handle, code, _)| (handle, code)).collect();
+        for row in self.rendered.iter().filter(|row| !range.contains(row)) {
+            if let Some(template) = self.row_templates.remove(&row.0).filter(|_| row.1) {
+                self.released.push(template);
+            }
+        }
+        for &(handle, _) in range.iter().rev().filter(|row| row.1 && !self.rendered.contains(row)) {
+            let template = self.released.pop().unwrap_or_else(|| {
+                self.templates.push(handle);
+                self.templates.len() - 1
+            });
+            self.templates[template] = handle;
+            self.row_templates.insert(handle, template);
+        }
+        self.rendered = range;
+        // markupCell.ts: a markup cell's editor lives while its row renders in edit mode.
+        self.editing_markup = rows.iter().filter(|&&(_, code, editing)| !code && editing).map(|&(handle, _, _)| handle).collect();
+        before != (self.templates.clone(), self.editing_markup.clone())
+    }
+
+    /// Whether the cell's code editor holds its model.
+    pub fn has_editor(&self, handle: u64) -> bool {
+        self.templates.contains(&handle) || self.editing_markup.contains(&handle)
+    }
 }
 
 impl Notebooks {

@@ -675,9 +675,9 @@ impl Workbench {
     fn floating_content(&self, controller: u64, thread_handle: u64, window: &Window) -> Option<Content> {
         let thread = self.comment_thread(controller, thread_handle)?;
         let reaction_handler = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).is_some_and(|owner| owner.reaction_handler);
-        let reply = self.comments.reply.as_ref().filter(|reply| reply.controller == controller && reply.thread == thread_handle);
-        let replying = reply.is_some_and(|reply| reply.comment.is_none());
-        let edited = reply.and_then(|reply| reply.comment);
+        let reply = self.comment_form(controller, thread_handle, None);
+        let replying = reply.is_some();
+        let mut edited = false;
         let can_reply = thread.can_reply != false;
         let context = self.comment_thread_context(controller, thread, window);
         let ui = |text: &str, weight: gpui::FontWeight| ui_text_width(text, UI_FONT, weight, window);
@@ -710,24 +710,25 @@ impl Workbench {
             let lines: Vec<f32> = text.lines().filter(|line| !line.trim().is_empty()).map(|line| ui(line, gpui::FontWeight::NORMAL)).collect();
             let lines = if lines.is_empty() { vec![0.] } else { lines };
             body_natural = body_natural.max(COMMENT_CHROME_WIDTH + lines.iter().copied().fold(author + label, f32::max));
-            let editing = edited.is_some() && comment["uniqueIdInThread"].as_u64() == edited;
+            let edit = comment["uniqueIdInThread"].as_u64().and_then(|id| self.comment_form(controller, thread_handle, Some(id)));
+            edited |= edit.is_some();
             let reactions = reaction_handler || comment["commentReactions"].as_array().into_iter().flatten().any(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0);
             let chrome = COMMENT_CHROME + if reactions { REACTIONS_ROW } else { 0. };
-            match editing {
-                true => comments.push((chrome + EDIT_FORM + self.comment_editor_height(), Vec::new())),
-                false => comments.push((chrome, lines)),
+            match edit {
+                Some(form) => comments.push((chrome + EDIT_FORM + self.comment_editor_height(form), Vec::new())),
+                None => comments.push((chrome, lines)),
             }
         }
         let frame = 2. * STROKE;
         let head = (self.editors.viewport.line_height * 1.2).ceil();
-        let form = match (can_reply, replying) {
+        let form = match (can_reply, reply) {
             (false, _) => 0.,
-            (true, false) => REPLY_BUTTON_FORM,
-            (true, true) => REPLY_EDITOR_FORM + self.comment_editor_height(),
+            (true, None) => REPLY_BUTTON_FORM,
+            (true, Some(reply)) => REPLY_EDITOR_FORM + self.comment_editor_height(reply),
         };
         let widths = ContentWidths { minimum: frame + head_minimum.max(reply_minimum), natural: frame + head_natural.max(reply_minimum).max(body_natural) };
         let is_new = thread.comments.is_empty();
-        let is_editing = replying || edited.is_some() || (can_reply && is_new);
+        let is_editing = replying || edited || (can_reply && is_new);
         Some(Content { widths, fixed: frame + head + STROKE + form, comments, is_editing, is_new })
     }
 
@@ -904,7 +905,7 @@ impl Workbench {
         let corner_inset = CORNER_RADIUS * (1. - std::f32::consts::FRAC_1_SQRT_2);
         let anchor = Point { x: floating.left + corner_inset - origin_x, y: floating.top - host.scroll.top + corner_inset };
         let line = connector_points(&rows, anchor);
-        let active = self.theme.kind.is_high_contrast() || self.comments.reply.as_ref().is_some_and(|reply| reply.controller == widget.controller && reply.thread == widget.thread) && self.comment_editor_focused(window);
+        let active = self.theme.kind.is_high_contrast() || self.focused_comment_form().is_some_and(|form| form.controller == widget.controller && form.thread == widget.thread) && self.comment_editor_focused(window);
         let color = self.comment_thread_state_color(thread);
         let (stroke, fill) = if active { (color, color) } else { (Rgba { a: color.a * 0.5, ..color }, Rgba { a: color.a * 0.5, ..color }) };
         let element = canvas(
@@ -971,6 +972,7 @@ impl Workbench {
             .children((0..thread.comments.len()).map(|index| self.comment_node(widget, thread, index, window, cx)));
         let list = ListId::CommentThread { controller: widget.controller, thread: widget.thread };
         let comments = div().relative().h(px(floating.comments_height)).flex_none().child(comments).child(self.list_scroll_layer(list, cx));
+        let comments = self.focusable_comments(widget, thread.comments.len(), comments, window, cx);
         let body = div()
             .id("comment-thread-floating-body")
             .flex_1()

@@ -152,3 +152,17 @@ fn a_stream_moving_the_cursor_up_replaces_the_previous_last_line() {
     assert_eq!(compress_output_item_streams(vec![b"1\n2\n".to_vec(), b"\x1b[A3\n".to_vec()]), b"1\n23\n");
     assert_eq!(compress_output_item_streams(vec![b"no line feed".to_vec(), b"\x1b[Ax".to_vec()]), b"no line feed\x1b[Ax");
 }
+
+/// markupCell.ts creates a markup cell's editor in edit mode and disposes it with the row; a code template keeps
+/// its model after the row leaves, until listView.ts gives it to the next row, the last new row first.
+#[test]
+fn cell_list_editors_follow_the_rendered_rows() {
+    let mut list = CellList::default();
+    assert!(list.render(&[(1, true, false), (2, false, false), (3, true, false)]));
+    assert!(list.has_editor(1) && !list.has_editor(2) && list.has_editor(3));
+    assert!(list.render(&[(2, false, true), (3, true, false)]));
+    assert!(list.has_editor(1) && list.has_editor(2), "a released template keeps cell 1, markup 2 edits");
+    assert!(!list.render(&[(2, false, true), (3, true, false)]), "the same rows change no editor");
+    assert!(list.render(&[(4, true, false), (5, true, false)]));
+    assert!(!list.has_editor(1) && !list.has_editor(2) && !list.has_editor(3) && list.has_editor(4) && list.has_editor(5));
+}

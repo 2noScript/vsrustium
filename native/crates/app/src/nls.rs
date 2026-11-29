@@ -1,8 +1,9 @@
 //! The display language (mainImpl.ts, base/node/nls.ts): the locale from `--locale`, argv.json `locale` or the OS,
 //! the language pack it resolves to, and the workbench strings that pack translates. Upstream looks each message up by
-//! module and key. Command Palette items carry the `module#key` of the reference's call (port/tools/ref-commands);
-//! the port's other strings are English literals, so the index of src/vs `localize` calls (build.rs) maps an English
-//! message to its module and key. The pack's `vscode` translation file gives the text.
+//! module and key. Command Palette items carry the `module#key` of the reference's call (port/tools/ref-commands), and
+//! its `nlsKeys` give the keys of the menu bar's items and the views' titles; for a palette item without one, the index
+//! of src/vs `localize` calls (build.rs) maps the English message to its module and key. The pack's `vscode`
+//! translation file gives the text.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -30,7 +31,7 @@ pub fn init(nls: &Nls) {
 
 /// English message to translation; the first module translating a message wins.
 // shortcut: a message two modules translate differently gets the first module's text; surfaces whose strings carry
-// the reference's key use `localize_key`.
+// the reference's key use `localize_key` or `localize_in`.
 fn translations_from(index: &str, contents: &Value) -> HashMap<String, String> {
     let mut translations = HashMap::new();
     for line in index.lines() {
@@ -76,6 +77,23 @@ pub fn localize_key<'a>(key: Option<&str>, english: &'a str) -> Cow<'a, str> {
     }
 }
 
+/// `localize` of a menu bar item or a view title: the reference's key for `english` in `scope` (a menu bar menu, view
+/// or view container id; port/tools/ref-commands `nlsKeys`), else `english`: a title the reference has no call for,
+/// such as a folder's name or an extension's view, stays as it is.
+pub fn localize_in<'a>(scope: &str, english: &'a str) -> Cow<'a, str> {
+    match CONTENTS.get() {
+        Some(contents) => scoped(contents, scope, english),
+        None => Cow::Borrowed(english),
+    }
+}
+
+fn scoped<'a>(contents: &Value, scope: &str, english: &'a str) -> Cow<'a, str> {
+    match crate::command_palette::REFERENCE["nlsKeys"][scope][english].as_str() {
+        Some(key) => keyed(contents, key, english),
+        None => Cow::Borrowed(english),
+    }
+}
+
 fn keyed<'a>(contents: &Value, key: &str, english: &'a str) -> Cow<'a, str> {
     let (module, key) = key.split_once('#').expect("a module#key");
     match contents[module][key].as_str().filter(|translated| !translated.is_empty()) {
@@ -85,7 +103,7 @@ fn keyed<'a>(contents: &Value, key: &str, english: &'a str) -> Cow<'a, str> {
 }
 
 /// `localize`: the active language pack's text for an English workbench message.
-pub fn localize(english: &str) -> Cow<'_, str> {
+fn localize(english: &str) -> Cow<'_, str> {
     match TRANSLATIONS.get().and_then(|translations| translations.get(english)) {
         Some(translated) => Cow::Owned(translated.clone()),
         None => Cow::Borrowed(english),

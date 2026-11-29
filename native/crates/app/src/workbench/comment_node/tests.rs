@@ -25,7 +25,7 @@ fn a_comment_switched_to_editing_runs_the_edit_actions(cx: &mut TestAppContext) 
     let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([comment(1)]), json!({ "value": "test.ext" }), json!(false)], cx);
     update(1, cx);
-    let editing = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.reply.as_ref().map(|reply| (reply.comment, workbench.comment_editor_text())));
+    let editing = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.forms.first().map(|form| (form.comment, workbench.form_text(form))));
     assert_eq!(editing(cx), None);
 
     let ran = Arc::new(Mutex::new(Vec::new()));

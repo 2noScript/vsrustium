@@ -133,6 +133,7 @@ pub enum MenuId {
     CommentThreadActions,
     CommentTitle,
     CommentActions,
+    CommentsViewThreadActions,
     TerminalStickyScrollContext,
     /// A `contributes.submenus` entry, `MenuId.for('api:<id>')`, by registration order.
     Api(usize),
@@ -855,7 +856,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 40] = [
+const API_MENUS: [(&str, MenuId); 41] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -896,6 +897,7 @@ const API_MENUS: [(&str, MenuId); 40] = [
     ("comments/commentThread/context", MenuId::CommentThreadActions),
     ("comments/comment/title", MenuId::CommentTitle),
     ("comments/comment/context", MenuId::CommentActions),
+    ("commentsView/commentThread/context", MenuId::CommentsViewThreadActions),
 ];
 
 /// The `icon` of each `contributes.commands` entry with one: a `$(codicon)` name, or the light and dark image paths.
@@ -907,6 +909,10 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons.insert("workbench.action.localHistory.restoreViaEditor".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.revertLocalChanges".to_string(), CommandIcon::Codicon("discard".into()));
+    // testing icons.ts: a test row's inline actions.
+    for (id, icon) in [("testing.run", "run"), ("testing.debug", "debug-alt-small"), ("testing.coverage", "run-coverage")] {
+        icons.insert(id.to_string(), CommandIcon::Codicon(icon.into()));
+    }
     // notebookIcons.ts: the cell toolbar's buttons.
     let notebook_icons = [
         ("notebook.section.runCells", "play"),
@@ -978,9 +984,14 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 continue;
             }
             let api_menu = API_MENUS.iter().find(|(api_key, _)| api_key == key).map(|(_, menu)| *menu);
-            // menusExtensionPoint.ts: `editor/content` is `proposed: 'contribEditorContentMenu'`.
-            if key == "editor/content" && !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|proposal| proposal == "contribEditorContentMenu")) {
-                message(Severity::Error, format!("{key} is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"contribEditorContentMenu\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api {}", extension.id));
+            // menusExtensionPoint.ts: the `proposed` menus need their API proposal.
+            let proposal = match key.as_str() {
+                "editor/content" => Some("contribEditorContentMenu"),
+                "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
+                _ => None,
+            };
+            if let Some(proposal) = proposal.filter(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {
+                message(Severity::Error, format!("{key} is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"{proposal}\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api {}", extension.id));
                 continue;
             }
             let Some(menu) = api_menu.or_else(|| submenus.iter().find(|(id, ..)| id == key).map(|(_, menu, _)| *menu)) else { continue };
@@ -1091,6 +1102,11 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
     let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
+    // The main menu's titles name its menus: electron-main/menubar.ts labels them with its own `localize` calls.
+    let localize = |title: String| match menu {
+        MenuId::MenubarMainMenu => title,
+        _ => crate::nls::localize_in(&format!("{menu:?}"), &title).into_owned(),
+    };
     let mut actions = Vec::new();
     let mut group: Option<&str> = None;
     for item in items {
@@ -1099,7 +1115,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                 let toggled = toggled.as_ref().filter(|toggled| toggled.condition.evaluate(context));
                 let title = toggled.and_then(|toggled| toggled.title.clone()).unwrap_or_else(|| item.title.clone());
                 let alt = alt.as_ref().filter(|alt| holds(&alt.precondition)).map(|alt| (alt.id.clone(), alt.title.clone()));
-                MenuAction::Command { id: id.clone(), title, enabled: holds(precondition), checked: toggled.is_some(), alt }
+                MenuAction::Command { id: id.clone(), title: localize(title), enabled: holds(precondition), checked: toggled.is_some(), alt }
             }
             Entry::Submenu { submenu, toggled } => {
                 let submenu_actions = menu_actions(registry, *submenu, context);
@@ -1107,7 +1123,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                     continue;
                 }
                 let checked = toggled.as_ref().is_some_and(|toggled| toggled.evaluate(context));
-                MenuAction::Submenu { title: item.title.clone(), actions: submenu_actions, checked }
+                MenuAction::Submenu { title: localize(item.title.clone()), actions: submenu_actions, checked }
             }
         };
         if group.is_some_and(|group| group != item.group) {

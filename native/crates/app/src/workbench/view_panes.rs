@@ -509,13 +509,14 @@ impl Workbench {
         let frame = self.side_bar_frame().text_color(self.foreground_or("sideBar.foreground"));
         if let [id] = ids[..] {
             let pane = ordered.remove(0);
-            let title = match pane.title.as_str() {
-                _ if id == SCM_CHANGES_VIEW => "Source Control".to_string(),
-                _ if id == SCM_HISTORY_VIEW => "Source Control Graph".to_string(),
-                _ if id == SCM_REPOSITORIES_VIEW => "Source Control Repositories".to_string(),
-                "" => title.to_string(),
-                pane_title if pane_title == title => title.to_string(),
-                pane_title => format!("{title}: {pane_title}"),
+            let container_title = crate::nls::localize_in(container.container_id(), title);
+            let title = match crate::nls::localize_in(id, &pane.title) {
+                _ if id == SCM_CHANGES_VIEW => crate::nls::localize_in(id, "Source Control").into_owned(),
+                _ if id == SCM_HISTORY_VIEW => crate::nls::localize_in(id, "Source Control Graph").into_owned(),
+                _ if id == SCM_REPOSITORIES_VIEW => crate::nls::localize_in(id, "Source Control Repositories").into_owned(),
+                pane_title if pane_title.is_empty() => container_title.into_owned(),
+                pane_title if pane_title == container_title => pane_title.into_owned(),
+                pane_title => format!("{container_title}: {pane_title}"),
             };
             let more = (!pane.draws_more && self.has_view_toggle(container.key())).then(|| self.container_title_more(container, id, cx));
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
@@ -536,7 +537,7 @@ impl Workbench {
         }
         let bar = container.key();
         // The title's "..." is the tab stop before the first pane header.
-        let title = self.side_bar_title_text(title.to_string()).child(self.container_title_more(container, bar, cx)).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
+        let title = self.side_bar_title_text(crate::nls::localize_in(container.container_id(), title).into_owned()).child(self.container_title_more(container, bar, cx)).on_key_down(cx.listener(move |workbench, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key != "tab" || event.keystroke.modifiers.shift {
                 return;
             }
@@ -700,6 +701,7 @@ impl Workbench {
     /// neighbouring header; dragged onto another pane it moves this one.
     #[allow(clippy::too_many_arguments)]
     fn pane_header(&self, container: PaneContainer, index: usize, id: &'static str, title: &str, description: Option<String>, actions: Option<AnyElement>, show_actions: bool, expanded: bool, count: usize, window: &Window, cx: &mut Context<Self>) -> Div {
+        let title = crate::nls::localize_in(id, title);
         let focus = &self.panes(container).focus[id];
         let focused = focus.is_focused(window);
         // paneview.css: the actions show on `.pane:focus-within` and with `workbench.view.alwaysShowHeaderActions`.

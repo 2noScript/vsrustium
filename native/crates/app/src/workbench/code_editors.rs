@@ -38,6 +38,7 @@ enum Instance {
     DiffOriginal,
     DiffModified,
     MergeResult,
+    MergeInput(crate::merge_editor::Input),
     Stacked(u32),
 }
 
@@ -62,7 +63,7 @@ impl Workbench {
 
     /// A press on an unfocused code editor of the active tab focuses it (codeEditorWidget.ts: the DOM focus moves).
     pub(super) fn focus_code_editor(&mut self, model_id: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.zone_editor_focus_moved(model_id, window, cx) && !self.editors.focus_multi_diff_side(model_id) {
+        if !self.zone_editor_focus_moved(model_id, window, cx) && !self.editors.focus_multi_diff_side(model_id) && !self.editors.focus_merge_side(model_id) {
             let original = self.editors.active_diff().and_then(|diff| diff.original_editor.as_ref()).is_some_and(|editor| editor.model_id == model_id);
             self.editors.focus_diff_side(original);
         }
@@ -136,8 +137,8 @@ impl Workbench {
                 true => Instance::DiffOriginal,
                 false => Instance::DiffModified,
             }
-        } else if self.editors.merges.contains_key(&tab.model_id) {
-            Instance::MergeResult
+        } else if let Some(merge) = self.editors.merges.get(&tab.model_id) {
+            merge.focused_input.map_or(Instance::MergeResult, Instance::MergeInput)
         } else if editor.model_id == tab.model_id {
             Instance::Text
         } else {

@@ -433,10 +433,6 @@ pub struct Workbench {
     /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
     pub(crate) file_system_providers: HashSet<String>,
     pub editor_focus: FocusHandle,
-    /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
-    merge_input_focus: [FocusHandle; 2],
-    /// The window x of each merge input pane's lines, for a press's column.
-    merge_input_left: [Rc<Cell<f32>>; 2],
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
@@ -596,6 +592,7 @@ impl Render for Workbench {
         self.update_diff_editor();
         self.update_merge_editor(cx);
         self.update_diff_symbols(cx);
+        self.update_multi_diff_symbols(cx);
         self.update_quick_diff(cx);
         self.follow_active_editor_repository();
         self.update_timeline(cx);
@@ -606,6 +603,7 @@ impl Render for Workbench {
         self.track_dirty_text_files(cx);
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
+        self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
         self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
@@ -803,8 +801,6 @@ impl Workbench {
             urls: url_handler::Urls::default(),
             file_system_providers: HashSet::new(),
             editor_focus: cx.focus_handle(),
-            merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
-            merge_input_left: Default::default(),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
@@ -1654,7 +1650,7 @@ impl Workbench {
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {
-            return self.testing_side_bar(cx).children(self.testing_contributed_sections(window, cx));
+            return self.testing_side_bar(window, cx).children(self.testing_contributed_sections(window, cx));
         }
         let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         self.explorer_view_container(window, cx)
@@ -1933,8 +1929,8 @@ impl Workbench {
     }
 
     /// The composite title bar: the view's name and its actions.
-    fn side_bar_title(&self, name: &'static str) -> Div {
-        self.side_bar_title_text(name.to_owned())
+    fn side_bar_title(&self, container: &str, name: &'static str) -> Div {
+        self.side_bar_title_text(crate::nls::localize_in(container, name).into_owned())
     }
 
     fn side_bar_title_text(&self, name: String) -> Div {
@@ -1952,7 +1948,7 @@ impl Workbench {
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.border_b_1().border_color(border))
             // The h2 keeps its 32px line under the HC border-bottom, so it is laid out from the top, not centered.
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
-            .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(crate::nls::localize(&name).into_owned()))
+            .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
     }
 
     /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo

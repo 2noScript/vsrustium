@@ -411,8 +411,7 @@ impl HostSync {
         let mut visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> = Vec::new();
         for (column, id) in group.column_ids().into_iter().enumerate() {
             let Some((editor, viewport)) = group.group_active(id) else { continue };
-            // Every cell of a notebook editor is a code editor the host sees, the focused one first.
-            // shortcut: every cell, where the notebook list renders only the cells in view.
+            // The cells whose code editor holds their model (notebook_cells), the focused one first.
             let mut cells = group.group_active_tab(id).map(|tab| crate::workbench::notebook_cells(&self.notebooks, group, tab)).unwrap_or_default();
             // The playground's snippet editors too (walkThroughPart.ts `CodeEditorWidget`s).
             if group.group_active_tab(id).is_some_and(crate::workbench::walkthrough_part::is_playground_tab) {

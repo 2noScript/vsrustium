@@ -2,8 +2,7 @@
 //! zone below its range's last line. The frame and arrow take the thread state's color, the head shows the label
 //! and the `comments/commentThread/title` actions, then each comment, then the reply form whose buttons are the
 //! `comments/commentThread/context` items; each comment is drawn by comment_node.rs. The reply and edit forms are
-//! code editors on a `comment` model. shortcut: one form at a time in the window, upgrade when an extension keeps a
-//! reply and an edit open together.
+//! code editors on a `comment` model; every thread's reply and every comment's edit has its own.
 
 use std::collections::HashMap;
 
@@ -23,10 +22,10 @@ use crate::menus::{MenuAction, MenuId, menu_actions};
 mod tests;
 
 /// `CommentThreadCollapsibleState.Expanded`.
-const EXPANDED: u64 = 1;
+pub(super) const EXPANDED: u64 = 1;
 /// review.css `.review-comment`: 8px above and below, the 22px author line and the body's 4px top padding.
 pub(super) const COMMENT_CHROME: f32 = 8. + 22. + 4. + 8.;
-/// shortcut: a body line is taken as the 18px the reference draws; measure it to size a wrapped body exactly.
+/// review.css `.comment-body` line-height; a body not drawn yet counts its lines at it.
 pub(super) const BODY_LINE: f32 = 18.;
 /// `.comment-form-container` 8px margins around the 32px "Reply..." button.
 pub(super) const REPLY_BUTTON_FORM: f32 = 8. + 32. + 8.;
@@ -68,7 +67,6 @@ impl Workbench {
     /// widget; a collapsed or gone thread loses them, and a style change replaces them.
     pub(super) fn sync_comment_widgets(&mut self) {
         let line_height = self.editors.viewport.line_height;
-        let input_height = self.comment_editor_height();
         let floating = self.floating_comment_threads();
         let mut wanted = Vec::new();
         // `removeCommentWidgetsAndStoreCache` while commenting is off.
@@ -76,9 +74,10 @@ impl Workbench {
         for controller in controllers {
             for thread in controller.threads.iter().filter(|thread| thread.zone_shown()) {
                 let Some(range) = thread.range.as_ref() else { continue };
-                let reply = self.comments.reply.as_ref().filter(|reply| reply.controller == controller.handle && reply.thread == thread.handle);
-                let height = widget_height(thread, reply.map(|reply| reply.comment), controller.reaction_handler, input_height, line_height);
+                let forms: Vec<(Option<u64>, f32)> = self.comments.forms.iter().filter(|form| form.controller == controller.handle && form.thread == thread.handle).map(|form| (form.comment, self.comment_editor_height(form))).collect();
                 for editor in self.editors.code_editors().filter(|editor| same_resource(&editor.document().uri(), &thread.resource)) {
+                    let drawn_body = |id| self.comments.body_heights.get(&(controller.handle, thread.handle, editor.model_id, id)).copied();
+                    let height = widget_height(thread, &forms, drawn_body, controller.reaction_handler, line_height);
                     wanted.push((controller.handle, thread.handle, editor.model_id, arrow_position(range), height));
                 }
             }
@@ -135,7 +134,7 @@ impl Workbench {
             return Vec::new();
         }
         let floating = self.floating_comment_threads();
-        let focused = self.comments.reply.as_ref().filter(|_| self.comment_editor_focused(window)).map(|reply| (reply.controller, reply.thread));
+        let focused = self.focused_comment_form().filter(|_| self.comment_editor_focused(window)).map(|form| (form.controller, form.thread));
         let current = self.comments.hovered.or(focused);
         let uri = editor.document().uri();
         let text = &editor.document().lines[index];
@@ -206,7 +205,10 @@ impl Workbench {
     /// commentReply.ts `initialize` and commentNode.ts `createCommentEditor`: a markdown model of the `comment` scheme
     /// with `text` and the cursor at its end, whose code editor (simpleCommentEditor.ts) takes the focus.
     pub(super) fn open_comment_editor(&mut self, controller: u64, thread: u64, comment: Option<u64>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_comment_editor();
+        if let Some(model_id) = self.comment_form(controller, thread, comment).and_then(|form| self.form_editor(form)).map(|editor| editor.model_id) {
+            self.focus_code_editor(model_id, window, cx);
+            return;
+        }
         let path = match comment {
             Some(id) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
@@ -230,90 +232,110 @@ impl Workbench {
         let document = crate::editor::TextDocument::from_text(INPUT_SCHEME, &path, text, "utf8".into(), Some("markdown"), &self.languages, &self.settings.lock().unwrap());
         let index = self.editors.open_model(document);
         self.editors.models[index].move_to_document_edge(true, false);
-        self.comments.reply = Some(Reply { controller, thread, comment, path });
+        self.comments.forms.push(Reply { controller, thread, comment, path });
         self.sync_comment_widgets();
         self.editors_changed(cx);
         let model_id = self.editors.models[index].model_id;
         self.focus_code_editor(model_id, window, cx);
     }
 
-    /// The reply's editor or the references peek's preview takes the focus for `model_id`, or another code editor does,
-    /// which blurs the reply's.
+    /// A form's editor or the references peek's preview takes the focus for `model_id`, or another code editor does,
+    /// which blurs the form's.
     pub(super) fn zone_editor_focus_moved(&mut self, model_id: u32, window: &Window, cx: &mut Context<Self>) -> bool {
-        if self.comment_editor_has_zone() && self.editors.zone_editor.is_some_and(|(_, id)| id != model_id) {
+        let blurred = self.focused_comment_form().map(|form| (form.controller, form.thread, form.comment));
+        if let Some((controller, thread, comment)) = blurred
+            && self.editors.zone_editor.is_some_and(|(_, id)| id != model_id)
+        {
             self.editors.zone_editor = None;
-            self.comment_editor_blurred(window, cx);
+            self.comment_editor_blurred(controller, thread, comment, window, cx);
         }
-        let comment = self.comment_editor().map(|editor| editor.model_id);
+        let form = self.comments.forms.iter().any(|form| self.form_editor(form).is_some_and(|editor| editor.model_id == model_id));
         let peek = self.editors.peek_editors.iter().any(|peek| peek.editor.model_id == model_id);
-        let tab = self.editors.active_tab().map(|tab| tab.model_id).filter(|_| peek || comment == Some(model_id));
+        let tab = self.editors.active_tab().map(|tab| tab.model_id).filter(|_| peek || form);
         self.editors.zone_editor = tab.map(|tab| (tab, model_id));
         tab.is_some()
     }
 
-    fn comment_editor_has_zone(&self) -> bool {
-        self.editors.zone_editor.is_some_and(|(_, id)| self.comment_editor().is_some_and(|editor| editor.model_id == id))
+    /// The form whose editor last took the keyboard and has not lost it to another code editor.
+    pub(super) fn focused_comment_form(&self) -> Option<&Reply> {
+        let (_, model_id) = self.editors.zone_editor?;
+        self.comments.forms.iter().find(|form| self.form_editor(form).is_some_and(|editor| editor.model_id == model_id))
     }
 
     /// simpleCommentEditor.ts `ctxCommentEditorFocused`.
     pub(super) fn comment_editor_focused(&self, window: &Window) -> bool {
-        self.comment_editor_has_zone() && self.editor_focus.is_focused(window)
+        self.focused_comment_form().is_some() && self.editor_focus.is_focused(window)
     }
 
-    /// The model of the open reply or edit editor.
+    /// The focused form's editor.
     pub(super) fn comment_editor(&self) -> Option<&OpenEditor> {
-        let reply = self.comments.reply.as_ref()?;
-        self.editors.model(INPUT_SCHEME, &reply.path)
+        self.form_editor(self.focused_comment_form()?)
     }
 
     pub(super) fn comment_editor_text(&self) -> String {
-        self.comment_editor().map(|editor| editor.document().lines.join(editor.document().eol)).unwrap_or_default()
+        self.focused_comment_form().map(|form| self.form_text(form)).unwrap_or_default()
     }
 
-    /// The reply or edit form closes with its editor and model (`commentEditor.dispose`).
-    pub(super) fn close_comment_editor(&mut self) -> Option<Reply> {
-        let model_id = self.comment_editor().map(|editor| editor.model_id);
-        if self.comment_editor_has_zone() {
+    /// The reply form of `thread` (`comment` None), or the edit form of its comment `comment`.
+    pub(super) fn comment_form(&self, controller: u64, thread: u64, comment: Option<u64>) -> Option<&Reply> {
+        self.comments.forms.iter().find(|form| (form.controller, form.thread, form.comment) == (controller, thread, comment))
+    }
+
+    pub(super) fn form_editor(&self, form: &Reply) -> Option<&OpenEditor> {
+        self.editors.model(INPUT_SCHEME, &form.path)
+    }
+
+    pub(super) fn form_text(&self, form: &Reply) -> String {
+        self.form_editor(form).map(|editor| editor.document().lines.join(editor.document().eol)).unwrap_or_default()
+    }
+
+    /// A reply or edit form closes with its editor and model (`commentEditor.dispose`).
+    pub(super) fn close_comment_editor(&mut self, controller: u64, thread: u64, comment: Option<u64>) -> Option<Reply> {
+        let index = self.comments.forms.iter().position(|form| (form.controller, form.thread, form.comment) == (controller, thread, comment))?;
+        let model_id = self.form_editor(&self.comments.forms[index]).map(|editor| editor.model_id);
+        if model_id.is_some() && self.editors.zone_editor.map(|(_, id)| id) == model_id {
             self.editors.zone_editor = None;
         }
-        let reply = self.comments.reply.take()?;
-        self.editors.models.retain(|model| !model.document().is(INPUT_SCHEME, &reply.path));
+        let form = self.comments.forms.remove(index);
+        self.editors.models.retain(|model| !model.document().is(INPUT_SCHEME, &form.path));
         if let Some(model_id) = model_id {
             self.drop_code_editor(model_id);
         }
-        Some(reply)
+        Some(form)
     }
 
     /// commentReply.ts `onDidBlurEditorWidget`: an empty reply to a thread with comments goes back to its button.
     /// GPUI reports a window deactivation as a blur; the DOM keeps the focus there.
-    fn comment_editor_blurred(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(reply) = self.comments.reply.as_ref() else { return };
-        let is_reply = self.comment_thread(reply.controller, reply.thread).is_some_and(|thread| !thread.comments.is_empty());
-        if window.is_window_active() && reply.comment.is_none() && self.comment_editor_text().is_empty() && is_reply {
-            self.close_comment_editor();
+    fn comment_editor_blurred(&mut self, controller: u64, thread: u64, comment: Option<u64>, window: &Window, cx: &mut Context<Self>) {
+        let Some(form) = self.comment_form(controller, thread, comment) else { return };
+        let is_reply = self.comment_thread(controller, thread).is_some_and(|thread| !thread.comments.is_empty());
+        if window.is_window_active() && comment.is_none() && self.form_text(form).is_empty() && is_reply {
+            self.close_comment_editor(controller, thread, comment);
             self.sync_comment_widgets();
             self.editors_changed(cx);
         }
     }
 
-    /// The reply's editor loses the keyboard to another part of the window.
+    /// The focused form's editor loses the keyboard to another part of the window.
     pub fn watch_comment_reply_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.editor_focus.clone();
         cx.on_blur(&focus, window, |workbench, window, cx| {
-            if workbench.comment_editor_has_zone() {
-                workbench.comment_editor_blurred(window, cx);
+            if let Some((controller, thread, comment)) = workbench.focused_comment_form().map(|form| (form.controller, form.thread, form.comment)) {
+                workbench.comment_editor_blurred(controller, thread, comment, window, cx);
                 cx.notify();
             }
         })
         .detach();
     }
 
-    /// `hideReplyArea`: the text is dropped and the button shows again.
-    pub(super) fn hide_comment_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reply) = self.close_comment_editor() else { return };
+    /// `hideReplyArea`: the form's text is dropped and the reply button shows again.
+    pub(super) fn hide_comment_reply(&mut self, controller: u64, thread: u64, comment: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_comment_editor(controller, thread, comment).is_none() {
+            return;
+        }
         // commentThreadZoneWidget.ts `collapse`: a thread without comments is deleted.
-        if self.comment_thread(reply.controller, reply.thread).is_some_and(|thread| thread.comments.is_empty()) {
-            self.delete_comment_thread(reply.controller, reply.thread, cx);
+        if self.comment_thread(controller, thread).is_some_and(|thread| thread.comments.is_empty()) {
+            self.delete_comment_thread(controller, thread, cx);
         }
         self.sync_comment_widgets();
         self.editors_changed(cx);
@@ -325,6 +347,8 @@ impl Workbench {
     /// reply form, `commentIsEmpty`.
     pub(super) fn comment_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> HashMap<String, Value> {
         let mut context = self.key_context(window);
+        let reply = self.comment_form(controller, thread.handle, None);
+        context.insert("commentIsEmpty".into(), json!(reply.is_none_or(|form| self.form_text(form).is_empty())));
         let controller = self.comments.controllers.iter().find(|candidate| candidate.handle == controller);
         if let Some(value) = controller.and_then(|controller| controller.context_value.as_ref()) {
             context.insert("commentController".into(), json!(value));
@@ -333,23 +357,22 @@ impl Workbench {
             context.insert("commentThread".into(), json!(value));
         }
         context.insert("commentThreadIsEmpty".into(), json!(thread.comments.is_empty()));
-        context.insert("commentIsEmpty".into(), json!(self.comment_editor_text().is_empty()));
         context
     }
 
     /// `CommentFormActions` run: the command gets the `CommentReply` (`MarshalledId.CommentThreadReply`, 9) with the
     /// thread (`MarshalledId.CommentThread`, 7) and the typed text, then the form hides.
     fn run_comment_reply_action(&mut self, id: &str, controller: u64, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.comment_editor_text();
-        let thread = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread });
-        let argument = json!({ "thread": thread, "text": text, "$mid": 9 });
+        let text = self.comment_form(controller, thread, None).map(|form| self.form_text(form)).unwrap_or_default();
+        let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread });
+        let argument = json!({ "thread": marshalled, "text": text, "$mid": 9 });
         self.run_code_lens_command(id, vec![argument], window, cx);
-        self.hide_comment_reply(window, cx);
+        self.hide_comment_reply(controller, thread, None, window, cx);
     }
 
     /// `editor.action.submitComment` (Cmd+Enter in the reply's editor): a typed reply runs the first form action.
     pub(super) fn submit_comment_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((controller, thread)) = self.comments.reply.as_ref().filter(|reply| reply.comment.is_none()).map(|reply| (reply.controller, reply.thread)) else { return };
+        let Some((controller, thread)) = self.focused_comment_form().filter(|form| form.comment.is_none()).map(|form| (form.controller, form.thread)) else { return };
         if self.comment_editor_text().is_empty() {
             return;
         }
@@ -507,21 +530,52 @@ impl Workbench {
 
     /// `CommentThreadBody` and the reply form.
     fn comment_thread_body(&self, widget: &ThreadWidget, thread: &Thread, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut body = div().flex().flex_col();
+        let mut comments = div().relative().flex().flex_col();
         for index in 0..thread.comments.len() {
-            body = body.child(self.comment_node(widget, thread, index, window, cx));
+            comments = comments.child(self.comment_node(widget, thread, index, window, cx));
         }
+        let mut body = div().flex().flex_col().child(self.focusable_comments(widget, thread.comments.len(), comments, window, cx));
         if thread.can_reply != false {
             body = body.child(self.comment_reply_form(widget, thread, window, cx));
         }
         body.into_any_element()
     }
 
+    /// commentThreadBody.ts `.comments-container`: the comments of the focused thread in the active editor carry the
+    /// thread focus, outlined while no comment is singled out; Up and Down move between the comments (`_setFocusedComment`).
+    pub(super) fn focusable_comments(&self, widget: &ThreadWidget, count: usize, comments: gpui::Div, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let Some((controller, thread, comment)) = self.comments.focused_thread else { return comments };
+        let active = self.editors.active().is_some_and(|editor| editor.model_id == widget.model_id);
+        if (controller, thread) != (widget.controller, widget.thread) || !active || self.editor_groups.drawing_inactive {
+            return comments;
+        }
+        let outlined = comment.is_none() && self.comments.thread_focus.is_focused(window);
+        comments
+            .track_focus(&self.comments.thread_focus)
+            .on_key_down(cx.listener(move |workbench, event: &gpui::KeyDownEvent, _, cx| {
+                let step: isize = match (event.keystroke.key.as_str(), event.keystroke.modifiers.modified()) {
+                    ("up", false) => -1,
+                    ("down", false) => 1,
+                    _ => return,
+                };
+                let Some(focused) = workbench.comments.focused_thread.as_mut().filter(|_| count > 0) else { return };
+                cx.stop_propagation();
+                focused.2 = Some(match focused.2 {
+                    None if step > 0 => 0,
+                    None => count - 1,
+                    Some(index) => index.saturating_add_signed(step).min(count - 1),
+                });
+                cx.notify();
+            }))
+            .when(outlined, |comments| comments.child(self.focus_outline()))
+    }
+
     /// `CommentReply`: the "Reply..." button, or the input with the `comments/commentThread/context` buttons, the
     /// first one primary.
     pub(super) fn comment_reply_form(&self, widget: &ThreadWidget, thread: &Thread, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (controller, thread_handle) = (widget.controller, widget.thread);
-        let replying = self.comments.reply.as_ref().is_some_and(|reply| reply.controller == controller && reply.thread == thread_handle && reply.comment.is_none());
+        let reply = self.comment_form(controller, thread_handle, None);
+        let replying = reply.is_some();
         let prompt = if thread.comments.is_empty() { "Type a new comment" } else { "Reply..." };
         let form = div().mx(px(20.)).mt(px(8.)).when(!replying, |form| form.mb(px(8.)));
         if !replying {
@@ -546,7 +600,7 @@ impl Workbench {
                 .child(prompt);
             return form.child(button).into_any_element();
         }
-        let input = self.comment_editor_box(Some(prompt), window, cx);
+        let input = self.comment_editor_box(reply, Some(prompt), window, cx);
         let context = self.comment_thread_context(controller, thread, window);
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentThreadActions, &context).into_iter().enumerate() {
@@ -585,19 +639,20 @@ impl Workbench {
     /// shows `placeholder` (placeholderTextContribution.ts).
     /// simpleCommentEditor.ts `calculateEditorHeight`: the comment editor's lines, 5 to 25 of 18px and 90px less than
     /// the editor it is in.
-    pub(super) fn comment_editor_height(&self) -> f32 {
-        let Some(editor) = self.comment_editor() else { return MIN_EDITOR_HEIGHT };
+    pub(super) fn comment_editor_height(&self, form: &Reply) -> f32 {
+        let Some(editor) = self.form_editor(form) else { return MIN_EDITOR_HEIGHT };
         let parent = self.pane_editor_viewport();
         let content = editor.view_line_count() as f32 * parent.line_height;
         let max = (parent.height - 90.).clamp(MIN_EDITOR_HEIGHT, MAX_EDITOR_HEIGHT);
         content.clamp(MIN_EDITOR_HEIGHT, max)
     }
 
-    pub(super) fn comment_editor_box(&self, placeholder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let focused = self.comment_editor_focused(window);
+    pub(super) fn comment_editor_box(&self, form: Option<&Reply>, placeholder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let editor = form.and_then(|form| self.form_editor(form));
+        let focused = editor.is_some_and(|editor| self.editors.zone_editor.is_some_and(|(_, id)| id == editor.model_id)) && self.editor_focus.is_focused(window);
         let outline = if focused { self.color("focusBorder") } else { self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")) };
         let input = div()
-            .h(px(self.comment_editor_height() + 12.))
+            .h(px(form.map_or(MIN_EDITOR_HEIGHT, |form| self.comment_editor_height(form)) + 12.))
             .pl(px(12.))
             // review.css draws a 1px outline outside the 6px padding; this border sits inside, so the bottom gives it back.
             .pt(px(6.))
@@ -610,7 +665,7 @@ impl Workbench {
             .flex()
             // The editor keeps its press; the zone would blur it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let Some(editor) = self.comment_editor() else { return input };
+        let Some(editor) = editor else { return input };
         let empty = matches!(editor.document().lines.as_slice(), [line] if line.is_empty());
         let placeholder = placeholder.filter(|_| empty).map(|text| {
             let metrics = self.editor_metrics(editor, window);
@@ -638,20 +693,25 @@ fn arrow_position(range: &Value) -> Position {
 }
 
 /// `_refresh`: the head (1.2 lines), the comments and the form, the arrow, the frame and 8px, in whole lines.
-/// `reply` is the open form: Some(None) a reply, Some(Some(id)) the edit of comment `id`. With a reaction handler
+/// `forms` are the thread's open forms with their editor heights: None the reply, Some(id) the edit of comment `id`;
+/// `drawn_body` the drawn height of comment `id`'s body (the reference measures the DOM). With a reaction handler
 /// every comment has a reactions row, for the picker.
-fn widget_height(thread: &Thread, reply: Option<Option<u64>>, reaction_handler: bool, input_height: f32, line_height: f32) -> f32 {
+fn widget_height(thread: &Thread, forms: &[(Option<u64>, f32)], drawn_body: impl Fn(u64) -> Option<f32>, reaction_handler: bool, line_height: f32) -> f32 {
+    let form_height = |comment: Option<u64>| forms.iter().find(|(id, _)| *id == comment).map(|(_, height)| *height);
     let mut body = 1.;
     for comment in &thread.comments {
-        let editing = reply.flatten().is_some_and(|id| comment["uniqueIdInThread"].as_u64() == Some(id));
         let lines = comment_text(comment).lines().filter(|line| !line.trim().is_empty()).count().max(1);
-        body += COMMENT_CHROME + if editing { EDIT_FORM + input_height } else { lines as f32 * BODY_LINE };
+        let id = comment["uniqueIdInThread"].as_u64();
+        body += COMMENT_CHROME + match id.and_then(|id| form_height(Some(id))) {
+            Some(input_height) => EDIT_FORM + input_height,
+            None => id.and_then(&drawn_body).unwrap_or(lines as f32 * BODY_LINE),
+        };
         if reaction_handler || comment["commentReactions"].as_array().into_iter().flatten().any(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0) {
             body += REACTIONS_ROW;
         }
     }
     if thread.can_reply != false {
-        body += if reply == Some(None) { REPLY_EDITOR_FORM + input_height } else { REPLY_BUTTON_FORM };
+        body += form_height(None).map_or(REPLY_BUTTON_FORM, |input_height| REPLY_EDITOR_FORM + input_height);
     }
     let head = (line_height * 1.2).ceil();
     let arrow = (line_height / 3.).round();

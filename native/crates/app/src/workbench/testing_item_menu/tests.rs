@@ -51,3 +51,29 @@ fn a_test_rows_context_menu_shows_and_runs_the_test_item_actions(cx: &mut TestAp
     let runs: Vec<_> = host.try_iter().filter(|message| message.method == "$runControllerTests").map(|message| message.args[0][0]["testIds"].clone()).collect();
     assert_eq!(runs, [json!(["c\0t"])], "Run Test runs the row's test with the default run profile");
 }
+
+/// testingExplorerView.ts `fillActionBar`: a row's actions are `MenuId.TestItem`'s `inline` group, so a coverage
+/// profile adds Run Test with Coverage, a controller without a debug profile has no Debug Test, and an extension's
+/// `testing/item/context` `inline` contribution shows beside them.
+#[gpui::test]
+fn a_test_row_shows_the_test_item_menu_s_inline_group(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, _host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
+        workbench.testing.collection.apply(&[json!({ "op": 0, "item": { "expand": 0, "item": { "extId": "c", "label": "c", "tags": [] } } }), json!({ "op": 0, "item": { "expand": 0, "item": { "extId": "c\0t", "label": "t", "tags": [] } } })]);
+        workbench.testing.profiles = vec![profile(1, "Run", GROUP_RUN, true), profile(2, "Coverage", crate::testing::GROUP_COVERAGE, true)];
+        let entry = crate::menus::Entry::Command { id: "ext.pin".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(crate::menus::MenuItem { menu: crate::menus::MenuId::TestItem, entry, title: "Pin Test".into(), group: "inline".into(), order: 20., when: None });
+        workbench
+    });
+
+    let titles = workbench.update_in(cx, |workbench, window, _| {
+        workbench.test_row_inline_actions("c\0t", window).into_iter().map(|action| match action {
+            MenuAction::Command { title, .. } => title,
+            _ => "---".into(),
+        }).collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["Run Test", "Run Test with Coverage", "Pin Test", "Turn on Continuous Run"]);
+}

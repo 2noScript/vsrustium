@@ -11863,5 +11863,527 @@
 		"workbench.views.mcp.marketplace.open",
 		"~remote.forwardedPorts.focus",
 		"~remote.forwardedPorts.open"
-	]
+	],
+	"nlsKeys": {
+		"MenubarAppearanceMenu": {
+			"&&Toggle Editor Sticky Scroll": "vs/editor/contrib/stickyScroll/browser/stickyScrollActions#mitoggleStickyScroll",
+			"Toggle Editor Sticky Scroll": "vs/editor/contrib/stickyScroll/browser/stickyScrollActions#toggleEditorStickyScroll",
+			"Sticky Scroll": "vs/editor/contrib/stickyScroll/browser/stickyScrollActions#stickyScroll",
+			"Toggle Secondary Side Bar Visibility": "vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#toggleAuxiliaryBar",
+			"Hide Secondary Side Bar": "vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#closeSecondarySideBar",
+			"Toggle Panel Visibility": "vs/workbench/browser/parts/panel/panelActions#togglePanelVisibility",
+			"Hide Panel": "vs/workbench/browser/parts/panel/panelActions#closePanel",
+			"Panel Position": "vs/workbench/browser/parts/panel/panelActions#positionPanel",
+			"Align Panel": "vs/workbench/browser/parts/panel/panelActions#alignPanel",
+			"&&Centered Layout": "vs/workbench/browser/actions/layoutActions#miToggleCenteredLayout",
+			"Toggle Centered Layout": "vs/workbench/browser/actions/layoutActions#toggleCenteredLayout",
+			"&&Move Primary Side Bar Right": "vs/workbench/browser/actions/layoutActions#miMoveSidebarRight",
+			"&&Move Primary Side Bar Left": "vs/workbench/browser/actions/layoutActions#miMoveSidebarLeft",
+			"Toggle Primary Side Bar Visibility": "vs/workbench/browser/actions/layoutActions#toggleSidebar",
+			"Primary Side Bar": "vs/workbench/browser/actions/layoutActions#primary sidebar",
+			"S&&tatus Bar": "vs/workbench/browser/actions/layoutActions#miStatusbar",
+			"Toggle Status Bar Visibility": "vs/workbench/browser/actions/layoutActions#toggleStatusbar",
+			"Tab Bar": "vs/workbench/browser/workbench.zenMode.contribution#tabBar",
+			"Editor Actions Position": "vs/workbench/browser/actions/layoutActions#editorActionsPosition",
+			"Zen Mode": "vs/workbench/browser/workbench.zenMode.contribution#miToggleZenMode",
+			"Toggle Zen Mode": "vs/workbench/browser/workbench.zenMode.contribution#toggleZenMode",
+			"&&Full Screen": "vs/workbench/browser/actions/windowActions#miToggleFullScreen",
+			"Toggle Full Screen": "vs/workbench/browser/actions/windowActions#toggleFullScreen",
+			"Toggle Breadcrumbs": "vs/workbench/browser/parts/editor/breadcrumbsControl#cmd.toggle",
+			"Breadcrumbs": "vs/workbench/browser/parts/editor/breadcrumbsControl#cmd.toggle2",
+			"Activity Bar Position": "vs/workbench/browser/parts/activitybar/activitybarPart#positionActivituBar",
+			"Custom Title Bar": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.customTitleBar",
+			"&&Minimap": "vs/workbench/contrib/codeEditor/browser/toggleMinimap#miMinimap",
+			"Toggle Minimap": "vs/workbench/contrib/codeEditor/browser/toggleMinimap#toggleMinimap",
+			"Render &&Control Characters": "vs/workbench/contrib/codeEditor/browser/toggleRenderControlCharacter#miToggleRenderControlCharacters",
+			"Toggle Control Characters": "vs/workbench/contrib/codeEditor/browser/toggleRenderControlCharacter#toggleRenderControlCharacters",
+			"Render Whitespace": "vs/workbench/contrib/codeEditor/browser/toggleRenderWhitespace#renderWhitespace",
+			"&&Zoom In": "vs/workbench/electron-browser/actions/windowActions#miZoomIn",
+			"Zoom In": "vs/workbench/electron-browser/actions/windowActions#zoomIn",
+			"&&Zoom Out": "vs/workbench/electron-browser/actions/windowActions#miZoomOut",
+			"Zoom Out": "vs/workbench/electron-browser/actions/windowActions#zoomOut",
+			"&&Reset Zoom": "vs/workbench/electron-browser/actions/windowActions#miZoomReset",
+			"Reset Zoom": "vs/workbench/electron-browser/actions/windowActions#zoomReset"
+		},
+		"MenubarDebugMenu": {
+			"Remove &&All Breakpoints": "vs/workbench/contrib/debug/browser/breakpointsView#miRemoveAllBreakpoints",
+			"Remove All Breakpoints": "vs/workbench/contrib/debug/browser/breakpointsView#removeAllBreakpoints",
+			"&&Enable All Breakpoints": "vs/workbench/contrib/debug/browser/breakpointsView#miEnableAllBreakpoints",
+			"Enable All Breakpoints": "vs/workbench/contrib/debug/browser/breakpointsView#enableAllBreakpoints",
+			"Disable A&&ll Breakpoints": "vs/workbench/contrib/debug/browser/breakpointsView#miDisableAllBreakpoints",
+			"Disable All Breakpoints": "vs/workbench/contrib/debug/browser/breakpointsView#disableAllBreakpoints",
+			"Toggle &&Breakpoint": "vs/workbench/contrib/debug/browser/debugEditorActions#miToggleBreakpoint",
+			"Toggle Breakpoint": "vs/workbench/contrib/debug/browser/debugEditorActions#toggleBreakpointAction",
+			"Open &&Configurations": "vs/workbench/contrib/debug/browser/debugViewlet#miOpenConfigurations",
+			"Open 'launch.json'": "vs/workbench/contrib/debug/browser/debugCommands#openLaunchJson",
+			"&&Start Debugging": "vs/workbench/contrib/debug/browser/debug.contribution#miStartDebugging",
+			"Run &&Without Debugging": "vs/workbench/contrib/debug/browser/debug.contribution#miRun",
+			"&&Stop Debugging": "vs/workbench/contrib/debug/browser/debug.contribution#miStopDebugging",
+			"&&Restart Debugging": "vs/workbench/contrib/debug/browser/debug.contribution#miRestart Debugging",
+			"A&&dd Configuration...": "vs/workbench/contrib/debug/browser/debug.contribution#miAddConfiguration",
+			"Step &&Over": "vs/workbench/contrib/debug/browser/debug.contribution#miStepOver",
+			"Step &&Into": "vs/workbench/contrib/debug/browser/debug.contribution#miStepInto",
+			"Step O&&ut": "vs/workbench/contrib/debug/browser/debug.contribution#miStepOut",
+			"&&Continue": "vs/workbench/contrib/debug/browser/debug.contribution#miContinue",
+			"&&New Breakpoint": "vs/workbench/contrib/debug/browser/debug.contribution#miNewBreakpoint",
+			"&&Install Additional Debuggers...": "vs/workbench/contrib/debug/browser/debug.contribution#miInstallAdditionalDebuggers"
+		},
+		"MenubarEditMenu": {
+			"&&Undo": "vs/editor/browser/editorExtensions#miUndo",
+			"&&Redo": "vs/editor/browser/editorExtensions#miRedo",
+			"Cu&&t": "vs/editor/contrib/clipboard/browser/clipboard#miCut",
+			"&&Copy": "vs/editor/contrib/clipboard/browser/clipboard#miCopy",
+			"Copy As": "vs/editor/contrib/clipboard/browser/clipboard#copy as",
+			"&&Paste": "vs/editor/contrib/clipboard/browser/clipboard#miPaste",
+			"&&Toggle Line Comment": "vs/editor/contrib/comment/browser/comment#miToggleLineComment",
+			"Toggle &&Block Comment": "vs/editor/contrib/comment/browser/comment#miToggleBlockComment",
+			"&&Find": "vs/editor/contrib/find/browser/findController#miFind",
+			"&&Replace": "vs/editor/contrib/find/browser/findController#miReplace",
+			"Find &&in Files": "vs/workbench/contrib/search/browser/searchActionsFind#miFindInFiles",
+			"Find in Files": "vs/workbench/contrib/search/browser/searchActionsFind#findInFiles",
+			"Replace in Files": "vs/workbench/contrib/search/browser/searchActionsNav#replaceInFiles",
+			"Emmet: E&&xpand Abbreviation": "vs/workbench/contrib/emmet/browser/actions/expandAbbreviation#miEmmetExpandAbbreviation"
+		},
+		"MenubarFileMenu": {
+			"New &&Window": "vs/workbench/browser/actions/windowActions#miNewWindow",
+			"New Window": "vs/workbench/browser/actions/windowActions#newWindow",
+			"Confirm Before Close": "vs/workbench/browser/actions/windowActions#miConfirmClose",
+			"Open &&Recent": "vs/workbench/browser/actions/windowActions#miOpenRecent",
+			"&&Open File...": "vs/workbench/browser/actions/workspaceActions#miOpenFile",
+			"Open &&Folder...": "vs/workbench/browser/actions/workspaceActions#miOpenFolder",
+			"&&Open...": "vs/workbench/browser/actions/workspaceActions#miOpen",
+			"Open Wor&&kspace from File...": "vs/workbench/browser/actions/workspaceActions#miOpenWorkspace",
+			"A&&dd Folder to Workspace...": "vs/workbench/browser/actions/workspaceActions#miAddFolderToWorkspace",
+			"Save Workspace As...": "vs/workbench/browser/actions/workspaceActions#miSaveWorkspaceAs",
+			"Duplicate Workspace": "vs/workbench/browser/actions/workspaceActions#duplicateWorkspace",
+			"Close &&Folder": "vs/workbench/browser/actions/workspaceActions#miCloseFolder",
+			"Close &&Workspace": "vs/workbench/browser/actions/workspaceActions#miCloseWorkspace",
+			"Share": "vs/workbench/browser/parts/editor/editor.contribution#miShare",
+			"&&Preferences": "vs/workbench/contrib/preferences/browser/preferences.contribution#miPreferences",
+			"&&New Text File": "vs/workbench/contrib/files/browser/fileActions.contribution#miNewFile",
+			"&&Save": "vs/workbench/contrib/files/browser/fileActions.contribution#miSave",
+			"Save &&As...": "vs/workbench/contrib/files/browser/fileActions.contribution#miSaveAs",
+			"Save A&&ll": "vs/workbench/contrib/files/browser/fileActions.contribution#miSaveAll",
+			"A&&uto Save": "vs/workbench/contrib/files/browser/fileActions.contribution#miAutoSave",
+			"Re&&vert File": "vs/workbench/contrib/files/browser/fileActions.contribution#miRevert",
+			"&&Close Editor": "vs/workbench/contrib/files/browser/fileActions.contribution#miCloseEditor",
+			"New File...": "vs/workbench/contrib/welcomeViews/common/newFile.contribution#welcome.newFile",
+			"Clos&&e Window": "vs/workbench/electron-browser/actions/windowActions#miCloseWindow",
+			"Close Window": "vs/workbench/electron-browser/actions/windowActions#closeWindow",
+			"E&&xit": "vs/workbench/electron-browser/desktop.contribution#miExit",
+			"New Window with Profile": "vs/workbench/contrib/userDataProfile/browser/userDataProfile#New Profile Window"
+		},
+		"MenubarGoMenu": {
+			"Go to &&Bracket": "vs/editor/contrib/bracketMatching/browser/bracketMatching#miGoToBracket",
+			"Go to &&Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoDefinition",
+			"Go to Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDecl.label",
+			"Go to &&Declaration": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoDeclaration",
+			"Go to Declaration": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDeclaration.label",
+			"Go to &&Type Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoTypeDefinition",
+			"Go to Type Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToTypeDefinition.label",
+			"Go to &&Implementations": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoImplementation",
+			"Go to Implementations": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToImplementation.label",
+			"Go to &&References": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoReference",
+			"Go to References": "vs/editor/contrib/gotoSymbol/browser/goToCommands#goToReferences.label",
+			"Next &&Problem": "vs/editor/contrib/gotoError/browser/gotoError#miGotoNextProblem",
+			"Previous &&Problem": "vs/editor/contrib/gotoError/browser/gotoError#miGotoPreviousProblem",
+			"&&Forward": "vs/workbench/browser/parts/editor/editorActions#miForward",
+			"Go Forward": "vs/workbench/browser/parts/editor/editorActions#navigateForward",
+			"&&Back": "vs/workbench/browser/parts/editor/editorActions#miBack",
+			"Go Back": "vs/workbench/browser/parts/editor/editorActions#navigateBack",
+			"&&Last Edit Location": "vs/workbench/browser/parts/editor/editor.contribution#miLastEditLocation",
+			"Switch &&Editor": "vs/workbench/browser/parts/editor/editor.contribution#miSwitchEditor",
+			"Switch &&Group": "vs/workbench/browser/parts/editor/editor.contribution#miSwitchGroup",
+			"Go to &&File...": "vs/workbench/contrib/files/browser/fileActions.contribution#miGotoFile",
+			"Go to &&Symbol in Editor...": "vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess#miGotoSymbolInEditor",
+			"Go to Symbol in Editor...": "vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess#gotoSymbol",
+			"Go to &&Line/Column...": "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#miGotoLine",
+			"Go to Symbol in &&Workspace...": "vs/workbench/contrib/search/browser/searchActionsSymbol#miGotoSymbolInWorkspace",
+			"Go to Symbol in Workspace...": "vs/workbench/contrib/search/browser/searchActionsSymbol#showTriggerActions",
+			"Next &&Change": "vs/workbench/contrib/scm/browser/quickDiffWidget#miGotoNextChange",
+			"Previous &&Change": "vs/workbench/contrib/scm/browser/quickDiffWidget#miGotoPreviousChange"
+		},
+		"MenubarHelpMenu": {
+			"Ask @vscode": "vs/workbench/browser/actions/helpActions#askVScode",
+			"View &&License": "vs/workbench/browser/actions/helpActions#miLicense",
+			"View License": "vs/workbench/browser/actions/helpActions#openLicenseUrl",
+			"Get Started with Accessibility Features": "vs/workbench/browser/actions/helpActions#getStartedWithAccessibilityFeatures",
+			"&&About": "vs/workbench/browser/actions/windowActions#miAbout",
+			"About": "vs/workbench/browser/actions/windowActions#about",
+			"Show All Commands": "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#miShowAllCommands",
+			"Open &&Process Explorer": "vs/workbench/contrib/processExplorer/browser/processExplorer.contribution#miOpenProcessExplorerer",
+			"Welcome": "vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted.contribution#miWelcome",
+			"Open Walkthrough...": "vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted.contribution#welcome.showAllWalkthroughs",
+			"Editor Playgrou&&nd": "vs/workbench/contrib/welcomeWalkthrough/browser/walkThrough.contribution#miPlayground",
+			"Toggle Developer Tools": "vs/workbench/electron-browser/actions/developerActions#toggleDevTools",
+			"Report &&Issue": "vs/workbench/contrib/issue/common/issue.contribution#miReportIssue"
+		},
+		"MenubarLayoutMenu": {
+			"Split &&Up": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorUp",
+			"Split Up": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorUpWithoutMnemonic",
+			"Split &&Down": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorDown",
+			"Split Down": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorDownWithoutMnemonic",
+			"Split &&Left": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorLeft",
+			"Split Left": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorLeftWithoutMnemonic",
+			"Split &&Right": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorRight",
+			"Split Right": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorRightWithoutMnemonic",
+			"Split in &&Group": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorInGroup",
+			"Split in Group": "vs/workbench/browser/parts/editor/editor.contribution#miSplitEditorInGroupWithoutMnemonic",
+			"Join in &&Group": "vs/workbench/browser/parts/editor/editor.contribution#miJoinEditorInGroup",
+			"Join in Group": "vs/workbench/browser/parts/editor/editor.contribution#miJoinEditorInGroupWithoutMnemonic",
+			"&&Move Editor into New Window": "vs/workbench/browser/parts/editor/editor.contribution#miMoveEditorToNewWindow",
+			"Move Editor into New Window": "vs/workbench/browser/parts/editor/editor.contribution#moveEditorToNewWindow",
+			"&&Copy Editor into New Window": "vs/workbench/browser/parts/editor/editor.contribution#miCopyEditorToNewWindow",
+			"Copy Editor into New Window": "vs/workbench/browser/parts/editor/editor.contribution#copyEditorToNewWindow",
+			"&&Single": "vs/workbench/browser/parts/editor/editor.contribution#miSingleColumnEditorLayout",
+			"Single": "vs/workbench/browser/parts/editor/editor.contribution#miSingleColumnEditorLayoutWithoutMnemonic",
+			"&&Two Columns": "vs/workbench/browser/parts/editor/editor.contribution#miTwoColumnsEditorLayout",
+			"Two Columns": "vs/workbench/browser/parts/editor/editor.contribution#miTwoColumnsEditorLayoutWithoutMnemonic",
+			"T&&hree Columns": "vs/workbench/browser/parts/editor/editor.contribution#miThreeColumnsEditorLayout",
+			"Three Columns": "vs/workbench/browser/parts/editor/editor.contribution#miThreeColumnsEditorLayoutWithoutMnemonic",
+			"T&&wo Rows": "vs/workbench/browser/parts/editor/editor.contribution#miTwoRowsEditorLayout",
+			"Two Rows": "vs/workbench/browser/parts/editor/editor.contribution#miTwoRowsEditorLayoutWithoutMnemonic",
+			"Three &&Rows": "vs/workbench/browser/parts/editor/editor.contribution#miThreeRowsEditorLayout",
+			"Three Rows": "vs/workbench/browser/parts/editor/editor.contribution#miThreeRowsEditorLayoutWithoutMnemonic",
+			"&&Grid (2x2)": "vs/workbench/browser/parts/editor/editor.contribution#miTwoByTwoGridEditorLayout",
+			"Grid (2x2)": "vs/workbench/browser/parts/editor/editor.contribution#miTwoByTwoGridEditorLayoutWithoutMnemonic",
+			"Two R&&ows Right": "vs/workbench/browser/parts/editor/editor.contribution#miTwoRowsRightEditorLayout",
+			"Two Rows Right": "vs/workbench/browser/parts/editor/editor.contribution#miTwoRowsRightEditorLayoutWithoutMnemonic",
+			"Two &&Columns Bottom": "vs/workbench/browser/parts/editor/editor.contribution#miTwoColumnsBottomEditorLayout",
+			"Two Columns Bottom": "vs/workbench/browser/parts/editor/editor.contribution#miTwoColumnsBottomEditorLayoutWithoutMnemonic",
+			"Flip &&Layout": "vs/workbench/contrib/files/browser/views/openEditorsView#miToggleEditorLayout",
+			"Flip Layout": "vs/workbench/contrib/files/browser/views/openEditorsView#miToggleEditorLayoutWithoutMnemonic"
+		},
+		"MenubarNewBreakpointMenu": {
+			"&&Function Breakpoint...": "vs/workbench/contrib/debug/browser/breakpointsView#miFunctionBreakpoint",
+			"Add Function Breakpoint": "vs/workbench/contrib/debug/browser/breakpointsView#addFunctionBreakpoint",
+			"&&Data Breakpoint...": "vs/workbench/contrib/debug/browser/breakpointsView#miDataBreakpoint",
+			"Add Data Breakpoint at Address": "vs/workbench/contrib/debug/browser/breakpointsView#addDataBreakpointOnAddress",
+			"&&Conditional Breakpoint...": "vs/workbench/contrib/debug/browser/debugEditorActions#miConditionalBreakpoint",
+			"&&Logpoint...": "vs/workbench/contrib/debug/browser/debugEditorActions#miLogPoint",
+			"&&Triggered Breakpoint...": "vs/workbench/contrib/debug/browser/debugEditorActions#miTriggerByBreakpoint",
+			"&&Edit Breakpoint": "vs/workbench/contrib/debug/browser/debugEditorActions#miEditBreakpoint",
+			"Inline Breakp&&oint": "vs/workbench/contrib/debug/browser/debug.contribution#miInlineBreakpoint"
+		},
+		"MenubarPreferencesMenu": {
+			"Configure Snippets": "vs/workbench/contrib/snippets/browser/commands/configureSnippets#openSnippet.label",
+			"&&Themes": "vs/workbench/contrib/themes/browser/themes.contribution#miSelectTheme",
+			"&&Settings": "vs/workbench/contrib/preferences/browser/preferences.contribution#miOpenSettings",
+			"Settings": "vs/workbench/contrib/preferences/browser/preferences.contribution#settings",
+			"&&Online Services Settings": "vs/workbench/contrib/preferences/browser/preferences.contribution#miOpenOnlineSettings",
+			"Keyboard Shortcuts": "vs/workbench/contrib/preferences/browser/preferences.contribution#keyboardShortcuts",
+			"&&Profiles": "vs/workbench/contrib/userDataProfile/browser/userDataProfile#miOpenProfiles",
+			"Profiles": "vs/workbench/contrib/userDataProfile/browser/userDataProfile#manage profiles",
+			"&&Extensions": "vs/workbench/contrib/extensions/browser/extensions.contribution#miPreferencesExtensions",
+			"Tasks": "vs/workbench/contrib/tasks/browser/task.contribution#tasks"
+		},
+		"MenubarRecentMenu": {
+			"&&More...": "vs/workbench/browser/actions/windowActions#miMore",
+			"Open Recent...": "vs/workbench/browser/actions/windowActions#openRecent",
+			"&&Reopen Closed Editor": "vs/workbench/browser/parts/editor/editor.contribution#miReopenClosedEditor",
+			"&&Clear Recently Opened...": "vs/workbench/browser/parts/editor/editor.contribution#miClearRecentOpen"
+		},
+		"MenubarSelectionMenu": {
+			"&&Select All": "vs/editor/browser/editorExtensions#miSelectAll",
+			"&&Copy Line Up": "vs/editor/contrib/linesOperations/browser/linesOperations#miCopyLinesUp",
+			"Co&&py Line Down": "vs/editor/contrib/linesOperations/browser/linesOperations#miCopyLinesDown",
+			"&&Duplicate Selection": "vs/editor/contrib/linesOperations/browser/linesOperations#miDuplicateSelection",
+			"Mo&&ve Line Up": "vs/editor/contrib/linesOperations/browser/linesOperations#miMoveLinesUp",
+			"Move &&Line Down": "vs/editor/contrib/linesOperations/browser/linesOperations#miMoveLinesDown",
+			"&&Add Cursor Above": "vs/editor/contrib/multicursor/browser/multicursor#miInsertCursorAbove",
+			"A&&dd Cursor Below": "vs/editor/contrib/multicursor/browser/multicursor#miInsertCursorBelow",
+			"Add C&&ursors to Line Ends": "vs/editor/contrib/multicursor/browser/multicursor#miInsertCursorAtEndOfEachLineSelected",
+			"Add &&Next Occurrence": "vs/editor/contrib/multicursor/browser/multicursor#miAddSelectionToNextFindMatch",
+			"Add P&&revious Occurrence": "vs/editor/contrib/multicursor/browser/multicursor#miAddSelectionToPreviousFindMatch",
+			"Select All &&Occurrences": "vs/editor/contrib/multicursor/browser/multicursor#miSelectHighlights",
+			"&&Expand Selection": "vs/editor/contrib/smartSelect/browser/smartSelect#miSmartSelectGrow",
+			"&&Shrink Selection": "vs/editor/contrib/smartSelect/browser/smartSelect#miSmartSelectShrink",
+			"Column &&Selection Mode": "vs/workbench/contrib/codeEditor/browser/toggleColumnSelection#miColumnSelection",
+			"Toggle Column Selection Mode": "vs/workbench/contrib/codeEditor/browser/toggleColumnSelection#toggleColumnSelection",
+			"Switch to Alt+Click for Multi-Cursor": "vs/workbench/contrib/codeEditor/browser/toggleMultiCursorModifier#miMultiCursorAlt",
+			"Switch to Cmd+Click for Multi-Cursor": "vs/workbench/contrib/codeEditor/browser/toggleMultiCursorModifier#miMultiCursorCmd"
+		},
+		"MenubarSwitchEditorMenu": {
+			"&&First Side in Editor": "vs/workbench/browser/parts/editor/editor.contribution#miFirstSideEditor",
+			"&&Second Side in Editor": "vs/workbench/browser/parts/editor/editor.contribution#miSecondSideEditor",
+			"&&Next Editor": "vs/workbench/browser/parts/editor/editor.contribution#miNextEditor",
+			"&&Previous Editor": "vs/workbench/browser/parts/editor/editor.contribution#miPreviousEditor",
+			"&&Next Used Editor": "vs/workbench/browser/parts/editor/editor.contribution#miNextRecentlyUsedEditor",
+			"&&Previous Used Editor": "vs/workbench/browser/parts/editor/editor.contribution#miPreviousRecentlyUsedEditor",
+			"&&Next Editor in Group": "vs/workbench/browser/parts/editor/editor.contribution#miNextEditorInGroup",
+			"&&Previous Editor in Group": "vs/workbench/browser/parts/editor/editor.contribution#miPreviousEditorInGroup",
+			"&&Next Used Editor in Group": "vs/workbench/browser/parts/editor/editor.contribution#miNextUsedEditorInGroup",
+			"&&Previous Used Editor in Group": "vs/workbench/browser/parts/editor/editor.contribution#miPreviousUsedEditorInGroup"
+		},
+		"MenubarSwitchGroupMenu": {
+			"Group &&1": "vs/workbench/browser/parts/editor/editor.contribution#miFocusFirstGroup",
+			"Group &&2": "vs/workbench/browser/parts/editor/editor.contribution#miFocusSecondGroup",
+			"Group &&3": "vs/workbench/browser/parts/editor/editor.contribution#miFocusThirdGroup",
+			"Group &&4": "vs/workbench/browser/parts/editor/editor.contribution#miFocusFourthGroup",
+			"Group &&5": "vs/workbench/browser/parts/editor/editor.contribution#miFocusFifthGroup",
+			"&&Next Group": "vs/workbench/browser/parts/editor/editor.contribution#miNextGroup",
+			"&&Previous Group": "vs/workbench/browser/parts/editor/editor.contribution#miPreviousGroup",
+			"Group &&Left": "vs/workbench/browser/parts/editor/editor.contribution#miFocusLeftGroup",
+			"Group &&Right": "vs/workbench/browser/parts/editor/editor.contribution#miFocusRightGroup",
+			"Group &&Above": "vs/workbench/browser/parts/editor/editor.contribution#miFocusAboveGroup",
+			"Group &&Below": "vs/workbench/browser/parts/editor/editor.contribution#miFocusBelowGroup"
+		},
+		"MenubarTerminalMenu": {
+			"&&New Terminal": "vs/workbench/contrib/terminal/browser/terminalMenus#miNewTerminal",
+			"New Terminal &&Window": "vs/workbench/contrib/terminal/browser/terminalMenus#miNewInNewWindow",
+			"&&Split Terminal": "vs/workbench/contrib/terminal/browser/terminalMenus#miSplitTerminal",
+			"Run &&Active File": "vs/workbench/contrib/terminal/browser/terminalMenus#miRunActiveFile",
+			"Run &&Selected Text": "vs/workbench/contrib/terminal/browser/terminalMenus#miRunSelectedText",
+			"&&Run Task...": "vs/workbench/contrib/tasks/browser/task.contribution#miRunTask",
+			"Run &&Build Task...": "vs/workbench/contrib/tasks/browser/task.contribution#miBuildTask",
+			"Show Runnin&&g Tasks...": "vs/workbench/contrib/tasks/browser/task.contribution#miRunningTask",
+			"R&&estart Running Task...": "vs/workbench/contrib/tasks/browser/task.contribution#miRestartTask",
+			"&&Terminate Task...": "vs/workbench/contrib/tasks/browser/task.contribution#miTerminateTask",
+			"&&Configure Tasks...": "vs/workbench/contrib/tasks/browser/task.contribution#miConfigureTask",
+			"Configure De&&fault Build Task...": "vs/workbench/contrib/tasks/browser/task.contribution#miConfigureBuildTask"
+		},
+		"MenubarTerminalSuggestStatusMenu": {
+			"Selection Mode: None": "vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.changeSelectionMode.never",
+			"Selection Mode: Partial (Tab)": "vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.changeSelectionMode.partial",
+			"Selection Mode: Always (Tab or Enter)": "vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.changeSelectionMode.always",
+			"Don't show IntelliSense unless triggered explicitly. This disables the quick suggestions and suggest on trigger characters settings.": "vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.doNotShowSuggestOnType",
+			"Show IntelliSense while typing. This enables the quick suggestions for commands and arguments, and suggest on trigger characters settings.": "vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.showSuggestOnType",
+			"Learn More": "vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.learnMore",
+			"Configure": "vs/workbench/contrib/terminalContrib/suggest/browser/terminal.suggest.contribution#workbench.action.terminal.configureSuggestSettings"
+		},
+		"MenubarViewMenu": {
+			"&&Appearance": "vs/workbench/browser/actions/layoutActions#miAppearance",
+			"Editor &&Layout": "vs/workbench/browser/parts/editor/editor.contribution#miEditorLayout",
+			"&&Word Wrap": "vs/workbench/contrib/codeEditor/browser/toggleWordWrap#miToggleWordWrap",
+			"&&Command Palette...": "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#miCommandPalette",
+			"&&Open View...": "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#miOpenView",
+			"&&Browser": "vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures#miOpenBrowser",
+			"&&Chat": "vs/workbench/contrib/chat/browser/chatParticipant.contribution#miToggleChat",
+			"E&&xtensions": "vs/workbench/contrib/extensions/browser/extensions.contribution#miViewExtensions",
+			"T&&esting": "vs/workbench/contrib/testing/browser/testing.contribution#miViewTesting",
+			"&&Explorer": "vs/workbench/contrib/files/browser/explorerViewlet#miViewExplorer",
+			"&&Search": "vs/workbench/contrib/search/browser/search.contribution#miViewSearch",
+			"Source &&Control": "vs/workbench/contrib/scm/browser/scm.contribution#miViewSCM",
+			"&&Run": "vs/workbench/contrib/debug/browser/debug.contribution#miViewRun",
+			"De&&bug Console": "vs/workbench/contrib/debug/browser/debug.contribution#miToggleDebugConsole",
+			"&&Problems": "vs/workbench/contrib/markers/browser/markers.contribution#miMarker",
+			"&&Output": "vs/workbench/contrib/output/browser/output.contribution#miToggleOutput",
+			"&&Terminal": "vs/workbench/contrib/terminal/browser/terminal.contribution#miToggleIntegratedTerminal"
+		},
+		"workbench.panel.chat": {
+			"Chat": "vs/workbench/contrib/chat/browser/chatParticipant.contribution#chat.viewContainer.label"
+		},
+		"workbench.panel.chat.view.copilot": {
+			"Chat": "vs/workbench/contrib/chat/browser/chatParticipant.contribution#chat.viewContainer.label"
+		},
+		"workbench.panel.chat.updateRequired": {
+			"Chat": "vs/workbench/contrib/chat/browser/chatParticipant.contribution#chat.viewContainer.label"
+		},
+		"workbench.view.extensions": {
+			"Extensions": "vs/workbench/contrib/extensions/browser/extensions.contribution#extensions"
+		},
+		"workbench.views.extensions.installed": {
+			"Installed": "vs/workbench/contrib/extensions/browser/extensionsViewlet#installed"
+		},
+		"workbench.views.extensions.popular": {
+			"Popular": "vs/workbench/contrib/extensions/browser/extensionsViewlet#popularExtensions"
+		},
+		"extensions.recommendedList": {
+			"Recommended": "vs/workbench/contrib/extensions/browser/extensionsViewlet#recommendedExtensions"
+		},
+		"workbench.views.extensions.enabled": {
+			"Enabled": "vs/workbench/contrib/extensions/browser/extensionsViewlet#enabledExtensions"
+		},
+		"workbench.views.extensions.disabled": {
+			"Disabled": "vs/workbench/contrib/extensions/browser/extensionsViewlet#disabledExtensions"
+		},
+		"workbench.views.extensions.marketplace": {
+			"Marketplace": "vs/workbench/contrib/extensions/browser/extensionsViewlet#marketPlace"
+		},
+		"workbench.views.extensions.searchInstalled": {
+			"Installed": "vs/workbench/contrib/extensions/browser/extensionsViewlet#installed"
+		},
+		"workbench.views.extensions.searchRecentlyUpdated": {
+			"Recently Updated": "vs/workbench/contrib/extensions/browser/extensionsViewlet#recently updated"
+		},
+		"workbench.views.extensions.searchEnabled": {
+			"Enabled": "vs/workbench/contrib/extensions/browser/extensionsViewlet#enabled"
+		},
+		"workbench.views.extensions.searchDisabled": {
+			"Disabled": "vs/workbench/contrib/extensions/browser/extensionsViewlet#disabled"
+		},
+		"workbench.views.extensions.searchOutdated": {
+			"Available Updates": "vs/workbench/contrib/extensions/browser/extensionsViewlet#availableUpdates"
+		},
+		"workbench.views.extensions.searchBuiltin": {
+			"Builtin": "vs/workbench/contrib/extensions/browser/extensionsViewlet#builtin"
+		},
+		"workbench.views.extensions.searchWorkspaceUnsupported": {
+			"Workspace Unsupported": "vs/workbench/contrib/extensions/browser/extensionsViewlet#workspaceUnsupported"
+		},
+		"workbench.views.extensions.workspaceRecommendations": {
+			"Workspace Recommendations": "vs/workbench/contrib/extensions/browser/extensionsViewlet#workspaceRecommendedExtensions"
+		},
+		"workbench.views.extensions.otherRecommendations": {
+			"Other Recommendations": "vs/workbench/contrib/extensions/browser/extensionsViewlet#otherRecommendedExtensions"
+		},
+		"workbench.views.extensions.builtinFeatureExtensions": {
+			"Features": "vs/workbench/contrib/extensions/browser/extensionsViewlet#builtinFeatureExtensions"
+		},
+		"workbench.views.extensions.builtinThemeExtensions": {
+			"Themes": "vs/workbench/contrib/extensions/browser/extensionsViewlet#builtInThemesExtensions"
+		},
+		"workbench.views.extensions.builtinProgrammingLanguageExtensions": {
+			"Programming Languages": "vs/workbench/contrib/extensions/browser/extensionsViewlet#builtinProgrammingLanguageExtensions"
+		},
+		"workbench.views.extensions.untrustedUnsupportedExtensions": {
+			"Disabled in Restricted Mode": "vs/workbench/contrib/extensions/browser/extensionsViewlet#untrustedUnsupportedExtensions"
+		},
+		"workbench.views.extensions.untrustedPartiallySupportedExtensions": {
+			"Limited in Restricted Mode": "vs/workbench/contrib/extensions/browser/extensionsViewlet#untrustedPartiallySupportedExtensions"
+		},
+		"workbench.views.extensions.virtualUnsupportedExtensions": {
+			"Disabled in Virtual Workspaces": "vs/workbench/contrib/extensions/browser/extensionsViewlet#virtualUnsupportedExtensions"
+		},
+		"workbench.views.extensions.virtualPartiallySupportedExtensions": {
+			"Limited in Virtual Workspaces": "vs/workbench/contrib/extensions/browser/extensionsViewlet#virtualPartiallySupportedExtensions"
+		},
+		"workbench.views.extensions.deprecatedExtensions": {
+			"Deprecated": "vs/workbench/contrib/extensions/browser/extensionsViewlet#deprecated"
+		},
+		"workbench.views.extensions.restartRequired": {
+			"Restart Required": "vs/workbench/contrib/extensions/browser/extensionsViewlet#restart required"
+		},
+		"workbench.views.extensions.marketplaceAccess": {
+			"Marketplace": "vs/workbench/contrib/extensions/browser/extensionsViewlet#marketPlace"
+		},
+		"workbench.views.agentPlugins.installed": {
+			"Agent Plugins - Installed": "vs/workbench/contrib/chat/browser/agentPluginsView#agent-plugins-installed"
+		},
+		"workbench.views.agentPlugins.marketplace": {
+			"Agent Plugins": "vs/workbench/contrib/chat/browser/agentPluginsView#agent-plugins"
+		},
+		"workbench.views.mcp.installed": {
+			"MCP Servers - Installed": "vs/workbench/contrib/mcp/browser/mcpServersView#mcp-installed"
+		},
+		"workbench.views.mcp.marketplace": {
+			"MCP Servers": "vs/workbench/contrib/mcp/browser/mcpServersView#mcp"
+		},
+		"workbench.view.voiceTranscriptsContainer": {
+			"Voice Transcripts": "vs/workbench/contrib/agentsVoice/browser/transcriptsView/voiceTranscripts.contribution#voiceTranscriptsContainer"
+		},
+		"workbench.view.voiceTranscripts": {
+			"Voice Transcripts": "vs/workbench/contrib/agentsVoice/browser/transcriptsView/voiceTranscripts.contribution#voiceTranscriptsView"
+		},
+		"workbench.view.extension.test": {
+			"Testing": "vs/workbench/contrib/testing/browser/testing.contribution#test"
+		},
+		"workbench.view.testing": {
+			"Test Explorer": "vs/workbench/contrib/testing/browser/testing.contribution#testExplorer"
+		},
+		"workbench.view.testCoverage": {
+			"Test Coverage": "vs/workbench/contrib/testing/browser/testing.contribution#testCoverage"
+		},
+		"workbench.view.explorer": {
+			"Explorer": "vs/workbench/contrib/files/browser/explorerViewlet#explore"
+		},
+		"outline": {
+			"Outline": "vs/workbench/contrib/outline/browser/outline.contribution#name"
+		},
+		"timeline": {
+			"Timeline": "vs/workbench/contrib/timeline/browser/timelinePane#timeline"
+		},
+		"workbench.explorer.openEditorsView": {
+			"Open Editors": "vs/workbench/contrib/files/browser/views/openEditorsView#openEditors"
+		},
+		"workbench.explorer.emptyView": {
+			"No Folder Opened": "vs/workbench/contrib/files/browser/views/emptyView#noWorkspace"
+		},
+		"workbench.view.search": {
+			"Search": "vs/workbench/contrib/search/browser/search.contribution#search"
+		},
+		"workbench.view.scm": {
+			"Source Control": "vs/workbench/contrib/scm/browser/scm.contribution#source control"
+		},
+		"workbench.scm.repositories": {
+			"Repositories": "vs/workbench/contrib/scm/browser/scm.contribution#scmRepositories",
+			"Source Control": "vs/workbench/contrib/scm/browser/scm.contribution#source control view",
+			"Source Control Repositories": "vs/workbench/contrib/scm/browser/scm.contribution#source control repositories"
+		},
+		"workbench.scm": {
+			"Changes": "vs/workbench/contrib/scm/browser/scm.contribution#scmChanges",
+			"Source Control": "vs/workbench/contrib/scm/browser/scm.contribution#source control view"
+		},
+		"workbench.scm.history": {
+			"Graph": "vs/workbench/contrib/scm/browser/scm.contribution#scmGraph",
+			"Source Control": "vs/workbench/contrib/scm/browser/scm.contribution#source control view",
+			"Source Control Graph": "vs/workbench/contrib/scm/browser/scm.contribution#source control graph"
+		},
+		"workbench.view.debug": {
+			"Run and Debug": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug"
+		},
+		"workbench.debug.variablesView": {
+			"Variables": "vs/workbench/contrib/debug/browser/debug.contribution#variables"
+		},
+		"workbench.debug.watchExpressionsView": {
+			"Watch": "vs/workbench/contrib/debug/browser/debug.contribution#watch"
+		},
+		"workbench.debug.callStackView": {
+			"Call Stack": "vs/workbench/contrib/debug/browser/debug.contribution#callStack"
+		},
+		"workbench.debug.breakPointsView": {
+			"Breakpoints": "vs/workbench/contrib/debug/browser/debug.contribution#breakpoints"
+		},
+		"workbench.debug.welcome": {
+			"Run": "vs/workbench/contrib/debug/browser/welcomeView#run"
+		},
+		"workbench.debug.loadedScriptsView": {
+			"Loaded Scripts": "vs/workbench/contrib/debug/browser/debug.contribution#loadedScripts"
+		},
+		"jsBrowserBreakpoints": {
+			"Run and Debug": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug"
+		},
+		"jsExcludedCallers": {
+			"Run and Debug": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug"
+		},
+		"jsDebugNetworkTree": {
+			"Run and Debug": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug"
+		},
+		"workbench.view.remote": {
+			"Remote Explorer": "vs/workbench/contrib/remote/browser/remote#remote.explorer"
+		},
+		"workbench.panel.testResults": {
+			"Test Results": "vs/workbench/contrib/testing/browser/testing.contribution#testResultsPanelName"
+		},
+		"workbench.panel.testResults.view": {
+			"Test Results": "vs/workbench/contrib/testing/browser/testing.contribution#testResultsPanelName"
+		},
+		"refactorPreview": {
+			"Refactor Preview": "vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#panel"
+		},
+		"workbench.panel.repl": {
+			"Debug Console": "vs/workbench/contrib/debug/browser/debug.contribution#debugPanel"
+		},
+		"workbench.panel.repl.view": {
+			"Debug Console": "vs/workbench/contrib/debug/browser/debug.contribution#debugPanel"
+		},
+		"workbench.panel.markers": {
+			"Problems": "vs/workbench/contrib/markers/browser/messages#markers.panel.title.problems"
+		},
+		"workbench.panel.markers.view": {
+			"Problems": "vs/workbench/contrib/markers/browser/messages#markers.panel.title.problems"
+		},
+		"workbench.panel.output": {
+			"Output": "vs/workbench/contrib/output/browser/output.contribution#output"
+		},
+		"terminal": {
+			"Terminal": "vs/workbench/contrib/terminal/browser/terminal.contribution#terminal"
+		},
+		"~remote.forwardedPortsContainer": {
+			"Ports": "vs/workbench/contrib/remote/browser/remoteExplorer#ports"
+		},
+		"~remote.forwardedPorts": {
+			"Ports": "vs/workbench/contrib/remote/browser/tunnelView#remote.tunnel"
+		}
+	}
 }

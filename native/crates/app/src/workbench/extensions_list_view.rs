@@ -29,9 +29,10 @@ pub(super) struct ButtonSpec {
 impl Workbench {
     /// The Extensions view's title: "Extensions", or "Extensions: <view>" while one view shows.
     pub(super) fn extensions_title(&self) -> String {
+        let container = crate::nls::localize_in(super::extensions_view::VIEWLET_ID, "Extensions");
         match self.extensions_viewlet.panes.as_slice() {
-            [pane] => format!("Extensions: {}", pane.descriptor.title),
-            _ => "Extensions".into(),
+            [pane] => format!("{container}: {}", crate::nls::localize_in(pane.descriptor.id, pane.descriptor.title)),
+            _ => container.into_owned(),
         }
     }
 
@@ -140,7 +141,7 @@ impl Workbench {
         let flexible = matches!(pane.descriptor.id, "workbench.views.extensions.installed" | "extensions.recommendedList");
         let badge = (pane.descriptor.id != "workbench.views.extensions.popular").then(|| self.count_badge(pane.extensions.len()));
         let header = self
-            .section_header(pane.descriptor.title, expanded, index > 0)
+            .section_header(&crate::nls::localize_in(pane.descriptor.id, pane.descriptor.title), expanded, index > 0)
             .id(("extensions-pane-header", index))
             .child(div().flex_1())
             .children(badge)

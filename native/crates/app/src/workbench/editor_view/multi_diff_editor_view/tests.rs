@@ -683,3 +683,75 @@ fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut T
     assert!(cx.debug_bounds("multi-diff-file-list-folder-lib").is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// hideUnchangedRegionsFeature.ts: a file's bars follow a drag line by line, a press without movement shows
+/// `revealLineCount` lines, lines shown at a region's bottom keep the line below it in place in the list, and the
+/// breadcrumbs of the hidden range (diffEditorBreadcrumbs contribution) reveal their symbol.
+#[gpui::test]
+fn unchanged_bars_drag_and_the_breadcrumbs_reveal_their_symbol(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-unchanged-drag", cx);
+    let lines: Vec<String> = (1..=300).map(|line| format!("line {line}")).collect();
+    std::fs::write(dir.join("d.txt"), lines.join("\n")).unwrap();
+    let mut changed = lines.clone();
+    changed[149] = "changed".into();
+    std::fs::write(dir.join("e.txt"), changed.join("\n")).unwrap();
+    workbench.update(cx, |workbench, _| workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": file_uri(&dir.join("d.txt")), "modifiedUri": file_uri(&dir.join("e.txt")) }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let line_height = workbench.read_with(cx, |workbench, _| workbench.multi_diff_line_height());
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    // The first region shows whole and the list scrolls to its end: the second region's placeholder is in view.
+    workbench.update(cx, |workbench, _| workbench.active_multi_diff_mut().unwrap().files[0].unchanged[0].show_all());
+    draw(cx);
+    workbench.update(cx, |workbench, _| {
+        let file = &workbench.editors.active_multi_diff().unwrap().files[0];
+        let total = workbench.multi_diff_file_height(file, workbench.diff_side_by_side(), line_height);
+        let input = workbench.active_multi_diff_mut().unwrap();
+        input.scroll_top = total - input.view_height.get();
+    });
+    draw(cx);
+    let state = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.editors.active_multi_diff().unwrap();
+            let region = input.files[0].unchanged[1];
+            (region.visible_top, region.visible_bottom, input.scroll_top)
+        })
+    };
+    let (_, _, scroll) = state(cx);
+
+    let bottom = cx.debug_bounds("multi-diff-hidden-0-1-bottom").expect("the second region's bottom bar draws").center();
+    cx.simulate_mouse_down(bottom, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(bottom.x, bottom.y - px(line_height * 3.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(bottom.x, bottom.y - px(line_height * 3.)), MouseButton::Left, Modifiers::none());
+    assert_eq!(state(cx), (0, 3, scroll + line_height * 3.), "a drag up shows a line per line height above the line below the region, which stays in place");
+    draw(cx);
+    let bottom = cx.debug_bounds("multi-diff-hidden-0-1-bottom").unwrap().center();
+    cx.simulate_mouse_down(bottom, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(bottom, MouseButton::Left, Modifiers::none());
+    assert_eq!(state(cx), (0, 23, scroll + line_height * 23.), "a press shows revealLineCount more lines");
+    draw(cx);
+    let top = cx.debug_bounds("multi-diff-hidden-0-1-top").unwrap().center();
+    cx.simulate_mouse_down(top, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(top.x, top.y + px(line_height * 2.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(top.x, top.y + px(line_height * 2.)), MouseButton::Left, Modifiers::none());
+    assert_eq!(state(cx).0, 2, "a drag down of the top bar shows lines below the change");
+
+    let range = |start: usize, end: usize| json!({ "startLineNumber": start, "startColumn": 1, "endLineNumber": end, "endColumn": 5 });
+    crate::workbench::goto_symbol::tests::answer(&receiver, "$provideDocumentSymbols", json!([{ "name": "outer", "detail": "", "kind": 11, "range": range(200, 300), "selectionRange": range(200, 200), "children": [
+        { "name": "inner", "detail": "", "kind": 11, "range": range(210, 290), "selectionRange": range(210, 210), "children": [] },
+    ] }]), cx);
+    draw(cx);
+    let hidden = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].unchanged[1].hidden_modified());
+    assert!(hidden.contains(200) && !hidden.contains(300), "outer starts hidden and ends after the hidden range: {hidden:?}");
+    let crumb = cx.debug_bounds("multi-diff-breadcrumb-0-1-0").expect("outer's breadcrumb draws").center();
+    cx.simulate_mouse_down(crumb, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(crumb, MouseButton::Left, Modifiers::none());
+    let hidden = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].unchanged[1].hidden_modified());
+    assert!(!hidden.contains(200), "outer's line shows: {hidden:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -1038,3 +1038,60 @@ fn a_click_on_a_wrapped_line_of_an_unfocused_cell_places_the_cursor_there(cx: &m
         assert_eq!(workbench.editors.active().unwrap().selection().head, crate::editor::Position::new(0, second_start + 2));
     });
 }
+
+/// listView.ts renders the cells in view only, each code cell's editor takes its model (codeCell.ts `setModel`), a
+/// row that leaves the view releases its template with the model still set (rowCache.ts), and a row that comes into
+/// view takes a released template: the host sees the code editors of those templates only.
+#[gpui::test]
+fn the_host_sees_the_code_editors_of_the_rendered_cells(cx: &mut TestAppContext) {
+    let cells: Vec<serde_json::Value> = (0..40).map(|index| json!({ "cellKind": 2, "language": "python", "source": format!("x{index}"), "outputs": [], "metadata": {} })).collect();
+    let (workbench, cx, _receiver) = workbench_with_cells(json!(cells), cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    draw(cx);
+    let editor_cells = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let editors = workbench.host.text_editors(&workbench.editors);
+            editors.iter().filter_map(|(_, editor, _)| workbench.host.notebooks.cell(&editor.document().uri()).map(|(_, index)| index)).collect::<std::collections::BTreeSet<usize>>()
+        })
+    };
+    let rendered = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let (tab, notebook) = workbench.active_notebook_tab().unwrap();
+            let view = &workbench.notebook_views.views[&tab];
+            let (top, height) = (view.scroll_top, f32::from(view.bounds.get().size.height));
+            let rows = workbench.notebook_rows(tab, workbench.host.notebooks.model(&notebook).unwrap());
+            rows.iter().filter(|row| row.layout.top < top + height && row.layout.top + row.layout.height > top).map(|row| row.index).collect::<std::collections::BTreeSet<usize>>()
+        })
+    };
+    let in_view = rendered(cx);
+    assert!(!in_view.is_empty() && in_view.len() < 20, "a part of the cells is in view: {in_view:?}");
+    assert_eq!(editor_cells(cx), in_view, "the rendered cells have editors, the others none");
+
+    let scroll_to = |row: Option<usize>, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, _| {
+            let (tab, notebook) = workbench.active_notebook_tab().unwrap();
+            let rows = workbench.notebook_rows(tab, workbench.host.notebooks.model(&notebook).unwrap());
+            let top = match row {
+                Some(row) => rows[row].layout.top,
+                None => workbench.notebook_scroll_height(tab) - f32::from(workbench.notebook_views.views[&tab].bounds.get().size.height),
+            };
+            workbench.set_notebook_scroll_top(tab, top);
+        });
+        draw(cx);
+    };
+    scroll_to(Some(20), cx);
+    let moved = rendered(cx);
+    assert_eq!(moved.first(), Some(&20));
+    let mut expected = moved.clone();
+    // The focused cell stays the group's code editor.
+    expected.insert(0);
+    assert_eq!(editor_cells(cx), expected, "the rows in view took the released templates");
+
+    scroll_to(None, cx);
+    let last = rendered(cx);
+    let held: Vec<usize> = editor_cells(cx).into_iter().filter(|index| *index != 0).collect();
+    assert!(last.iter().all(|index| held.contains(index)) && held.len() > last.len(), "the templates the fewer rows at the end left keep their cells' models: {held:?} for {last:?}");
+}

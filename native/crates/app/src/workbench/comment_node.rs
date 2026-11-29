@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, MouseButton, Window, div, img, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::comment_thread_widget::{BODY_LINE, Reply, ThreadWidget};
+use super::comment_thread_widget::{BODY_LINE, ThreadWidget};
 use super::comments::Thread;
 use super::hover::{HoverContent, HoverOptions};
 use super::markdown_view::MarkdownStyle;
@@ -28,7 +28,7 @@ impl Workbench {
     /// switched back closes it. A comment new to the thread keeps its body (`switchToEditMode` runs on changes only).
     pub(super) fn sync_comment_edits(&mut self, controller: u64, thread: u64, before: &[Value], window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.comment_thread(controller, thread) else { return };
-        let mut opened = None;
+        let mut opened = Vec::new();
         let mut closed = Vec::new();
         for comment in &state.comments {
             let Some(old) = before.iter().find(|old| old["uniqueIdInThread"] == comment["uniqueIdInThread"]) else { continue };
@@ -37,16 +37,16 @@ impl Workbench {
             }
             let id = comment["uniqueIdInThread"].as_u64().unwrap_or_default();
             match comment["mode"].as_u64() == Some(EDITING) {
-                true => opened = Some((id, comment_text(comment))),
+                true => opened.push((id, comment_text(comment))),
                 false => closed.push(id),
             }
         }
-        let editing = |reply: &Reply| reply.controller == controller && reply.thread == thread && reply.comment.is_some_and(|id| closed.contains(&id));
-        if self.comments.reply.as_ref().is_some_and(editing) {
-            self.close_comment_editor();
-            self.editors_changed(cx);
+        for id in closed {
+            if self.close_comment_editor(controller, thread, Some(id)).is_some() {
+                self.editors_changed(cx);
+            }
         }
-        if let Some((id, text)) = opened {
+        for (id, text) in opened {
             self.open_comment_editor(controller, thread, Some(id), &text, window, cx);
         }
     }
@@ -68,11 +68,12 @@ impl Workbench {
 
     /// The edit form's `CommentFormActions` run: the command gets the `CommentThreadNode` (`MarshalledId`, 11) with
     /// the typed text, then the form closes (`removeCommentEditor`).
-    fn run_comment_edit_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.comment_editor_text();
-        let Some(reply) = self.close_comment_editor() else { return };
-        let thread = json!({ "$mid": 7, "commentControlHandle": reply.controller, "commentThreadHandle": reply.thread });
-        let argument = json!({ "thread": thread, "commentUniqueId": reply.comment, "text": text, "$mid": 11 });
+    fn run_comment_edit_action(&mut self, id: &str, controller: u64, thread: u64, comment: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.comment_form(controller, thread, Some(comment)) else { return };
+        let text = self.form_text(form);
+        self.close_comment_editor(controller, thread, Some(comment));
+        let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread });
+        let argument = json!({ "thread": marshalled, "commentUniqueId": comment, "text": text, "$mid": 11 });
         self.run_code_lens_command(id, vec![argument], window, cx);
         self.sync_comment_widgets();
         self.editors_changed(cx);
@@ -82,16 +83,16 @@ impl Workbench {
 
     /// `editor.action.submitComment` in an edit form: its first enabled action runs.
     pub(super) fn submit_comment_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reply) = self.comments.reply.as_ref() else { return };
-        let Some(thread) = self.comment_thread(reply.controller, reply.thread) else { return };
-        let Some(comment) = thread.comments.iter().find(|comment| comment["uniqueIdInThread"].as_u64() == reply.comment) else { return };
-        let context = self.comment_context(reply.controller, thread, comment, window);
+        let Some((controller, thread_handle, Some(comment_id))) = self.focused_comment_form().map(|form| (form.controller, form.thread, form.comment)) else { return };
+        let Some(thread) = self.comment_thread(controller, thread_handle) else { return };
+        let Some(comment) = thread.comments.iter().find(|comment| comment["uniqueIdInThread"].as_u64() == Some(comment_id)) else { return };
+        let context = self.comment_context(controller, thread, comment, window);
         let first = menu_actions(&self.menus, MenuId::CommentActions, &context).into_iter().find_map(|action| match action {
             MenuAction::Command { id, enabled: true, .. } => Some(id),
             _ => None,
         });
         if let Some(id) = first {
-            self.run_comment_edit_action(&id, window, cx);
+            self.run_comment_edit_action(&id, controller, thread_handle, comment_id, window, cx);
         }
     }
 
@@ -113,27 +114,57 @@ impl Workbench {
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(gpui::FontWeight::BOLD).child(comment["userName"].as_str().unwrap_or_default().to_owned()))
             .children(comment["label"].as_str().map(|label| div().mx(px(5.)).px(px(2.)).italic().child(label.to_owned())))
             .child(self.comment_title_actions(widget, thread, comment, window, cx));
-        let editing = self.comments.reply.as_ref().is_some_and(|reply| reply.controller == widget.controller && reply.thread == widget.thread && reply.comment == comment["uniqueIdInThread"].as_u64());
+        let editing = comment["uniqueIdInThread"].as_u64().is_some_and(|id| self.comment_form(widget.controller, widget.thread, Some(id)).is_some());
         let body = match (&comment["body"], editing) {
             (_, true) => self.comment_edit_form(widget, thread, comment, window, cx),
             (Value::String(text), false) => div().whitespace_normal().child(text.clone()).into_any_element(),
             (markdown, false) => {
                 let blocks = parse(&MarkdownString::from_value(markdown));
-                let style = MarkdownStyle { font_size: 13., line_height: BODY_LINE, foreground, action_handler: None, code_foreground: None };
+                let style = MarkdownStyle { font_size: 13., line_height: BODY_LINE, foreground, action_handler: None, code_foreground: None, code_background: None };
                 self.markdown_blocks(&format!("comment-{}-{}-{index}", widget.controller, widget.thread), &blocks, style, "", cx).into_any_element()
             }
+        };
+        let body = match editing {
+            true => body,
+            false => div().relative().child(body).child(self.comment_body_measure(widget, comment, cx)).into_any_element(),
         };
         // The edit container replaces the body and its 4px padding.
         let body = div().when(!editing, |body| body.pt(px(4.))).line_height(px(BODY_LINE)).child(body);
         let details = div().pl(px(20.)).flex_1().min_w_0().overflow_hidden().child(header).child(body);
+        // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
+        let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
         div()
+            .relative()
             .pt(px(8.))
             .pb(px(8.))
             .pl(px(20.))
             .pr(px(16.))
             .flex()
             .child(details.children(self.comment_reactions(widget, comment, cx)))
+            .when(focused, |node| node.child(self.focus_outline()))
             .into_any_element()
+    }
+
+    /// commentThreadZoneWidget.ts `_refresh` on the body's mutations: a drawn height that differs from the recorded
+    /// one (a wrapped line, a markdown block) is recorded and the zones resize to it.
+    fn comment_body_measure(&self, widget: &ThreadWidget, comment: &Value, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = (widget.controller, widget.thread, widget.model_id, comment["uniqueIdInThread"].as_u64().unwrap_or_default());
+        let recorded = self.comments.body_heights.get(&key).copied();
+        let entity = cx.entity().downgrade();
+        let record = move |bounds: gpui::Bounds<gpui::Pixels>, _: &mut Window, cx: &mut gpui::App| {
+            let height = f32::from(bounds.size.height);
+            if recorded == Some(height) {
+                return;
+            }
+            cx.defer(move |cx| {
+                let _ = entity.update(cx, |workbench, cx| {
+                    workbench.comments.body_heights.insert(key, height);
+                    workbench.sync_comment_widgets();
+                    cx.notify();
+                });
+            });
+        };
+        gpui::canvas(record, |_, _, _, _| ()).absolute().inset_0()
     }
 
     /// `createActionsToolbar`: the `inline` group as icons, the others behind "More Actions...".
@@ -168,8 +199,10 @@ impl Workbench {
 
     /// The edit container: the input with the text, then the `comments/comment/context` buttons, the first primary.
     fn comment_edit_form(&self, widget: &ThreadWidget, thread: &Thread, comment: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let input = self.comment_editor_box(None, window, cx);
-        let context = self.comment_context(widget.controller, thread, comment, window);
+        let comment_id = comment["uniqueIdInThread"].as_u64().unwrap_or_default();
+        let (controller, thread_handle) = (widget.controller, widget.thread);
+        let input = self.comment_editor_box(self.comment_form(controller, thread_handle, Some(comment_id)), None, window, cx);
+        let context = self.comment_context(controller, thread, comment, window);
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentActions, &context).into_iter().enumerate() {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
@@ -196,7 +229,7 @@ impl Workbench {
                         .cursor_pointer()
                         .hover(|button| button.bg(self.color(hover)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |workbench, _, window, cx| workbench.run_comment_edit_action(&id, window, cx)))
+                        .on_click(cx.listener(move |workbench, _, window, cx| workbench.run_comment_edit_action(&id, controller, thread_handle, comment_id, window, cx)))
                 })
                 .child(title);
             buttons.push(button);

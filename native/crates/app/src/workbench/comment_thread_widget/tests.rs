@@ -134,6 +134,27 @@ fn only_a_state_change_while_the_zone_shows_styles_it(cx: &mut TestAppContext) {
     });
 }
 
+/// A comment's `code` span keeps the text's background: only the hover, suggest details and parameter hints draw
+/// `textCodeBlock.background` behind it (hover.css, suggest.css, parameterHints.css; commentsWidget has no rule).
+#[gpui::test]
+fn a_comment_s_code_span_draws_no_code_block_background(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-code-span", "one\ntwo\n");
+    workbench.update(cx, |workbench, _| workbench.theme.set_customizations(&json!({ "textCodeBlock.background": "#123456" }), &json!({})));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": { "value": "Rename `count` here" }, "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    cx.run_until_parked();
+    let code_block = gpui::Background::from(workbench.read_with(cx, |workbench, _| gpui::Hsla::from(workbench.color("textCodeBlock.background"))));
+    let quads = cx.update(|window, _| window.painted_quads());
+    assert!(quads.iter().all(|quad| quad.background != code_block), "a quad on textCodeBlock.background");
+}
+
 #[test]
 fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
     let comment = |body: Value| json!({ "body": body, "userName": "Ann" });
@@ -153,7 +174,74 @@ fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
         state_styled_in: Vec::new(),
     };
     // 22 head + 1 + (42 + 18) + 48 form + 6 arrow + 4 frame + 8 = 149, 9 lines of 18.
-    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), None, false, 90., 18.), 162.);
+    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), &[], |_| None, false, 18.), 162.);
     // A markdown body of two paragraphs counts two lines: 167, 10 lines.
-    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), None, false, 90., 18.), 180.);
+    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), &[], |_| None, false, 18.), 180.);
+}
+
+/// The zone takes the body's drawn height (`_refresh` measures the DOM): a one-line comment that wraps grows it past a
+/// short one's.
+#[gpui::test]
+fn a_wrapped_comment_body_grows_its_zone(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-wrapped-body", "one\ntwo\n");
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let mut heights = Vec::new();
+    for body in ["Short".to_owned(), "word ".repeat(200)] {
+        let comment = json!({ "uniqueIdInThread": 1, "body": body, "userName": "Ann" });
+        request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment], "collapseState": 1 })], cx);
+        cx.run_until_parked();
+        heights.push(workbench.read_with(cx, |workbench, _| workbench.editors.pane_editor().unwrap().view_zones[0].height));
+    }
+    assert!(heights[1] > heights[0], "{heights:?}");
+}
+
+/// Every thread keeps its own reply form (commentReply.ts, one per `CommentThreadWidget`): opening a second one leaves
+/// the first open with its text, and each form's action sends its own text.
+#[gpui::test]
+fn two_threads_keep_their_reply_forms_open_together(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-two-forms", "one\ntwo\nthree\n");
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    for (thread, line) in [(7, 1), (8, 3)] {
+        let range = json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
+        request("$createCommentThread", vec![json!(1), json!(thread), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+        request("$updateCommentThread", vec![json!(1), json!(thread), json!("t"), resource.clone(), json!({ "comments": [comment], "collapseState": 1 })], cx);
+    }
+    let heights = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.pane_editor().unwrap().view_zones.iter().map(|zone| zone.height).collect::<Vec<_>>());
+    let collapsed = heights(cx);
+    assert_eq!(collapsed.len(), 2);
+    workbench.update_in(cx, |workbench, window, cx| workbench.expand_comment_reply(1, 7, window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("first");
+    workbench.update_in(cx, |workbench, window, cx| workbench.expand_comment_reply(1, 8, window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("second");
+    workbench.read_with(cx, |workbench, _| {
+        let texts: Vec<_> = workbench.comments.forms.iter().map(|form| (form.thread, workbench.form_text(form))).collect();
+        assert_eq!(texts, vec![(7, "first".to_owned()), (8, "second".to_owned())]);
+    });
+    assert!(heights(cx).iter().zip(&collapsed).all(|(open, closed)| open > closed), "both zones hold a form");
+
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let record = ran.clone();
+        workbench.commands.register("test.reply", move |_, args, _, _| {
+            record.lock().unwrap().extend(args);
+            crate::commands::Outcome::done()
+        });
+        workbench.run_comment_reply_action("test.reply", 1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ran.lock().unwrap()[0]["text"], json!("first"));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.comments.forms.iter().map(|form| form.thread).collect::<Vec<_>>(), vec![8]));
 }

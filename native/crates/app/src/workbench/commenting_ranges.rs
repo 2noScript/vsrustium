@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
-use crate::editor::OpenEditor;
+use crate::editor::{OpenEditor, Position};
 use crate::menus::MenuAction;
 
 /// `_computeCommentingRangeScheduler`: the ranges are asked again 200ms after the last edit.
@@ -50,7 +50,8 @@ pub(super) struct CommentingRanges {
 pub(super) struct ControllerRanges {
     controller: u64,
     resource: Value,
-    lines: Vec<(usize, usize)>,
+    /// 0-based, with the provider's columns.
+    ranges: Vec<(Position, Position)>,
 }
 
 impl Workbench {
@@ -77,7 +78,7 @@ impl Workbench {
         let line = editor.selection().head.line;
         let ranges = self.commenting_ranges_of(editor);
         context.insert("activeEditorHasCommentingRange".into(), json!(ranges.clone().next().is_some()));
-        context.insert("activeCursorHasCommentingRange".into(), json!(ranges.flat_map(|ranges| &ranges.lines).any(|(start, end)| (*start..=*end).contains(&line))));
+        context.insert("activeCursorHasCommentingRange".into(), json!(ranges.flat_map(|ranges| &ranges.ranges).any(|(start, end)| (start.line..=end.line).contains(&line))));
         let uri = editor.document().uri();
         let threads = self.comments.controllers.iter().flat_map(|controller| &controller.threads);
         let has_comment = threads.filter(|thread| thread.resource["path"] == uri["path"] && thread.resource["scheme"] == uri["scheme"]).any(|thread| {
@@ -91,11 +92,11 @@ impl Workbench {
         self.comments.commenting.ranges.iter().filter(move |ranges| ranges.resource["path"] == uri["path"] && ranges.resource["scheme"] == uri["scheme"])
     }
 
-    /// The commenting ranges of `editor`'s model by start line, each controller's together.
-    pub(super) fn commenting_lines(&self, editor: &OpenEditor) -> Vec<(usize, usize)> {
-        let mut lines: Vec<(usize, usize)> = self.commenting_ranges_of(editor).flat_map(|ranges| ranges.lines.iter().copied()).collect();
-        lines.sort();
-        lines
+    /// The commenting ranges of `editor`'s model by start, each controller's together.
+    pub(super) fn commenting_ranges(&self, editor: &OpenEditor) -> Vec<(Position, Position)> {
+        let mut ranges: Vec<(Position, Position)> = self.commenting_ranges_of(editor).flat_map(|ranges| ranges.ranges.iter().copied()).collect();
+        ranges.sort_by_key(|(start, end)| (start.line, start.column, end.line, end.column));
+        ranges
     }
 
     /// `getCommentCommandInfo`: the comment commands, when the active editor has commenting ranges.
@@ -106,12 +107,12 @@ impl Workbench {
 
     /// Whether the editor's model has commenting ranges, which reserve the gutter space as threads do.
     pub(super) fn editor_has_commenting_ranges(&self, editor: &OpenEditor) -> bool {
-        self.commenting_ranges_of(editor).any(|ranges| !ranges.lines.is_empty())
+        self.commenting_ranges_of(editor).any(|ranges| !ranges.ranges.is_empty())
     }
 
     /// Whether line `index` is in one of the model's commenting ranges.
     pub(super) fn line_has_commenting_range(&self, editor: &OpenEditor, index: usize) -> bool {
-        self.commenting_ranges_of(editor).flat_map(|ranges| &ranges.lines).any(|(start, end)| (*start..=*end).contains(&index))
+        self.commenting_ranges_of(editor).flat_map(|ranges| &ranges.ranges).any(|(start, end)| (start.line..=end.line).contains(&index))
     }
 
     /// `beginCompute`: every controller that set a commenting range provider answers for each shown model (the active
@@ -159,8 +160,8 @@ impl Workbench {
                 let mut ranges = Vec::new();
                 for ((controller, resource), answer) in keys.into_iter().zip(answers) {
                     let answer = answer.ok().and_then(Result::ok).unwrap_or(Value::Null);
-                    let lines = answer["ranges"].as_array().into_iter().flatten().map(|range| (line_of(range, "startLineNumber"), line_of(range, "endLineNumber"))).collect();
-                    ranges.push(ControllerRanges { controller, resource, lines });
+                    let found = answer["ranges"].as_array().into_iter().flatten().map(|range| (position_of(range, "startLineNumber", "startColumn"), position_of(range, "endLineNumber", "endColumn"))).collect();
+                    ranges.push(ControllerRanges { controller, resource, ranges: found });
                 }
                 let commenting = &mut workbench.comments.commenting;
                 commenting.ranges = ranges;
@@ -219,7 +220,7 @@ impl Workbench {
         };
         let matched: Vec<(u64, (usize, usize))> = self
             .commenting_ranges_of(editor)
-            .flat_map(|ranges| ranges.lines.iter().map(move |lines| (ranges.controller, *lines)))
+            .flat_map(|ranges| ranges.ranges.iter().map(move |(start, end)| (ranges.controller, (start.line, end.line))))
             .filter(|(_, (range_start, range_end))| *range_start <= end && start <= *range_end)
             .collect();
         if matched.is_empty() {
@@ -265,8 +266,9 @@ impl Workbench {
         if let Some(owner) = self.comments.controllers.iter_mut().find(|candidate| candidate.handle == controller) {
             owner.threads.retain(|candidate| candidate.handle != thread);
         }
-        if self.comments.reply.as_ref().is_some_and(|reply| reply.controller == controller && reply.thread == thread) {
-            self.comments.reply = None;
+        let forms: Vec<Option<u64>> = self.comments.forms.iter().filter(|form| form.controller == controller && form.thread == thread).map(|form| form.comment).collect();
+        for comment in forms {
+            self.close_comment_editor(controller, thread, comment);
         }
         self.sync_comment_widgets();
         cx.notify();
@@ -275,6 +277,10 @@ impl Workbench {
 
 fn line_of(range: &Value, key: &str) -> usize {
     (range[key].as_u64().unwrap_or(1) as usize).max(1) - 1
+}
+
+fn position_of(range: &Value, line: &str, column: &str) -> Position {
+    Position::new(line_of(range, line), line_of(range, column))
 }
 
 #[cfg(test)]

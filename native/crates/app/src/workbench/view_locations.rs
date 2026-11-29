@@ -420,6 +420,8 @@ impl Workbench {
         }
         let focused_container = if self.problems_focus.is_focused(window) || self.problems.filter_focus.is_focused(window) {
             Some(super::problems_view::MARKERS_CONTAINER_ID)
+        } else if self.comments.view.tree_focus.is_focused(window) || self.comments.view.filter_focus.is_focused(window) {
+            Some(super::comments_view::COMMENTS_VIEW_ID)
         } else if self.output_focused(window) {
             Some(super::output_view::OUTPUT_VIEW_ID)
         } else if self.terminal_view.focus.is_focused(window) {

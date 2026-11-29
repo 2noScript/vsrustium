@@ -9,7 +9,7 @@ use gpui::{AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Rgba, div, pr
 
 use super::Workbench;
 use crate::editor::decoration_types::{DecorationColor, DecorationStyle, Stroke, TextDecoration};
-use crate::editor::injected_text::{InjectedText, InjectionOwner, LineLayout};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth, LineLayout};
 use crate::editor::{OpenEditor, expand_tabs};
 use crate::theme::parse_hex;
 
@@ -110,7 +110,7 @@ impl Workbench {
             for (side, attachment, position) in [(0, &style.before, decoration.start), (1, &style.after, decoration.end)] {
                 let Some(attachment) = attachment.as_ref().filter(|attachment| !attachment.content_text.is_empty()) else { continue };
                 let columns = attachment.content_text.chars().count() as f32;
-                injections.push(InjectedText { position, columns, content: attachment.content_text.clone(), owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
+                injections.push(InjectedText { position, columns, content: attachment.content_text.clone(), wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
             }
         }
         injections

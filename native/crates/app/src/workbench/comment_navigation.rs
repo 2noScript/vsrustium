@@ -1,8 +1,7 @@
 //! commentsEditorContribution.ts: Collapse All, Expand All and Expand Unresolved Comments, Dismiss Comment, Toggle
 //! Editor Commenting, Focus Comment on Current Line, and the controller's next and previous comment thread (Alt+F9,
-//! Shift+Alt+F9), commented range (Alt+F10, Shift+Alt+F10) and commenting range. shortcut: the thread
-//! reached expands and is selected, but focus stays in the editor (`CommentWidgetFocus.Widget` has no focusable
-//! comment here); commenting ranges are whole lines, so a range is reached at its first or last line's start.
+//! Shift+Alt+F9), commented range (Alt+F10, Shift+Alt+F10) and commenting range. The thread reached by next and
+//! previous thread or Focus Comment on Current Line takes the focus in its comments (`CommentWidgetFocus.Widget`).
 
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -28,20 +27,20 @@ impl Workbench {
             workbench.change_all_collapse_states(|state| if state == Some(UNRESOLVED) { EXPANDED } else { COLLAPSED }, cx)
         });
         self.commands.register("editor.action.nextCommentThreadAction", |workbench, _, window, cx| {
-            workbench.reveal_nearest_comment_thread(false, window, cx);
+            workbench.reveal_nearest_comment_thread(false, true, window, cx);
             Outcome::done()
         });
         self.commands.register("editor.action.previousCommentThreadAction", |workbench, _, window, cx| {
-            workbench.reveal_nearest_comment_thread(true, window, cx);
+            workbench.reveal_nearest_comment_thread(true, true, window, cx);
             Outcome::done()
         });
-        // `nextCommentThread(false)`: the same move without focusing the widget, which the port never focuses.
+        // `nextCommentThread(false)`: the same move without focusing the widget.
         self.commands.register("editor.action.nextCommentedRangeAction", |workbench, _, window, cx| {
-            workbench.reveal_nearest_comment_thread(false, window, cx);
+            workbench.reveal_nearest_comment_thread(false, false, window, cx);
             Outcome::done()
         });
         self.commands.register("editor.action.previousCommentedRangeAction", |workbench, _, window, cx| {
-            workbench.reveal_nearest_comment_thread(true, window, cx);
+            workbench.reveal_nearest_comment_thread(true, false, window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.toggleCommenting", |workbench, _, _, cx| {
@@ -50,9 +49,10 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
-        self.commands.register("workbench.action.focusCommentOnCurrentLine", |workbench, _, _, cx| {
-            if !workbench.expand_comment_thread_at_cursor() {
-                workbench.notify_error("The cursor must be on a line with a comment to focus the comment");
+        self.commands.register("workbench.action.focusCommentOnCurrentLine", |workbench, _, window, cx| {
+            match workbench.expand_comment_thread_at_cursor() {
+                Some((controller, thread)) => workbench.focus_comment_thread(controller, thread, window, cx),
+                None => workbench.notify_error("The cursor must be on a line with a comment to focus the comment"),
             }
             cx.notify();
             Outcome::done()
@@ -67,7 +67,7 @@ impl Workbench {
         });
         // `CommentCommandId.Submit`: the focused reply or edit form's first enabled action.
         self.commands.register("editor.action.submitComment", |workbench, _, window, cx| {
-            match workbench.comments.reply.as_ref().map(|reply| reply.comment.is_some()) {
+            match workbench.focused_comment_form().map(|form| form.comment.is_some()) {
                 Some(true) => workbench.submit_comment_edit(window, cx),
                 Some(false) => workbench.submit_comment_reply(window, cx),
                 None => {}
@@ -76,7 +76,21 @@ impl Workbench {
         });
         // `CommentCommandId.Hide` in a comment input: `getParentThread().collapse()` selects the thread's range.
         self.commands.register("workbench.action.hideComment", |workbench, _, window, cx| {
-            let Some((controller, thread)) = workbench.comments.reply.as_ref().map(|reply| (reply.controller, reply.thread)) else { return Outcome::done() };
+            // `collapseAndFocusRange` of the thread whose comments have the focus: the editor takes it back on the range.
+            if let Some((controller, thread, _)) = workbench.comments.focused_thread.filter(|_| workbench.comments.thread_focus.is_focused(window)) {
+                let range = workbench.comment_thread_mut(controller, thread).and_then(|state| {
+                    state.set_collapse_state(COLLAPSED);
+                    state.range.clone()
+                });
+                if let Some(range) = range {
+                    workbench.select_comment_range(&range);
+                }
+                workbench.sync_comment_widgets();
+                window.focus(&workbench.editor_focus, cx);
+                cx.notify();
+                return Outcome::done();
+            }
+            let Some((controller, thread, comment)) = workbench.focused_comment_form().map(|form| (form.controller, form.thread, form.comment)) else { return Outcome::done() };
             let state = workbench.comments.controllers.iter_mut().find(|candidate| candidate.handle == controller).and_then(|owner| owner.threads.iter_mut().find(|candidate| candidate.handle == thread));
             // The reference leaves a revealed template open on Escape, text typed or not, without the confirmation
             // `collapse(true)` would ask for (ui-pair steps-comment-escape-typed.json): its collapse never runs.
@@ -84,7 +98,7 @@ impl Workbench {
             let hides = state.set_collapse_state(COLLAPSED);
             let range = state.range.clone();
             if hides {
-                workbench.hide_comment_reply(window, cx);
+                workbench.hide_comment_reply(controller, thread, comment, window, cx);
             }
             if let Some(range) = range {
                 workbench.select_comment_range(&range);
@@ -106,8 +120,8 @@ impl Workbench {
     }
 
     /// `_findNearestCommentThread`: the first thread of the active editor starting after the selection's end (before
-    /// its start when `reverse`), selected and expanded.
-    fn reveal_nearest_comment_thread(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// its start when `reverse`), selected and expanded, its comments focused with `focus_thread`.
+    fn reveal_nearest_comment_thread(&mut self, reverse: bool, focus_thread: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let uri = editor.document().uri();
         let selection = editor.selection();
@@ -125,7 +139,17 @@ impl Workbench {
         }
         self.sync_comment_widgets();
         self.reveal_floating_comment_widget(controller, thread);
-        window.focus(&self.editor_focus, cx);
+        match focus_thread {
+            true => self.focus_comment_thread(controller, thread, window, cx),
+            false => window.focus(&self.editor_focus, cx),
+        }
+        cx.notify();
+    }
+
+    /// commentThreadBody.ts `focus()`: the thread's comments take the focus, no comment yet singled out.
+    pub(super) fn focus_comment_thread(&mut self, controller: u64, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.comments.focused_thread = Some((controller, thread, None));
+        window.focus(&self.comments.thread_focus, cx);
         cx.notify();
     }
 }
@@ -135,9 +159,8 @@ impl Workbench {
     fn reveal_nearest_commenting_range(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let line = editor.selection().end().line;
-        let ranges: Vec<(usize, usize)> = self.commenting_lines(editor);
-        let Some((start, end)) = nearest_commenting_range(&ranges, line, reverse) else { return };
-        let position = Position::new(if reverse { end } else { start }, 0);
+        let ranges = self.commenting_ranges(editor);
+        let Some(position) = nearest_commenting_position(&ranges, line, reverse) else { return };
         let viewport = self.editors.viewport;
         if let Some(editor) = self.editors.active_mut() {
             editor.set_selections(vec![Selection::caret(position)]);
@@ -148,17 +171,18 @@ impl Workbench {
     }
 
     /// `getCommentsAtLine` then `revealCommentThread`: the first thread whose range holds the cursor's line expands.
-    fn expand_comment_thread_at_cursor(&mut self) -> bool {
-        let Some(editor) = self.editors.active() else { return false };
+    fn expand_comment_thread_at_cursor(&mut self) -> Option<(u64, u64)> {
+        let editor = self.editors.active()?;
         let uri = editor.document().uri();
         let line = editor.selection().head.line as u64 + 1;
         let holds = |range: &Value| range["startLineNumber"].as_u64().is_some_and(|start| start <= line) && range["endLineNumber"].as_u64().is_some_and(|end| line <= end);
-        let threads = self.comments.controllers.iter_mut().flat_map(|controller| &mut controller.threads);
-        let mut threads = threads.filter(|thread| thread.resource["path"] == uri["path"] && thread.resource["scheme"] == uri["scheme"]);
-        let Some(thread) = threads.find(|thread| thread.range.as_ref().is_some_and(holds)) else { return false };
+        let threads = self.comments.controllers.iter_mut().flat_map(|controller| controller.threads.iter_mut().map(|thread| (controller.handle, thread)));
+        let mut threads = threads.filter(|(_, thread)| thread.resource["path"] == uri["path"] && thread.resource["scheme"] == uri["scheme"]);
+        let (controller, thread) = threads.find(|(_, thread)| thread.range.as_ref().is_some_and(holds))?;
         thread.set_collapse_state(EXPANDED);
+        let found = (controller, thread.handle);
         self.sync_comment_widgets();
-        true
+        Some(found)
     }
 
     /// The active editor selects `range` (an `IRange`, 1-based), revealed in the center when outside the viewport.
@@ -171,23 +195,34 @@ impl Workbench {
     }
 }
 
-/// `getNearestCommentingRange` over 0-based inclusive line ranges: the range containing `line` and the ranges
-/// touching it are passed over as one; the first range after it (before it in reverse) wins, else the first range.
-fn nearest_commenting_range(ranges: &[(usize, usize)], line: usize, reverse: bool) -> Option<(usize, usize)> {
-    let ordered: Vec<(usize, usize)> = if reverse { ranges.iter().rev().copied().collect() } else { ranges.to_vec() };
+/// `_findNearestCommentingRange`'s target: the nearest range's start, its end in reverse.
+fn nearest_commenting_position(ranges: &[(Position, Position)], line: usize, reverse: bool) -> Option<Position> {
+    let (start, end) = nearest_commenting_range(ranges, line, reverse)?;
+    let mut position = if reverse { end } else { start };
+    // `_doUpdate` splits the range holding the cursor's line into decorations at column 1.
+    if (start.line..=end.line).contains(&line) {
+        position.column = 0;
+    }
+    Some(position)
+}
+
+/// `getNearestCommentingRange`: the range containing `line` and the ranges touching it by line are passed over as
+/// one; the first range after it (before it in reverse) wins, else the first range.
+fn nearest_commenting_range(ranges: &[(Position, Position)], line: usize, reverse: bool) -> Option<(Position, Position)> {
+    let ordered: Vec<(Position, Position)> = if reverse { ranges.iter().rev().copied().collect() } else { ranges.to_vec() };
     let mut containing: Option<(usize, usize)> = None;
     for &(start, end) in &ordered {
         if let Some((within_start, within_end)) = containing {
-            if end + 1 >= within_start && within_end + 1 >= start {
-                containing = Some((within_start.min(start), within_end.max(end)));
+            if end.line + 1 >= within_start && within_end + 1 >= start.line {
+                containing = Some((within_start.min(start.line), within_end.max(end.line)));
                 continue;
             }
         }
-        if start <= line && line <= end {
-            containing = Some((start, end));
+        if start.line <= line && line <= end.line {
+            containing = Some((start.line, end.line));
             continue;
         }
-        if (!reverse && end < line) || (reverse && start > line) {
+        if (!reverse && end.line < line) || (reverse && start.line > line) {
             continue;
         }
         return Some((start, end));
