@@ -50,17 +50,19 @@ impl Workbench {
             let session = workbench.debug.focus.session.clone();
             Outcome::Pending(workbench.stop_session(session, true, window, cx))
         });
-        self.commands.register("workbench.action.debug.restart", |workbench, _, window, cx| {
-            let Some(session) = workbench.debug.focus.session.clone() else { return Outcome::done() };
-            let Some(found) = workbench.debug.session(&session) else { return Outcome::done() };
-            let (folder, configuration, options) = (found.folder_uri.as_ref().and_then(crate::debug::configuration_folder), found.unresolved_configuration.clone(), found.options.clone());
-            let stop = workbench.stop_session(Some(session), false, window, cx);
-            cx.spawn_in(window, async move |this, cx| {
-                let _ = stop.await;
-                let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.start_debugging(folder, configuration, options, DebugTasks::Restart, window, cx)));
-            })
-            .detach();
-            Outcome::done()
+        self.commands.register("workbench.action.debug.restart", move |workbench, args, window, cx| {
+            let Some(mut session_id) = workbench.debug.focus.session.clone() else { return start(false)(workbench, args, window, cx) };
+            // The restart goes to the root parent unless the toolbar shows sub-sessions.
+            let show_sub_sessions = workbench.setting("debug.showSubSessionsInToolBar") == true;
+            while !show_sub_sessions
+                && let Some(session) = workbench.debug.session(&session_id)
+                && session.options["lifecycleManagedByParent"] == true
+                && let Some(parent) = session.parent.clone()
+            {
+                session_id = parent;
+            }
+            workbench.remove_repl_expressions(&session_id);
+            Outcome::Pending(workbench.restart_session(session_id, None, window, cx))
         });
         for (id, command, granularity) in [
             ("workbench.action.debug.continue", "continue", false),

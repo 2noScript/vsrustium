@@ -18,7 +18,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 |---|---:|---|
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
+| [Gap audit: views](#gap-audit-views) | 17 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 30 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
 | [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
@@ -81,7 +81,6 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 
 | where | gap | ledger row | class | size |
 |---|---|---|---|---|
-| debug restart | `workbench.action.debug.restart` (a `terminated` event with `restart`) starts a new session; debugService.ts `restartSession` relaunches the same session object, so its Debug Console output stays | contrib/debug | 3 | M |
 | Disassembly view | not ported | contrib/debug | 3 | L |
 | extensionHost launch type | not ported | contrib/debug | 3 | L |
 | debug hover, inline values | debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) | contrib/debug | 3 | L |
