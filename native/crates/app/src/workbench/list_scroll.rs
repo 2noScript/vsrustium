@@ -47,6 +47,10 @@ pub enum ListId {
     Notebook(u32),
     /// The comments of a floating comment thread widget (commentThreadBody.ts `_commentsScrollable`, a DomScrollableElement).
     CommentThread { controller: u64, thread: u64 },
+    /// The marker navigation widget's message (gotoErrorWidget.ts `MessageWidget._scrollable`).
+    MarkerMessage,
+    /// The parameter hints widget's signature and docs (parameterHintsWidget.ts `DomScrollableElement`).
+    ParameterHints,
 }
 
 /// The GPUI state a list scrolls with: a scrolled div or uniform list, a `list` of measured rows, or a notebook
@@ -137,6 +141,8 @@ impl Workbench {
             }
             ListId::Notebook(tab) => self.notebook_list_scroller(tab),
             ListId::CommentThread { controller, thread } => ListScroller::Div(self.floating_comments_scroll(controller, thread)),
+            ListId::MarkerMessage => ListScroller::Div(self.marker_navigation.scroll.clone()),
+            ListId::ParameterHints => ListScroller::Div(self.parameter_hints.body_scroll.clone()),
         }
     }
 
@@ -181,8 +187,8 @@ impl Workbench {
     pub(super) fn horizontal_scrolling(&self, list: ListId) -> bool {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
-            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } => false,
-            ListId::EditorTabs { .. } => true,
+            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints => false,
+            ListId::EditorTabs { .. } | ListId::MarkerMessage => true,
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
         }
     }
@@ -192,6 +198,9 @@ impl Workbench {
         match list {
             // multiEditorTabsControl.ts `createTabsScrollbar`: `vertical: Hidden`, `getTabsScrollbarSizing` 3 or 10.
             ListId::EditorTabs { .. } => (0., if self.setting("workbench.editor.titleScrollbarSizing") == json!("large") { 10. } else { 3. }),
+            ListId::MarkerMessage => (6., 6.),
+            // The DomScrollableElement's default, modernUI.contribution.ts `MODERN_UI_SCROLLBAR_SIZE`.
+            ListId::ParameterHints => (8., 0.),
             _ => (SCROLLBAR_SIZE, if self.horizontal_scrolling(list) { SCROLLBAR_SIZE } else { 0. }),
         }
     }
@@ -247,9 +256,10 @@ impl Workbench {
             return;
         }
         let tabs = matches!(list, ListId::EditorTabs { .. });
+        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints);
         let number = |key: &str, default: f64| self.setting(key).as_f64().unwrap_or(default) as f32;
-        // The tabs' ScrollableElement keeps its default sensitivities and scrolls without animation.
-        let (sensitivity, fast) = match tabs {
+        // The tabs' and editor widgets' ScrollableElements keep their default sensitivities and scroll without animation.
+        let (sensitivity, fast) = match tabs || editor_widget {
             true => (1., 5.),
             false => (number("workbench.list.mouseWheelScrollSensitivity", 1.), number("workbench.list.fastScrollSensitivity", 5.)),
         };
@@ -262,7 +272,7 @@ impl Workbench {
             (delta_left, delta_top) = (delta_top, 0.);
         }
         let scroller = self.list_scroller(list);
-        let smooth = !tabs && matches!(event.delta, ScrollDelta::Lines(_)) && self.setting("workbench.list.smoothScrolling") == json!(true);
+        let smooth = !tabs && !editor_widget && matches!(event.delta, ScrollDelta::Lines(_)) && self.setting("workbench.list.smoothScrolling") == json!(true);
         // `getFutureScrollPosition`: a running smooth scroll continues from where it is going.
         let future = self.list_scroll(list).smooth.as_ref().map_or_else(|| scroller.position(), |smooth| smooth.to);
         let max = scroller.max_position();
@@ -370,7 +380,8 @@ impl Workbench {
         let horizontal_bar = horizontal.then(|| Scrollbar::new(vertical_size, width, width + max.x, position.x));
         let tabs = matches!(list, ListId::EditorTabs { .. });
         let scroll_by_page = !tabs && self.setting("workbench.list.scrollByPage") == json!(true);
-        let shadow = (position.y > 0.).then(|| self.scroll_shadow());
+        // gotoErrorWidget.ts creates its ScrollableElement with `useShadows: false`.
+        let shadow = (position.y > 0. && list != ListId::MarkerMessage).then(|| self.scroll_shadow());
         let now = Instant::now();
         let (mut opacity, mut shown, animating, drag) = match self.list_scrolls.0.get(&list) {
             Some(scroll) => (scroll.bars.opacity(now), scroll.bars.shown, scroll.bars.in_transition(now), scroll.drag),
@@ -438,9 +449,9 @@ impl Workbench {
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                     // Not `is_hovered`: it is false after a key press until the pointer moves, and a wheel does not move it.
                     if phase == DispatchPhase::Capture && wheel_hitbox.should_handle_scroll(window) {
-                        // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel the comments cannot
-                        // take goes on to the floating widget, which scrolls the editor.
-                        if matches!(list, ListId::CommentThread { .. }) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
+                        // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel the comments or the
+                        // marker message cannot take goes on to the widget, which scrolls the editor.
+                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
                             return;
                         }
                         cx.stop_propagation();

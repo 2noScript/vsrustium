@@ -14,6 +14,8 @@ pub enum InjectionOwner {
     InlayHint,
     Color,
     GhostText,
+    /// The room of the inline progress widget, which draws itself.
+    InlineProgress,
 }
 
 /// One injected text before the char at `position` (after the line's last char at its length).

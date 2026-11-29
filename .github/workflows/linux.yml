@@ -39,6 +39,9 @@ jobs:
         with:
           toolchain: stable
       - name: VS Code 1.147.0
+        # @vscode/ripgrep's postinstall downloads from the GitHub API, which answers 403 to runners without a token.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           git clone --branch 1.147.0 --depth 1 https://github.com/microsoft/vscode upstream
           cd upstream

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
-use crate::editor::OpenEditor;
+use crate::editor::{OpenEditor, Position};
 use crate::snippets::{MARK_SNIPPET_AS_USED, Snippet, SnippetFile, SnippetGetOptions, SnippetSource, add_extension_snippet_files, filter_and_sort_snippets, folder_snippet_file, resolve_snippet_completion, snippet_completions};
 
 /// The handle the in-process snippet completion support answers to.
@@ -153,16 +153,11 @@ impl Workbench {
         self.snippet_files.files = files;
     }
 
-    /// `SnippetCompletionProvider.provideCompletionItems` at the cursor, each item resolved right away (its
-    /// documentation is the code block `resolve` adds). Hidden with `editor.snippetSuggestions: none`.
-    pub(super) fn snippet_suggestions(&mut self, trigger_character: Option<&str>) -> Value {
-        let Some(editor) = self.editors.active() else { return Value::Null };
-        if self.suggest_setting(editor, "editor.snippetSuggestions") == json!("none") {
-            return Value::Null;
-        }
+    /// `SnippetCompletionProvider.provideCompletionItems` in the model at `head`, each item resolved right away (its
+    /// documentation is the code block `resolve` adds).
+    pub(super) fn snippet_suggestions(&mut self, scheme: &str, path: &Path, head: Position, trigger_character: Option<&str>) -> Value {
         self.refresh_snippet_files();
-        let editor = self.editors.active().expect("checked above");
-        let head = editor.selection().head;
+        let editor = self.editors.model(scheme, path).expect("the caller's model");
         let language = snippet_language(editor, head.line, head.column, &self.languages);
         let storage = self.profile_storage.lock().unwrap();
         let ignored: HashSet<String> = storage.get(IGNORED_KEY).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();

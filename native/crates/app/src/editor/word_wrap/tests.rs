@@ -321,6 +321,14 @@ fn a_widget_anchor_sits_on_the_rounded_pixel_offset() {
     let editor = group.active_mut().unwrap();
     assert_eq!(editor.segment_pixel_left(editor.segment(0), 9, 7.224), 65.);
 }
+
+/// viewLine.ts `_readPixelOffset` reads the DOM offset of a line that is not basic ASCII: no rounding.
+#[test]
+fn a_widget_anchor_on_a_non_ascii_line_keeps_the_fractional_offset() {
+    let mut group = editor("function é()", 80);
+    let editor = group.active_mut().unwrap();
+    assert_eq!(editor.segment_pixel_left(editor.segment(0), 9, 7.224), 9. * 7.224);
+}
 #[test]
 fn view_lines_map_wrapped_and_folded_lines() {
     let mut group = editor("aaaa bbbb cccc\nx\n  yyy zzzz", 6);

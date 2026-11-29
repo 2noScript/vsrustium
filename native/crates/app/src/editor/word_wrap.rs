@@ -473,10 +473,14 @@ impl OpenEditor {
         segment.indent as f32 + layout.x(column) - layout.x(segment.start)
     }
 
-    /// viewLine.ts `_readPixelOffset`: a content widget's anchor sits at `Math.round(spaceWidth * visible column)`.
-    /// shortcut: rounds non-ASCII lines too, where viewLine.ts reads the fractional DOM offset; upgrade when a widget on one is off.
+    /// viewLine.ts `_readPixelOffset`: a content widget's anchor sits at `Math.round(spaceWidth * visible column)` on a
+    /// basic ASCII line, at the fractional offset the text is drawn at on any other.
     pub fn segment_pixel_left(&self, segment: Segment, column: usize, char_width: f32) -> f32 {
-        (self.segment_visible_column(segment, column) * char_width).round()
+        let left = self.segment_visible_column(segment, column) * char_width;
+        match self.document().lines[segment.line].chars().all(super::unicode_highlighter::is_basic_ascii) {
+            true => left.round(),
+            false => left,
+        }
     }
 
     /// The column at x `visible` of view line `view_line`, kept inside it, and whether it is the view line's end
