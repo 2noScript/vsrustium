@@ -286,29 +286,38 @@ fn main() -> anyhow::Result<()> {
             open_window_or_log(WindowRequest::default(), cx);
         }
     });
-    // app.ts `open-url` (ElectronURLListener): the bundle's CFBundleURLTypes route `code-oss://` urls here.
-    let (url_sender, mut urls) = futures::channel::mpsc::unbounded::<String>();
-    application.on_open_urls(move |opened| opened.into_iter().for_each(|url| drop(url_sender.unbounded_send(url))));
+    // app.ts `open-url` and `open-file`: the bundle's CFBundleURLTypes route `code-oss://` urls here, its
+    // CFBundleDocumentTypes the files and folders opened from Finder or dropped on the Dock as `file://` urls.
+    let (url_sender, mut urls) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    application.on_open_urls(move |opened| drop(url_sender.unbounded_send(opened)));
+    let no_cli_paths = positional.is_empty();
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
         workbench::accessibility::watch_assistive_apps(cx);
+        // app.ts `macOpenFiles`: AppKit sends the launch's documents before `applicationDidFinishLaunching:`; they replace the
+        // last session's windows and open from the task, as effects deferred from this callback never run.
+        let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_next().ok().flatten()).collect();
+        let opens_documents = no_cli_paths && launch_urls.iter().flatten().any(|url| url.starts_with("file:"));
         cx.spawn(async move |cx| {
-            while let Some(url) = futures::StreamExt::next(&mut urls).await {
-                cx.update(|cx| workbench::url_handler::open_system_url(url, cx));
+            let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
+            while let Some(opened) = futures::StreamExt::next(&mut opened_urls).await {
+                cx.update(|cx| workbench::url_handler::open_system_urls(opened, cx));
             }
         })
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
-        for window in restored {
-            let workspace = window.workspace.clone().or(window.folder.clone()).map(Workspace::open);
-            open_window_or_log(WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }, cx);
-        }
-        if let Some(startup) = startup
-            && let Err(error) = open_window(startup, cx)
-        {
-            eprintln!("{error:#}");
-            std::process::exit(1);
+        if !opens_documents {
+            for window in restored {
+                let workspace = window.workspace.clone().or(window.folder.clone()).map(Workspace::open);
+                open_window_or_log(WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }, cx);
+            }
+            if let Some(startup) = startup
+                && let Err(error) = open_window(startup, cx)
+            {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
         }
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
         if let Some(message) = shell_env_error
