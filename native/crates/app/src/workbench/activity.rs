@@ -128,7 +128,6 @@ impl Workbench {
         }
         match container {
             "workbench.view.explorer" => {
-                badges.extend(self.webview_view_badges().map(Badge::Number));
                 badges.push(Badge::Number(self.dirty_working_copy_count()));
             }
             "workbench.view.scm" => badges.push(Badge::Number(self.scm_badge())),

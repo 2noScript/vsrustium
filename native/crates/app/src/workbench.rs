@@ -1666,10 +1666,7 @@ impl Workbench {
         if self.side_bar_view == SideBarView::Testing {
             return self.testing_side_bar(window, cx).children(self.testing_contributed_sections(window, cx));
         }
-        let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         self.explorer_view_container(window, cx)
-            // shortcut: extension webview views sit below the Explorer's panes, not in view_panes.rs; milestone 11 moves them in.
-            .when(has_folder, |container| container.children(self.webview_view_panes(cx)))
             // The pane view is laid out 5px shorter than the side bar content.
             .child(div().h(px(5.)).flex_none())
     }

@@ -255,10 +255,7 @@ impl Workbench {
     }
 
     fn view_accessibility_help_content(&self, view: &str) -> Option<String> {
-        match self.tree_views.views.iter().find(|contributed| contributed.id == view) {
-            Some(contributed) => contributed.accessibility_help_content.clone(),
-            None => self.webview_view_accessibility_help_content(view),
-        }
+        self.tree_views.views.iter().find(|contributed| contributed.id == view)?.accessibility_help_content.clone()
     }
 
     fn notification_focused(&self, window: &Window) -> Option<u64> {
@@ -1220,7 +1217,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description }];
-            workbench.register_webview_view_commands();
+            workbench.set_tree_views(&workbench.extensions.clone());
             workbench
         });
         cx.update(|window, _| window.activate_window());

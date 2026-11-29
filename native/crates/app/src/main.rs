@@ -571,7 +571,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 extension_point_messages::report(&extensions);
                 workbench.host.set_running_extensions(&extensions);
                 workbench.extensions = extensions.clone();
-                workbench.register_webview_view_commands();
                 workbench.start_tasks();
                 if let Some(folder) = &export_default_keybindings {
                     match workbench.export_default_keybindings(folder) {

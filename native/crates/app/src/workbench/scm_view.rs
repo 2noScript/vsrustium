@@ -111,8 +111,8 @@ impl ScmView {
 }
 
 impl Workbench {
-    // shortcut: the Extensions and webview view headers are drawn here, not as panes of view_panes.rs; a container
-    // moves there with a `PaneContainer` variant.
+    // shortcut: the Extensions view headers are drawn here, not as panes of view_panes.rs; the viewlet moves there
+    // with a `PaneContainer` variant.
     pub(super) fn section_header(&self, title: &str, expanded: bool, separated: bool) -> Div {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         let border = self.theme.color("sideBarSectionHeader.border").or(self.theme.color("surface.border")).filter(|_| separated);
