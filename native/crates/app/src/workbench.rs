@@ -36,6 +36,7 @@ pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
 mod testing_continuous;
+mod testing_item_menu;
 pub(crate) mod testing_service;
 mod testing_view;
 mod define_keybinding;
@@ -429,6 +430,10 @@ pub struct Workbench {
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
     pub editor_focus: FocusHandle,
+    /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
+    merge_input_focus: [FocusHandle; 2],
+    /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
+    multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
     editor_tab_focus: FocusHandle,
     /// bannerController.ts: the banner element is focusable (`tabIndex = 0`) inside the editor's DOM node.
@@ -626,7 +631,8 @@ impl Render for Workbench {
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, editor, window, cx))
             .children(status_bar);
-        let modal_editor = self.profiles_editor_widget(window, cx).or_else(|| self.workspace_trust_editor_widget(window, cx)).or_else(|| self.modal_group_widget(window, cx));
+        let modal_editor = self.modal_group_widget(window, cx);
+        let profile_icon_picker = self.profile_icon_picker(window, cx);
         // The overlays show in the active window of the workbench, this one unless an editor window is.
         let overlays_here = self.auxiliary_windows.active().is_none();
         let quick_input = if overlays_here { self.quick_input_widget(window, cx) } else { None };
@@ -653,6 +659,7 @@ impl Render for Workbench {
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|workbench, _, _, _| workbench.end_debug_toolbar_drag()))
             })
             .children(modal_editor)
+            .children(profile_icon_picker)
             // The quick input lives in the workbench container, inside the window border as the grid.
             .children(quick_input.map(|widget| div().absolute().left(px(inset)).top(px(inset)).child(widget)))
             .children(notifications)
@@ -784,6 +791,8 @@ impl Workbench {
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
             editor_focus: cx.focus_handle(),
+            merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
+            multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),

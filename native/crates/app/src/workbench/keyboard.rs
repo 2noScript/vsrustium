@@ -505,8 +505,8 @@ impl Workbench {
             }
             self.webview_editor_context(&mut context);
             self.insert_diff_editor_context(&mut context);
-            self.insert_multi_diff_editor_context(&mut context);
-            self.insert_merge_editor_context(&mut context);
+            self.insert_multi_diff_editor_context(&mut context, window);
+            self.insert_merge_editor_context(&mut context, window);
             // The port opens only files, never untitled editors (editorGroupView.ts).
             context.insert("activeEditorCanRevert".into(), json!(true));
             let readonly = self.active_editor_readonly().is_some();

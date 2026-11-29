@@ -102,7 +102,7 @@ impl Workbench {
         });
         // `ContinuousRunUsingProfileTestAction`: a picker of the test's controller's profiles for each test.
         self.commands.register("testing.continuousRunUsingForTest", |_, args, window, cx| {
-            let ids: Vec<String> = args.iter().filter_map(|arg| arg.as_str().or(arg["id"].as_str())).map(str::to_owned).collect();
+            let ids = super::testing_item_menu::test_ids(&args);
             cx.spawn_in(window, async move |this, cx| {
                 for id in ids {
                     let Ok(picked) = this.update_in(cx, |workbench, window, cx| workbench.select_continuous_run_profiles(Some(root_id(&id)), window, cx)) else { return };
@@ -120,10 +120,10 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("testing.toggleContinuousRunForTest", |workbench, args, window, cx| {
-            for id in args.iter().filter_map(|arg| arg.as_str().or(arg["id"].as_str())) {
-                match workbench.testing.is_continuous_for(id) {
-                    true => workbench.stop_continuous_run(id, cx),
-                    false => workbench.start_continuous_run(ContinuousProfiles::Group(GROUP_RUN), id, window, cx),
+            for id in super::testing_item_menu::test_ids(&args) {
+                match workbench.testing.is_continuous_for(&id) {
+                    true => workbench.stop_continuous_run(&id, cx),
+                    false => workbench.start_continuous_run(ContinuousProfiles::Group(GROUP_RUN), &id, window, cx),
                 }
             }
             Outcome::done()
@@ -349,7 +349,7 @@ impl Workbench {
 }
 
 /// constants.ts `testConfigurationGroupNames`.
-fn group_name(group: u64) -> Option<&'static str> {
+pub(super) fn group_name(group: u64) -> Option<&'static str> {
     match group {
         GROUP_RUN => Some("Run"),
         GROUP_DEBUG => Some("Debug"),

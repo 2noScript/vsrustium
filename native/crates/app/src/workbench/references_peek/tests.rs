@@ -73,7 +73,7 @@ fn the_preview_is_an_editor_of_the_reference_model_that_takes_the_focus(cx: &mut
     });
     run(&workbench, cx, "togglePeekWidgetFocus");
     workbench.update_in(cx, |workbench, window, _| {
-        assert!(workbench.editors.active().unwrap().peek_preview);
+        assert!(workbench.editors.active().unwrap().peek_preview.is_some());
         let context = workbench.key_context(window);
         assert_eq!(context["inReferenceSearchEditor"], json!(true));
         assert_eq!(context["referenceSearchVisible"], json!(true));
@@ -84,8 +84,38 @@ fn the_preview_is_an_editor_of_the_reference_model_that_takes_the_focus(cx: &mut
     run(&workbench, cx, "togglePeekWidgetFocus");
     workbench.update_in(cx, |workbench, window, _| {
         assert!(workbench.references_peek.tree_focus.is_focused(window));
-        assert!(!workbench.editors.active().unwrap().peek_preview);
+        assert!(workbench.editors.active().unwrap().peek_preview.is_none());
     });
     run(&workbench, cx, "closeReferenceSearch");
     workbench.read_with(cx, |workbench, _| assert!(workbench.editors.peek_editor.is_none()));
+}
+
+/// mainThreadDocumentsAndEditors.ts `_updateState`: the preview is a text editor of the host without a view column
+/// (`_findEditorPosition`), the active one while it has the text focus, addressable by its id, and gone with the peek.
+#[gpui::test]
+fn the_preview_is_a_text_editor_of_the_host(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "peek-host-editor", "foo\nbar foo\nfoo\n");
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([link(&dir, 2, 5, 8), link(&dir, 3, 1, 4)]), cx);
+    let deltas = |receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>| -> Vec<serde_json::Value> {
+        receiver.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| message.args[0].clone()).collect()
+    };
+    let (preview, pane) = workbench.read_with(cx, |workbench, _| {
+        (crate::host_sync::snapshot_id(workbench.editors.peek_editor.as_ref().unwrap()), crate::host_sync::snapshot_id(workbench.editors.pane_editor().unwrap()))
+    });
+    assert_ne!(preview, pane);
+    let added = deltas(&receiver);
+    let added = added.iter().find(|delta| delta.get("addedEditors").is_some()).expect("the preview is added");
+    assert_eq!(added["addedEditors"][0]["id"], json!(preview));
+    assert_eq!(added["addedEditors"][0]["editorPosition"], json!(null));
+
+    run(&workbench, cx, "togglePeekWidgetFocus");
+    assert!(deltas(&receiver).iter().any(|delta| delta["newActiveEditor"] == json!(preview)));
+    let selection = json!([{ "selectionStartLineNumber": 1, "selectionStartColumn": 2, "positionLineNumber": 1, "positionColumn": 2 }]);
+    workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", "$trySetSelections", &[json!(preview), selection], window, cx)).unwrap();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.peek_editor.as_ref().unwrap().selection().head, Position::new(0, 1)));
+
+    run(&workbench, cx, "closeReferenceSearch");
+    let closed = deltas(&receiver);
+    assert!(closed.iter().any(|delta| delta["removedEditors"] == json!([preview]) && delta["newActiveEditor"] == json!(pane)));
 }

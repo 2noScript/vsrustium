@@ -169,6 +169,32 @@ fn open_modal_editor_in_main_window_moves_its_editors_to_the_main_part(cx: &mut 
     workbench.read_with(cx, |workbench, _| assert!(workbench.settings_editor.open && !workbench.modal_group_open()));
 }
 
+/// workspaceTrustEditorInput.ts is `RequiresModal` and has no `canMoveToEditorArea: false`: it joins the modal group,
+/// and Open Modal Editor in Main Window moves it to the main part, where it draws and keeps the focus.
+#[gpui::test]
+fn the_workspace_trust_editor_moves_to_the_main_part(cx: &mut TestAppContext) {
+    let (workbench, cx, _dir) = preferences_window(cx, "trust-to-main");
+    run(&workbench, "workbench.action.openSettings2", cx);
+    run(&workbench, super::super::workspace_trust_view::MANAGE_TRUST_COMMAND_ID, cx);
+    assert!(cx.debug_bounds("workspace-trust-editor").is_some());
+    assert!(cx.debug_bounds("workbench.action.moveModalEditorToMain").is_some());
+    run(&workbench, "workbench.action.moveModalEditorToMain", cx);
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(!workbench.modal_group_open());
+        let (editors, active) = workbench.editors.group_tabs(0);
+        let paths: Vec<_> = editors.iter().map(|editor| editor.document().path.clone()).collect();
+        assert_eq!(paths, [Path::new("/settingseditor").to_path_buf(), Path::new("/workspacetrusteditor").to_path_buf()]);
+        assert_eq!(active, Some(1));
+        assert!(workbench.workspace_trust_editor_focused(window));
+    });
+    assert!(cx.debug_bounds("modal-editor").is_none());
+    assert!(cx.debug_bounds("workspace-trust-editor").is_some(), "the Workspace Trust editor draws in the main part");
+
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.trust_editor.open && workbench.settings_editor.open));
+}
+
 /// The Keyboard Shortcuts and Settings editors share the modal group: opening one keeps the other behind it.
 #[gpui::test]
 fn the_settings_editor_joins_the_keyboard_shortcuts_editor(cx: &mut TestAppContext) {

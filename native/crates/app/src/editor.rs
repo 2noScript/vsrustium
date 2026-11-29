@@ -750,7 +750,8 @@ pub struct OpenEditor {
     pub cursor_style_override: Option<&'static str>,
     pub line_numbers_override: Option<&'static str>,
     /// The references peek's preview (referencesWidget.ts `_preview`): `scrollBeyondLastLine` false, no minimap.
-    pub peek_preview: bool,
+    /// The number is the `$model` id of its current model, a new one per model it shows (`TextEditorSnapshot.id`).
+    pub peek_preview: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -776,7 +777,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: false };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -894,6 +895,8 @@ pub struct EditorGroup {
     /// The references peek's preview (referencesWidget.ts `_preview`), an embedded code editor of the revealed
     /// reference's model.
     pub peek_editor: Option<OpenEditor>,
+    /// The preview's size when it last revealed a reference, for the visible ranges the host gets with it.
+    pub peek_viewport: Viewport,
     /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
     /// `active` answers with it.
     pub drawn: Option<u32>,
@@ -1077,7 +1080,8 @@ impl EditorGroup {
             Some(open) => OpenEditor::of_model(open.model.clone(), false, model_id),
             None => OpenEditor::new(missing(), false, model_id, self.undo_redo.clone()),
         };
-        editor.peek_preview = true;
+        self.next_model_id += 1;
+        editor.peek_preview = Some(self.next_model_id);
         self.peek_editor = Some(editor);
     }
 
