@@ -33,6 +33,7 @@ mod navigation;
 mod editor_history;
 mod explorer;
 mod extension_enablement;
+mod extension_point_messages;
 mod extension_recommendations;
 mod extensions_model;
 mod file_actions;
@@ -558,6 +559,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.product_icons = product_icons::settings_product_icons(&extensions, &settings.lock().unwrap());
                 workbench.color_themes = color_themes;
                 workbench.set_tree_views(&extensions);
+                extension_point_messages::report(&extensions);
                 workbench.host.set_running_extensions(&extensions);
                 workbench.extensions = extensions.clone();
                 workbench.register_webview_view_commands();
