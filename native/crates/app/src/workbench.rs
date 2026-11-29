@@ -2057,6 +2057,11 @@ impl Workbench {
 
     /// An icon rotated by `turns` of a full turn, clockwise.
     fn turned_icon(&self, name: &str, box_size: f32, icon_size: f32, color: Rgba, turns: f32) -> Div {
+        self.styled_icon(name, box_size, icon_size, |icon| icon.text_color(color).with_transformation(gpui::Transformation::rotate(gpui::percentage(turns))))
+    }
+
+    /// An icon whose SVG `style` colors.
+    fn styled_icon(&self, name: &str, box_size: f32, icon_size: f32, style: impl FnOnce(gpui::Svg) -> gpui::Svg) -> Div {
         let ids = crate::codicons::icon_ids(name);
         let icon = match self.product_icons.as_ref().and_then(|theme| theme.svg(&ids, icon_size)) {
             Some(glyph) => svg().data(glyph.as_bytes()),
@@ -2073,7 +2078,7 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_center()
-            .child(icon.size(px(icon_size)).text_color(color).with_transformation(gpui::Transformation::rotate(gpui::percentage(turns))))
+            .child(style(icon.size(px(icon_size))))
     }
 }
 

@@ -250,7 +250,7 @@ impl Workbench {
             .on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("workbench.actions.view.toggleProblems", Vec::new(), window, cx))));
         for (index, (icon, count)) in counts.iter().enumerate() {
             let separator = if index + 1 < counts.len() { " " } else { "" };
-            item = item.child(self.icon(icon, 16., 16., foreground)).child(format!(" {}{separator}", pack_number(*count)));
+            item = item.child(self.status_item_icon(icon, 16., foreground)).child(format!(" {}{separator}", pack_number(*count)));
         }
         self.status_item_hover(item, None).child(self.hover_target("status.problems", HoverContent::Text(markers_tooltip(stats)), HoverOptions::status_bar()))
     }
