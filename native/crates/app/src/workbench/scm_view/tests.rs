@@ -109,3 +109,51 @@ fn the_scm_container_lays_out_changes_and_graph_as_panes(cx: &mut TestAppContext
     assert_eq!(stored[SCM_HISTORY_VIEW]["collapsed"], json!(true));
     assert_eq!(stored[SCM_CHANGES_VIEW]["collapsed"], json!(false));
 }
+
+/// scmRepositoriesViewPane.ts: Repositories is hidden by default and `workbench.scm.repositories.focus` shows it above
+/// Changes, with a child repository nested under its parent (`RepositoryTreeDataSource`).
+#[gpui::test]
+fn the_repositories_view_shows_on_focus_with_nested_repositories(cx: &mut TestAppContext) {
+    use crate::workbench::view_panes::{PaneContainer, SCM_CHANGES_VIEW, SCM_REPOSITORIES_VIEW};
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-view", cx);
+    let ids = |workbench: &Workbench| workbench.panes(PaneContainer::Scm).view.as_ref().unwrap().ids().to_vec();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut child = register(2, "/w/zeta/sub", false);
+        child[1] = json!(0);
+        for args in [register(0, "/w/zeta", false), register(1, "/w/alpha", false), child] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &args, window, cx));
+        }
+        workbench.layout_view_panes(700., cx);
+        assert_eq!(ids(workbench), [SCM_CHANGES_VIEW]);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", vec![], window, cx));
+        workbench.layout_view_panes(700., cx);
+        assert_eq!(ids(workbench), [SCM_REPOSITORIES_VIEW, SCM_CHANGES_VIEW]);
+        assert!(workbench.scm.repositories.focus.is_focused(window));
+        let rows: Vec<(u64, usize, bool)> = workbench.scm_repository_tree().iter().map(|(provider, depth, expandable)| (provider.handle, *depth, *expandable)).collect();
+        assert_eq!(rows, [(0, 0, true), (2, 1, false), (1, 0, false)]);
+    });
+}
+
+/// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
+/// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
+#[gpui::test]
+fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-selection", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in [(0, "/w/zeta"), (1, "/w/alpha"), (2, "/w/beta")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        assert_eq!(shown(workbench), [0, 1, 2]);
+        workbench.select_scm_repository(1, false);
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
+        workbench.select_scm_repository(2, true);
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![1, 2], Some(2)));
+        drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.single", vec![], window, cx));
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![1], Some(1)));
+        drop(workbench.execute_command("workbench.scm.action.toggleRepositoryVisibility.scm0", vec![], window, cx));
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![0], Some(0)));
+        drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.multiple", vec![], window, cx));
+        assert_eq!(shown(workbench), [0, 1, 2]);
+    });
+}

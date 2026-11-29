@@ -10,6 +10,8 @@ pub struct Provider {
     pub handle: u64,
     pub id: String,
     pub label: String,
+    /// `parentHandle`: the repository this one nests under (`parentId`).
+    pub parent: Option<u64>,
     /// `isHidden`: a repository the views leave out.
     pub hidden: bool,
     /// `iconPath` when it is a `ThemeIcon`: its codicon id.
@@ -123,7 +125,8 @@ impl Scm {
             // `$registerSourceControl(handle, parentHandle, id, label, rootUri, iconPath, isHidden, inputBoxDocumentUri)`.
             let icon = args.get(5).and_then(|icon| icon["id"].as_str()).map(str::to_string);
             let hidden = args.get(6) == Some(&Value::Bool(true));
-            self.providers.push(Provider { handle, id: text(2), label: text(3), hidden, icon, root_uri: args.get(4).cloned().unwrap_or(Value::Null), ..Default::default() });
+            let parent = args.get(1).and_then(Value::as_u64);
+            self.providers.push(Provider { handle, id: text(2), label: text(3), parent, hidden, icon, root_uri: args.get(4).cloned().unwrap_or(Value::Null), ..Default::default() });
             return ScmChange::Registered(handle);
         }
         if method == "$unregisterSourceControl" {

@@ -144,10 +144,7 @@ impl HostSync {
     /// and editor delta, the options that changed, then the tab model. `options` are a text editor's
     /// `ITextEditorConfiguration` as the workbench draws it (`options`).
     pub fn send_changes(&mut self, group: &EditorGroup, options: &dyn Fn(&OpenEditor) -> Value) {
-        let is_entry = |editor: &&OpenEditor| is_entry(editor);
-        // A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts).
-        let is_document = |editor: &&OpenEditor| self.webview_tabs.get(&editor.document().path).is_none_or(|tab| tab.custom_text) && !is_entry(editor);
-        let open: Vec<&OpenEditor> = group.all_editors().filter(is_document).collect();
+        let open: Vec<&OpenEditor> = group.all_editors().filter(|editor| self.is_document(editor)).collect();
         let mut added: Vec<&OpenEditor> = open.iter().copied().filter(|editor| !self.documents.iter().any(|(uri, _)| *uri == editor.document().uri_string())).collect();
         // Editors of one model in several groups are one document.
         let mut seen = Vec::new();
@@ -196,7 +193,8 @@ impl HostSync {
             delta.insert("addedEditors".into(), Value::Array(added_editors));
         }
         // `_getActiveEditorFromCodeEditor`: a focused comment editor is a simple widget, the pane's editor stays active.
-        let active_id = group.active().filter(|editor| self.is_text(editor)).or_else(|| group.pane_editor().filter(|editor| self.is_text(editor))).map(snapshot_id);
+        let peek_listed = visible.iter().any(|(_, editor, _)| editor.peek_preview.is_some());
+        let active_id = group.active().filter(|editor| self.is_text(editor)).filter(|editor| editor.peek_preview.is_none() || peek_listed).or_else(|| group.pane_editor().filter(|editor| self.is_text(editor))).map(snapshot_id);
         if active_id != self.active_editor || delta.contains_key("removedEditors") || delta.contains_key("addedEditors") {
             delta.insert("newActiveEditor".into(), json!(active_id));
         }
@@ -408,7 +406,7 @@ impl HostSync {
     }
 
     /// mainThreadDocumentsAndEditors.ts: a text editor per group showing one, at its group's view column, then the
-    /// Output view's editor without a view column (`editorPosition` undefined).
+    /// Output view's editor and the references peek's preview without a view column (`editorPosition` undefined).
     pub fn text_editors<'a>(&self, group: &'a EditorGroup) -> Vec<(Option<usize>, &'a OpenEditor, crate::editor::Viewport)> {
         let mut visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> = Vec::new();
         for (column, id) in group.column_ids().into_iter().enumerate() {
@@ -428,7 +426,16 @@ impl HostSync {
         }
         let panel = group.panel_editor_shown.then(|| group.group_active(crate::editor::PANEL_GROUP)).flatten().filter(|(editor, _)| self.is_text(editor));
         visible.extend(panel.map(|(editor, viewport)| (None, editor, viewport)));
+        // An embedded editor is a text editor without a column (`_findEditorPosition`); the preview's "no preview available"
+        // model is no model of the model service (referencesWidget.ts `_previewNotAvailableMessage`), so no text editor.
+        let peek = group.peek_editor.as_ref().filter(|peek| group.all_editors().any(|editor| self.is_document(editor) && std::rc::Rc::ptr_eq(&editor.model, &peek.model)));
+        visible.extend(peek.map(|peek| (None, peek, group.peek_viewport)));
         visible
+    }
+
+    /// A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts).
+    fn is_document(&self, editor: &OpenEditor) -> bool {
+        self.webview_tabs.get(&editor.document().path).is_none_or(|tab| tab.custom_text) && !is_entry(editor)
     }
 
     fn is_text(&self, editor: &OpenEditor) -> bool {
@@ -563,18 +570,16 @@ impl HostSync {
 
 /// `TextEditorSnapshot.id`: the code editor's id and the model's id.
 /// mainThreadDocumentsAndEditors.ts: a comment's reply editor is `isSimpleWidget`, its model a document but no text editor.
-// shortcut: the references peek's preview is no text editor of the host either, where upstream lists embedded editors.
 /// An editor placeholder resolved no text model (textFileEditor.ts `handleSetInputError`).
 fn is_entry(editor: &OpenEditor) -> bool {
     matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || editor.document().open_error.is_some()
 }
-
 fn is_not_host_editor(editor: &OpenEditor) -> bool {
-    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME || editor.peek_preview
+    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME
 }
 
 pub fn snapshot_id(editor: &OpenEditor) -> String {
-    format!("{CODE_EDITOR_ID},$model{}", editor.model_id)
+    format!("{CODE_EDITOR_ID},$model{}", editor.peek_preview.unwrap_or(editor.model_id))
 }
 
 fn model_added_data(editor: &OpenEditor) -> Value {

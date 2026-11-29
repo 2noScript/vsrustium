@@ -11,7 +11,7 @@ fn diffs_build_the_tree_and_remove_subtrees() {
     let mut collection = TestCollection::default();
     let roots = collection.apply(&[add("ctrl", 1), add("ctrl\0b", 0), add("ctrl\0a", 1), add("ctrl\0a\0x", 0)]);
     assert_eq!(roots, vec!["ctrl".to_owned(), "ctrl\0a".to_owned()]);
-    assert_eq!(collection.children_of("ctrl"), ["ctrl\0a".to_owned(), "ctrl\0b".to_owned()]);
+    assert_eq!(collection.children_of("ctrl"), ["ctrl\0b".to_owned(), "ctrl\0a".to_owned()], "tests at one location keep the extension's order");
     let resolvable = collection.apply(&[json!({ "op": 1, "item": { "extId": "ctrl\0b", "expand": 1, "item": { "label": "renamed" } } })]);
     assert_eq!(resolvable, vec!["ctrl\0b".to_owned()]);
     assert_eq!(collection.items["ctrl\0b"].label(), "renamed");
@@ -19,6 +19,17 @@ fn diffs_build_the_tree_and_remove_subtrees() {
     assert!(!collection.items.contains_key("ctrl\0a\0x"));
     assert_eq!(collection.children_of("ctrl"), ["ctrl\0b".to_owned()]);
     assert_eq!(collection.tests_in_file("/w/a.test.js").count(), 2);
+}
+
+/// testingExplorerView.ts `TreeSorter` by location: start line in one file, then sortText or label by `compareFileNames`.
+#[test]
+fn children_sort_by_line_then_by_file_name_order() {
+    let test = |id: &str, path: &str, line: u32, sort_text: Option<&str>| {
+        json!({ "op": 0, "item": { "expand": 0, "item": { "extId": id, "label": id.rsplit('\0').next().unwrap(), "tags": [], "sortText": sort_text, "uri": { "scheme": "file", "path": path }, "range": { "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 1 } } } })
+    };
+    let mut collection = TestCollection::default();
+    collection.apply(&[add("ctrl", 1), test("ctrl\0z", "/w/a.js", 9, None), test("ctrl\0y", "/w/a.js", 2, None), test("ctrl\0Test10", "/w/b.js", 1, None), test("ctrl\0test9", "/w/c.js", 1, None), test("ctrl\0k", "/w/d.js", 1, Some("Test95"))]);
+    assert_eq!(collection.children_of("ctrl"), ["ctrl\0test9", "ctrl\0Test10", "ctrl\0k", "ctrl\0y", "ctrl\0z"]);
 }
 
 #[test]

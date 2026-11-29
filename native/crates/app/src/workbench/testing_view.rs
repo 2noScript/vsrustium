@@ -70,6 +70,7 @@ impl Workbench {
             Outcome::done()
         });
         self.register_testing_continuous_commands();
+        self.register_test_item_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
             self.commands.register(id, move |workbench, _, window, cx| {
@@ -283,7 +284,7 @@ impl Workbench {
         let icon_color = self.foreground_or(color);
         let twistie_color = self.foreground_or("icon.foreground");
         let hover = self.color("list.hoverBackground");
-        let (row_id, toggle_id, expand) = (id.to_owned(), id.to_owned(), item.expand);
+        let (row_id, toggle_id, menu_id, expand) = (id.to_owned(), id.to_owned(), id.to_owned(), item.expand);
         let run_id = id.to_owned();
         let debug_id = id.to_owned();
         let has_debug = self.testing.profiles.iter().any(|profile| profile.group & GROUP_DEBUG != 0 && profile.controller_id == item.controller_id());
@@ -322,7 +323,10 @@ impl Workbench {
         if let Some(description) = item.item["description"].as_str() {
             row = row.child(div().ml(px(6.)).text_size(px(12.)).opacity(0.7).whitespace_nowrap().child(description.to_owned()));
         }
-        row = row.child(actions).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+        row = row.child(actions).on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+            workbench.show_test_item_menu(&menu_id, gpui::Bounds::new(event.position, Default::default()), window, cx);
+        }));
+        row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
             if event.click_count() == 2 {
                 workbench.reveal_test(&row_id, window, cx);
                 return;
@@ -405,7 +409,7 @@ impl Workbench {
     }
 
     /// testExplorerActions.ts `GoToTest`: the test's file at its range.
-    fn reveal_test(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reveal_test(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.testing.collection.items.get(id) else { return };
         let (Some(path), Some(line)) = (item.path().map(std::path::PathBuf::from), item.start_line()) else { return };
         let column = item.item["range"]["startColumn"].as_u64().unwrap_or(1) as usize;

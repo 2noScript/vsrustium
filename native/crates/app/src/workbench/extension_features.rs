@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::markdown_view::MarkdownStyle;
 use crate::command_palette::locale_compare;
+use crate::notifications::Severity;
 
 /// `runtimeStatusFeature`: listed first, before the sorted registered features.
 pub(super) const RUNTIME_STATUS: (&str, &str) = ("runtimeStatus", "Runtime Status");
@@ -472,14 +473,31 @@ fn colors_table(colors: &Value) -> FeatureData {
 }
 
 /// `RuntimeStatusMarkdownRenderer.createElement` without the feature access data, which only AI features record.
-// shortcut: no Uncaught Errors or Messages sections, `ExtensionStatus.runtimeErrors` and `messages` are not recorded; record them to add the sections.
-pub(super) fn runtime_status_markdown(activation: Option<crate::perf::Activation>) -> String {
+pub(super) fn runtime_status_markdown(activation: Option<crate::perf::Activation>, runtime_errors: &[String], messages: &[(Severity, String)]) -> String {
     let state = match activation {
         Some(activation) if activation.startup => format!("Activated on Startup: `{}ms`", activation.activate_call),
         Some(activation) => format!("Activated by `{}` event: `{}ms`", activation.event, activation.activate_call),
         None => "Not yet activated".to_owned(),
     };
-    format!("### Activation\n\n{state}")
+    let mut markdown = format!("### Activation\n\n{state}");
+    if !runtime_errors.is_empty() {
+        markdown += &format!("\n ### Uncaught Errors ({})\n", runtime_errors.len());
+        for error in runtime_errors {
+            markdown += &format!("$(error)&nbsp;{error}\n\n");
+        }
+    }
+    if !messages.is_empty() {
+        markdown += &format!("\n ### Messages ({})\n", messages.len());
+        for (severity, message) in messages {
+            let icon = match severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Info => "info",
+            };
+            markdown += &format!("$({icon})&nbsp;{message}\n\n");
+        }
+    }
+    markdown
 }
 
 /// `#RRGGBB` (`Color.Format.CSS.formatHex`).
