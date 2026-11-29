@@ -404,11 +404,15 @@ impl Workbench {
         }
         let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": expression, "frameId": self.debug.focus.frame, "context": "repl" }));
         cx.spawn_in(window, async move |this, cx| {
-            let result = match reply.await {
+            let mut result = match reply.await {
                 Ok(Ok(body)) => Variable::from_dap(&body),
                 Ok(Err(error)) => Variable { value: error["message"].as_str().unwrap_or_default().to_owned(), error: true, ..Variable::default() },
                 Err(_) => return,
             };
+            // debugModel.ts `evaluateExpression` without `keepLazyVars`.
+            if result.is_lazy() {
+                super::debug_service::evaluate_lazy(&this, cx, &session_id, &mut result).await;
+            }
             let _ = this.update_in(cx, |workbench, window, cx| {
                 if let Some(ReplElement::Evaluation { result: slot, .. }) = workbench.debug.repl.get_mut(index) {
                     *slot = Some(result);
@@ -536,7 +540,7 @@ impl Workbench {
                 row.into_any_element()
             }
             ReplElement::Variable { variable, severity, .. } => {
-                let mut label = self.expression_label(variable);
+                let mut label = self.expression_label(variable, None);
                 if variable.name.is_empty() {
                     label = label.text_color(severity_color(*severity));
                 }
@@ -547,7 +551,7 @@ impl Workbench {
                 let mut rows = div().flex().flex_col().child(div().flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(input.clone()));
                 if let Some(result) = result {
                     let shown = Variable { name: String::new(), ..result.clone() };
-                    rows = rows.child(div().flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label(&shown)));
+                    rows = rows.child(div().flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label(&shown, None)));
                 }
                 rows.into_any_element()
             }

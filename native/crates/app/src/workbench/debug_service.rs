@@ -197,6 +197,16 @@ pub(super) async fn answer(reply: Reply) -> Result<Value, String> {
     }
 }
 
+/// debugModel.ts `evaluateLazy`: a lazy variable's `variables` request answers with the one variable it stands for;
+/// any other answer leaves it as it was.
+pub(super) async fn evaluate_lazy(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, session_id: &str, variable: &mut Variable) {
+    let Ok(reply) = on_workbench(this, cx, |workbench, _, _| workbench.dap_request(session_id, "variables", json!({ "variablesReference": variable.variables_reference }))) else { return };
+    let body = answer(reply).await.unwrap_or_default();
+    if let Some([resolved]) = body["variables"].as_array().map(Vec::as_slice) {
+        variable.adopt_lazy(resolved);
+    }
+}
+
 /// An async step on the workbench; a closed window ends the flow.
 pub(super) fn on_workbench<R>(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, step: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R) -> Result<R, String> {
     this.update_in(cx, step).map_err(|_| "Canceled".to_owned())
@@ -1004,10 +1014,14 @@ impl Workbench {
                 let _ = on_workbench(&this, cx, |workbench, window, cx| workbench.fetch_children(&session_id, reference, window, cx));
             }
             for (id, reply) in watches {
-                let result = answer(reply).await;
+                let mut value = evaluation_result(String::new(), answer(reply).await);
+                // debugModel.ts `evaluateExpression` without `keepLazyVars`.
+                if value.is_lazy() {
+                    evaluate_lazy(&this, cx, &session_id, &mut value).await;
+                }
                 let _ = on_workbench(&this, cx, |workbench, _, cx| {
                     let name = workbench.debug.model.watch_expressions.iter().find(|expression| expression.id == id).map(|expression| expression.name.clone()).unwrap_or_default();
-                    workbench.debug.watch_values.insert(id, evaluation_result(name, result));
+                    workbench.debug.watch_values.insert(id, Variable { name, ..value });
                     cx.notify();
                 });
             }
@@ -1023,11 +1037,51 @@ impl Workbench {
         }
         self.debug.children.insert(key.clone(), Vec::new());
         let reply = self.dap_request(session_id, "variables", json!({ "variablesReference": reference }));
+        let auto_expand_lazy = self.auto_expand_lazy_variables();
+        let session_id = session_id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let body = answer(reply).await.unwrap_or_default();
-            let variables = body["variables"].as_array().into_iter().flatten().map(Variable::from_dap).collect();
+            let mut variables: Vec<Variable> = body["variables"].as_array().into_iter().flatten().map(Variable::from_dap).collect();
+            if auto_expand_lazy {
+                for variable in variables.iter_mut().filter(|variable| variable.is_lazy()) {
+                    evaluate_lazy(&this, cx, &session_id, variable).await;
+                }
+            }
             let _ = on_workbench(&this, cx, |workbench, _, cx| {
                 workbench.debug.children.insert(key, variables);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// debugSession.ts `autoExpandLazyVariables`.
+    fn auto_expand_lazy_variables(&self) -> bool {
+        match self.setting("debug.autoExpandLazyVariables").as_str() {
+            Some("on") => true,
+            Some("auto") => self.is_screen_reader_optimized(),
+            _ => false,
+        }
+    }
+
+    /// The lazy button of the row `key` (baseDebugView.ts `lazyButton`): the row takes the value it stands for, and
+    /// one with children expands (`onDidEvaluateLazyExpression`) in the tree of its key: `hover/` for the debug hover.
+    pub(crate) fn evaluate_lazy_row(&mut self, session_id: &str, parent_reference: i64, name: &str, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let children_key = (session_id.to_owned(), parent_reference);
+        let Some(mut variable) = self.debug.children.get(&children_key).and_then(|children| children.iter().find(|child| child.name == name)).cloned() else { return };
+        let (session_id, key) = (session_id.to_owned(), key.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            evaluate_lazy(&this, cx, &session_id, &mut variable).await;
+            let _ = on_workbench(&this, cx, |workbench, window, cx| {
+                let Some(row) = workbench.debug.children.get_mut(&children_key).and_then(|children| children.iter_mut().find(|child| child.name == variable.name)) else { return };
+                *row = variable.clone();
+                if variable.has_children() {
+                    match key.starts_with("hover/") {
+                        true => workbench.debug_hover.expanded.insert(key),
+                        false => workbench.debug_view.expanded.insert(key),
+                    };
+                    workbench.fetch_children(&session_id, variable.variables_reference, window, cx);
+                }
                 cx.notify();
             });
         })
