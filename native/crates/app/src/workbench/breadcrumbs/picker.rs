@@ -331,6 +331,8 @@ impl Workbench {
         let max_inner_width = f32::from(viewport.width) - 8.;
         let width = max_inner_width.min((max_inner_width / 4.17).max(240.));
         let y = f32::from(item.bottom()) + ARROW_SIZE;
+        // contextview.ts `layout`: a point anchor is 2px high, so the view starts 2px below `y`.
+        let top = y + 2.;
         let mut max_height = (f32::from(viewport.height) * 0.7).min(300.);
         if y + max_height >= f32::from(viewport.height) {
             // Room for the shadow and the status bar.
@@ -358,6 +360,7 @@ impl Workbench {
         let background = self.color("breadcrumbPicker.background");
         let tree_focused = picker.focus.is_focused(window);
         let indent = self.tree_indent();
+        let align_icons = self.file_icons.as_ref().is_some_and(|icons| !icons.has_folder_icons());
         let foreground = self.color("foreground");
         let icon_foreground = self.foreground_or("icon.foreground");
         let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| tree_focused);
@@ -378,6 +381,9 @@ impl Workbench {
                         })),
                     None => div().id(("breadcrumbs-picker-twistie", index)).size(px(16.)),
                 };
+                // views.css `align-icons-and-twisties`, which only the file picker's tree gets: a file's twistie collapses
+                // to its padding when the icon theme has file icons and no folder icons.
+                let collapsed_twistie = matches!(row.target, Target::File(_)) && align_icons;
                 let content = match &row.target {
                     Target::Folder(path, is_root) => {
                         let folder = crate::file_icons::FolderIcon { path, is_root: *is_root, expanded: row.expanded == Some(true) };
@@ -389,7 +395,8 @@ impl Workbench {
                         div().flex().items_center().children(icon.map(|icon| icon.mr(px(6.)))).child(file_name(path))
                     }
                     Target::Group(label) => div().child(label.to_string()),
-                    Target::Symbol(element) => self.outline_element_label(element, &[], focused, None).flex().items_center(),
+                    // The picker's symbol icons are uncolored: symbolIcons.css colors only `.codicon-colored` ones.
+                    Target::Symbol(element) => self.outline_element_label(element, &[], focused, Some(foreground)).flex().items_center(),
                 };
                 div()
                     .id(("breadcrumbs-picker-row", index))
@@ -400,13 +407,16 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    // abstractTree.ts `renderElement`: the twistie's padding-left is the indent of the row's depth.
-                    .pl(px(indent * row.depth as f32))
+                    // roundedCorners.css: modern UI rounds list rows by `cornerRadius-small`.
+                    .rounded(px(4.))
+                    // abstractTree.ts `renderElement`: the twistie's padding-left, `DefaultIndent` (8) and the indent per level.
+                    .pl(px(8. + indent * row.depth as f32))
                     .hover(|row| row.bg(self.color("list.hoverBackground")))
                     .when_some(focus_background.filter(|_| focused), |row, color| row.bg(color))
-                    .when_some(focus_outline.filter(|_| focused), |row, color| row.child(div().absolute().inset_0().border_1().border_color(color)))
-                    .child(twistie.flex_none().mr(px(6.)))
-                    .child(content.flex_1().min_w_0().overflow_hidden().whitespace_nowrap())
+                    .when_some(focus_outline.filter(|_| focused), |row, color| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)))
+                    // tree.css: the twistie is shifted 3px right (`translateX(3px)`) inside its 6px padding-right.
+                    .when(!collapsed_twistie, |row| row.child(twistie.flex_none().ml(px(3.)).mr(px(3.))))
+                    .child(content.debug_selector(move || format!("breadcrumbs-picker-row-contents-{index}")).flex_1().min_w_0().overflow_hidden().whitespace_nowrap())
                     .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.breadcrumbs_picker_row_clicked(index, event, window, cx)))
                     .into_any_element()
             })
@@ -431,8 +441,10 @@ impl Workbench {
         .h(px(ARROW_SIZE));
         let tree = div()
             .id("breadcrumbs-picker-tree")
+            .debug_selector(|| "breadcrumbs-picker-tree".into())
             .track_focus(&picker.focus)
-            .w(px(width))
+            // breadcrumbsPicker.ts `_layout` sets the content-box width; the 1px border is outside it.
+            .w(px(width + 2.))
             .pt(px(2.))
             .bg(background)
             .rounded(px(3.))
@@ -443,7 +455,7 @@ impl Workbench {
             .text_color(foreground)
             .child(div().id("breadcrumbs-picker-rows").h(px(tree_height)).overflow_y_scroll().track_scroll(&picker.scroll).children(row_elements));
         let widget = div().occlude().flex().flex_col().child(arrow).child(tree);
-        Some(deferred(anchored().position(point(px(x), px(y - ARROW_SIZE))).child(widget)).with_priority(1).into_any_element())
+        Some(deferred(anchored().position(point(px(x), px(top - ARROW_SIZE))).child(widget)).with_priority(1).into_any_element())
     }
 }
 
