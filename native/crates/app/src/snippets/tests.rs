@@ -274,7 +274,8 @@ fn snippet_completion_carries_detail_kind_rules_and_command() {
 #[test]
 fn resolve_documents_the_inserted_text() {
     let resolved = resolve_snippet_completion(&user("name", "pre", "for ${1:item} of $LIST {$0}"));
-    assert_eq!(resolved["d"]["value"], "\n```\nfor item of  {}\n```\n");
+    // `$LIST` is no known variable, so the code snippet has it as `${2:LIST}`.
+    assert_eq!(resolved["d"]["value"], "\n```\nfor item of LIST {}\n```\n");
     let resolved = resolve_snippet_completion(&user("name", "pre", "```js"));
     assert_eq!(resolved["d"]["value"], "\n````\n```js\n````\n");
 }
@@ -440,4 +441,24 @@ fn filter_and_sort_drops_no_prefix_and_disabled_then_sorts_by_recency() {
     let options = SnippetGetOptions { include_no_prefix_snippets: true, include_disabled_snippets: true, no_recency_sort: true, ..SnippetGetOptions::default() };
     let sorted = filter_and_sort_snippets(snippets.iter().collect(), None, options, &ignored, &usage);
     assert_eq!(sorted.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a", "b", "none", "off", "ext"]);
+}
+
+/// snippetsRewrite.test.ts; upstream re-serializes the tree, so it writes `${SELECTION}` and `\}` where the port keeps
+/// the template's `$SELECTION` and `}`, which parse the same.
+#[test]
+fn bogus_variables_become_placeholders_in_the_code_snippet() {
+    let rewrite = |body: &str| user("foo", "foo", body).code_snippet();
+    assert_eq!(rewrite("foo"), "foo");
+    assert_eq!(rewrite("hello $1 world$0"), "hello $1 world$0");
+    assert_eq!(rewrite("$foo and $foo"), "${1:foo} and ${1:foo}");
+    assert_eq!(rewrite("$1 and $SELECTION and $foo"), "$1 and $SELECTION and ${2:foo}");
+    assert_eq!(
+        rewrite("for (var ${index} = 0; ${index} < ${array}.length; ${index}++) {\n\tvar ${element} = ${array}[${index}];\n\t$0\n}"),
+        "for (var ${1:index} = 0; ${1:index} < ${2:array}.length; ${1:index}++) {\n\tvar ${3:element} = ${2:array}[${1:index}];\n\t$0\n}"
+    );
+    assert_eq!(rewrite("console.log(${1|not\\, not, five, 5, 1   23|});"), "console.log(${1|not\\, not, five, 5, 1   23|});");
+    let lazy = snippet("foo", "prefix", "This is ${bogous} because it is a ${var}", SnippetSource::Extension);
+    assert_eq!(lazy.code_snippet(), "This is ${1:bogous} because it is a ${2:var}");
+    assert!(lazy.is_bogus() && !user("foo", "foo", "$TM_FILENAME $1").is_bogus());
+    assert_eq!(snippet_completion(&lazy, Value::Null)["h"], "This is ${1:bogous} because it is a ${2:var}");
 }
