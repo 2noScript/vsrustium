@@ -173,7 +173,7 @@ impl Workbench {
         }
         let line = &document.lines[reference_start.0 - 1];
         let reference: String = utf16_slice(line, reference_start.1, reference_end.1);
-        let language_pattern = self.languages.rules(&document.language_id).and_then(|rules| rules.word_pattern.as_ref());
+        let language_pattern = self.languages.rules(&document.language_id).and_then(|rules| rules.word_pattern.as_deref());
         let pattern = self.linked_editing.word_pattern.as_ref().or(language_pattern).unwrap_or(&DEFAULT_WORD_REGEXP);
         let match_length = pattern.find(&reference).map_or(0, |(start, end)| end - start);
         if match_length != reference.len() {
