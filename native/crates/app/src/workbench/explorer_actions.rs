@@ -740,15 +740,27 @@ impl Workbench {
         Outcome::done()
     }
 
-    /// `pasteFileHandler` for the files on the clipboard (`readResources`): each into the focused folder or the
-    /// focused file's folder under a free name, or moved there after a cut.
+    /// `pasteFileHandler` for the files on the clipboard (`readResources`), else another app's copied files after
+    /// `explorer.confirmPasteNative` asks: each into the focused folder or the focused file's folder under a free
+    /// name, or moved there after a cut.
     fn paste_explorer_items(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(tree) = self.folder.as_ref() else { return Outcome::done() };
         if self.explorer.edit.is_some() {
             return Outcome::done();
         }
         let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().map(|folder| folder.path.clone())) else { return Outcome::done() };
-        let sources = crate::clipboard::distinct_parents(crate::clipboard::read_resources());
+        let resources = crate::clipboard::distinct_parents(crate::clipboard::read_resources());
+        // explorerView.ts's paste listener: Cmd+V also pastes the files another app copied (`clipboardData.files`).
+        let native = match resources.is_empty() {
+            true => super::paste_edits::clipboard_contents(cx).map(|(_, _, files)| files).unwrap_or_default(),
+            false => Vec::new(),
+        };
+        let confirm_native = !native.is_empty() && self.setting("explorer.confirmPasteNative") == json!(true);
+        let native_message = match native.as_slice() {
+            [file] => (format!("Are you sure you want to paste '{}'?", file_name(file)), None),
+            files => (format!("Are you sure you want to paste the following {} items?", files.len()), Some(file_actions::file_names_message(&files.iter().map(|file| file.to_string_lossy().into_owned()).collect::<Vec<_>>()))),
+        };
+        let sources = if native.is_empty() { resources } else { native };
         let cut = tree.cut;
         let naming = self.incremental_naming();
         let mut pairs = Vec::new();
@@ -764,6 +776,10 @@ impl Workbench {
         }
         let confirm_undo = self.setting("explorer.confirmUndo");
         cx.spawn_in(window, async move |workbench, cx| {
+            let (message, detail) = native_message;
+            if confirm_native && !confirm_or_stop_asking(&workbench, cx, PromptLevel::Info, message, detail, "Paste", "explorer.confirmPasteNative").await {
+                return;
+            }
             let mut targets = Vec::new();
             for (source, folder) in &pairs {
                 let name = file_name(source);

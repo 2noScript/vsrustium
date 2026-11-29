@@ -191,6 +191,24 @@ fn rename_copy_paste_cut_delete_and_undo(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerView.ts's paste listener: Cmd+V pastes files Finder copied (`clipboardData.files`) into the focused folder.
+#[gpui::test]
+fn cmd_v_pastes_the_files_finder_copied(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-paste-native", cx);
+    let finder = dir.with_extension("finder");
+    std::fs::create_dir_all(&finder).unwrap();
+    std::fs::write(finder.join("from-finder.txt"), "finder").unwrap();
+    select(&workbench, &dir.join("sub"), cx);
+    cx.write_to_clipboard(gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![finder.join("from-finder.txt")].into()))] });
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    assert_eq!(names(&dir.join("sub")), ["from-finder.txt"]);
+    assert_eq!(std::fs::read_to_string(dir.join("sub/from-finder.txt")).unwrap(), "finder");
+    assert!(finder.join("from-finder.txt").exists(), "a copy, not a move");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&finder).unwrap();
+}
+
 fn menu_titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
     workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().expect("a context menu shows");
