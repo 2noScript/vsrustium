@@ -183,7 +183,8 @@ impl Workbench {
 
     /// `onTabContextMenu`: `MenuId.EditorTitleContext` with the context keys of the right-clicked editor, which
     /// stays inactive; the commands get its resource and `{ groupId, editorIndex }`. Focus goes back to the group.
-    pub(super) fn show_tab_context_menu(&mut self, index: usize, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `anchor` is the pointer, or the tab itself for Shift+F10.
+    pub(super) fn show_tab_context_menu(&mut self, index: usize, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let editors = &self.editors.editors;
         let mut context = self.key_context(window);
         let editor_keys = [
@@ -201,13 +202,11 @@ impl Workbench {
         context.extend(editor_keys.map(|(key, value)| (key.to_string(), value)));
         let args = vec![document_uri(&editors[index]), json!({ "groupId": 0, "editorIndex": index })];
         window.focus(&self.editor_focus, cx);
-        self.show_context_menu(MenuId::EditorTitleContext, &context, point_anchor(pointer), args, window, cx);
+        self.show_context_menu(MenuId::EditorTitleContext, &context, anchor, args, window, cx);
     }
 
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each
     /// writing its setting; all but Minimap are disabled while the minimap is off. Focus comes back to the editor.
-    // shortcut: the context menu widget draws no submenus, so Vertical size, Slider and Side list their choices as
-    // "Label: Choice" groups between separators; upgrade when the widget opens `MenuAction::Submenu`.
     pub(super) fn show_scrollbar_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.minimap_settings();
         // diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in both sides.
@@ -235,10 +234,8 @@ impl Workbench {
                 actions.push(MenuAction::Command { id: String::new(), title: label.into(), enabled: false, checked: false, alt: None });
                 continue;
             }
-            actions.push(MenuAction::Separator);
-            for (title, value) in options {
-                actions.push(self.setting_action(&format!("{label}: {title}"), key, json!(value), true, current == *value));
-            }
+            let choices = options.iter().map(|(title, value)| self.setting_action(title, key, json!(value), true, current == *value)).collect();
+            actions.push(MenuAction::Submenu { title: label.into(), actions: choices, checked: false });
         }
         window.focus(&self.editor_focus, cx);
         let context = self.key_context(window);
@@ -271,7 +268,7 @@ fn document_uri(editor: &crate::editor::OpenEditor) -> Value {
     editor.document().uri()
 }
 
-fn point_anchor(pointer: Point<Pixels>) -> Bounds<Pixels> {
+pub(super) fn point_anchor(pointer: Point<Pixels>) -> Bounds<Pixels> {
     Bounds { origin: pointer, size: Size::default() }
 }
 

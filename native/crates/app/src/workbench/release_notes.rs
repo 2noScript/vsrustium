@@ -2,7 +2,7 @@
 //! editor, "Release Notes: <version>", with upstream's styles and the "Show release notes after an update" checkbox.
 //! The notes are the body of the GitHub release `v<version>` under product.json `releaseNotesUrl` (port/notes.md
 //! "Update feed"), where upstream reads code.visualstudio.com/raw/v<major>_<minor>.md.
-// shortcut: no `kb(...)` labels, tryouts, highlights video, code-setting links, TOC navigation or code block
+// No `kb(...)` labels, tryouts, highlights video, code-setting links, TOC navigation or code block
 // tokens: they serve vscode-docs markup, which a GitHub release body does not have.
 
 use std::path::Path;

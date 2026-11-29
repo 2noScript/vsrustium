@@ -429,7 +429,7 @@ impl Workbench {
             if let Some(item) = valid_action_to_apply(&trigger, &set) {
                 self.hide_lightbulb();
                 let window = trigger.window.expect("manual triggers carry their window");
-                self.apply_code_action(item, set, false, window, cx).detach();
+                self.apply_code_action(item, set, false, false, window, cx).detach();
                 return cx.notify();
             }
             if trigger.not_available.is_some()
@@ -451,11 +451,10 @@ impl Workbench {
         self.show_code_action_list(set, Anchor::Position(position), include_disabled, false, cx);
     }
 
-    /// `applyCodeAction`: the action resolves when it has no edit, its text edits apply, then its command runs; a
-    /// failed command is an error notification. With `retrigger` an automatic request follows.
-    // shortcut: only the text edits of a code action's workspace edit apply; file and cell edits need the bulk
-    // edit service on the workbench side (they apply through `$tryApplyWorkspaceEdit` on the host thread today).
-    pub(super) fn apply_code_action(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, retrigger: bool, window: AnyWindowHandle, cx: &mut Context<Self>) -> Task<()> {
+    /// `applyCodeAction`: the action resolves when it has no edit, its workspace edit applies (through the Refactor
+    /// Preview with `preview` or an edit that needs confirmation), then its command runs unless the edit was not
+    /// applied; a failed command is an error notification. With `retrigger` an automatic request follows.
+    pub(super) fn apply_code_action(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, retrigger: bool, preview: bool, window: AnyWindowHandle, cx: &mut Context<Self>) -> Task<()> {
         let supports_resolve = self.language_features.registration(item.handle).is_some_and(|registration| registration.args.get(5) == Some(&json!(true)));
         let resolve = match supports_resolve && item.action["edit"].is_null() && item.action["cacheId"].is_array() {
             true => Some(self.host.call("ExtHostLanguageFeatures", "$resolveCodeAction", vec![json!(item.handle), item.action["cacheId"].clone()])),
@@ -473,10 +472,13 @@ impl Workbench {
                     action["command"] = resolved["command"].clone();
                 }
             }
+            let applied = match action["edit"]["edits"].as_array().is_some_and(|edits| !edits.is_empty()) {
+                true => apply_code_action_edit(&workbench, action["edit"].clone(), preview, window, cx).await,
+                false => true,
+            };
             let command = window.update(cx, |_, window, cx| {
                 workbench.update(cx, |workbench, cx| {
-                    let text_edits: Vec<Value> = action["edit"]["edits"].as_array().into_iter().flatten().filter(|edit| edit.get("textEdit").is_some()).cloned().collect();
-                    if !text_edits.is_empty() && workbench.apply_workspace_text_edits(&Value::Array(text_edits), &Value::Null, files::operations::new_undo_group(), cx).is_err() {
+                    if !applied {
                         return None;
                     }
                     let command = action["command"]["id"].as_str()?;
@@ -505,11 +507,11 @@ impl Workbench {
     }
 
     /// An action picked in the widget: it applies and an automatic request follows.
-    pub(super) fn accept_code_action(&mut self, index: usize, set: Rc<CodeActionSet>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn accept_code_action(&mut self, index: usize, set: Rc<CodeActionSet>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let item = set.all.iter().chain(&set.valid).nth(index).cloned();
         let Some(item) = item else { return };
         window.focus(&self.editor_focus, cx);
-        self.apply_code_action(item, set, true, window.window_handle(), cx).detach();
+        self.apply_code_action(item, set, true, preview, window.window_handle(), cx).detach();
     }
 
     /// `_executeCodeActionProvider`: the valid actions for a range of a model, as an Invoke with source actions,
@@ -729,7 +731,7 @@ impl Workbench {
         let set = lightbulb.set.clone();
         if set.all_ai_fixes && set.valid.len() == 1 {
             let item = set.valid[0].clone();
-            return self.apply_code_action(item, set, true, window.window_handle(), cx).detach();
+            return self.apply_code_action(item, set, true, false, window.window_handle(), cx).detach();
         }
         self.show_code_action_list(set, Anchor::Point(at), false, true, cx);
     }
@@ -1059,6 +1061,33 @@ fn documentation_from_provider(documentation: &Value, actions: &[Value], only: O
         }
     }
     None
+}
+
+/// bulkEditService.ts `apply` for a code action's edit: the Refactor Preview first with `preview` or an edit that
+/// needs confirmation; whether any edit applied (`isApplied`).
+async fn apply_code_action_edit(workbench: &gpui::WeakEntity<Workbench>, edit: Value, preview: bool, window: AnyWindowHandle, cx: &mut gpui::AsyncApp) -> bool {
+    let needs_confirmation = edit["edits"].as_array().into_iter().flatten().any(|edit| edit["metadata"]["needsConfirmation"] == true);
+    let edit = match preview || needs_confirmation {
+        false => edit,
+        true => match window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| workbench.preview_workspace_edit(&edit, window, cx))) {
+            Ok(Ok(Outcome::Ready(Ok(checked)))) => checked,
+            Ok(Ok(Outcome::Pending(receiver))) => match receiver.await {
+                Ok(Ok(checked)) => checked,
+                _ => return false,
+            },
+            _ => return false,
+        },
+    };
+    if edit["edits"].as_array().is_none_or(Vec::is_empty) {
+        return false;
+    }
+    match super::rename::apply_workspace_edit(workbench, cx, &edit).await {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("code action: {error}");
+            false
+        }
+    }
 }
 
 /// `getCodeActions` after the calls went out: each provider's actions the filter keeps, its documentation, and

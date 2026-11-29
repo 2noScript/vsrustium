@@ -77,7 +77,7 @@ fn the_editor_menu_moves_the_cursor_to_the_pointer_unless_a_selection_holds_it(c
 #[gpui::test]
 fn the_tab_menu_closes_around_the_right_clicked_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("tab-menu", &["a.txt", "b.txt", "c.txt", "d.txt"], cx);
-    let pointer = point(px(200.), px(50.));
+    let pointer = super::point_anchor(point(px(200.), px(50.)));
     workbench.update_in(cx, |workbench, window, cx| workbench.show_tab_context_menu(1, pointer, window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["Close", "Close Others", "Close to the Right", "Close Saved", "Close All", "---", "Copy Path", "Copy Relative Path", "---", "Reopen Editor With...", "---", "Reveal in Finder", "Reveal in Explorer View", "---", "(Keep Open)", "Pin", "---", "Split Right", "Split & Move >", "---", "Move into New Window", "Copy into New Window"]);
     cx.simulate_keystrokes("escape");
@@ -161,7 +161,7 @@ fn pinned_editors_go_first_and_survive_the_mass_closes(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("cmd-k shift-enter");
     assert_eq!(open_names(&workbench, cx), ["c.txt", "a.txt", "b.txt"]);
     assert_eq!(sticky(cx), [true, false, false]);
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_tab_context_menu(0, point(px(200.), px(50.)), window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_tab_context_menu(0, super::point_anchor(point(px(200.), px(50.))), window, cx));
     assert!(menu_titles(&workbench, cx).contains(&"Unpin".to_string()));
     cx.simulate_keystrokes("escape");
 
@@ -340,33 +340,20 @@ fn the_scrollbar_menu_writes_the_minimap_settings(cx: &mut TestAppContext) {
         })
     };
     workbench.update_in(cx, |workbench, window, cx| workbench.show_scrollbar_context_menu(pointer, window, cx));
-    assert_eq!(
-        menu_titles(&workbench, cx),
-        [
-            "Minimap",
-            "---",
-            "Render Characters",
-            "---",
-            "Vertical size: Proportional",
-            "Vertical size: Fill",
-            "Vertical size: Fit",
-            "---",
-            "Slider: Mouse Over",
-            "Slider: Always",
-            "---",
-            "Side: Right",
-            "Side: Left"
-        ]
-    );
-    assert_eq!(checked(cx), ["Minimap", "Render Characters", "Vertical size: Proportional", "Slider: Mouse Over", "Side: Right"]);
-    let id = workbench.read_with(cx, |workbench, _| {
-        workbench.context_menu.as_ref().unwrap().levels[0].actions.iter().find_map(|action| match action {
-            MenuAction::Command { id, title, .. } if title == "Vertical size: Fill" => Some(id.clone()),
-            _ => None,
-        })
+    assert_eq!(menu_titles(&workbench, cx), ["Minimap", "---", "Render Characters", "Vertical size >", "Slider >", "Side >"]);
+    assert_eq!(checked(cx), ["Minimap", "Render Characters"]);
+    let submenus = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().unwrap();
+        let submenus = menu.levels[0].actions.iter().filter_map(|action| if let MenuAction::Submenu { actions, .. } = action { Some(actions.clone()) } else { None });
+        submenus.collect::<Vec<_>>()
     });
+    let item = |action: &MenuAction| if let MenuAction::Command { id, title, checked, .. } = action { (id.clone(), title.clone(), *checked) } else { unreachable!() };
+    let items: Vec<Vec<(String, String, bool)>> = submenus.iter().map(|actions| actions.iter().map(item).collect()).collect();
+    let shown: Vec<Vec<(&str, bool)>> = items.iter().map(|actions| actions.iter().map(|(_, title, checked)| (title.as_str(), *checked)).collect()).collect();
+    assert_eq!(shown, [vec![("Proportional", true), ("Fill", false), ("Fit", false)], vec![("Mouse Over", true), ("Always", false)], vec![("Right", true), ("Left", false)]]);
+    let id = items[0][1].0.clone();
     cx.simulate_keystrokes("escape");
-    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(&id.unwrap(), vec![], window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(&id, vec![], window, cx));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("editor.minimap.size")), json!("fill"));
 
     workbench.update(cx, |workbench, _| workbench.update_setting("editor.minimap.enabled", json!(false)));

@@ -23,6 +23,7 @@ use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 /// `changeEditorIndentation${targetWindowId}` of the main window, whose `vscodeWindowId` is 1.
 pub const CHANGE_INDENTATION: &str = "changeEditorIndentation1";
 const NO_EDITOR: &str = "No text editor active at this time";
+const NOT_WRITABLE: &str = "The active code editor is read-only.";
 
 /// What accepting a row of a status picker does, by item handle.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,8 +98,12 @@ impl Workbench {
             workbench.run_on_active_editor(|editor| editor.trim_trailing_whitespace(trim_in_regex_and_strings), cx)
         });
         self.commands.register("editor.action.toggleTabFocusMode", |workbench, _, _, cx| {
-            // shortcut: GPUI has no screen reader announcements, so "Pressing Tab will now ..." is not read out; add one with them.
-            workbench.tab_focus_toggle = Some((workbench.tab_focus_configured(), !workbench.tab_focus_mode()));
+            let mode = !workbench.tab_focus_mode();
+            workbench.tab_focus_toggle = Some((workbench.tab_focus_configured(), mode));
+            workbench.aria_alert(match mode {
+                true => "Pressing Tab will now move focus to the next focusable element",
+                false => "Pressing Tab will now insert the tab character",
+            });
             cx.notify();
             Outcome::done()
         });
@@ -147,10 +152,12 @@ impl Workbench {
     }
 
     /// `showIndentationPicker`: the indentation actions under "change view" and "convert file".
-    // shortcut: no read-only editors exist in the port, so the "The active code editor is read-only." pick never shows.
     fn show_indentation_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editors.active().is_none() {
+        let Some(editor) = self.editors.active() else {
             return self.show_no_editor_pick(window, cx);
+        };
+        if self.readonly(&editor.document().scheme, &editor.document().path).is_some() {
+            return self.show_label_pick(NOT_WRITABLE, window, cx);
         }
         let mut rows: Vec<(Entry, StatusPick)> = INDENTATION_ACTIONS.iter().map(|(id, label)| (Entry::Item(label_item(label)), StatusPick::Command(id))).collect();
         rows.insert(3, (Entry::Separator(Some("convert file".into())), StatusPick::Nothing));
@@ -189,6 +196,9 @@ impl Workbench {
         let Some(editor) = self.editors.active() else {
             return self.show_no_editor_pick(window, cx);
         };
+        if self.readonly(&editor.document().scheme, &editor.document().path).is_some() {
+            return self.show_label_pick(NOT_WRITABLE, window, cx);
+        }
         let selected = if editor.document().eol == "\n" { 0 } else { 1 };
         let rows = vec![(Entry::Item(label_item("LF")), StatusPick::Eol(0)), (Entry::Item(label_item("CRLF")), StatusPick::Eol(1))];
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -302,7 +312,11 @@ impl Workbench {
 
     /// The single "No text editor active at this time" pick.
     fn show_no_editor_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_status_picker(QuickInput::new(0, Kind::QuickPick), vec![(Entry::Item(label_item(NO_EDITOR)), StatusPick::Nothing)], window, cx);
+        self.show_label_pick(NO_EDITOR, window, cx);
+    }
+
+    fn show_label_pick(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_status_picker(QuickInput::new(0, Kind::QuickPick), vec![(Entry::Item(label_item(label)), StatusPick::Nothing)], window, cx);
     }
 
     /// Shows a picker whose items run `picks`; separators take a pick so the handles stay row indices.
@@ -697,6 +711,18 @@ mod tests {
         pick("UTF-8", cx);
         assert_eq!(document(cx).4, "utf8");
         assert!(document(cx).0.starts_with("\u{FFFD}\u{FFFD} \0"));
+
+        let alert = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.accessibility.alert.clone().unwrap().0);
+        run("editor.action.toggleTabFocusMode", cx);
+        assert_eq!(alert(cx), "Pressing Tab will now move focus to the next focusable element");
+        run("editor.action.toggleTabFocusMode", cx);
+        assert_eq!(alert(cx), "Pressing Tab will now insert the tab character");
+
+        run("workbench.action.files.setActiveEditorReadonlyInSession", cx);
+        run(CHANGE_INDENTATION, cx);
+        assert_eq!(labels(cx), ["The active code editor is read-only."]);
+        run("workbench.action.editor.changeEOL", cx);
+        assert_eq!(labels(cx), ["The active code editor is read-only."]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

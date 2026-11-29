@@ -319,7 +319,7 @@ impl Workbench {
                     workbench.execute_command("workbench.action.keepEditor", Vec::new(), window, cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tab_context_menu(index, event.position, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tab_context_menu(index, super::editor_menus::point_anchor(event.position), window, cx)))
             .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {
                 if !workbench.prevents_mouse_close(&workbench.editors.editors[index]) {
                     drop(workbench.close_editors(vec![index], window, cx));
@@ -451,7 +451,7 @@ impl Workbench {
     }
 
     /// Each group's tabs paint their own targets: `showHover` finds the focused tab's by its id.
-    fn tab_hover_id(&self, index: usize) -> gpui::ElementId {
+    pub(super) fn tab_hover_id(&self, index: usize) -> gpui::ElementId {
         gpui::ElementId::NamedInteger(format!("tab-hover-{}", self.editors.id).into(), index as u64)
     }
 
@@ -477,10 +477,20 @@ impl Workbench {
             .child(outline.absolute().size_full())
     }
 
-    /// multiEditorTabsControl.ts keyboard accessibility: Left and Up open the previous editor, Right and Down the
-    /// next, Home and End the first and last, keeping the focus on their tab (`focusTabControl`).
-    fn editor_tab_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(active) = self.editors.active_index().filter(|_| !event.keystroke.modifiers.modified()) else { return };
+    /// multiEditorTabsControl.ts keyboard accessibility: Shift+F10 shows the tab's context menu at the tab; Left and Up
+    /// open the previous editor, Right and Down the next, Home and End the first and last, keeping the focus on their
+    /// tab (`focusTabControl`).
+    fn editor_tab_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.editors.active_index() else { return };
+        let modifiers = event.keystroke.modifiers;
+        if event.keystroke.key == "f10" && modifiers.shift && !(modifiers.control || modifiers.alt || modifiers.platform) {
+            let Some(tab) = self.painted_hover_bounds(&self.tab_hover_id(active)) else { return };
+            cx.stop_propagation();
+            return self.show_tab_context_menu(active, tab, window, cx);
+        }
+        if modifiers.modified() {
+            return;
+        }
         let last = self.editors.editors.len() - 1;
         let target = match event.keystroke.key.as_str() {
             "left" | "up" => active.checked_sub(1),
@@ -651,7 +661,7 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.show_tab_context_menu(index, event.position, window, cx);
+                workbench.show_tab_context_menu(index, super::editor_menus::point_anchor(event.position), window, cx);
             }))
             // multiEditorTabsControl.ts: a middle click closes the tab unless `preventPinnedEditorClose` keeps it.
             .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, _: &gpui::MouseUpEvent, window, cx| {

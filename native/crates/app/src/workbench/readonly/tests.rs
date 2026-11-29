@@ -97,6 +97,9 @@ fn an_edit_in_a_read_only_editor_shows_why_and_escape_closes_it(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(text(cx), "abc\ndef");
     assert!(visible(cx), "onDidAttemptReadOnlyEdit");
+    let alert = workbench.read_with(cx, |workbench, _| workbench.accessibility.alert.clone().unwrap().0);
+    let open_settings = "workbench.action.openSettings?%5B%22files.readonly%22%5D";
+    assert_eq!(alert, format!("Editor is read-only because the file was set read-only via settings. [Click here](command:{open_settings}) to configure or [toggle for this session](command:workbench.action.files.toggleActiveEditorReadonlyInSession)."));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!visible(cx), "leaveEditorMessage");

@@ -27,6 +27,19 @@ impl MessagePart {
     }
 }
 
+/// The message's markdown source, as `alert(message.value)` reads it: links as `[text](command:id?args)`.
+fn markdown_value(parts: &[MessagePart]) -> String {
+    let mut value = String::new();
+    for part in parts {
+        match &part.command {
+            None => value.push_str(&part.text),
+            Some((command, args)) if args.is_empty() => value.push_str(&format!("[{}](command:{command})", part.text)),
+            Some((command, args)) => value.push_str(&format!("[{}](command:{command}?{})", part.text, super::content_hover::encode_uri_component(&Value::from(args.clone()).to_string()))),
+        }
+    }
+    value
+}
+
 #[derive(Default)]
 pub(super) struct EditorMessages {
     current: Option<EditorMessage>,
@@ -55,8 +68,8 @@ const UI_FONT: &str = ".SystemUIFont";
 
 impl Workbench {
     /// `showMessage` at the primary cursor, revealing its line in the center when it is outside the viewport.
-    /// shortcut: GPUI has no screen reader announcements, so the message is not read out (`alert`); add one with them.
     pub(super) fn show_editor_message(&mut self, parts: Vec<MessagePart>, cx: &mut Context<Self>) {
+        self.aria_alert(&markdown_value(&parts));
         let viewport = self.editors.viewport;
         let Some(editor) = self.editors.active_mut() else { return };
         let position = editor.selection().head;

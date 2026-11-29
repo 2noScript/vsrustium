@@ -267,6 +267,7 @@ impl Workbench {
         let height_in_lines = (3 + message_lines(&marker).min(17)) as f32;
         let height_in_lines = height_in_lines.min(12f32.max(viewport.height / viewport.line_height * 0.8));
         let zone_id = editor.add_view_zone(Some(position), height_in_lines * viewport.line_height);
+        let aria_label = marker_aria_label(&marker, &editor.document().lines);
         session.widget = Some(MarkerWidget { zone_id, marker, index, total, stale: false });
         editor.set_selections(vec![Selection::caret(position)]);
         // `_showImpl.revealRange`: the line and the zone below it, the last line near the top.
@@ -277,6 +278,7 @@ impl Workbench {
         }
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
         self.host.send_selection(editor, "api");
+        self.aria_status(&aria_label);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
@@ -323,8 +325,13 @@ impl Workbench {
         let Some(widget) = session.widget.as_mut() else { return };
         let Some(editor) = self.editors.editors.iter().find(|editor| editor.model_id == session.model_id) else { return };
         let Some(zone) = editor.view_zone(widget.zone_id) else { return };
-        match session.list.find(&editor.document().uri_string(), marker_position(editor, zone.anchor.expect("marker zones follow a line"))) {
-            Some((marker, index, total)) => (widget.marker, widget.index, widget.total, widget.stale) = (marker, index, total, false),
+        let found = session.list.find(&editor.document().uri_string(), marker_position(editor, zone.anchor.expect("marker zones follow a line")));
+        match found {
+            Some((marker, index, total)) => {
+                let aria_label = marker_aria_label(&marker, &editor.document().lines);
+                (widget.marker, widget.index, widget.total, widget.stale) = (marker, index, total, false);
+                self.aria_status(&aria_label);
+            }
             None => widget.stale = true,
         }
     }
@@ -443,7 +450,6 @@ impl Workbench {
 
     /// `MessageWidget.update`: the message lines in the editor font, the source and code after the last one, then the
     /// related information, scrolled inside the body.
-    // shortcut: GPUI has no screen reader announcements, so the aria label is not read out; add one with them.
     // shortcut: the body scrolls without the 6px scrollbars of its ScrollableElement; add them with a scrollbar element.
     fn marker_message(&self, marker: &Marker, stale: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let link = self.color("textLink.activeForeground");
@@ -574,6 +580,22 @@ fn lines_len(editor: &OpenEditor) -> usize {
 fn message_lines(marker: &Marker) -> usize {
     let related = marker.related_information.as_array().map_or(0, Vec::len);
     marker.message.split('\n').count() + if related > 0 { 1 + related } else { 0 }
+}
+
+/// `MessageWidget.getAriaLabel`: the marker's line, then its severity, message and start.
+fn marker_aria_label(marker: &Marker, lines: &[String]) -> String {
+    let severity = match marker.severity {
+        8 => "Error",
+        4 => "Warning",
+        2 => "Info",
+        1 => "Hint",
+        _ => "",
+    };
+    let label = format!("{severity}: {} at {}:{}. ", marker.message, marker.start_line, marker.start_column);
+    match marker.start_line.checked_sub(1).and_then(|line| lines.get(line)) {
+        Some(line) => format!("{line}, {label}"),
+        None => label,
+    }
 }
 
 #[cfg(test)]

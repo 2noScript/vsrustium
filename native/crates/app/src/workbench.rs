@@ -1696,7 +1696,7 @@ impl Workbench {
                 .children(row_guides)
                 .when(is_cut, |row| row.opacity(0.5))
                 .when(is_selected, |row| {
-                    // shortcut: dashed, GPUI has no dotted border.
+                    // Dashed: GPUI has no dotted border.
                     // An overlay, since a border on the row would push its content 1px like a CSS border, not an outline.
                     let outline = selection_outline.filter(|_| !is_edited).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(color));
                     row.relative().bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)).children(outline)
@@ -2255,6 +2255,7 @@ mod tests {
 
         cx.simulate_keystrokes("right cmd-k cmd-b");
         assert_eq!(state(cx).0, Some(Position::new(0, 1)), "editor.action.setSelectionAnchor");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.accessibility.alert.clone().unwrap().0), "Anchor set at 1:2");
         cx.simulate_input("ab");
         assert_eq!(state(cx).0, Some(Position::new(0, 3)), "typing at the anchor pushes it");
         cx.simulate_keystrokes("escape");
