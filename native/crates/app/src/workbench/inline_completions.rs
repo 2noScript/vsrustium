@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
-use crate::editor::injected_text::{InjectedText, InjectionOwner};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, char_column, utf16_column};
 use crate::ghost_text::{GhostText, GhostTextMode, Replacement, compute_ghost_text, end_positions_after_applying, inline_completion_is_visible, remove_common_prefix, remove_common_prefix_and_suffix, secondary_edits};
 use crate::language_features::Candidate;
@@ -467,7 +467,7 @@ impl Workbench {
             for part in &ghost.parts {
                 let mut part_lines = part.text.split('\n');
                 let first = part_lines.next().unwrap_or_default();
-                injections.push(InjectedText { position: Position::new(ghost.line, part.column), columns: first.chars().count() as f32, content: first.into(), owner: InjectionOwner::GhostText, id: injections.len(), at_range_start: false });
+                injections.push(InjectedText { position: Position::new(ghost.line, part.column), columns: first.chars().count() as f32, content: first.into(), wrap: WrapWidth::Chars, owner: InjectionOwner::GhostText, id: injections.len(), at_range_start: false });
                 extra_lines.extend(part_lines.map(String::from));
             }
             // `additionalLinesOriginalSuffix`: the rest of the line after a multi-line ghost text moves to its last line.

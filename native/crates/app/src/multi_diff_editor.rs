@@ -11,7 +11,7 @@ use std::rc::Rc;
 use diff::{DiffOptions, LineRange};
 use serde_json::{Value, json};
 
-use crate::diff_editor::unchanged_regions::UnchangedRegion;
+use crate::diff_editor::unchanged_regions::{OutlineSymbol, UnchangedDrag, UnchangedRegion};
 use crate::diff_editor::{ComputedDiff, Side, ZoneSide, additional_heights, range_alignment};
 use crate::editor::{OpenEditor, Position, Selection, split_query, uri_string, uri_value};
 
@@ -49,6 +49,8 @@ pub struct MultiDiffInput {
     pub file_list_focus: Option<FileListRow>,
     /// The file list tree's collapsed folders, relative to its root.
     pub collapsed_folders: HashSet<PathBuf>,
+    /// The file and the unchanged region bar the pointer drags.
+    pub unchanged_drag: Option<(usize, UnchangedDrag)>,
 }
 
 /// A row of the file list: a file by its index, or a tree folder by its path relative to the tree's root.
@@ -84,6 +86,9 @@ pub struct FileDiff {
     pub synced_scroll: f32,
     /// findWidget.ts `_showViewZone`: the whitespace above line 1 (original, modified) of a side whose find widget shows.
     pub find_space: (f32, f32),
+    /// The breadcrumbs source: the modified model's outline and the model version it was asked for.
+    pub symbols: Vec<OutlineSymbol>,
+    pub symbols_version: Option<u32>,
 }
 
 /// One row of a file's diff: lines of the original and modified models (0-based) drawn side by side, `None` where
@@ -112,7 +117,7 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new() }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None }
     }
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.
@@ -286,7 +291,7 @@ pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32) -> f3
 
 impl FileDiff {
     pub fn new(original: Option<Side>, modified: Option<Side>, go_to_file: Option<Value>) -> Self {
-        FileDiff { original, modified, go_to_file, go_to_file_title: None, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.) }
+        FileDiff { original, modified, go_to_file, go_to_file_title: None, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.), symbols: Vec::new(), symbols_version: None }
     }
 
     pub fn editor(&self, side: ZoneSide) -> Option<&OpenEditor> {

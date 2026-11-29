@@ -130,6 +130,8 @@ pub fn right(lines: &[String], position: Position) -> Position {
 /// `MoveOperations.vertical` on view lines: keeps the visible column, plus what the line could not hold
 /// (`leftover`, negative after a jump to the end of the last line), and moves to the document's
 /// edge when there is no line to go to. Lines in `hidden` are folded away and skipped.
+// shortcut: visible columns count the model text only, where upstream's view line also counts the injected chars
+// before the column; a move past an inlay hint lands that many columns off.
 pub fn vertical(lines: &[String], hidden: &[Range<usize>], position: Position, leftover: isize, down: bool, tab_size: usize) -> (Position, isize) {
     let visible_of = |position: Position| super::logical_visible_column(&lines[position.line], position.column, tab_size) as isize;
     let visible = visible_of(position) + leftover;

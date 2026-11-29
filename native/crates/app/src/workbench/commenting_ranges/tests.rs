@@ -33,7 +33,7 @@ fn a_commenting_range_click_creates_a_template_thread(cx: &mut TestAppContext) {
     let line3 = json!({ "startLineNumber": 3, "startColumn": 1, "endLineNumber": 3, "endColumn": 1 });
     request("$createCommentThread", vec![json!(1), json!(9), json!("t"), resource.clone(), line3, json!([]), json!({ "value": "test.ext" }), json!(true)], cx);
     request("$updateCommentThread", vec![json!(1), json!(9), json!("t"), resource, json!({ "collapseState": 1 })], cx);
-    let replying = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.reply.as_ref().map(|reply| reply.thread));
+    let replying = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.forms.first().map(|form| form.thread));
     assert_eq!(replying(cx), Some(9), "the template opens its reply form");
 
     // The reference keeps a new template open on Escape (port/notes.md, milestone 20 comment Escape).

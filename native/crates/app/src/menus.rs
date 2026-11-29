@@ -132,6 +132,7 @@ pub enum MenuId {
     CommentThreadActions,
     CommentTitle,
     CommentActions,
+    CommentsViewThreadActions,
     TerminalStickyScrollContext,
     /// A `contributes.submenus` entry, `MenuId.for('api:<id>')`, by registration order.
     Api(usize),
@@ -854,7 +855,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 40] = [
+const API_MENUS: [(&str, MenuId); 41] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -895,6 +896,7 @@ const API_MENUS: [(&str, MenuId); 40] = [
     ("comments/commentThread/context", MenuId::CommentThreadActions),
     ("comments/comment/title", MenuId::CommentTitle),
     ("comments/comment/context", MenuId::CommentActions),
+    ("commentsView/commentThread/context", MenuId::CommentsViewThreadActions),
 ];
 
 /// The `icon` of each `contributes.commands` entry with one: a `$(codicon)` name, or the light and dark image paths.
@@ -906,6 +908,10 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons.insert("workbench.action.localHistory.restoreViaEditor".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.revertLocalChanges".to_string(), CommandIcon::Codicon("discard".into()));
+    // testing icons.ts: a test row's inline actions.
+    for (id, icon) in [("testing.run", "run"), ("testing.debug", "debug-alt-small"), ("testing.coverage", "run-coverage")] {
+        icons.insert(id.to_string(), CommandIcon::Codicon(icon.into()));
+    }
     // notebookIcons.ts: the cell toolbar's buttons.
     let notebook_icons = [
         ("notebook.section.runCells", "play"),
@@ -969,8 +975,13 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         for (key, entries) in menus {
             let Some(entries) = entries.as_array().filter(|entries| entries.iter().all(is_valid_item)) else { continue };
             let api_menu = API_MENUS.iter().find(|(api_key, _)| api_key == key).map(|(_, menu)| *menu);
-            // menusExtensionPoint.ts: `editor/content` is `proposed: 'contribEditorContentMenu'`.
-            if key == "editor/content" && !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|proposal| proposal == "contribEditorContentMenu")) {
+            // menusExtensionPoint.ts: the `proposed` menus need their API proposal.
+            let proposal = match key.as_str() {
+                "editor/content" => Some("contribEditorContentMenu"),
+                "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
+                _ => None,
+            };
+            if proposal.is_some_and(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {
                 continue;
             }
             let Some(menu) = api_menu.or_else(|| submenus.iter().find(|(id, ..)| id == key).map(|(_, menu, _)| *menu)) else { continue };

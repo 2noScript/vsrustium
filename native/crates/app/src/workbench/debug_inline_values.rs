@@ -13,7 +13,7 @@ use super::Workbench;
 use super::content_hover::{Anchor, Part, PartContent, Participant};
 use crate::debug::session::{StackFrame, Variable};
 use crate::editor::in_place_replace::DEFAULT_WORD_REGEXP;
-use crate::editor::injected_text::{InjectedText, InjectionOwner};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{OpenEditor, Position, TextDocument, char_column};
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
@@ -150,7 +150,7 @@ impl Workbench {
         for (line, text) in values {
             let content = inline_value_content(&text, max_columns);
             let position = Position::new(line, editor.document().lines[line].chars().count());
-            injections.push(InjectedText { position, columns: content.chars().count() as f32, content, owner: InjectionOwner::DebugInlineValue, id: texts.len(), at_range_start: false });
+            injections.push(InjectedText { position, columns: content.chars().count() as f32, content, wrap: WrapWidth::Chars, owner: InjectionOwner::DebugInlineValue, id: texts.len(), at_range_start: false });
             texts.push(text);
         }
         editor.set_injected_text(InjectionOwner::DebugInlineValue, injections);

@@ -422,6 +422,8 @@ impl Workbench {
         // simpleCommentEditor.ts `ctxCommentEditorFocused`.
         let comment_editor = self.editors.active().is_some_and(|editor| editor.document().scheme == super::comments::INPUT_SCHEME);
         context.insert("commentEditorFocused".into(), json!(editor_focused && comment_editor));
+        // commentThreadWidget.ts `CommentContextKeys.commentFocused`: the focus is in a thread's comments.
+        context.insert("commentFocused".into(), json!(self.comments.thread_focus.is_focused(window)));
         // walkThroughPart.ts WALK_THROUGH_FOCUS: the page's content element, not one of its editors, has the focus.
         if self.playground_focused(window) {
             context.insert("interactivePlaygroundFocus".into(), json!(true));
@@ -456,6 +458,7 @@ impl Workbench {
         self.word_wrap_context(&mut context);
         self.action_widget_context(&mut context);
         self.problems_context(window, &mut context);
+        self.comments_filter_context(window, &mut context);
         self.view_containers_context(&mut context);
         self.refactor_preview_context(&mut context);
         self.modal_group_context(window, &mut context);

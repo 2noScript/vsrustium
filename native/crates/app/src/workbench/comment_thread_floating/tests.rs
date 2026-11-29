@@ -89,7 +89,7 @@ fn a_floating_thread_is_placed_by_its_code_and_keeps_where_the_user_moved_it(cx:
         workbench.focus_code_editor(text_editor, window, cx);
     });
     cx.run_until_parked();
-    assert!(workbench.read_with(cx, |workbench, _| workbench.comments.reply.is_none()));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.comments.forms.is_empty()));
 
     set_style(&workbench, "inline", cx);
     let zones = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().view_zones.len());

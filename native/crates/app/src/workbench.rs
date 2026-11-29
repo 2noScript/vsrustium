@@ -435,10 +435,6 @@ pub struct Workbench {
     /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
     pub(crate) file_system_providers: HashSet<String>,
     pub editor_focus: FocusHandle,
-    /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
-    merge_input_focus: [FocusHandle; 2],
-    /// The window x of each merge input pane's lines, for a press's column.
-    merge_input_left: [Rc<Cell<f32>>; 2],
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
@@ -598,6 +594,7 @@ impl Render for Workbench {
         self.update_diff_editor();
         self.update_merge_editor(cx);
         self.update_diff_symbols(cx);
+        self.update_multi_diff_symbols(cx);
         self.update_quick_diff(cx);
         self.follow_active_editor_repository();
         self.update_timeline(cx);
@@ -608,6 +605,7 @@ impl Render for Workbench {
         self.track_dirty_text_files(cx);
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
+        self.render_notebook_cell_lists();
         self.follow_content_hover_editor(window, cx);
         self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
@@ -806,8 +804,6 @@ impl Workbench {
             urls: url_handler::Urls::default(),
             file_system_providers: HashSet::new(),
             editor_focus: cx.focus_handle(),
-            merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
-            merge_input_left: Default::default(),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
@@ -1654,7 +1650,7 @@ impl Workbench {
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {
-            return self.testing_side_bar(cx).children(self.testing_contributed_sections(window, cx));
+            return self.testing_side_bar(window, cx).children(self.testing_contributed_sections(window, cx));
         }
         let has_folder = self.folder.as_ref().is_some_and(|tree| !tree.workspace.folders.is_empty());
         self.explorer_view_container(window, cx)

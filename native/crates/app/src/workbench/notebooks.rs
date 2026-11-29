@@ -787,7 +787,7 @@ impl Workbench {
         let mut opened = Vec::new();
         for (tab_model_id, notebook) in tabs {
             if notebooks.editor(tab_model_id).is_none() {
-                notebooks.editors.push(NotebookEditor { tab_model_id, id: format!("$notebookEditor{tab_model_id}"), notebook, focus: 0, selections: vec![(0, 1)], input_focused: false, visible_ranges: None });
+                notebooks.editors.push(NotebookEditor { tab_model_id, id: format!("$notebookEditor{tab_model_id}"), notebook, focus: 0, selections: vec![(0, 1)], input_focused: false, visible_ranges: None, cell_list: Default::default() });
                 opened.push(tab_model_id);
             }
         }
@@ -1374,7 +1374,8 @@ pub(crate) fn notebook_cells<'a>(notebooks: &notebook::Notebooks, editors: &'a c
     let Some(model) = notebooks.editor(tab.model_id).and_then(|editor| notebooks.model(&editor.notebook)) else { return Vec::new() };
     // An interactive window's input editor is a code editor too (interactiveEditor.ts `_inputEditor`).
     let input = notebooks.interactives.iter().find(|interactive| interactive.notebook == model.uri_string() && !interactive.repl).map(|interactive| &interactive.input);
-    model.cells.iter().map(|cell| &cell.uri).chain(input).filter_map(|uri| uri_parts(uri).ok()).filter_map(|(scheme, path)| editors.model(scheme, &path)).collect()
+    let cell_list = &notebooks.editor(tab.model_id).expect("found above").cell_list;
+    model.cells.iter().filter(|cell| cell_list.has_editor(cell.handle)).map(|cell| &cell.uri).chain(input).filter_map(|uri| uri_parts(uri).ok()).filter_map(|(scheme, path)| editors.model(scheme, &path)).collect()
 }
 
 /// A contributed or registered notebook type (`NotebookProviderInfo`).

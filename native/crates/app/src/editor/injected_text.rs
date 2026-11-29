@@ -1,8 +1,7 @@
 //! Injected text (model.ts `InjectedTextOptions`, modelLineProjectionData.ts): text an editor shows between a model
 //! line's chars without it being in the model (inlay hints, color boxes, ghost text). It moves every later x of
-//! its line right, so every x of a model column goes through `LineLayout`.
-// shortcut: the cursor keeps model positions, so a cursor at an injection always draws before it, where upstream's
-// view positions also stop after it (`InjectedTextCursorStops`); needs view positions in the cursor moves.
+//! its line right, so every x of a model column goes through `LineLayout`. A cursor head keeps its model position
+//! plus how many injections at its column it sits after (upstream's view position).
 
 use super::cursor::Position;
 use super::folding::tracked;
@@ -22,6 +21,76 @@ pub enum InjectionOwner {
     DebugInlineValue,
 }
 
+impl InjectionOwner {
+    /// The `InjectedTextCursorStops` of the owner's injections: an inlay hint's last part `Right`, ghost text `Left`,
+    /// a color box and the progress room the default `Both`. Decoration content is CSS content upstream, outside
+    /// the view positions, so the cursor stays before it.
+    fn cursor_stops(self) -> CursorStops {
+        match self {
+            InjectionOwner::InlayHint => CursorStops::Right,
+            // A debug inline value's `InjectedTextCursorStops.None` sits at the line's end, where Left is the one stop.
+            InjectionOwner::GhostText | InjectionOwner::DecorationContent | InjectionOwner::DebugInlineValue => CursorStops::Left,
+            InjectionOwner::Color | InjectionOwner::InlineProgress => CursorStops::Both,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CursorStops {
+    Left,
+    Right,
+    Both,
+}
+
+impl CursorStops {
+    fn left(self) -> bool {
+        self != CursorStops::Right
+    }
+
+    fn right(self) -> bool {
+        self != CursorStops::Left
+    }
+}
+
+/// `normalizeOffsetInInputWithInjectionsAroundInjections` with `PositionAffinity.None` over the injections at one
+/// column: a position `past` of them (clamped to all) moves to where a cursor may rest, also as a count.
+pub fn cursor_stop(stops: &[CursorStops], past: usize) -> usize {
+    let past = past.min(stops.len());
+    if stops.is_empty() {
+        return 0;
+    }
+    let index = past.saturating_sub(1);
+    if past > 0 && stops[index].right() {
+        return past;
+    }
+    if stops[index].left() {
+        return index;
+    }
+    let mut result = index;
+    for previous in (0..index).rev() {
+        if stops[previous].right() {
+            break;
+        }
+        result -= 1;
+        if stops[previous].left() {
+            break;
+        }
+    }
+    result
+}
+
+/// How monospaceLineBreaksComputer.ts measures an injected text when wrapping; the drawn width does not count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WrapWidth {
+    /// Each injected char its own column width, whatever font draws it.
+    Chars,
+    /// `widthInEm`: one piece `columns` wide that never breaks.
+    Fixed,
+    /// An inlay hint: its label chars between its `paddingLeft` and `paddingRight` whitespace (width-only
+    /// injections) of these columns; the `editor.inlayHints.padding` box and font size do not count.
+    Hint { left: f32, right: f32 },
+}
+
 /// One injected text before the char at `position` (after the line's last char at its length).
 #[derive(Clone, Debug, PartialEq)]
 pub struct InjectedText {
@@ -30,6 +99,7 @@ pub struct InjectedText {
     pub columns: f32,
     /// `InjectedTextOptions.content`: the injected chars, which the tab stops after them count (`_renderLine`).
     pub content: String,
+    pub wrap: WrapWidth,
     pub owner: InjectionOwner,
     /// The owner's index of what it drew here.
     pub id: usize,
@@ -90,6 +160,13 @@ impl LineLayout {
         self.text_x[column] + self.injected_before(column, false)
     }
 
+    /// A cursor at `column` after `past` of the injections there.
+    pub fn cursor_x(&self, column: usize, past: usize) -> f32 {
+        let column = column.min(self.len());
+        let at_column = self.injections.iter().filter(|(at, _)| *at == column).take(past).map(|(_, width)| width).sum::<f32>();
+        self.x(column) + at_column
+    }
+
     /// `PositionAffinity.Right`: where the char at `column` starts, after the injections at it.
     pub fn char_x(&self, column: usize) -> f32 {
         let column = column.min(self.len());
@@ -98,6 +175,8 @@ impl LineLayout {
 
     /// `convertModelRangeToViewRange`: an empty range sits before the injections at it; a range starts after
     /// the injections at its start and ends before the ones at its end.
+    // shortcut: a selection whose head sits after an injection at its end still ends before it, where upstream's view
+    // range covers it; take the head's `past` here when selections over hints matter.
     pub fn range(&self, start: usize, end: usize) -> (f32, f32) {
         match start == end {
             true => (self.x(start), self.x(start)),
@@ -112,6 +191,8 @@ impl LineLayout {
 
     /// The model column nearest to `x` for a click: a char takes the clicks up to its middle, a click on an
     /// injection goes to its column.
+    // shortcut: a click on an injection lands before it, where upstream lands after an inlay hint or color box when
+    // the click is past the middle of its last char; return a `past` count when clicks on hints matter.
     pub fn column_at(&self, x: f32) -> usize {
         for column in 0..self.len() {
             let start = self.char_x(column);
@@ -147,6 +228,25 @@ impl OpenEditor {
         let first = self.injected_text.partition_point(|injection| injection.position.line < line);
         let count = self.injected_text[first..].partition_point(|injection| injection.position.line == line);
         &self.injected_text[first..first + count]
+    }
+
+    /// How many injections at cursor `index`'s head it sits after: set by the last cursor move while the cursors
+    /// stay where it left them, the injections there since then counted again.
+    pub fn head_past_injections(&self, index: usize) -> usize {
+        let head = self.selections[index].head;
+        let Some((selections, heads)) = &self.past_injections else { return 0 };
+        let past = if *selections == self.selections { heads.iter().find(|(at, _)| *at == head).map_or(0, |(_, past)| *past) } else { 0 };
+        cursor_stop(&self.cursor_stops(head), past)
+    }
+
+    /// After a cursor move: each head (position, injections past it, `usize::MAX` for all) at its cursor stop.
+    pub(super) fn set_heads_past_injections(&mut self, heads: impl IntoIterator<Item = (Position, usize)>) {
+        let heads: Vec<_> = heads.into_iter().map(|(head, past)| (head, cursor_stop(&self.cursor_stops(head), past))).filter(|(_, past)| *past > 0).collect();
+        self.past_injections = (!heads.is_empty()).then(|| (self.selections.clone(), heads));
+    }
+
+    fn cursor_stops(&self, position: Position) -> Vec<CursorStops> {
+        self.injected_text_on(position.line).iter().filter(|injection| injection.position.column == position.column).map(|injection| injection.owner.cursor_stops()).collect()
     }
 
     /// The x of every column of model line `line`.

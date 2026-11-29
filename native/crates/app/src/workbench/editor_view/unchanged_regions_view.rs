@@ -80,23 +80,10 @@ impl Workbench {
         if input.symbols_version == Some(version) {
             return;
         }
-        let uri = modified.document().uri();
-        let language = modified.document().language_id.clone();
-        let candidate = crate::language_features::Candidate { uri: &uri, language: &language };
-        let calls: Vec<_> = self
-            .language_features
-            .ordered("$registerDocumentSymbolProvider", &candidate)
-            .iter()
-            .map(|registration| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone(), json!({})]))
-            .collect();
+        let outline = self.outline_symbols(modified);
         self.editors.diffs.get_mut(&id).expect("found above").symbols_version = Some(version);
         cx.spawn(async move |workbench, cx| {
-            let mut symbols: Vec<OutlineSymbol> = Vec::new();
-            for call in calls {
-                if let Ok(Ok(answer)) = call.await {
-                    flatten_symbols(&answer, &mut symbols);
-                }
-            }
+            let symbols = outline.await;
             let _ = workbench.update(cx, |workbench, cx| {
                 if let Some(input) = workbench.editors.diffs.get_mut(&id).filter(|input| input.symbols_version == Some(version)) {
                     input.symbols = symbols;
@@ -105,6 +92,28 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// The outline of `model`: every document symbol provider's symbols, flattened.
+    pub(super) fn outline_symbols(&self, model: &crate::editor::OpenEditor) -> impl std::future::Future<Output = Vec<OutlineSymbol>> + 'static {
+        let uri = model.document().uri();
+        let language = model.document().language_id.clone();
+        let candidate = crate::language_features::Candidate { uri: &uri, language: &language };
+        let calls: Vec<_> = self
+            .language_features
+            .ordered("$registerDocumentSymbolProvider", &candidate)
+            .iter()
+            .map(|registration| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone(), json!({})]))
+            .collect();
+        async move {
+            let mut symbols = Vec::new();
+            for call in calls {
+                if let Ok(Ok(answer)) = call.await {
+                    flatten_symbols(&answer, &mut symbols);
+                }
+            }
+            symbols
+        }
     }
 
     fn change_unchanged_regions(&mut self, change: impl FnOnce(&mut DiffInput), cx: &mut Context<Self>) {
@@ -140,15 +149,7 @@ impl Workbench {
         let id = |part: &str| gpui::SharedString::from(format!("diff-hidden-lines-{side:?}-{index}-{part}"));
         let focus = self.color("focusBorder");
         let dragged = input.unchanged_drag.filter(|drag| drag.region == index);
-        let can_move_top = |top: bool| if top { region.visible_top > 0 } else { !region.is_fully_revealed() };
-        let can_move_bottom = |top: bool| if top { !region.is_fully_revealed() } else { region.visible_bottom > 0 };
         let bar = |top: bool| {
-            let cursor = match (can_move_top(top), can_move_bottom(top)) {
-                (true, true) => CursorStyle::ResizeUpDown,
-                (true, false) => CursorStyle::ResizeUp,
-                (false, true) => CursorStyle::ResizeDown,
-                (false, false) => CursorStyle::Arrow,
-            };
             let title = if top { "Click or drag to show more above" } else { "Click or drag to show more below" };
             let fill = div().absolute().left_0().right_0().top(px(4.)).h(px(4.));
             let fill = match dragged.filter(|drag| drag.top == top) {
@@ -164,7 +165,7 @@ impl Workbench {
                 .right_0()
                 .top(px(if top { -6. } else { PLACEHOLDER_HEIGHT - 6. }))
                 .h(px(BAR_BOX))
-                .cursor(cursor)
+                .cursor(bar_cursor(region, top))
                 .child(fill)
                 .child(self.hover_target(id(if top { "top-hover" } else { "bottom-hover" }), HoverContent::Text(title.into()), HoverOptions::mouse()))
                 .on_mouse_down(
@@ -217,17 +218,16 @@ impl Workbench {
                         workbench.change_unchanged_regions(|input| input.unchanged[index].show_all(), cx);
                     }
                 }));
-            let row = div().flex_1().min_w_0().flex().justify_center().items_center().whitespace_nowrap().child(label).children(self.unchanged_breadcrumbs(input, index, cx));
+            let row = div().flex_1().min_w_0().flex().justify_center().items_center().whitespace_nowrap().child(label).children(self.unchanged_breadcrumbs(&input.symbols, region, &format!("diff-breadcrumb-{index}"), reveal_in_active_diff, cx));
             center = center.child(div().w(px(content_left)).flex_none().flex().items_center().justify_center().child(unfold)).child(row);
         }
-        div().relative().h(px(PLACEHOLDER_HEIGHT)).flex_none().child(center).child(top_bar).child(bottom_bar).when(dragged.is_some(), |zone| zone.child(self.unchanged_drag_listener(cx)))
+        div().relative().h(px(PLACEHOLDER_HEIGHT)).flex_none().child(center).child(top_bar).child(bottom_bar).when(dragged.is_some(), |zone| zone.child(self.unchanged_drag_listener(Self::drag_unchanged_bar, Self::release_unchanged_bar, cx)))
     }
 
     /// The breadcrumbs of the hidden range (diffEditorBreadcrumbs contribution): the symbols starting in it and ending
-    /// after it, outermost first, each revealing its line on click.
-    fn unchanged_breadcrumbs(&self, input: &DiffInput, index: usize, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let region = input.unchanged[index];
-        let items = if region.is_fully_revealed() { Vec::new() } else { breadcrumb_items(&input.symbols, region.hidden_modified()) };
+    /// after it, outermost first, each revealing its line (1-based, modified) with `reveal` on click.
+    pub(super) fn unchanged_breadcrumbs(&self, symbols: &[OutlineSymbol], region: UnchangedRegion, id: &str, reveal: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let items = if region.is_fully_revealed() { Vec::new() } else { breadcrumb_items(symbols, region.hidden_modified()) };
         if items.is_empty() {
             return Vec::new();
         }
@@ -237,8 +237,13 @@ impl Workbench {
         for (position, item) in items.into_iter().enumerate() {
             let line = item.start_line;
             let name = item.name.clone();
+            let reveal = reveal.clone();
             let mut crumb = div()
-                .id(gpui::SharedString::from(format!("diff-breadcrumb-{index}-{position}")))
+                .id(gpui::SharedString::from(format!("{id}-{position}")))
+                .debug_selector({
+                    let selector = format!("{id}-{position}");
+                    move || selector
+                })
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -250,14 +255,7 @@ impl Workbench {
                     MouseButton::Left,
                     cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        workbench.change_unchanged_regions(
-                            |input| {
-                                if let Some(region) = input.unchanged.iter_mut().find(|region| region.hidden_modified().contains(line)) {
-                                    region.show_modified_line(line, RevealPreference::FromBottom);
-                                }
-                            },
-                            cx,
-                        );
+                        reveal(workbench, line, cx);
                     }),
                 );
             if position + 1 < count {
@@ -270,7 +268,7 @@ impl Workbench {
 
     /// Window mouse listeners while a bar is dragged: each line height of movement shows or hides one line; a release
     /// without movement shows the reveal line count.
-    fn unchanged_drag_listener(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn unchanged_drag_listener(&self, on_move: fn(&mut Self, f32, &mut Context<Self>), on_release: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) -> impl IntoElement {
         let workbench = cx.entity();
         canvas(
             |_, _, _| {},
@@ -278,13 +276,13 @@ impl Workbench {
                 let moved = workbench.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble {
-                        moved.update(cx, |workbench, cx| workbench.drag_unchanged_bar(f32::from(event.position.y), cx));
+                        moved.update(cx, |workbench, cx| on_move(workbench, f32::from(event.position.y), cx));
                     }
                 });
                 let released = workbench.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                        released.update(cx, |workbench, cx| workbench.release_unchanged_bar(cx));
+                        released.update(cx, on_release);
                     }
                 });
             },
@@ -335,7 +333,33 @@ impl Workbench {
         region.show_more_below(reveal);
         self.set_visible_bottom(drag.region, region.visible_bottom, cx);
     }
+}
 
+/// style.css `canMoveTop` and `canMoveBottom`: the resize cursor of a region's top or bottom bar.
+pub(super) fn bar_cursor(region: UnchangedRegion, top: bool) -> CursorStyle {
+    let can_move_top = if top { region.visible_top > 0 } else { !region.is_fully_revealed() };
+    let can_move_bottom = if top { !region.is_fully_revealed() } else { region.visible_bottom > 0 };
+    match (can_move_top, can_move_bottom) {
+        (true, true) => CursorStyle::ResizeUpDown,
+        (true, false) => CursorStyle::ResizeUp,
+        (false, true) => CursorStyle::ResizeDown,
+        (false, false) => CursorStyle::Arrow,
+    }
+}
+
+/// A breadcrumb's `_revealModifiedHiddenLine` in the active diff editor.
+fn reveal_in_active_diff(workbench: &mut Workbench, line: usize, cx: &mut Context<Workbench>) {
+    workbench.change_unchanged_regions(
+        |input| {
+            if let Some(region) = input.unchanged.iter_mut().find(|region| region.hidden_modified().contains(line)) {
+                region.show_modified_line(line, RevealPreference::FromBottom);
+            }
+        },
+        cx,
+    );
+}
+
+impl Workbench {
     /// The `diff-unchanged-lines` background of a line in an unchanged region.
     pub(super) fn unchanged_line_background(&self, unchanged: &[UnchangedRegion], side: ZoneSide, line: usize) -> Option<Div> {
         unchanged.iter().find(|region| match side {

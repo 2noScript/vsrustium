@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::cursor::{self, Position, Selection};
-use super::injected_text::{InjectedText, LineLayout};
+use super::injected_text::{InjectedText, LineLayout, WrapWidth};
 use super::{OpenEditor, folding, minimap::is_full_width_character};
 
 /// The `wordWrapBreakBeforeCharacters` and `wordWrapBreakAfterCharacters` defaults (editorOptions.ts); they have no
@@ -118,34 +118,53 @@ impl LineBreaks {
     }
 }
 
-/// One char of a line with its injected text applied (`applyInjectedText`): an injected char takes its share of
-/// the injection's drawn width, a width-only injection (`c` none, inlay hint padding) all of it.
-struct Unit {
+/// One char of a line with its injected text applied (`applyInjectedText`), or a width-only piece of injected text
+/// (`c` none: inlay hint whitespace, a `widthInEm` box, which `fixed` gives the chars of for the tab stops).
+struct Unit<'a> {
     column: usize,
     c: Option<char>,
-    injected_width: Option<f64>,
-    /// The drawn width of the injected chars at `column` before this one.
+    fixed: &'a str,
+    /// The width wrapping counts when not the char's own column width.
+    wrap_width: Option<f64>,
+    /// The drawn width of an injected unit: the injection's, its chars sharing it evenly.
+    drawn: Option<f64>,
+    /// The drawn width of the injected units at `column` before this one.
     injected_before: f64,
 }
 
-/// `text` with `injections` (char column, width in columns, content, by column) applied, as units.
-// shortcut: an injection's chars share its drawn width evenly, an inlay hint's padding with them, where upstream's
-// monospaceLineBreaksComputer.ts wraps without the padding; a break inside a padded hint is off by up to its padding.
-fn line_units(text: &str, injections: &[(usize, f32, &str)]) -> Vec<Unit> {
+/// `text` with `injections` (by column) applied, as units.
+// shortcut: an injection's chars share its drawn width evenly, so a view line starting inside an inlay hint in a
+// smaller font or with the padding box draws it off by that difference; upstream's DOM splits the spans.
+fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
     let mut units = Vec::new();
     let mut pending = injections.iter().peekable();
     for (column, c) in text.chars().map(Some).chain([None]).enumerate() {
         let mut injected_before = 0.;
-        while let Some(&(_, width, content)) = pending.next_if(|(at, ..)| *at == column) {
-            let share = width as f64 / content.chars().count().max(1) as f64;
-            let chars: Vec<Option<char>> = if content.is_empty() { vec![None] } else { content.chars().map(Some).collect() };
-            for injected in chars {
-                units.push(Unit { column, c: injected, injected_width: Some(share), injected_before });
-                injected_before += share;
+        let mut push = |units: &mut Vec<Unit<'a>>, c, fixed, wrap_width, drawn: f64| {
+            units.push(Unit { column, c, fixed, wrap_width, drawn: Some(drawn), injected_before });
+            injected_before += drawn;
+        };
+        while let Some(injection) = pending.next_if(|injection| injection.position.column == column) {
+            let (columns, chars) = (injection.columns as f64, injection.content.chars().count());
+            match injection.wrap {
+                WrapWidth::Fixed => push(&mut units, None, injection.content.as_str(), Some(columns), columns),
+                WrapWidth::Chars if chars == 0 => push(&mut units, None, "", Some(0.), columns),
+                WrapWidth::Chars => injection.content.chars().for_each(|c| push(&mut units, Some(c), "", None, columns / chars as f64)),
+                WrapWidth::Hint { left, right } => {
+                    let (left, right) = (left as f64, right as f64);
+                    if left > 0. {
+                        push(&mut units, None, "", Some(left), left);
+                    }
+                    let share = (columns - left - right) / chars.max(1) as f64;
+                    injection.content.chars().for_each(|c| push(&mut units, Some(c), "", None, share));
+                    if right > 0. {
+                        push(&mut units, None, "", Some(right), right);
+                    }
+                }
             }
         }
         if c.is_some() {
-            units.push(Unit { column, c, injected_width: None, injected_before });
+            units.push(Unit { column, c, fixed: "", wrap_width: None, drawn: None, injected_before });
         }
     }
     units
@@ -155,8 +174,8 @@ fn line_units(text: &str, injections: &[(usize, f32, &str)]) -> Vec<Unit> {
 /// measures in pixels because injected text can ask for any width; without injected text a char's pixel width is
 /// its column width times `typicalHalfwidthCharacterWidth`, so this measures in columns. Offsets count chars, where
 /// upstream counts UTF-16 units: a char past U+FFFF is one char here and two units there, and both never split it.
-/// `injections` are (char column, width in columns, content) of the injected text, by column.
-pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, injections: &[(usize, f32, &str)]) -> Option<LineBreaks> {
+/// `injections` are the line's injected text, by column.
+pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, injections: &[InjectedText]) -> Option<LineBreaks> {
     let units = line_units(text, injections);
     if units.len() <= 1 {
         return None;
@@ -198,9 +217,12 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
     let mut prev_class = CharClass::None;
     for (i, unit) in units.iter().enumerate() {
         let class = class_of(unit.c);
-        let char_columns = unit.c.map_or(0., |c| char_width(c, tab_visible));
+        let char_columns = match unit.c {
+            Some(c) => char_width(c, tab_visible),
+            None => unit.fixed.chars().fold(0., |columns, c| columns + char_width(c, tab_visible + columns)),
+        };
         tab_visible += char_columns;
-        let width = unit.injected_width.unwrap_or(char_columns);
+        let width = unit.wrap_width.unwrap_or(char_columns);
         if i == 0 {
             (visible, prev_class) = (width, class);
             continue;
@@ -231,16 +253,18 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
         return None;
     }
     let (mut offsets, mut injected): (Vec<usize>, Vec<f32>) = breaks.iter().map(|&i| (units[i].column, units[i].injected_before as f32)).unzip();
-    let trailing: f64 = units.iter().filter(|unit| unit.column == model_chars.len()).filter_map(|unit| unit.injected_width).sum();
+    let trailing: f64 = units.iter().filter(|unit| unit.column == model_chars.len()).filter_map(|unit| unit.drawn).sum();
     offsets.push(model_chars.len());
     injected.push(trailing as f32);
     visible_columns.push(visible);
     Some(LineBreaks { offsets, injected, visible_columns, wrapped_indent })
 }
 
-/// The (column, width, content) of the injected texts on `line`, from all of them by position.
-fn line_injections(injected: &[InjectedText], line: usize) -> Vec<(usize, f32, &str)> {
-    injected.iter().filter(|injection| injection.position.line == line).map(|injection| (injection.position.column, injection.columns, injection.content.as_str())).collect()
+/// The injected texts on `line`, from all of them by position.
+fn line_injections(injected: &[InjectedText], line: usize) -> &[InjectedText] {
+    let first = injected.partition_point(|injection| injection.position.line < line);
+    let count = injected[first..].partition_point(|injection| injection.position.line == line);
+    &injected[first..first + count]
 }
 
 /// `isEscapedLineBreakAtPosition`: `\n` written with an odd number of backslashes ends right before `i`.
@@ -596,6 +620,8 @@ impl OpenEditor {
             leftovers.push((if select { anchor_leftover } else { leftover }, leftover));
         }
         self.set_cursor_states(selections, leftovers);
+        let heads: Vec<_> = self.selections.iter().map(|selection| (selection.head, if down && !row_ends.contains(&selection.head) { usize::MAX } else { 0 })).collect();
+        self.set_heads_past_injections(heads);
         self.set_row_ends(row_ends);
     }
 
@@ -629,6 +655,9 @@ impl OpenEditor {
             selections.push(selection.moved(moved, select));
         }
         self.set_cursor_states(selections, Vec::new());
+        // The model line's end is after its injections there, a row end before the ones the next view line starts with.
+        let heads: Vec<_> = self.selections.iter().map(|selection| (selection.head, if end && !row_ends.contains(&selection.head) { usize::MAX } else { 0 })).collect();
+        self.set_heads_past_injections(heads);
         self.set_row_ends(row_ends);
     }
 

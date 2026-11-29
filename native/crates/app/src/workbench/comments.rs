@@ -18,7 +18,15 @@ pub(super) struct Comments {
     pub(super) controllers: Vec<Controller>,
     pub(super) collapsed: std::collections::HashSet<String>,
     pub(super) widgets: Vec<ThreadWidget>,
-    pub(super) reply: Option<Reply>,
+    /// The open reply and edit forms, any number across threads and comments (`CommentReply`, `CommentNode`).
+    pub(super) forms: Vec<Reply>,
+    /// The drawn height of each comment's body by controller, thread, editor model and `uniqueIdInThread`, which sizes
+    /// its zone in that editor.
+    pub(super) body_heights: std::collections::HashMap<(u64, u64, u32, u64), f32>,
+    /// commentThreadBody.ts `.comments-container` (tabIndex 0): the body `CommentWidgetFocus.Widget` focuses, of the
+    /// thread `focused_thread` names (controller, thread, the comment the arrows moved to).
+    pub(super) thread_focus: gpui::FocusHandle,
+    pub(super) focused_thread: Option<(u64, u64, Option<usize>)>,
     pub(super) view: super::comments_view::ViewState,
     pub(super) commenting: super::commenting_ranges::CommentingRanges,
     /// Toggle Editor Commenting turned commenting off (`commentingEnabled` false): no glyphs, ranges or threads show.
@@ -35,7 +43,7 @@ pub(super) struct Comments {
 impl Comments {
     pub(super) fn new(cx: &mut Context<Workbench>) -> Comments {
         let view = super::comments_view::ViewState::new(cx);
-        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), reply: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, input_models: 0 }
+        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), forms: Vec::new(), body_heights: Default::default(), thread_focus: cx.focus_handle(), focused_thread: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, input_models: 0 }
     }
 }
 
@@ -134,7 +142,7 @@ impl Workbench {
                 }
                 self.refresh_commenting_ranges(false, cx);
             }
-            "$revealCommentThread" => self.reveal_comment_thread(handle, arg(1).as_u64().unwrap_or_default(), window, cx),
+            "$revealCommentThread" => self.reveal_comment_thread(handle, arg(1).as_u64().unwrap_or_default(), arg(3)["focusReply"] == true, window, cx),
             "$hideCommentThread" => {
                 let thread_handle = arg(1).as_u64().unwrap_or_default();
                 if let Some(thread) = self.comment_controller_mut(handle).and_then(|controller| controller.threads.iter_mut().find(|thread| thread.handle == thread_handle)) {
@@ -158,14 +166,19 @@ impl Workbench {
         self.comments.controllers.iter().any(|controller| controller.has_commenting_ranges || !controller.threads.is_empty())
     }
 
-    /// `revealCommentThread` for a document thread: its file opens at the start of its range.
-    pub(super) fn reveal_comment_thread(&mut self, controller: u64, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// `revealCommentThread` for a document thread: its file opens at the start of its range and the thread's zone
+    /// expands (`makeVisible`); with `focus_reply` (`CommentWidgetFocus.Editor`) its reply editor opens focused.
+    pub(super) fn reveal_comment_thread(&mut self, controller: u64, thread: u64, focus_reply: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.comments.commenting_disabled = false;
-        let thread = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).and_then(|controller| controller.threads.iter().find(|candidate| candidate.handle == thread));
-        let Some(thread) = thread else { return };
-        let mut target = thread.range.clone().unwrap_or_else(|| serde_json::json!({ "startLineNumber": 1, "startColumn": 1 }));
-        target["resource"] = thread.resource.clone();
+        let Some(state) = self.comment_thread_mut(controller, thread) else { return };
+        state.set_collapse_state(super::comment_thread_widget::EXPANDED);
+        let mut target = state.range.clone().unwrap_or_else(|| serde_json::json!({ "startLineNumber": 1, "startColumn": 1 }));
+        target["resource"] = state.resource.clone();
         self.open_marker_related(&target, window, cx);
+        self.sync_comment_widgets();
+        if focus_reply {
+            self.expand_comment_reply(controller, thread, window, cx);
+        }
     }
 }
 

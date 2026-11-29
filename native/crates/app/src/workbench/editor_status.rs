@@ -603,6 +603,7 @@ impl Workbench {
             self.focus_group_title_stop(current, backwards, &stops, window, cx);
             return true;
         }
+        // shortcut: Tab on the status bar stays, where the browser moves on in the DOM order; port with the workbench's Tab order.
         if self.status_bar_focus.is_focused(window) {
             if backwards {
                 window.focus(&self.editor_focus, cx);

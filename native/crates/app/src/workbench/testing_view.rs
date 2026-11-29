@@ -11,6 +11,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 use super::panel::PanelView;
 use crate::editor::OpenEditor;
+use crate::menus::{MenuAction, MenuId, menu_group_actions};
 use crate::testing::{ExpandState, GROUP_DEBUG, GROUP_RUN, ResultState};
 
 /// testing.contribution.ts `Testing.ResultsPanelId`, the panel container of the Test Results view.
@@ -204,7 +205,7 @@ impl Workbench {
     }
 
     /// The Testing side bar: the welcome without controllers, else the tests tree with the view's actions.
-    pub(super) fn testing_side_bar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn testing_side_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("sideBar.foreground");
         let running = self.testing.is_running();
         let has_tests = !self.testing.collection.roots.is_empty();
@@ -241,12 +242,12 @@ impl Workbench {
             match roots.as_slice() {
                 [only] => {
                     for child in self.testing.collection.children_of(only) {
-                        self.test_rows(child, 0, &mut rows, cx);
+                        self.test_rows(child, 0, &mut rows, window, cx);
                     }
                 }
                 _ => {
                     for root in &roots {
-                        self.test_rows(root, 0, &mut rows, cx);
+                        self.test_rows(root, 0, &mut rows, window, cx);
                     }
                 }
             }
@@ -273,7 +274,7 @@ impl Workbench {
             }))
     }
 
-    fn test_rows(&self, id: &str, depth: usize, rows: &mut Vec<gpui::AnyElement>, cx: &mut Context<Self>) {
+    fn test_rows(&self, id: &str, depth: usize, rows: &mut Vec<gpui::AnyElement>, window: &Window, cx: &mut Context<Self>) {
         let Some(item) = self.testing.collection.items.get(id) else { return };
         let children = self.testing.collection.children_of(id);
         let expandable = item.expand != ExpandState::NotExpandable || !children.is_empty();
@@ -285,24 +286,16 @@ impl Workbench {
         let twistie_color = self.foreground_or("icon.foreground");
         let hover = self.color("list.hoverBackground");
         let (row_id, toggle_id, menu_id, expand) = (id.to_owned(), id.to_owned(), id.to_owned(), item.expand);
-        let run_id = id.to_owned();
-        let debug_id = id.to_owned();
-        let has_debug = self.testing.profiles.iter().any(|profile| profile.group & GROUP_DEBUG != 0 && profile.controller_id == item.controller_id());
-        let on_hover = |action: gpui::Stateful<Div>| action.invisible().group_hover("testing-row", |action| action.visible());
-        let actions = div()
-            .ml_auto()
-            .flex()
-            .child(on_hover(self.icon("run", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("run:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                workbench.run_or_notify(std::slice::from_ref(&run_id), GROUP_RUN, window, cx);
-            }))))
-            .when(has_debug, |actions| {
-                actions.child(on_hover(self.icon("debug-alt-small", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("debug:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    workbench.run_or_notify(std::slice::from_ref(&debug_id), GROUP_DEBUG, window, cx);
-                }))))
-            })
-            .children(self.continuous_run_action(item, cx));
+        let mut actions = div().ml_auto().flex();
+        for action in self.test_row_inline_actions(id, window) {
+            let MenuAction::Command { id: command, title, .. } = action else { continue };
+            if command == "testing.toggleContinuousRunForTest" {
+                actions = actions.children(self.continuous_run_action(item, cx));
+                continue;
+            }
+            let button = self.command_button(&command, title, vec![self.test_item_arg(id)], self.foreground_or("icon.foreground"), cx);
+            actions = actions.child(button.invisible().group_hover("testing-row", |action| action.visible()));
+        }
         let mut row = div()
             .id(gpui::SharedString::from(format!("test:{id}")))
             .group("testing-row")
@@ -355,9 +348,14 @@ impl Workbench {
         rows.push(row.into_any_element());
         if expanded {
             for child in children {
-                self.test_rows(child, depth + 1, rows, cx);
+                self.test_rows(child, depth + 1, rows, window, cx);
             }
         }
+    }
+
+    /// testingExplorerView.ts `fillActionBar`: `MenuId.TestItem`'s `inline` group, run on the row as `TestItemContext`.
+    pub(super) fn test_row_inline_actions(&self, id: &str, window: &Window) -> Vec<MenuAction> {
+        menu_group_actions(&self.test_item_menus(), MenuId::TestItem, &self.test_item_context(id, window), |group| group == "inline")
     }
 
     /// dropdownWithPrimaryActionViewItem.ts's chevron beside the continuous run action, overlapping it by 3px.
