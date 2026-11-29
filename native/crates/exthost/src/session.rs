@@ -756,7 +756,7 @@ impl Session {
             ) => return Reply::Json(json!([])),
             _ => {}
         }
-        // Every other MainThread* method answers `undefined`: port/notes.md says why per method, port/roadmap.md lists the ones still to port.
+        // Every other MainThread* method answers `undefined`: port/notes.md says why per method, port/ledger.md lists the ones still to port as gaps of their MainThread* rows.
         Reply::Empty
     }
 }
