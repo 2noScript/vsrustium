@@ -321,8 +321,9 @@ impl Workbench {
                     3 => (22., 22.),
                     _ => (12., 22.),
                 };
-                // walkThroughPart.css: h1 to h3 `font-weight: lighter`. shortcut: h4's uppercase is left out, the page has none.
+                // walkThroughPart.css: h1 to h3 `font-weight: lighter`, h4 `text-transform: uppercase`.
                 let weight = if *level < 4 { FontWeight::THIN } else { FontWeight::NORMAL };
+                let inline = if *level == 4 { &uppercase(inline) } else { inline };
                 div().text_size(px(size)).line_height(px(line_height)).child(self.page_inline(id, inline, weight, cx)).into_any_element()
             }
             Block::Code { .. } => {
@@ -492,6 +493,19 @@ pub(crate) fn snippet_models(editors: &crate::editor::EditorGroup) -> Vec<&OpenE
 pub(crate) fn is_playground_tab(tab: &OpenEditor) -> bool {
     let document = tab.document();
     document.scheme == WALKTHROUGH_SCHEME && crate::editor::split_query(WALKTHROUGH_SCHEME, &document.path).0.to_string_lossy().ends_with(&format!("{MODULE_ID}.md"))
+}
+
+/// CSS `text-transform: uppercase` over a heading's runs. A char whose uppercase has another UTF-8 length (`ß`) keeps
+/// its case, so the span ranges stay valid.
+fn uppercase(inline: &Inline) -> Inline {
+    let text = inline.text.chars().map(|char| {
+        let mut upper = char.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(single), None) if single.len_utf8() == char.len_utf8() => single,
+            _ => char,
+        }
+    });
+    Inline { text: text.collect(), spans: inline.spans.clone(), icons: inline.icons.clone() }
 }
 
 fn snippet_height(editor: &OpenEditor, line_height: f32) -> f32 {

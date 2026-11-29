@@ -317,3 +317,14 @@ fn the_pin_shows_its_title_over_the_hover(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.hovers.is_shown()), "the hover stays under its own tooltip");
     assert!(cx.debug_bounds("title-tooltip").is_some(), "Add to Status Bar shows");
 }
+
+/// languageStatus.css `wiggle` with the default `ease` timing: halfway through the first keyframe the icon has turned
+/// ease(0.5) of 0.04, not half of it.
+#[test]
+fn the_wiggle_eases_each_keyframe() {
+    let (turn, scale) = wiggle_frame(0.075);
+    let eased = super::super::editor_view::ease(0.5);
+    assert!((eased - 0.5).abs() > 0.2, "ease(0.5) is about 0.80");
+    assert!((turn - 0.04 * eased).abs() < 1e-6 && (scale - (1. + 0.1 * eased)).abs() < 1e-6, "{turn} {scale}");
+    assert_eq!(wiggle_frame(0.3), (-0.04, 1.2));
+}
