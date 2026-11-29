@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FocusHandle, FontWeight, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Role,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FocusHandle, FontWeight, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, Role,
     ScrollHandle, Size, Subscription, Task, TextRun, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, rgba, size,
 };
 use objc2_foundation::NSProcessInfo;
@@ -570,10 +570,9 @@ impl ProcessExplorer {
             false => div().into_any_element(),
         };
         let cell = |text: &str| div().h_full().flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().border_r_1().border_color(column_border).child(text.to_owned());
-        let hover_colors = (workbench.color("editorHoverWidget.background"), workbench.color("editorHoverWidget.border"), workbench.color("editorHoverWidget.foreground"));
-        let cmd = row.cmd.clone();
+        let tooltip = workbench.title_tooltip(row.cmd.clone());
         let name = cell(&row.cells[0]).id(("process-name", index)).flex_1().min_w_0().pr(px(10.)).when(!is_header, |name| {
-            name.tooltip(move |_, cx| cx.new(|_| CommandHover { text: cmd.clone(), colors: hover_colors }).into())
+            name.tooltip(tooltip)
         });
         let cells = div()
             .flex_1()
@@ -744,20 +743,6 @@ impl Render for ProcessExplorer {
                     .children(elements),
             )
             .children(self.render_menu(workbench, cx))
-    }
-}
-
-/// `ProcessItemHover`: the process's command line over its name.
-struct CommandHover {
-    text: String,
-    /// `editorHoverWidget` background, border and foreground.
-    colors: (Rgba, Rgba, Rgba),
-}
-
-impl Render for CommandHover {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (background, border, foreground) = self.colors;
-        div().max_w(px(700.)).px(px(8.)).py(px(2.)).bg(background).border_1().border_color(border).rounded(px(8.)).text_size(px(12.)).line_height(px(19.)).text_color(foreground).child(self.text.clone())
     }
 }
 

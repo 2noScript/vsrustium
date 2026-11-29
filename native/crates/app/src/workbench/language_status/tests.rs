@@ -108,7 +108,7 @@ fn pinning_moves_a_status_into_its_own_entry_and_persists(cx: &mut TestAppContex
     set(&workbench, cx, 1, warning);
     set(&workbench, cx, 2, status("other", 1, "S", json!("*")));
     let rows = hover_rows(&view(&workbench, cx));
-    assert_eq!(rows[0], HoverRow { severity: Some(("info", Some("notificationsInfoIcon.foreground"))), label: "$(check) lint".into(), detail: String::new(), command: Some(("Run".into(), "lint.run".into(), vec![json!(1)])), pinned: false, id: "lint".into() });
+    assert_eq!(rows[0], HoverRow { severity: Some(("info", Some("notificationsInfoIcon.foreground"))), label: "$(check) lint".into(), detail: String::new(), command: Some(("Run".into(), "lint.run".into(), vec![json!(1)], None)), pinned: false, id: "lint".into() });
     assert_eq!((rows[1].severity, rows[1].pinned), (Some(("check", None)), false));
 
     run(&workbench, cx, PIN, "lint");
@@ -282,4 +282,49 @@ fn the_pointer_moves_onto_the_combined_entrys_html_hover(cx: &mut TestAppContext
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
     cx.run_until_parked();
     assert!(shown(cx), "the pointer on the hover keeps it");
+}
+
+/// languageStatus.ts counts the combined entry's hover showing, not the pointer passing over the entry.
+#[gpui::test]
+fn the_interaction_count_follows_the_hover_showing(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "interact-count");
+    set(&workbench, cx, 1, status("info", 1, "S", json!("*")));
+    cx.run_until_parked();
+    let entry = workbench.read_with(cx, |workbench, _| workbench.language_status.bounds.get());
+    cx.simulate_mouse_move(entry.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(stored(&workbench, cx, KEY_INTERACT_COUNT), None, "the pointer entering before the hover delay");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.hovers.is_shown()));
+    assert_eq!(stored(&workbench, cx, KEY_INTERACT_COUNT).as_deref(), Some("1"));
+}
+
+/// languageStatus.ts `renderItem`: the pin action's label shows as its native title over the hover.
+#[gpui::test]
+fn the_pin_shows_its_title_over_the_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "pin-title");
+    set(&workbench, cx, 1, status("info", 1, "S", json!("*")));
+    cx.run_until_parked();
+    let entry = workbench.read_with(cx, |workbench, _| workbench.language_status.bounds.get());
+    cx.simulate_mouse_move(entry.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    let pin = cx.debug_bounds("language-status-pin-0").expect("the hover's pin");
+    cx.simulate_mouse_move(pin.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1000));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.hovers.is_shown()), "the hover stays under its own tooltip");
+    assert!(cx.debug_bounds("title-tooltip").is_some(), "Add to Status Bar shows");
+}
+
+/// languageStatus.css `wiggle` with the default `ease` timing: halfway through the first keyframe the icon has turned
+/// ease(0.5) of 0.04, not half of it.
+#[test]
+fn the_wiggle_eases_each_keyframe() {
+    let (turn, scale) = wiggle_frame(0.075);
+    let eased = super::super::editor_view::ease(0.5);
+    assert!((eased - 0.5).abs() > 0.2, "ease(0.5) is about 0.80");
+    assert!((turn - 0.04 * eased).abs() < 1e-6 && (scale - (1. + 0.1 * eased)).abs() < 1e-6, "{turn} {scale}");
+    assert_eq!(wiggle_frame(0.3), (-0.04, 1.2));
 }

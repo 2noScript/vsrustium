@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, DispatchPhase, ElementId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
-    TextRun, Window, canvas, div, point, prelude::*, px, rgba,
+    Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, ElementId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
+    Rgba, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
@@ -332,6 +332,9 @@ impl Workbench {
             return;
         }
         self.hovers.last = Some(target.clone());
+        if matches!(target.content, HoverContent::LanguageStatus) {
+            self.count_language_status_interaction();
+        }
         self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default() });
         cx.notify();
     }
@@ -724,21 +727,17 @@ fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
 }
 
 /// The spans of each link (`<a>`) in the order markdown_view draws them; the styled parts of one link are adjacent
-/// spans with its href. shortcut: two links to one href with nothing between them count as one, split them by a link
-/// id in `Span` if a hover ever has such links.
+/// spans with its `link_index`.
 fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
     let mut links: Vec<Vec<&mut Span>> = Vec::new();
     for block in blocks {
         match block {
             Block::Paragraph(inline) | Block::Heading(_, inline) => {
-                let mut previous: Option<(String, usize)> = None;
                 for span in &mut inline.spans {
-                    let Some(href) = span.link.clone() else {
-                        previous = None;
+                    if span.link.is_none() {
                         continue;
-                    };
-                    let continues = previous.as_ref().is_some_and(|(previous_href, end)| *previous_href == href && *end == span.range.start);
-                    previous = Some((href, span.range.end));
+                    }
+                    let continues = links.last().is_some_and(|link| link[0].link_index == span.link_index);
                     match links.last_mut().filter(|_| continues) {
                         Some(link) => link.push(span),
                         None => links.push(vec![span]),
@@ -885,4 +884,37 @@ pub fn layout_hover(viewport: Size<f32>, target: Bounds<f32>, size: Size<f32>, o
     // hover.css `.right-aligned { left: 1px }` moves the hover, not its container with the pointer.
     let shift = if right_aligned { 1. } else { 0. };
     HoverLayout { origin: point(origin.x + shift, origin.y), side, pointer: pointer.map(|pointer| pointer - shift) }
+}
+
+impl Workbench {
+    /// A native `title` tooltip (`nativeHoverDelegate`): GPUI's tooltip, so it also shows over a workbench hover.
+    pub(super) fn title_tooltip(&self, text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let colors = (self.color("editorHoverWidget.background"), self.color("editorHoverWidget.border"), self.color("editorHoverWidget.foreground"));
+        move |_, cx| cx.new(|_| TitleTooltip { text: text.clone(), colors }).into()
+    }
+}
+
+struct TitleTooltip {
+    text: String,
+    /// `editorHoverWidget` background, border and foreground.
+    colors: (Rgba, Rgba, Rgba),
+}
+
+impl Render for TitleTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (background, border, foreground) = self.colors;
+        div()
+            .debug_selector(|| "title-tooltip".into())
+            .max_w(px(700.))
+            .px(px(8.))
+            .py(px(2.))
+            .bg(background)
+            .border_1()
+            .border_color(border)
+            .rounded(px(8.))
+            .text_size(px(12.))
+            .line_height(px(19.))
+            .text_color(foreground)
+            .child(self.text.clone())
+    }
 }

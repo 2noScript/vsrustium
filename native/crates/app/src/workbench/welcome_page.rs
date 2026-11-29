@@ -17,6 +17,7 @@ use search::ripgrep::Cancellation;
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::layout::Part;
 use super::markdown_document::Sanitizer;
 use super::opener::{OpenOptions, Target};
 use super::search_view::SideBarView;
@@ -59,7 +60,7 @@ pub struct WelcomePage {
     settings: Vec<(String, Value)>,
     contexts: Vec<(String, bool)>,
     extension_ids: Vec<String>,
-    visible_view: Option<&'static str>,
+    visible_views: Vec<&'static str>,
     focus: Option<FocusHandle>,
     /// The editor area the page laid out in last, for gettingStarted.ts `layout` (the `*-constrained` classes).
     size: Rc<Cell<Size<Pixels>>>,
@@ -212,23 +213,21 @@ impl Workbench {
                 self.welcome.settings[index].1 = value;
             }
         }
-        // shortcut: `onContext:` expressions read the `setContext` keys (where extensions set theirs, as git's `git.state`), not the workbench's own.
+        let context = if self.welcome.contexts.is_empty() { HashMap::new() } else { self.key_context(window) };
         for (expression, held) in &mut self.welcome.contexts {
-            let holds = walkthroughs::when_holds(Some(expression), &self.context_keys);
+            let holds = walkthroughs::when_holds(Some(expression), &context);
             if holds && !*held {
                 events.push(format!("onContext:{expression}"));
             }
             *held = holds;
         }
-        let view = match self.side_bar_view {
-            _ if !self.side_bar_visible() => None,
-            SideBarView::Contributed(id) => self.container_views(id).first().copied(),
-            view => side_bar_view_id(view),
-        };
-        if view != self.welcome.visible_view {
-            self.welcome.visible_view = view;
-            events.extend(view.map(|view| format!("onView:{view}")));
+        let views = self.shown_view_ids();
+        for view in &views {
+            if !self.welcome.visible_views.contains(view) {
+                events.push(format!("onView:{view}"));
+            }
         }
+        self.welcome.visible_views = views;
         let mut progressed = Vec::new();
         for event in events {
             progressed.extend(self.walkthroughs_mut().progress_by_event(&event));
@@ -1250,7 +1249,17 @@ impl Workbench {
         for (index, node) in line.iter().enumerate() {
             match node {
                 // One flex item per word, so a long sentence wraps inside the row next to its links.
-                Node::Text(text) => paragraph = paragraph.children(strip_formatting(text).split_inclusive(' ').map(str::to_owned).collect::<Vec<_>>()),
+                Node::Text(text) => {
+                    for (run, format) in formatted_runs(text) {
+                        paragraph = paragraph.children(run.split_inclusive(' ').map(|word| {
+                            div()
+                                .when(format.bold, |word| word.font_weight(FontWeight::BOLD))
+                                .when(format.italic, |word| word.italic())
+                                .when(format.code, |word| word.font_family("Menlo"))
+                                .child(word.to_owned())
+                        }));
+                    }
+                }
                 Node::Link { label, href, title } => {
                     let tooltip = title.clone().unwrap_or_else(|| href.clone());
                     let href = href.clone();
@@ -1465,8 +1474,26 @@ fn now_millis() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |elapsed| elapsed.as_millis() as f64)
 }
 
-/// The first view of a side bar container, for `onView:` events.
-// shortcut: only the side bar's shown container counts, not panel or auxiliary bar views; port with view visibility events (milestone 11).
+impl Workbench {
+    /// The first view of the container each of the side bar, panel and auxiliary bar shows, for `onView:` events.
+    fn shown_view_ids(&self) -> Vec<&'static str> {
+        let side_bar = match self.side_bar_view {
+            _ if !self.side_bar_visible() => None,
+            SideBarView::Contributed(id) => self.container_views(id).first().copied(),
+            view => side_bar_view_id(view),
+        };
+        let mut views: Vec<_> = side_bar.into_iter().collect();
+        for part in [Part::Panel, Part::AuxiliaryBar] {
+            if !self.is_part_visible(part) {
+                continue;
+            }
+            let Some(active) = self.active_container_in(part) else { continue };
+            views.extend(self.part_tabs(part).into_iter().find(|tab| tab.id == active).map(|tab| tab.view));
+        }
+        views
+    }
+}
+
 fn side_bar_view_id(view: SideBarView) -> Option<&'static str> {
     match view {
         SideBarView::Explorer => Some("workbench.explorer.fileView"),
@@ -1529,10 +1556,45 @@ fn checked_on_expressions(html: &str) -> Vec<String> {
     pattern.captures_iter(html).map(|captures| captures[1].replace("&#39;", "'").replace("&amp;", "&")).collect()
 }
 
-/// `renderFormattedText` without its markup: `**bold**` and `__italic__` show as plain text.
-// shortcut: inline bold and italic runs inside a wrapping paragraph are not drawn; port with styled text runs when a step needs them.
-fn strip_formatting(text: &str) -> String {
-    text.replace("**", "").replace("__", "")
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TextFormat {
+    bold: bool,
+    italic: bool,
+    code: bool,
+}
+
+/// formattedTextRenderer.ts `parseFormattedText` and `_renderFormattedText` with code segments and no action handler:
+/// a doubled `*`, `_` or `` ` `` opens or closes bold, italic or code, text inside `[[` or `]]` is dropped, `\` escapes a mark.
+fn formatted_runs(text: &str) -> Vec<(String, TextFormat)> {
+    let is_mark = |char: char| matches!(char, '*' | '_' | '`' | '[' | ']');
+    let mut runs: Vec<(String, TextFormat)> = Vec::new();
+    let mut open: Vec<char> = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(mut next) = chars.next() {
+        let escaped = next == '\\' && chars.peek().is_some_and(|&peeked| is_mark(peeked));
+        if escaped {
+            next = chars.next().unwrap();
+        }
+        if !escaped && is_mark(next) && chars.peek() == Some(&next) {
+            chars.next();
+            let closes = open.last() == Some(&next) || (next == ']' && open.last() == Some(&'['));
+            if closes {
+                open.pop();
+            } else {
+                open.push(next);
+            }
+            continue;
+        }
+        if open.iter().any(|mark| matches!(mark, '[' | ']')) {
+            continue;
+        }
+        let format = TextFormat { bold: open.contains(&'*'), italic: open.contains(&'_'), code: open.contains(&'`') };
+        match runs.last_mut() {
+            Some((run, last)) if *last == format => run.push(next),
+            _ => runs.push((next.to_string(), format)),
+        }
+    }
+    runs
 }
 
 /// markdownDocumentRenderer.ts `DEFAULT_MARKDOWN_STYLES`, read from the shipped source.
@@ -1680,6 +1742,22 @@ mod tests {
         assert_eq!(command_args("notebook.setProfile?%7B%22profile%22%3A%22jupyter%22%7D"), ("notebook.setProfile".into(), vec![json!({ "profile": "jupyter" })]));
     }
 
+    /// formattedTextRenderer.test.ts "simple formatting", "escaped formatting": nested bold and italic, code, an escaped mark, a dropped action.
+    #[test]
+    fn a_step_description_keeps_its_bold_italic_and_code_runs() {
+        let plain = TextFormat::default();
+        let bold = TextFormat { bold: true, ..plain };
+        let runs = formatted_runs(r"a **b __c__** ``d`` \**e [[f]]");
+        assert_eq!(runs, [
+            ("a ".to_owned(), plain),
+            ("b ".to_owned(), bold),
+            ("c".to_owned(), TextFormat { italic: true, ..bold }),
+            (" ".to_owned(), plain),
+            ("d".to_owned(), TextFormat { code: true, ..plain }),
+            (" **e ".to_owned(), plain),
+        ]);
+    }
+
     #[gpui::test]
     fn a_step_button_draws_its_label_icons(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -1758,5 +1836,45 @@ mod tests {
         let featured = workbench.read_with(cx, |workbench, _| workbench.walkthroughs().walkthroughs.iter().map(|walkthrough| (walkthrough.id.clone(), walkthrough.is_featured)).collect::<HashMap<_, _>>());
         assert_eq!(featured["pub.ext#docs"], true);
         assert_eq!(featured["pub.ext#other"], false);
+    }
+
+    /// gettingStartedService.ts `onDidChangeViewVisibility`: a panel view showing completes its `onView:` step.
+    #[gpui::test]
+    fn a_panel_view_showing_completes_its_on_view_step(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let step = json!({ "id": "problems", "title": "Problems", "description": "", "completionEvents": ["onView:workbench.panel.markers.view"], "media": { "image": "x.png", "altText": "x" } });
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#problems")));
+        workbench.update(cx, |workbench, cx| workbench.open_panel_view(super::super::problems_view::MARKERS_CONTAINER_ID, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#problems")));
+    }
+
+    /// gettingStartedService.ts `onContext:`: the expression reads the workbench's own context keys, as `panelVisible`.
+    #[gpui::test]
+    fn a_workbench_context_key_completes_its_on_context_step(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let step = json!({ "id": "panel", "title": "Panel", "description": "", "completionEvents": ["onContext:panelVisible"], "media": { "image": "x.png", "altText": "x" } });
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#panel")));
+        workbench.update(cx, |workbench, cx| workbench.open_panel_view(super::super::problems_view::MARKERS_CONTAINER_ID, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#panel")));
     }
 }

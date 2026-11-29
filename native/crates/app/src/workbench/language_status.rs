@@ -240,15 +240,8 @@ impl Workbench {
             .child(icon)
             .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().inset_0())
             .child(self.hover_target(ID, content.clone(), HoverOptions::status_bar()))
-            // shortcut: counts the pointer entering the entry, not the hover showing; count the hover once hover.rs reports it.
-            .on_hover(cx.listener(|workbench, hovered: &bool, _, _| {
-                if *hovered {
-                    workbench.count_language_status_interaction();
-                }
-            }))
             // statusbar.ts `ShowTooltipCommand`.
             .on_click(cx.listener(move |workbench, _, window, cx| {
-                workbench.count_language_status_interaction();
                 workbench.show_managed_hover(ID, content.clone(), HoverOptions::status_bar(), anchor.get(), window, cx);
             }));
         if !state.flash {
@@ -291,15 +284,18 @@ impl Workbench {
             }
             let mut right = div().pl(px(RIGHT_PADDING)).flex().flex_none().items_center();
             let has_command = row.command.is_some();
-            // shortcut: the link's and the pin's native title tooltips are not drawn; hover.rs shows one hover at a time.
-            if let Some((title, id, arguments)) = row.command {
+            if let Some((title, id, arguments, tooltip)) = row.command {
                 row_width += text_width(&title, false, window) + 8.;
-                right = right.child(div().id(("language-status-command", index)).cursor_pointer().text_color(link).child(title).on_click(cx.listener(move |workbench, _, window, cx| {
+                let command_link = div().id(("language-status-command", index)).cursor_pointer().text_color(link).child(title).on_click(cx.listener(move |workbench, _, window, cx| {
                     workbench.dismiss_hover(cx);
                     workbench.execute_command(&id, arguments.clone(), window, cx);
-                })));
+                }));
+                right = right.child(match tooltip {
+                    Some(tooltip) => command_link.tooltip(self.title_tooltip(tooltip)),
+                    None => command_link,
+                });
             }
-            let (icon, command) = if row.pinned { ("pinned", UNPIN) } else { ("pin", PIN) };
+            let (icon, command, pin_title) = if row.pinned { ("pinned", UNPIN, "Remove from Status Bar") } else { ("pin", PIN, "Add to Status Bar") };
             let id = row.id;
             let pin = div()
                 .id(("language-status-pin", index))
@@ -308,6 +304,8 @@ impl Workbench {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|pin| pin.bg(toolbar_hover))
+                .debug_selector(move || format!("language-status-pin-{index}"))
+                .tooltip(self.title_tooltip(pin_title.to_owned()))
                 .child(self.icon(icon, 16., 16., foreground))
                 .on_click(cx.listener(move |workbench, _, window, cx| _ = workbench.execute_command(command, vec![json!(id)], window, cx)));
             right = right.child(pin);
@@ -348,7 +346,7 @@ impl Workbench {
     }
 
     /// `StoredCounter.increment`, once per view model while the user has not interacted three times.
-    fn count_language_status_interaction(&mut self) {
+    pub(super) fn count_language_status_interaction(&mut self) {
         let count = self.language_status_interactions();
         if count >= 3 || self.language_status.counted == self.language_status.serial {
             return;
@@ -444,8 +442,8 @@ pub(super) struct HoverRow {
     pub(super) severity: Option<(&'static str, Option<&'static str>)>,
     pub(super) label: String,
     pub(super) detail: String,
-    /// The command link: title, id and arguments.
-    pub(super) command: Option<(String, String, Vec<Value>)>,
+    /// The command link: title, id, arguments and tooltip.
+    pub(super) command: Option<(String, String, Vec<Value>, Option<String>)>,
     pub(super) pinned: bool,
     pub(super) id: String,
 }
@@ -461,7 +459,10 @@ pub(super) fn hover_rows(view: &LanguageStatusView) -> Vec<HoverRow> {
             WARNING => ("info", Some("notificationsInfoIcon.foreground")),
             _ => ("check", None),
         };
-        let command = status.command.as_ref().map(|command| (text(&command["title"]), text(&command["id"]), command["arguments"].as_array().cloned().unwrap_or_default()));
+        let command = status.command.as_ref().map(|command| {
+            let tooltip = command["tooltip"].as_str().filter(|tooltip| !tooltip.is_empty()).map(str::to_owned);
+            (text(&command["title"]), text(&command["id"]), command["arguments"].as_array().cloned().unwrap_or_default(), tooltip)
+        });
         rows.push(HoverRow {
             severity: show_severity.then_some(severity),
             label: compute_text(&status.label, status.busy),
@@ -521,21 +522,21 @@ fn codicon_file(text: &str) -> &'static str {
     }
 }
 
-/// languageStatus.css `wiggle`: turns 0.04 and back while growing to 1.2x, over 0.8s.
-// shortcut: linear between keyframes where CSS eases each one; ease them if the motion looks off next to VS Code.
 fn wiggle(delta: f32) -> Transformation {
+    let (turn, scale) = wiggle_frame(delta);
+    // `percentage` asserts 0..=1 and the wiggle turns -0.04.
+    Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU)).with_scaling(size(scale, scale))
+}
+
+/// languageStatus.css `wiggle`: turns 0.04 and back while growing to 1.2x, over 0.8s, each keyframe eased (CSS `ease`).
+fn wiggle_frame(delta: f32) -> (f32, f32) {
     const FRAMES: [(f32, f32, f32); 6] = [(0., 0., 1.), (0.15, 0.04, 1.1), (0.3, -0.04, 1.2), (0.45, 0.04, 1.1), (0.6, -0.04, 1.2), (1., 0., 1.)];
-    let mut turn = 0.;
-    let mut scale = 1.;
     for pair in FRAMES.windows(2) {
         let ((start, from_turn, from_scale), (end, to_turn, to_scale)) = (pair[0], pair[1]);
         if delta <= end {
-            let t = (delta - start) / (end - start);
-            turn = from_turn + (to_turn - from_turn) * t;
-            scale = from_scale + (to_scale - from_scale) * t;
-            break;
+            let t = super::editor_view::ease((delta - start) / (end - start));
+            return (from_turn + (to_turn - from_turn) * t, from_scale + (to_scale - from_scale) * t);
         }
     }
-    // `percentage` asserts 0..=1 and the wiggle turns -0.04.
-    Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU)).with_scaling(size(scale, scale))
+    (0., 1.)
 }

@@ -211,6 +211,22 @@ Port version after the split: the followed VS Code version is `package.json`'s `
 
 Done when: `main` holds no upstream file; checking out `upstream/` at the tag plus the documented build gives the same app, unit tests, api-tests and pixel-check as before the split.
 
+## 23. Linux build
+
+Artur: a Linux build now, Windows after it (milestone 24). The app is macOS-only today: 24 files of `native/crates` call AppKit, Foundation, WebKit, Security or Core Foundation directly (objc2, core-foundation, security-framework), with one `cfg(target_os)` in the port's own code; GPUI (`native/vendor/wu`) already has its Linux platform (Wayland and X11).
+
+Scope: every macOS call goes behind `cfg(target_os = "macos")` with the Linux counterpart VS Code uses there, in the same function where the two are a few lines, in a `platform/linux.rs` beside a `platform/macos.rs` where they are not: webview (WebKitGTK through wry, as VS Code's Electron webview on Linux), file dialogs (xdg-desktop-portal, rfd), the application menu (VS Code on Linux draws the menu bar in the window: `window.titleBarStyle`, `window.menuBarVisibility`), clipboard and the find pasteboard (GPUI's), proxy (`http.proxy` and the system proxy via reqwest instead of NSURLSession), secrets (Secret Service, keyring), `code` CLI install (`~/.local/bin`), file watching (inotify, notify), the updater (Linux has no in-app install upstream: a download link, as `update.mode` on a tar.gz), and the settings import paths (`~/.config/Code`, `~/.config/Cursor`, `~/.config/VSCodium`). Packaging: `port/tools/package-app` gains a Linux target writing `VSRustium-linux-<arch>.tar.gz` (and the `linux-<arch>` feed entry); deb and AppImage after it.
+
+Where it builds: a Linux container on the Studio (`docker`, linux/arm64) for the build and the unit tests; linux-x64 on a GitHub Actions `ubuntu` runner once the arm64 build is green.
+
+Done when: `cargo build --release -p app` and the area tests pass on Linux arm64 and x64; the app opens a folder, edits, saves, runs an extension (the exthost handshake, emmet and git activate) and shows a webview under Xvfb or Wayland in the container; `v1.147.0-insider` carries `VSRustium-linux-arm64.tar.gz` and `VSRustium-linux-x64.tar.gz`; the macOS build is unchanged (its area tests and api-tests as before).
+
+## 24. Windows build
+
+After milestone 23, on the same seams: WebView2 (wry), the Win32 file dialogs, the in-window menu bar and custom title bar (VS Code's default on Windows), Credential Manager (keyring), the user-setup install path and `code` on PATH, `%APPDATA%\Code` settings import, ConPTY for the terminal (alacritty_terminal has it), an x64 and arm64 zip and a user installer, Authenticode signing (needs a certificate: Artur's decision). Builds on a GitHub Actions `windows` runner.
+
+Done when: as milestone 23, for win32-x64 and win32-arm64.
+
 ## Decisions (Artur)
 
 Made: AI, Microsoft-service and telemetry parts and remote/tunnels are `removed` (41 rows); upstream test infrastructure (`base/test`, `editor/test`, `platform/test`, `workbench/services/driver`) is `n/a`; the api-tests suites of removed features leave the milestone 20 target; Electron process, IPC and DOM layers (`base/browser` `base/parts` `platform/domWidget` `platform/ipc` `platform/protocol` `platform/sandbox` `platform/sharedProcess` `platform/utilityProcess`) are `n/a`; `workbench/services/sharedProcess` and `workbench/services/utilityProcess` stay `todo`; internal infrastructure and developer tools with no 1:1 counterpart (base/common, base/node, platform/instantiation, platform/observable, platform/webWorker, platform/gpu, platform/cssDev, editor/standalone, editor/contrib/gpu, workbench/contrib/screenshotTool) are `removed`, replaced by the native architecture.
