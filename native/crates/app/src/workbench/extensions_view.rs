@@ -338,6 +338,11 @@ impl Workbench {
 
     /// The `Extension`s of the installed list (`extensionsWorkbenchService.local`) with their enablement and runtime state.
     pub fn local_extensions(&self) -> Vec<Extension> {
+        self.local_extensions_where(|_| true)
+    }
+
+    /// The installed extensions `keep` accepts, as `local_extensions` models them.
+    fn local_extensions_where(&self, keep: impl Fn(&ScannedExtension) -> bool) -> Vec<Extension> {
         let viewlet = &self.extensions_viewlet;
         let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref());
         let mut profile = self.profile_storage.lock().unwrap();
@@ -347,6 +352,7 @@ impl Workbench {
             .installed
             .iter()
             .enumerate()
+            .filter(|(_, local)| keep(local))
             .map(|(index, local)| {
                 let state = enablement.state(&inputs, index);
                 let running = self.extensions.iter().find(|running| running.id.eq_ignore_ascii_case(&local.id));
@@ -1164,7 +1170,9 @@ impl Workbench {
 
     /// StatusUpdater: the outdated enabled extensions plus those needing a restart, and its hover text.
     pub(super) fn extensions_badge(&self) -> Option<(usize, String)> {
-        let local = self.local_extensions();
+        // A built-in extension is never outdated nor counted as needing a restart; cloning the ~100 built-in
+        // manifests on every frame cost 6% of an editor frame.
+        let local = self.local_extensions_where(|local| local.description["isBuiltin"] != true);
         let auto_restart = self.setting("extensions.autoRestart") == true;
         let action_required = if auto_restart { 0 } else { local.iter().filter(|extension| extension.restart_required && !extension.is_builtin()).count() };
         let outdated = local.iter().filter(|extension| extension.outdated() && extension.enablement.is_enabled() && !extension.restart_required).count();
