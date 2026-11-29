@@ -345,4 +345,27 @@ mod tests {
         let scheme = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().scheme.clone()));
         assert_eq!(scheme.as_deref(), Some(WEBVIEW_PANEL_SCHEME));
     }
+
+    /// editorGroupView.ts `replaceEditors`: Reopen Editor With puts the replacement in the replaced editor's place.
+    #[gpui::test]
+    fn a_reopened_preview_keeps_its_tab_position(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png");
+        let text = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(image.clone(), true, window, cx);
+            workbench.open_file(text.clone(), true, window, cx);
+            workbench.open_file(image.clone(), true, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.reopen_with(&crate::editor::uri_value("file", &image), IMAGE_PREVIEW_EDITOR_ID, super::super::custom_editors::TEXT_EDITOR_ID, false, window, cx));
+        });
+        cx.run_until_parked();
+        let tabs = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())).collect::<Vec<_>>());
+        assert_eq!(tabs, [("file".to_owned(), image), ("file".to_owned(), text)]);
+    }
 }
