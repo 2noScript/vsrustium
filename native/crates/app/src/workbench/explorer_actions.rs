@@ -319,9 +319,9 @@ impl Workbench {
             let ids: Vec<String> = self.resource_editors("file", focused, false).into_iter().map(|(id, ..)| id).collect();
             context.insert("explorerResourceAvailableEditorIds".into(), json!(ids.join(",")));
         }
-        // shortcut: no file is read-only; `files.readonlyInclude` and read-only file systems are not ported.
-        context.insert("explorerResourceReadonly".into(), json!(false));
-        context.insert("explorerResourceParentReadOnly".into(), json!(false));
+        context.insert("explorerResourceReadonly".into(), json!(self.readonly("file", &stat).is_some()));
+        let parent = if is_root { None } else { stat.parent() };
+        context.insert("explorerResourceParentReadOnly".into(), json!(parent.is_some_and(|parent| self.readonly("file", parent).is_some())));
         context.insert("explorerResourceMoveableToTrash".into(), json!(tree.focused.is_some() && self.setting("files.enableTrash") == json!(true)));
         context.insert("explorerResourceCut".into(), json!(tree.cut && !tree.clipboard.is_empty()));
         context.insert("fileCopied".into(), json!(tree.file_copied));

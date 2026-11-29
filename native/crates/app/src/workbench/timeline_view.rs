@@ -350,10 +350,14 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `pageSize`: `timeline.pageSize`, 50 by default.
-    // shortcut: `null` takes the default too, not the view's height in rows; upgrade with the configuration defaults.
+    /// `pageSize`: `timeline.pageSize`; `null` fits the page to the view's height in rows, 20 at least.
     fn timeline_page_size(&self) -> usize {
-        self.setting("timeline.pageSize").as_u64().filter(|size| *size > 0).map_or(50, |size| size as usize)
+        if let Some(size) = self.setting("timeline.pageSize").as_u64() {
+            return size as usize;
+        }
+        let rows = (f32::from(self.timeline.scroll.bounds().size.height) / ROW_HEIGHT).floor() as i64;
+        let page_on_scroll = self.setting("timeline.pageOnScroll") == json!(true);
+        (rows + if page_on_scroll { 1 } else { -1 }).max(20) as usize
     }
 
     /// `timeline.excludeSources` in the profile storage, `[]` when unset.
