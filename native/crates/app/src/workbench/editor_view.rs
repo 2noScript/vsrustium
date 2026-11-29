@@ -43,7 +43,7 @@ use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
     HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, LINE_HEIGHT, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
-    expand_tabs, line_overflow, show_more_width, visible_column,
+    expand_tabs, line_overflow, show_more_width, column_x,
 };
 use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
@@ -1436,7 +1436,7 @@ impl Workbench {
             let width = match line_overflow(text, self.stop_rendering_line_after) {
                 _ if editor.wraps() => editor.wrapped_line_width(view_line).unwrap_or_default() * viewport.char_width,
                 None => editor.line_layout(editor.model_line(view_line)).width() * viewport.char_width,
-                Some((limit, _, label)) => visible_column(text, limit, tab_size) as f32 * viewport.char_width + show_more_width(&label, viewport.char_width),
+                Some((limit, _, label)) => column_x(text, limit, tab_size) * viewport.char_width + show_more_width(&label, viewport.char_width),
             };
             drop(document);
             editor.saw_line_width(width);
@@ -2308,7 +2308,7 @@ impl Workbench {
         let Some((limit, _, label)) = line_overflow(text, self.stop_rendering_line_after) else { return };
         let tab_size = editor.document().indentation.tab_size;
         // The "Show more" span is text too; a press right of it is empty content.
-        let span_end = visible_column(text, limit, tab_size) as f32 + show_more_width(&label, char_width) / char_width;
+        let span_end = column_x(text, limit, tab_size) + show_more_width(&label, char_width) / char_width;
         if column_at_visible(text, visible, tab_size) + 1 >= limit && visible < span_end {
             self.stop_rendering_line_after = None;
             cx.notify();
@@ -2391,7 +2391,7 @@ impl Workbench {
         let tab_size = document.indentation.tab_size;
         let column = match line_overflow(text, self.stop_rendering_line_after) {
             // The reference puts a press on the "Show more" span before the last drawn char.
-            Some((limit, _, _)) if visible >= visible_column(text, limit, tab_size) as f32 => limit - 1,
+            Some((limit, _, _)) if visible >= column_x(text, limit, tab_size) => limit - 1,
             _ => column_at_visible(text, visible, tab_size),
         };
         Position::new(line, column)
@@ -2928,6 +2928,11 @@ impl EditorMetrics {
         let font_id = text_system.resolve_font(&font(EDITOR_FONT));
         let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).expect("Menlo has ASCII glyphs").width);
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
+        // fontMeasurements.ts measures U+FF4D, which the editor font lacks: shaping picks the fallback font.
+        let full_width = "\u{ff4d}";
+        let run = gpui::TextRun { len: full_width.len(), font: font(EDITOR_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let full_width_advance = f32::from(text_system.shape_line(full_width.into(), px(font_size), &[run], None).width);
+        crate::editor::set_full_width_columns(full_width_advance / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
         EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }

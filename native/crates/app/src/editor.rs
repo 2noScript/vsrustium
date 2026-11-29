@@ -2,7 +2,7 @@
 //! holds them (textModel.ts), and what the editor derives from them for drawing (indentation,
 //! indent guides, word highlights).
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -580,12 +580,23 @@ fn overflowing_char_count(count: usize) -> String {
     }
 }
 
-/// The drawn column of char `column`: tabs expanded to the next tab stop, a bidi format character 8 wide.
+/// The visible column of char `column` (`visibleColumn` of `_renderLine`): tabs expanded to the next tab stop.
 pub fn visible_column(line: &str, column: usize, tab_size: usize) -> usize {
     line.chars().take(column).fold(0, |visible, c| visible + char_columns(c, visible, tab_size))
 }
 
-/// `CursorColumns.visibleColumnFromColumn`: tabs expanded, every other char one column, for cursor moves and Col.
+/// The x of char `column` in typical half-width columns: `visible_column` with full-width chars at the font's
+/// full-width advance.
+pub fn column_x(line: &str, column: usize, tab_size: usize) -> f32 {
+    let (mut visible, mut x) = (0, 0.);
+    for c in line.chars().take(column) {
+        x += char_advance(c, visible, tab_size);
+        visible += char_columns(c, visible, tab_size);
+    }
+    x
+}
+
+/// `CursorColumns.toStatusbarColumn`: tabs expanded, every other char one column, for Col.
 pub fn logical_visible_column(line: &str, column: usize, tab_size: usize) -> usize {
     line.chars().take(column).fold(0, |visible, c| if c == '\t' { visible + tab_size - visible % tab_size } else { visible + 1 })
 }
@@ -595,24 +606,47 @@ pub fn is_bidi_format_character(c: char) -> bool {
     matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C)
 }
 
-/// The columns char `c` takes when drawn at visible column `visible` (`producedCharacters` of `_renderLine`).
+/// The visible columns char `c` takes at visible column `visible` (`charWidth` of `_renderLine`): a full-width
+/// char two, a char past U+FFFF two (upstream counts its two UTF-16 units).
 pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
     match c {
         '\t' => tab_size - visible % tab_size,
         c if is_bidi_format_character(c) => 8,
+        c if minimap::is_full_width_character(c as u32) || (c as u32) > 0xFFFF => 2,
         _ => 1,
     }
 }
 
-/// The char index nearest to visible column `target`, for a click on the text.
+/// The drawn width of char `c` in typical half-width columns: a full-width char is as wide as the font draws
+/// it (`typicalFullwidthCharacterWidth`), the rest their `char_columns`.
+pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
+    if minimap::is_full_width_character(c as u32) { full_width_columns() } else { char_columns(c, visible, tab_size) as f32 }
+}
+
+thread_local! {
+    /// `typicalFullwidthCharacterWidth / typicalHalfwidthCharacterWidth` of the editor font, as the UI thread measured
+    /// it; two cells before. The editor font is fixed (`EDITOR_FONT`), so one value serves every editor.
+    static FULL_WIDTH_COLUMNS: Cell<f32> = const { Cell::new(2.) };
+}
+
+pub fn full_width_columns() -> f32 {
+    FULL_WIDTH_COLUMNS.get()
+}
+
+pub fn set_full_width_columns(columns: f32) {
+    FULL_WIDTH_COLUMNS.set(columns);
+}
+
+/// The char index nearest to x `target` in columns, for a click on the text.
 pub fn column_at_visible(line: &str, target: f32, tab_size: usize) -> usize {
-    let mut visible = 0;
+    let (mut visible, mut x) = (0, 0.);
     for (index, c) in line.chars().enumerate() {
-        let width = char_columns(c, visible, tab_size);
-        if target < visible as f32 + width as f32 / 2. {
+        let width = char_advance(c, visible, tab_size);
+        if target < x + width / 2. {
             return index;
         }
-        visible += width;
+        x += width;
+        visible += char_columns(c, visible, tab_size);
     }
     line.chars().count()
 }
@@ -648,7 +682,7 @@ pub fn expand_tabs(line: &str, tab_size: usize) -> String {
             visible += 8;
         } else {
             out.push(c);
-            visible += 1;
+            visible += char_columns(c, visible, tab_size);
         }
     }
     out
@@ -1839,6 +1873,27 @@ mod tests {
         assert_eq!(column_at_visible("\ta", 1.9, 4), 0);
         assert_eq!(column_at_visible("\ta", 2.1, 4), 1);
         assert_eq!(column_at_visible("\ta", 9., 4), 2);
+    }
+
+    /// viewLineRenderer.ts `_renderLine`: a full-width char takes two visible columns for the tab stops and is drawn
+    /// at the font's full-width advance.
+    #[test]
+    fn full_width_chars_take_two_columns_and_their_advance() {
+        assert_eq!(expand_tabs("猫\ta", 4), "猫  a");
+        assert_eq!(visible_column("猫\ta", 2, 4), 4);
+        let full_width = 1.5;
+        set_full_width_columns(full_width);
+        assert_eq!(column_x("猫\ta", 2, 4), full_width + 2.);
+        assert_eq!(column_at_visible("猫a", full_width + 0.1, 4), 1);
+        assert_eq!(injected_text::LineLayout::new("猫a", 4, []).x(1), full_width);
+    }
+
+    /// cursorMoveOperations.ts keeps `CursorColumns` visible columns, where a full-width char counts two.
+    #[test]
+    fn moving_down_keeps_the_visible_column_over_full_width_chars() {
+        let text = lines("abc\n猫a");
+        assert_eq!(cursor::vertical(&text, &[], Position::new(0, 2), 0, true, 4).0, Position::new(1, 1));
+        assert_eq!(cursor::visible_column_from_column("猫a", 1, 4), 2);
     }
 
     #[test]

@@ -4,7 +4,8 @@
 use gpui::{Context, Window};
 
 use super::Accept;
-use crate::editor::{Position, Scroll, Selection, VerticalReveal, char_column, column_from_visible, visible_column};
+use crate::editor::cursor::visible_column_from_column;
+use crate::editor::{Position, Scroll, Selection, VerticalReveal, char_column, column_from_visible};
 use crate::quick_input::{Button, Entry, Item};
 use crate::workbench::Workbench;
 
@@ -167,7 +168,7 @@ fn parse_position(lines: &[String], eol: &str, tab_size: usize, value: &str, zer
             offset += max_offset;
         }
         let position = position_at(lines, eol.len(), offset);
-        let column = visible_column(&lines[position.line], position.column, tab_size) + 1;
+        let column = visible_column_from_column(&lines[position.line], position.column, tab_size) + 1;
         return Parsed { position: Some(position), in_offset_mode: true, label: format!("Press 'Enter' to go to line {} at column {column}.", position.line + 1) };
     }
     let parts: Vec<&str> = value.split([',', ':', '#']).collect();
@@ -177,7 +178,7 @@ fn parse_position(lines: &[String], eol: &str, tab_size: usize, value: &str, zer
     };
     let line_number = if line_number >= 0 { line_number } else { max_line + 1 + line_number }.clamp(1, max_line);
     let line = &lines[line_number as usize - 1];
-    let max_column = visible_column(line, line.chars().count(), tab_size) as i64 + 1;
+    let max_column = visible_column_from_column(line, line.chars().count(), tab_size) as i64 + 1;
     let column = parts.get(1).and_then(|part| parse_int(part.trim()));
     let Some(column) = column else {
         let label = match parts.len() {
@@ -240,14 +241,14 @@ mod tests {
         };
         assert_eq!(parse(""), (None, "Type a line number to go to (from 1 to 3).".into()));
         assert_eq!(parse("2"), (Some((1, 0)), "Press 'Enter' to go to line 2 or enter colon : to add a column number.".into()));
-        assert_eq!(parse("9:"), (Some((2, 0)), "Press 'Enter' to go to line 3 or enter a column number (from 1 to 3).".into()));
+        assert_eq!(parse("9:"), (Some((2, 0)), "Press 'Enter' to go to line 3 or enter a column number (from 1 to 4).".into()));
         assert_eq!(parse("-1"), (Some((2, 0)), "Press 'Enter' to go to line 3 or enter colon : to add a column number.".into()));
         // Column 4 is inside the tab, nearer its stop at visible column 4 than its start at 1: the column after it.
         assert_eq!(parse("1,4"), (Some((0, 2)), "Press 'Enter' to go to line 1 at column 4.".into()));
         assert_eq!(parse("1#-1"), (Some((0, 2)), "Press 'Enter' to go to line 1 at column 5.".into()));
         assert_eq!(parse(":"), (None, "Type a character position to go to (from 1 to 13).".into()));
         assert_eq!(parse(":5"), (Some((1, 0)), "Press 'Enter' to go to line 2 at column 1.".into()));
-        assert_eq!(parse(":-1"), (Some((2, 2)), "Press 'Enter' to go to line 3 at column 3.".into()));
+        assert_eq!(parse(":-1"), (Some((2, 2)), "Press 'Enter' to go to line 3 at column 4.".into()));
         assert_eq!(parse_position(&lines, "\n", 4, ":0", true).position, Some(Position::new(0, 0)));
         assert_eq!(position_at(&lines, 1, 3), Position::new(0, 3));
         assert_eq!(position_at(&lines, 1, 99), Position::new(2, 2));

@@ -1132,7 +1132,7 @@ impl Workbench {
         let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
         content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
         if let Some(column) = cursor_column {
-            let left = crate::editor::visible_column(text, column, tab_size) as f32 * metrics.char_width;
+            let left = crate::editor::column_x(text, column, tab_size) * metrics.char_width;
             content = content.child(div().absolute().top_0().h_full().left(px(left)).w(px(2.)).bg(self.color("editorCursor.foreground")));
         }
         div()

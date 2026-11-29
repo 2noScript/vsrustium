@@ -12,7 +12,7 @@ use super::Workbench;
 use super::code_actions::{CodeActionSet, RowLook};
 use crate::action_list::{ActionList, Item, ItemKind, Options};
 use crate::commands::Outcome;
-use crate::editor::{Position, visible_column};
+use crate::editor::{Position, column_x};
 use crate::terminal::quick_fix::QuickFix;
 
 const UI_FONT: &str = ".SystemUIFont";
@@ -284,7 +284,7 @@ impl Workbench {
                 let viewport = self.editors.viewport;
                 let text = editor.document().lines.get(position.line)?.clone();
                 let bounds = self.text_area_bounds.get();
-                let x = visible_column(&text, position.column, editor.document().indentation.tab_size) as f32 * viewport.char_width - editor.scroll.left + content_left;
+                let x = column_x(&text, position.column, editor.document().indentation.tab_size) * viewport.char_width - editor.scroll.left + content_left;
                 let y = editor.line_top(editor.view_line(position.line), viewport) - editor.scroll.top + viewport.line_height;
                 point(bounds.origin.x + x, bounds.origin.y + y)
             }

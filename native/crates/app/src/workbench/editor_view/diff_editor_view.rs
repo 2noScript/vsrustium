@@ -16,7 +16,7 @@ use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
 use crate::diff_editor::{ComputedDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
-use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, visible_column};
+use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, column_x};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{selection_range, uri_parts};
 
@@ -982,7 +982,7 @@ pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_
     if !fill_line_break && line_length == 0 {
         return Vec::new();
     }
-    let x = |column: usize| visible_column(text, column.min(line_length), tab_size) as f32 * char_width;
+    let x = |column: usize| column_x(text, column.min(line_length), tab_size) * char_width;
     let mut ranges = Vec::new();
     for inner in change.inner_changes.iter().flatten() {
         let range = if side == ZoneSide::Modified { inner.modified } else { inner.original };
