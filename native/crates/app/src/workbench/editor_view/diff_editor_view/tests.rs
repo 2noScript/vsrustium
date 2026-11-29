@@ -438,3 +438,22 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt", "the wheel leaves the focus"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// textModelResolverService.ts keys models by the whole URI: git's index and HEAD of one file are two models.
+#[gpui::test]
+fn two_refs_of_one_file_diff_as_two_models(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("diff-git-refs", cx);
+    let git = |reference: &str| json!({ "scheme": "git", "path": "/repo/a.txt", "query": format!("{{\"ref\":\"{reference}\"}}") });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![git("HEAD"), git("~")], window, cx)));
+    for text in ["one\ntwo", "one\nTWO"] {
+        let asked = receiver.try_iter().find(|message| message.method == "resolveTextContent").expect("asked the host");
+        let _ = asked.reply.expect("a call").send(Ok(json!(text.as_bytes().to_vec())));
+    }
+    cx.run_until_parked();
+    let changes = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap().diff.as_ref().unwrap();
+        diff.diff.changes.iter().map(|change| format!("{}->{}", change.original, change.modified)).collect::<Vec<_>>()
+    });
+    assert_eq!(changes, ["[2,3)->[2,3)"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

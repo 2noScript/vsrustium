@@ -126,7 +126,6 @@ impl Workbench {
             Some(Value::Object(labels)) => labels.get("label").and_then(Value::as_str).map(str::to_string),
             _ => None,
         };
-        // shortcut: models key on scheme and path, so two `git:` refs of one file (index, HEAD) share a model; until text models keep the URI query.
         // localHistoryFileSystemProvider.ts: the file service reads an entry's side from the history folder.
         for side in [&sides.0, &sides.1] {
             if side.scheme == crate::workbench::local_history_actions::LOCAL_HISTORY_SCHEME && self.editors.model(&side.scheme, &side.path).is_none() {
