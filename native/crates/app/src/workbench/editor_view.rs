@@ -43,7 +43,7 @@ use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
     HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, LINE_HEIGHT, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
-    expand_tabs, line_overflow, show_more_width, visible_column, word_at,
+    expand_tabs, line_overflow, show_more_width, visible_column,
 };
 use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
@@ -63,6 +63,10 @@ const TAB_STRIP_HEIGHT: f32 = 32.;
 const SINGLE_TAB_TITLE_HEIGHT: f32 = 35.;
 /// The sticky tabs' own bar above the strip (`pinnedTabsOnSeparateRow`), measured in the reference.
 const UPPER_TAB_BAR_HEIGHT: f32 = 30.;
+/// multiEditorTabsControl.ts `createTab`: each tab's ActionBar with its close action, one tab stop per tab.
+pub(super) const TAB_ACTIONS: &str = "editor-tab-actions";
+/// The group title's editor actions toolbar (editorTabsControl.ts `createEditorActionsToolBar`).
+pub(super) const EDITOR_ACTIONS: &str = "editor-actions";
 
 #[derive(Clone, Copy, PartialEq)]
 enum TabRow {
@@ -86,6 +90,8 @@ impl Workbench {
         let editor = self.editors.pane_editor().expect("text editor part is drawn only with an editor open");
         if !self.editor_groups.drawing_inactive {
             self.schedule_unusual_line_terminators_check(editor, window, cx);
+            self.forget_action_bar_items(TAB_ACTIONS);
+            self.forget_action_bar_items(EDITOR_ACTIONS);
         }
         // A compact part has NoEditorTabsControl as `showTabs: none` has.
         let show_tabs = if self.drawing_compact_part() { "none" } else { self.editor_show_tabs() };
@@ -111,6 +117,7 @@ impl Workbench {
                 super::extension_editor::EXTENSION_EDITOR_SCHEME => part.child(self.extension_editor_body(&editor.document().path, cx)),
                 super::welcome_page::WALKTHROUGH_SCHEME => part.child(self.walkthrough_editor_body(&editor.document().path, window, cx)),
                 // searchEditor.ts draws its query widget where a text editor has its breadcrumbs.
+                SEARCH_EDITOR_SCHEME if editor.document().open_error.is_some() => part,
                 SEARCH_EDITOR_SCHEME => part.child(self.search_editor_query(window, cx)),
                 crate::output::OUTPUT_SCHEME => part.child(self.output_title_actions(window, cx)),
                 _ if self.editors.active_multi_diff().is_some() => part.child(self.multi_diff_editor_body(window, cx)),
@@ -185,7 +192,7 @@ impl Workbench {
             .bg(self.tab_strip_background())
             .when(!two_bars, |lower| self.clip_to_part_corners(lower))
             .child(bottom_line)
-            .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, cx))
+            .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, window, cx))
             .children(actions);
         if !two_bars {
             return lower;
@@ -199,39 +206,56 @@ impl Workbench {
             .pl(px(2.))
             .flex()
             .bg(self.tab_strip_background())
-            .child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., cx));
+            .child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., window, cx));
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
     }
 
     /// The editor actions toolbar of a group title (`MenuId.EditorTitle`, Split Editor, lock, more), drawn only with
-    /// `workbench.editor.editorActionsLocation: default` and tabs (editorTabsControl.ts `editorActionsEnabled`).
+    /// `workbench.editor.editorActionsLocation: default` and tabs (editorTabsControl.ts `editorActionsEnabled`). The
+    /// active group's is a tab stop.
     fn editor_title_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if self.editor_actions_location() != "default" {
             return None;
         }
         let icon_color = self.color("icon.foreground");
-        Some(div().flex_none().flex().items_center().children(self.editor_title_primary_actions(icon_color, window, cx)).child(self.editor_title_more_button(icon_color, false, cx)))
+        let bar = (!self.editor_groups.drawing_inactive).then_some(EDITOR_ACTIONS);
+        let more = self.title_action(bar, "more", self.editor_title_more_button(icon_color, false, cx), cx);
+        let toolbar = div().flex_none().flex().items_center().children(self.editor_title_primary_actions(bar, icon_color, window, cx)).child(more);
+        Some(match bar {
+            Some(bar) => self.action_bar(bar, false, Default::default(), toolbar, cx),
+            None => toolbar,
+        })
+    }
+
+    /// An editor title action, an item of `bar` when the toolbar is one.
+    pub(super) fn title_action(&self, bar: Option<&'static str>, key: &str, action: gpui::Stateful<Div>, cx: &gpui::App) -> gpui::AnyElement {
+        match bar {
+            Some(bar) => self.action_bar_item(bar, key, action, cx).into_any_element(),
+            None => action.into_any_element(),
+        }
     }
 
     /// The editor title toolbar's primary actions; the title bar shows them in `color` when the editor actions are there.
-    pub(super) fn editor_title_primary_actions(&self, color: gpui::Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn editor_title_primary_actions(&self, bar: Option<&'static str>, color: gpui::Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut actions = Vec::new();
         // searchEditor.contribution.ts: Rerun Search sits in the editor title of a search editor.
         if self.active_search_editor().is_some() {
-            actions.push(self.icon("refresh", 22., 16., color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+            let rerun = self.icon("refresh", 22., 16., color).id("rerun-search").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
                 workbench.execute_command("rerunSearchEditorSearch", Vec::new(), window, cx);
-            })).into_any_element());
+            }));
+            actions.push(self.title_action(bar, "rerun", rerun, cx));
         }
         // A group that is not active shows only the overflow menu.
         if self.editor_groups.drawing_inactive {
             return actions;
         }
-        actions.extend(self.editor_title_actions(window, cx));
-        actions.push(self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+        actions.extend(self.editor_title_actions(bar, window, cx));
+        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
             workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
-        })).into_any_element());
-        actions.extend(self.lock_group_action(self.editors.id, cx));
-        actions.extend(self.editor_title_close_action(color, cx).map(IntoElement::into_any_element));
+        }));
+        actions.push(self.title_action(bar, "split", split, cx));
+        actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
+        actions.extend(self.editor_title_close_action(color, cx).map(|close| self.title_action(bar, "close", close, cx)));
         actions
     }
 
@@ -366,8 +390,8 @@ impl Workbench {
 
     /// The `navigation` group of `MenuId.EditorTitle` by order: the diff editor's built-in actions and the
     /// extensions' `editor/title` items, run with the active editor's resource.
-    fn editor_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut actions = self.diff_title_actions(cx);
+    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut items = self.diff_title_actions(cx);
         let mut context = self.key_context(window);
         // A notebook's cell editors keep `editorLangId` in their own scoped context, which the title does not see.
         if self.active_notebook_editor().is_some() {
@@ -377,9 +401,11 @@ impl Workbench {
         if let Some(editor) = self.editors.pane_editor().filter(|_| self.editors.active().is_some_and(is_comment_input)) {
             context.insert("editorLangId".into(), json!(editor.document().language_id));
         }
-        actions.extend(self.multi_diff_title_actions(&context, cx));
-        actions.extend(self.merge_title_actions(cx));
-        actions.extend(self.terminal_editor_title_action(cx).map(|action| (0., action)));
+        items.extend(self.multi_diff_title_actions(&context, cx));
+        items.extend(self.merge_title_actions(cx));
+        // Keyed by their place: actionbar.ts keeps the focused item's index when the actions change.
+        let mut actions: Vec<_> = items.into_iter().enumerate().map(|(key, (order, action))| (order, self.title_action(bar, &key.to_string(), action, cx))).collect();
+        actions.extend(self.terminal_editor_title_action(bar, cx).map(|action| (0., action)));
         let resource = self.editors.pane_editor().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
         // preferences.contribution.ts `_workbench.openUserSettingsEditor` (order 1) on a user settings.json outside a
@@ -389,15 +415,19 @@ impl Workbench {
         for (order, icon, title, command, shown) in [(1., "go-to-file", "Open Settings (UI)", "workbench.action.openSettings2", settings_file), (f64::MAX, "editor-layout", "Toggle Layout", "workbench.action.toggleSplitEditorInGroupLayout", side_by_side)] {
             if shown {
                 let button = self.icon(icon, 22., 16., foreground).id(title).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
-                actions.push((order, button.into_any_element()));
+                actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
             }
         }
         for item in self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
             match &item.entry {
-                crate::menus::Entry::Command { id, .. } => actions.push((item.order, self.command_button(id, item.title.clone(), resource.clone(), foreground, cx).into_any_element())),
+                crate::menus::Entry::Command { id, .. } => {
+                    let button = self.command_button(id, item.title.clone(), resource.clone(), foreground, cx);
+                    actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
+                }
                 // layoutActions.ts: the only workbench submenu here, with its `Codicon.gear` icon.
                 crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::NotebookEditorLayoutConfigure, .. } => {
-                    actions.push((item.order, self.submenu_button(*submenu, "gear", item.title.clone(), foreground, cx).into_any_element()));
+                    let button = self.submenu_button(*submenu, "gear", item.title.clone(), foreground, cx);
+                    actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
                 crate::menus::Entry::Submenu { .. } => {}
             }
@@ -544,7 +574,7 @@ impl Workbench {
     }
 
     /// A tab sized to its label (tab.sizing fit): 8px before the label, 30.5px after it for the close action.
-    fn tab(&self, index: usize, active: bool, row: TabRow, cx: &mut Context<Self>) -> Div {
+    fn tab(&self, index: usize, active: bool, row: TabRow, window: &Window, cx: &mut Context<Self>) -> Div {
         let editor = &self.editors.editors[index];
         let upper = row == TabRow::Upper;
         // connectedEditorTabs.css: the upper bar's tabs are 28px high, their label and icon 2px from the top.
@@ -630,6 +660,10 @@ impl Workbench {
                     false => drop(workbench.close_editors(vec![index], window, cx)),
                 }
             }));
+        // Each tab's ActionBar is a tab stop of the active group, its action shown while focused.
+        let action_bar = !self.editor_groups.drawing_inactive;
+        let close = if action_bar { self.action_bar_item(TAB_ACTIONS, &index.to_string(), close, cx) } else { close };
+        let close_focused = action_bar && self.action_bar_focus(TAB_ACTIONS, &index.to_string(), cx).is_focused(window);
         let tab = div()
             .id(("tab", index))
             .relative()
@@ -675,7 +709,7 @@ impl Workbench {
             .group(tab_group.clone())
             .when(!compact, |tab| {
                 let close_top = if upper { 4. } else { 5.5 };
-                tab.child(div().absolute().top(px(close_top)).right(px(6.5)).when(!(active || dirty || sticky), |close| close.invisible().group_hover(tab_group, |close| close.visible())).child(close))
+                tab.child(div().absolute().top(px(close_top)).right(px(6.5)).when(!(active || dirty || sticky || close_focused), |close| close.invisible().group_hover(tab_group, |close| close.visible())).child(close))
             });
         if !active {
             return div().h_full().flex_none().child(tab);
@@ -1009,6 +1043,9 @@ impl Workbench {
         let editor_origin = self.text_area_bounds.get().origin;
         let middle_scroll_dot = self.middle_scroll_dot(point(px(editor_origin.x), px(editor_origin.y)));
         let middle_scrolling = middle_scroll_dot.is_some();
+        let selecting = self.selecting_text.is_some() && self.text_drag.is_none();
+        let drag_scrolling = self.drag_scrolling.is_some();
+        let content_right = metrics.content_left() + self.editors.viewport.width - if minimap_width > 0. && margin_shift == 0. { 0. } else { VERTICAL_SCROLLBAR_WIDTH };
         let scrolled = cx.entity();
         let group = self.editors.id;
         let inactive = self.editor_groups.drawing_inactive;
@@ -1087,13 +1124,11 @@ impl Workbench {
                 workbench.cancel_text_drag(cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
-                workbench.selecting_text = false;
-                workbench.line_select_start = None;
+                workbench.selecting_text = None;
                 workbench.cancel_text_drag(cx);
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
-                workbench.selecting_text = false;
-                workbench.line_select_start = None;
+                workbench.selecting_text = None;
                 workbench.cancel_text_drag(cx);
             }))
             .child(
@@ -1137,6 +1172,19 @@ impl Workbench {
                                 cx.stop_propagation();
                             });
                         }
+                        // The focused group's own editor only: mouseHandler.ts watches the drag from the editor pressed.
+                        if selecting && !inactive && drawn.is_none() {
+                            let (dragged, origin, height) = (scrolled.clone(), point(bounds.left() + px(margin_shift), bounds.top()), f32::from(bounds.size.height));
+                            // Capture runs before the lines' bubble listeners, so they see whether this move scrolls.
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture && event.pressed_button == Some(MouseButton::Left) {
+                                    dragged.update(cx, |workbench, cx| workbench.drag_select_moved(origin, height, (metrics.content_left(), content_right), event.position, event.modifiers, cx));
+                                }
+                            });
+                        }
+                        if drag_scrolling && !inactive && drawn.is_none() && scrolled.update(cx, |workbench, cx| workbench.drag_scroll_frame(cx)) {
+                            window.request_animation_frame();
+                        }
                         if middle_scrolling && scrolled.update(cx, |workbench, cx| workbench.middle_scroll_frame(cx)) {
                             // observeWindowMousePos: the pointer anywhere in the window steers the session.
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -1167,7 +1215,7 @@ impl Workbench {
                         cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                             window.focus(&workbench.editor_focus, cx);
                             let last = workbench.editors.active().expect("the text area shows an editor").document().lines.len() - 1;
-                            workbench.selecting_text = true;
+                            workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                             workbench.click_text(last, f32::MAX, event.modifiers, event.modifiers.shift, event.click_count, cx);
                         }),
                     ))
@@ -1993,7 +2041,7 @@ impl Workbench {
                         if workbench.start_text_drag(index, visible, modifiers, event.click_count) {
                             return;
                         }
-                        workbench.selecting_text = true;
+                        workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         workbench.click_text(index, visible, modifiers, modifiers.shift, event.click_count, cx);
                         workbench.keep_click_at_row_end(view_line, visible);
@@ -2007,7 +2055,7 @@ impl Workbench {
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         window.focus(&workbench.editor_focus, cx);
-                        workbench.selecting_text = true;
+                        workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         let visible = visible_at(workbench, event.position.x);
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         workbench.column_select_text(index, visible, event.modifiers.shift, cx);
@@ -2050,14 +2098,13 @@ impl Workbench {
                         workbench.content_hover.row_target = Some((index, visible_at(workbench, event.position.x)));
                         workbench.definition_link_mouse_moved(index, visible_at(workbench, event.position.x), event.modifiers, event.pressed_button.is_some(), cx);
                         match event.pressed_button {
-                            Some(MouseButton::Left) if workbench.line_select_start.is_some() => workbench.gutter_line_select_drag(index, cx),
                             Some(MouseButton::Left) if workbench.text_drag.is_some() => workbench.drag_text(index, visible_at(workbench, event.position.x), event.modifiers.alt, cx),
-                            Some(MouseButton::Left) if workbench.selecting_text => {
+                            Some(MouseButton::Left) if workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() => {
                                 let visible = visible_at(workbench, event.position.x);
-                                workbench.click_text(index, visible, event.modifiers, true, 1, cx);
+                                workbench.drag_select(index, visible, event.modifiers, cx);
                                 workbench.keep_click_at_row_end(view_line, visible);
                             }
-                            Some(MouseButton::Middle) if workbench.selecting_text => workbench.column_select_text(index, visible_at(workbench, event.position.x), true, cx),
+                            Some(MouseButton::Middle) if workbench.selecting_text.is_some() => workbench.column_select_text(index, visible_at(workbench, event.position.x), true, cx),
                             _ => {}
                         }
                     }));
@@ -2200,11 +2247,6 @@ impl Workbench {
         matches
     }
 
-    /// viewController.ts `dispatchMouse` on the text: a click places the cursor, Shift or a drag extends the
-    /// selection, a double click selects the word and a triple click the line. With Alt (`multiCursorModifier`)
-    /// a click adds or removes a cursor, a drag extends the cursor added last, a double or triple click
-    /// selects its word or line, and with Shift too it selects a column.
-    /// shortcut: a drag selects only while the pointer is over the lines, and by chars, not by the words or lines it started with.
     /// longLinesHelper.ts: a press on the text at or past the cut renders every line whole from then on.
     fn show_long_line(&mut self, line: usize, visible: f32, char_width: f32, cx: &mut Context<Self>) {
         let editor = self.editors.active().expect("text is clickable only with an editor open");
@@ -2246,14 +2288,30 @@ impl Workbench {
         self.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
         cx.notify();
     }
+
+    /// A move over the lines with the button of a selecting press held.
+    pub(super) fn drag_select(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        let position = self.text_position(line, visible);
+        self.drag_select_at(position, visible, modifiers, true, cx);
+    }
+
+    /// viewController.ts `dispatchMouse` in selection mode with the press's click count, by lines from a gutter press.
+    pub(super) fn drag_select_at(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, reveal: bool, cx: &mut Context<Self>) {
+        let Some(down) = self.selecting_text else { return };
+        match down.on_gutter {
+            true => self.gutter_line_select(position.line, modifiers, true, reveal, cx),
+            false => self.dispatch_mouse(position, visible, modifiers, true, down.count, reveal, cx),
+        }
+    }
+
     pub(super) fn click_text(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, cx: &mut Context<Self>) {
-        let column_selection = self.setting("editor.columnSelection") == json!(true);
-        // viewController.ts `_hasMulticursorModifier` and `_hasNonMulticursorModifier`; `ctrlCmd` is Cmd on macOS.
-        let (multi_cursor, non_multi_cursor) = match self.multi_cursor_modifier_is_cmd() {
-            true => (modifiers.platform, modifiers.control || modifiers.alt),
-            false => (modifiers.alt, modifiers.control || modifiers.platform),
-        };
-        let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
+        let position = self.text_position(line, visible);
+        self.dispatch_mouse(position, visible, modifiers, select, click_count, true, cx);
+    }
+
+    /// The position a press at visible column `visible` of `line` takes.
+    pub(super) fn text_position(&self, line: usize, visible: f32) -> Position {
+        let editor = self.editors.active().expect("text is clickable only with an editor open");
         let document = editor.document();
         let text = &document.lines[line];
         let tab_size = document.indentation.tab_size;
@@ -2262,28 +2320,45 @@ impl Workbench {
             Some((limit, _, _)) if visible >= visible_column(text, limit, tab_size) as f32 => limit - 1,
             _ => column_at_visible(text, visible, tab_size),
         };
-        let word = word_at(text, column).unwrap_or(column..column);
-        let line_end = if line + 1 < document.lines.len() { Position::new(line + 1, 0) } else { Position::new(line, text.chars().count()) };
-        drop(document);
-        let position = Position::new(line, column);
+        Position::new(line, column)
+    }
+
+    /// viewController.ts `dispatchMouse` on the text, `select` being its selection mode (Shift, or a drag): a click
+    /// places the cursor or extends the selection, a double click selects the word (with
+    /// `editor.doubleClickSelectsBlock`, the inside of brackets or a string touching the press), a triple click the
+    /// line, four clicks everything; their drags go on by words or lines. With Alt (`multiCursorModifier`) a click
+    /// adds or removes a cursor, and a drag or a double or triple click works on the cursor added last; with Shift
+    /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
+        let column_selection = self.setting("editor.columnSelection") == json!(true);
+        let selects_block = self.setting("editor.doubleClickSelectsBlock") != json!(false);
+        let classifier = self.word_classifier(false).expect("text is clickable only with an editor open");
+        // viewController.ts `_hasMulticursorModifier` and `_hasNonMulticursorModifier`; `ctrlCmd` is Cmd on macOS.
+        let (multi_cursor, non_multi_cursor) = match self.multi_cursor_modifier_is_cmd() {
+            true => (modifiers.platform, modifiers.control || modifiers.alt),
+            false => (modifiers.alt, modifiers.control || modifiers.platform),
+        };
+        let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
+        let line = position.line;
         let before = editor.selections.clone();
         if multi_cursor && click_count < 4 {
             if click_count == 1 && non_multi_cursor {
                 return;
             }
             // Only the column selection reveals; the other `_lastCursor*` commands and `createCursor` do not.
-            let reveal = match click_count {
+            let shown = match click_count {
                 2 => {
-                    editor.last_cursor_select_word(position);
+                    editor.last_cursor_word_select(&classifier, position);
                     Reveal::Nothing
                 }
                 3 => {
-                    editor.last_cursor_select_line(line);
+                    editor.last_cursor_line_select(position, select);
                     Reveal::Nothing
                 }
                 _ if modifiers.shift => editor.column_select_to_pointer(line, mouse_column(visible), true),
                 _ if select => {
-                    editor.last_cursor_select_to(position);
+                    editor.last_cursor_move_to_select(position);
                     Reveal::Nothing
                 }
                 _ => {
@@ -2291,27 +2366,27 @@ impl Workbench {
                     Reveal::Nothing
                 }
             };
-            self.cursors_changed(before, reveal, "mouse", cx);
+            self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
             return;
         }
         match click_count {
-            2 => {
-                editor.move_to(Position::new(line, word.start), false);
-                editor.move_to(Position::new(line, word.end), true);
-            }
-            3.. => {
-                editor.move_to(Position::new(line, 0), false);
-                editor.move_to(line_end, true);
-            }
+            4.. => editor.select_all(),
+            3 => editor.line_select(position, select),
+            2 if select => editor.word_select(&classifier, position, true),
+            2 => match selects_block.then(|| editor.double_click_block(&self.languages, position)).flatten() {
+                Some(block) => editor.set_selections(vec![block]),
+                None => editor.word_select(&classifier, position, false),
+            },
             _ if select && (column_selection || modifiers.alt) => {
-                let reveal = editor.column_select_to_pointer(line, mouse_column(visible), true);
-                self.cursors_changed(before, reveal, "mouse", cx);
+                let shown = editor.column_select_to_pointer(line, mouse_column(visible), true);
+                self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
                 return;
             }
-            _ => editor.move_to(Position::new(line, column), select),
+            _ if select => editor.move_to_select(position),
+            _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
-        self.editor_edited(None, moved, "mouse", cx);
+        self.editor_edited_revealing(None, moved, "mouse", reveal, cx);
     }
 
     /// `editor.multiCursorModifier`: any value but `ctrlCmd` is Alt (editorOptions.ts `_multiCursorModifierFromString`).
@@ -2931,6 +3006,14 @@ pub(super) fn selected_columns(selection: Selection, line: usize, text: &str) ->
     let first = if line == start.line { start.column } else { 0 };
     let last = if line == end.line { end.column } else { text.chars().count() };
     Some((first, last, line < end.line))
+}
+
+/// mouseHandler.ts `MouseDownState` of a left or middle press that selects: its click count, and whether it started
+/// on the gutter (`startedOnLineNumbers`).
+#[derive(Clone, Copy)]
+pub(super) struct MouseDown {
+    pub(super) count: usize,
+    pub(super) on_gutter: bool,
 }
 
 /// mouseTarget.ts `mouseColumn` less one: the visible column nearest the pointer, past the line end too.

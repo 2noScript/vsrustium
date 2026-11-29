@@ -96,3 +96,59 @@ fn snapshots_leave_out_transient_metadata() {
     assert_eq!(snapshot["cells"][0]["source"], "x2");
     assert_eq!(snapshot["metadata"], json!({ "doc": 1 }));
 }
+
+/// notebookCommon.test.ts "Notebook stream compression".
+const STREAM_CASES: [(&str, &str); 22] = [
+    ("", ""),
+    ("plain\ntext", "plain\ntext"),
+    ("abcdef\rxy", "xycdef"),
+    ("abcdef\rxy\rz", "zycdef"),
+    ("xy\rlonger\rz", "zonger"),
+    ("abc\r", "abc\r"),
+    ("abc\r\r", "abc"),
+    ("abc\r\r\r", "abc"),
+    ("abcdef\rxy\r", "xycdef\r"),
+    ("abc\r\n", "abc\n"),
+    ("abc\r\r\n", "abc\n"),
+    ("abc\rx\ndef\ry", "xbc\nyef"),
+    ("abc\u{2028}def\rx\u{2029}ghi\ry", "abc\u{2028}xef\u{2029}yhi"),
+    ("\u{6f22}\u{5b57}\rX", "X\u{5b57}"),
+    ("\u{1f600}xyz\rA", "A\u{fffd}xyz"),
+    ("abc\x08\x08X\rY", "YX"),
+    ("a\n\x08", "a\n\x08"),
+    ("abc\r\x08X", "abcX"),
+    ("$$\r\r", "$"),
+    ("abc\r$xy", "abc\r$xy"),
+    ("abc\r$xy\nq\rr", "$xy\nr"),
+    ("price $5\nabcdef\rxy", "price $5\nxycdef"),
+];
+
+#[test]
+fn stream_compression_preserves_overwrite_line_ending_backspace_unicode_and_dollar_semantics() {
+    for (input, expected) in STREAM_CASES {
+        assert_eq!(String::from_utf8(compress_output_item_streams(vec![input.as_bytes().to_vec()])).unwrap(), expected, "{input:?}");
+    }
+}
+
+#[test]
+fn stream_compression_preserves_normalization_when_input_is_split_across_byte_buffers() {
+    for (input, expected) in STREAM_CASES {
+        let bytes = input.as_bytes();
+        for index in 0..=bytes.len() {
+            let result = compress_output_item_streams(vec![bytes[..index].to_vec(), bytes[index..].to_vec()]);
+            assert_eq!(String::from_utf8(result).unwrap(), expected, "{input:?} split at {index}");
+        }
+    }
+}
+
+#[test]
+fn stream_compression_combines_thousands_of_carriage_return_segments_on_one_line() {
+    let input = format!("abcdefghijklmnop{}\n", "\r01234567\rxy\rz".repeat(4000));
+    assert_eq!(compress_output_item_streams(vec![input.into_bytes()]), b"zy234567ijklmnop\n");
+}
+
+#[test]
+fn a_stream_moving_the_cursor_up_replaces_the_previous_last_line() {
+    assert_eq!(compress_output_item_streams(vec![b"1\n2\n".to_vec(), b"\x1b[A3\n".to_vec()]), b"1\n23\n");
+    assert_eq!(compress_output_item_streams(vec![b"no line feed".to_vec(), b"\x1b[Ax".to_vec()]), b"no line feed\x1b[Ax");
+}

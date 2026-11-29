@@ -761,7 +761,13 @@ impl Workbench {
             return;
         }
         let inside = |path: &Path| self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| path.starts_with(&folder.path)));
-        let visible = self.editors.active().filter(|editor| on_disk(&editor.document().scheme) && !inside(&editor.document().path)).map(|editor| editor.document().path.clone());
+        // A search editor's resource is its backing file (`SearchEditorInput.resource`).
+        let visible = self.editors.active().and_then(|editor| match editor.document().scheme.as_str() {
+            super::search_editor_view::SEARCH_EDITOR_SCHEME => self.search_editors.get(&editor.document().path).and_then(|search_editor| search_editor.backing_file.clone()),
+            scheme if on_disk(scheme) => Some(editor.document().path.clone()),
+            _ => None,
+        });
+        let visible = visible.filter(|path| !inside(path));
         let text_files = &mut self.text_files;
         let watcher = text_files.watcher.as_mut().expect("started above");
         text_files.watched_files.retain(|path, id| {
@@ -784,6 +790,7 @@ impl Workbench {
     /// its model once it is still gone 100 ms later (#13665), or closes its clean editors with
     /// `workbench.editor.closeOnFileDelete`; a file added back ends the orphan state.
     pub(super) fn files_changed(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.search_editor_files_changed(&changes, cx);
         // FileUserDataProvider.handleFileChanges: a disk change reaches the `vscode-userdata` model of the path too.
         let resources = changes.into_iter().flat_map(|change| ["file", files::user_data::SCHEME].map(|scheme| (scheme, change.clone())));
         for (scheme, change) in resources {

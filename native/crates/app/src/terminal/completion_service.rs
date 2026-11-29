@@ -99,7 +99,7 @@ pub struct TerminalCompletionResourceOptions {
 
 impl TerminalCompletionResourceOptions {
     /// A `TerminalCompletionResourceOptionsDto`. `None` for a non-`file` cwd or a `\` path separator.
-    /// shortcut: remote and Windows file systems are not read, add them with a remote file service.
+    /// Remote file systems are removed (remote decision) and Windows paths do not occur on macOS.
     pub fn from_dto(dto: &Value) -> Option<Self> {
         if dto["cwd"]["scheme"] != "file" || dto["pathSeparator"] != "/" {
             return None;
@@ -344,8 +344,8 @@ struct Child {
     executable: bool,
 }
 
-/// The children of `folder`, by name. A dangling link is neither a file nor a folder and is left out.
-/// shortcut: sorted by name for a stable order, upstream keeps the readdir order; the suggest model sorts anyway.
+/// The children of `folder` in readdir order, as the disk provider lists them. A dangling link is neither a file nor a
+/// folder and is left out.
 fn read_children(folder: &str) -> Option<Vec<Child>> {
     use std::os::unix::fs::PermissionsExt;
     let mut children = Vec::new();
@@ -359,7 +359,6 @@ fn read_children(folder: &str) -> Option<Vec<Child>> {
         let is_symbolic_link = fs::symlink_metadata(&path).is_ok_and(|link| link.file_type().is_symlink());
         children.push(Child { name, path, is_directory: metadata.is_dir(), is_symbolic_link, executable: metadata.permissions().mode() & 0o111 != 0 });
     }
-    children.sort_by(|a, b| a.name.cmp(&b.name));
     Some(children)
 }
 

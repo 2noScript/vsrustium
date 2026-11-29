@@ -526,6 +526,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 perf::mark("code/didCreateWorkbenchContributions/2");
                 cx.observe_window_appearance(window, |workbench, _, cx| workbench.host_color_scheme_changed(cx)).detach();
                 workbench.sync_app_icon();
+                workbench.apply_proxy_settings();
                 let window_logs = exthost::session::window_logs_path(&user_data);
                 workbench.register_window_log(window_logs.join("renderer.log"));
                 let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
@@ -580,9 +581,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.start_backups(&user_data, backup_folder, window, cx);
                 perf::mark("code/willRestoreEditors");
                 let resolver_cache = workbench.take_editor_resolver_cache();
-                // shortcut: the memento only says the editors are known, the control lists the installed ones; list the
-                // memento's own editors if an extension change between sessions has to show.
-                let editors_known = workbench.custom_editors_known_at_startup();
+                let editors_known = workbench.restore_custom_editors_memento();
                 if !editors_known {
                     workbench.set_restored_editor_type_controls();
                 }

@@ -97,7 +97,7 @@ fn near_the_right_edge_the_widget_keeps_its_padding_from_the_window(cx: &mut Tes
 #[gpui::test]
 fn typing_over_a_line_the_gutter_selected_suggests(cx: &mut TestAppContext) {
     let (workbench, cx) = open(cx, "foo fob bar\nbaz\nqux\n");
-    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(1, gpui::Modifiers::none(), cx));
+    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(1, gpui::Modifiers::none(), false, true, cx));
     type_text(&workbench, cx, "f");
     assert_eq!(shown(&workbench, cx), ["fob", "foo"]);
 }

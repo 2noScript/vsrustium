@@ -205,7 +205,8 @@ impl Workbench {
         let candidate = Candidate { uri: &uri, language: &language };
         let providers = self.language_features.ordered(REGISTER, &candidate);
         let snippets = self.snippet_code_actions_enabled(editor);
-        context.insert("editorHasCodeActionsProvider".into(), json!(!providers.is_empty() || snippets));
+        let settings_renderer = self.has_unsupported_settings_code_actions(editor);
+        context.insert("editorHasCodeActionsProvider".into(), json!(!providers.is_empty() || snippets || settings_renderer));
         if self.active_editor_readonly().is_none() {
             let mut kinds: Vec<&str> = providers.iter().flat_map(|registration| provided_kinds(&registration.args)).collect();
             // `FileTemplateCodeActionProvider.providedCodeActionKinds`.
@@ -315,7 +316,9 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        let no_providers = self.language_features.ordered(REGISTER, &candidate).is_empty() && !self.snippet_code_actions_enabled(editor);
+        let no_providers = self.language_features.ordered(REGISTER, &candidate).is_empty()
+            && !self.snippet_code_actions_enabled(editor)
+            && !self.has_unsupported_settings_code_actions(editor);
         if no_providers || self.active_editor_readonly().is_some() {
             return;
         }
@@ -392,8 +395,10 @@ impl Workbench {
             let documentation = registration.args.get(2).map(|metadata| metadata["documentation"].clone()).unwrap_or_default();
             calls.push((registration.handle, call, documentation));
         }
-        // snippetCodeActionProvider.ts registers its two providers for `*` at startup, so they come last.
-        for (handle, list) in self.snippet_code_actions(editor, &range) {
+        // The settings renderer's provider matches the file's path, so it scores above the snippet providers' `*`,
+        // which snippetCodeActionProvider.ts registers at startup, so they come last.
+        let settings_actions = self.unsupported_settings_code_actions(editor, &range);
+        for (handle, list) in settings_actions.into_iter().chain(self.snippet_code_actions(editor, &range)) {
             let (sender, receiver) = oneshot::channel();
             let _ = sender.send(Ok(list));
             calls.push((handle, receiver, Value::Null));

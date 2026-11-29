@@ -43,7 +43,12 @@ impl Workbench {
 
     /// Tells the host about a content change or a cursor move, and reveals the cursor (cursor.ts `revealAll`).
     pub(super) fn editor_edited(&mut self, change: Option<ContentChanged>, moved: bool, source: &str, cx: &mut Context<Self>) {
-        let scrolled = self.scroll_smoothly(cx, |editor, viewport| editor.reveal_cursors(source, viewport));
+        self.editor_edited_revealing(change, moved, source, true, cx);
+    }
+
+    /// `editor_edited`, revealing the cursor only with `reveal` (`NavigationCommandRevealType.None` leaves the scroll).
+    pub(super) fn editor_edited_revealing(&mut self, change: Option<ContentChanged>, moved: bool, source: &str, reveal: bool, cx: &mut Context<Self>) {
+        let scrolled = reveal && self.scroll_smoothly(cx, |editor, viewport| editor.reveal_cursors(source, viewport));
         self.find_editor_edited(change.as_ref());
         match &change {
             Some(_) => self.record_navigation(Some(crate::navigation::Reason::Edit)),

@@ -507,7 +507,7 @@ impl Workbench {
 
     /// `getMapForWordSeparators` with the active editor's `editor.wordSeparators` (or the default one) and
     /// `editor.wordSegmenterLocales`.
-    fn word_classifier(&self, default_separators: bool) -> Option<WordClassifier> {
+    pub(super) fn word_classifier(&self, default_separators: bool) -> Option<WordClassifier> {
         let editor = self.editors.active()?;
         let (resource, language) = (editor.document().path.clone(), editor.document().language_id.clone());
         let overrides = Overrides { resource: Some(&resource), override_identifier: Some(&language) };

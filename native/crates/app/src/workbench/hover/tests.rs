@@ -259,7 +259,8 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
     wait(cx, 1500);
     assert_eq!(shown(cx), None);
 
-    // A key no keybinding takes hides it too.
+    // A key no keybinding takes hides it too. The click toggled the panel, which moved the focus.
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.status_bar_focus, cx));
     cx.simulate_mouse_move(secondary, None, Modifiers::none());
     wait(cx, 1500);
     assert!(shown(cx).is_some());
@@ -619,7 +620,8 @@ fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAp
     };
     let state_of = |name: &str, tab: bool, editor: bool| (name.to_string(), tab, editor);
 
-    cx.simulate_keystrokes("ctrl-shift-m shift-tab");
+    // Past the editor actions toolbar and c.txt's close action.
+    cx.simulate_keystrokes("ctrl-shift-m shift-tab shift-tab shift-tab");
     assert_eq!(state(cx), state_of("c.txt", true, false), "Shift+Tab from the editor");
     cx.simulate_keystrokes("left");
     assert_eq!(state(cx), state_of("b.txt", true, false));
@@ -633,14 +635,15 @@ fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAp
     assert!(shown(&workbench, cx).is_some_and(|text| text.contains("b.txt")), "{:?}", shown(&workbench, cx));
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), state_of("b.txt", true, false), "the hover gives the tab its focus back");
-    cx.simulate_keystrokes("tab");
+    // b.txt's and c.txt's close actions and the editor actions toolbar come first.
+    cx.simulate_keystrokes("tab tab tab tab");
     assert_eq!(state(cx), state_of("b.txt", false, true), "Tab goes on to the editor");
-    cx.simulate_keystrokes("shift-tab enter");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     assert_eq!(state(cx), state_of("b.txt", false, true), "Enter opens the editor with the focus");
 
     // Shift+F10 shows the tab's context menu below the tab; closing it gives the group the focus.
-    cx.simulate_keystrokes("shift-tab shift-f10");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-f10");
     let (menu, tab) = workbench.read_with(cx, |workbench, _| {
         let tab = workbench.painted_hover_bounds(&workbench.tab_hover_id(1)).unwrap();
         (workbench.context_menu.as_ref().map(|menu| menu.levels[0].origin), tab)
@@ -648,6 +651,78 @@ fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAp
     assert_eq!(menu, Some(gpui::point(tab.left(), tab.bottom())));
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), state_of("b.txt", false, true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiEditorTabsControl.ts `createTab` and actionbar.ts: every tab's close action is a tab stop after its tab, the
+/// editor actions toolbar one tab stop before the editor with the arrows inside it, and Enter on a close action
+/// closes its editor.
+#[gpui::test]
+fn the_tab_close_actions_and_the_editor_actions_toolbar_are_tab_stops(cx: &mut TestAppContext) {
+    use super::super::editor_view::{EDITOR_ACTIONS, TAB_ACTIONS};
+    let (workbench, cx) = open_workbench("hover-tab-stops", cx);
+    let dir = std::env::temp_dir().join(format!("code-gpui-hover-tab-stops-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), name).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join(name), true, window, cx));
+    }
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.activate(1);
+        workbench.editors_changed(cx);
+        workbench.watch_editor_focus(window, cx);
+        window.activate_window();
+        window.focus(&workbench.editor_focus, cx);
+    });
+    let focused = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            if workbench.editor_focus.is_focused(window) {
+                return "editor".to_string();
+            }
+            if workbench.editor_tab_focus.is_focused(window) {
+                return "tab".to_string();
+            }
+            for index in 0..workbench.editors.editors.len() {
+                if workbench.action_bar_focus(TAB_ACTIONS, &index.to_string(), cx).is_focused(window) {
+                    return format!("close {index}");
+                }
+            }
+            let actions = workbench.drawn_action_bar_items(EDITOR_ACTIONS);
+            match actions.iter().position(|action| action.is_focused(window)) {
+                Some(index) if index + 1 == actions.len() => "actions last".to_string(),
+                Some(index) => format!("actions {index}"),
+                None => "elsewhere".to_string(),
+            }
+        })
+    };
+
+    cx.simulate_keystrokes("ctrl-shift-m");
+    let mut backwards = Vec::new();
+    for _ in 0..6 {
+        cx.simulate_keystrokes("shift-tab");
+        backwards.push(focused(cx));
+    }
+    assert_eq!(backwards, ["actions 0", "close 2", "close 1", "tab", "close 0", "close 0"], "Shift+Tab from the editor");
+    let mut forwards = Vec::new();
+    for _ in 0..5 {
+        cx.simulate_keystrokes("tab");
+        forwards.push(focused(cx));
+    }
+    assert_eq!(forwards, ["tab", "close 1", "close 2", "actions 0", "editor"], "Tab from the first close action");
+
+    cx.simulate_keystrokes("shift-tab left");
+    assert_eq!(focused(cx), "actions last", "Left from the first action loops to the last");
+    cx.simulate_keystrokes("right");
+    assert_eq!(focused(cx), "actions 0");
+    cx.simulate_keystrokes("end shift-tab tab");
+    assert_eq!(focused(cx), "actions last", "the toolbar gives the focus back to its last focused action");
+
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    let names = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>());
+    assert_eq!(names, ["b.txt", "c.txt"], "Enter on a.txt's close action closes it");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -666,14 +741,47 @@ fn show_hover_on_the_update_title_bar_entry_focuses_its_tooltip(cx: &mut TestApp
     };
 
     workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
-    cx.simulate_keystrokes("shift-tab");
-    assert_eq!(state(cx), (Some("title-update"), false, None), "Shift+Tab from the activity bar");
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert_eq!(state(cx), (Some("title-update"), false, None), "Shift+Tab from the activity bar past the title actions");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
     assert_eq!(state(cx), (Some("title-update"), true, Some(0)), "the tooltip with its first button focused");
     cx.simulate_keystrokes("tab");
     assert_eq!(state(cx), (Some("title-update"), true, Some(1)), "Tab stays in the tooltip");
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (Some("title-update"), false, None));
+    cx.simulate_keystrokes("tab tab");
+    assert_eq!(state(cx).0, Some("activity"), "Tab goes on past the title actions to the activity bar");
+}
+
+/// titlebarPart.ts: the command center (commandCenterControl.ts), the update entry and the action toolbar (editor,
+/// layout and global actions) are each one tab stop, in the DOM order before the activity bar.
+#[gpui::test]
+fn the_title_bar_toolbars_are_tab_stops_in_the_dom_order(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-title-toolbars", cx);
+    cx.update(|window, _| window.activate_window());
+    let bar = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window))
+    };
+    let side_bar = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, _, _| workbench.is_part_visible(super::super::layout::Part::SideBar));
+
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(bar(cx), Some("title-actions"), "Shift+Tab from the activity bar reaches the action toolbar");
+    let layout = workbench.update_in(cx, |workbench, _, cx| workbench.action_bar_focus("title-actions", "workbench.action.toggleSidebarVisibility", cx));
+    cx.simulate_keystrokes("right");
+    assert!(workbench.update_in(cx, |_, window, _| layout.is_focused(window)), "Right moves to Toggle Primary Side Bar");
+    let visible = side_bar(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert_eq!(side_bar(cx), !visible, "Enter runs the layout control");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(bar(cx), Some("title-command-center"), "Shift+Tab goes on to the command center without the update entry");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(bar(cx), Some("title-command-center"), "the command center is the first tab stop");
     cx.simulate_keystrokes("tab");
-    assert_eq!(state(cx).0, Some("activity"), "Tab goes on to the activity bar");
+    assert_eq!(bar(cx), Some("title-actions"));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(bar(cx), Some("activity"));
 }

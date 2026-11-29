@@ -120,6 +120,7 @@ mod peek_view;
 mod references_peek;
 pub mod menubar;
 mod middle_scroll;
+mod drag_scrolling;
 mod minimap_view;
 pub mod logs_actions;
 pub mod interactive;
@@ -245,7 +246,6 @@ mod scm_tree;
 mod scm_view;
 mod tree_view;
 mod file_decorations;
-mod url_handlers;
 mod webview_views;
 mod media_preview;
 mod editor_insets;
@@ -286,6 +286,12 @@ use crate::file_icons::{FileIconTheme, FolderIcon};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::{ColorThemeEntry, Theme, ThemeKind};
+
+/// commandCenterControl.ts's toolbar: the navigation buttons and the center.
+const COMMAND_CENTER: &str = "title-command-center";
+/// titlebarPart.ts `actionToolBar`: the editor, layout and global actions.
+const TITLE_ACTIONS: &str = "title-actions";
+const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR, TITLE_ACTIONS];
 
 pub struct Workbench {
     pub theme: Theme,
@@ -436,15 +442,14 @@ pub struct Workbench {
     pub(crate) input_carets_hidden: bool,
     /// The IME's marked text: a UTF-16 range of the cursor's line.
     marked_text: Option<Range<usize>>,
-    /// A left button press in the text is held, so moves extend the selection.
-    selecting_text: bool,
-    /// The line range a gutter press selected, which a drag extends (`selectionStart` of a line selection).
-    line_select_start: Option<(crate::editor::Position, crate::editor::Position)>,
+    /// A left or middle press in the text or the gutter is held, so moves extend the selection.
+    selecting_text: Option<editor_view::MouseDown>,
     text_drag: Option<editor_view::drag_and_drop::TextDrag>,
     /// editorOptions.ts `stopRenderingLineAfter` (10000) of the group's code editor; longLinesHelper.ts clears it.
     stop_rendering_line_after: Option<usize>,
     editor_zoom: crate::editor::zoom::EditorZoom,
     middle_scroll: Option<middle_scroll::MiddleScroll>,
+    drag_scrolling: Option<drag_scrolling::DragScrolling>,
     smooth_scrolling: Option<smooth_scrolling::SmoothScrolling>,
     pub quick_inputs: quick_input_view::QuickInputs,
     pub quick_access: quick_access::QuickAccess,
@@ -459,6 +464,8 @@ pub struct Workbench {
     /// breadcrumbsControl.ts `_updateEditorTypeControl` per group: computed when the group's active editor (or the
     /// two settings) changes, keyed by that state, never when extensions register editors afterwards.
     editor_type_controls: std::cell::RefCell<HashMap<u32, (String, Option<editor_type_picker::EditorTypes>)>>,
+    /// The previous session's custom editors (contributedCustomEditors.ts memento) until the extensions register theirs.
+    memento_custom_editors: Option<Vec<custom_editors::Contribution>>,
     pub scm: scm_view::ScmView,
     timeline: timeline_view::TimelineView,
     scm_graph: scm_graph_view::ScmGraph,
@@ -468,7 +475,6 @@ pub struct Workbench {
     pub(crate) github_clients: crate::main_thread_github::GitHubClients,
     /// `contributes.commands` icons, for the view toolbars.
     pub command_icons: HashMap<String, crate::menus::CommandIcon>,
-    url_handlers: url_handlers::UrlHandlers,
     webview_views: webview_views::WebviewViews,
     pub extensions_viewlet: extensions_view::ExtensionsViewlet,
     pub extension_editors: Vec<extension_editor::ExtensionEditor>,
@@ -775,12 +781,12 @@ impl Workbench {
             editor_focus_listeners: Vec::new(),
             input_carets_hidden: false,
             marked_text: None,
-            selecting_text: false,
-            line_select_start: None,
+            selecting_text: None,
             text_drag: None,
             stop_rendering_line_after: Some(10_000),
             editor_zoom: Default::default(),
             middle_scroll: None,
+            drag_scrolling: None,
             smooth_scrolling: None,
             quick_inputs: quick_input_view::QuickInputs::new(cx),
             quick_access: quick_access::QuickAccess::default(),
@@ -793,6 +799,7 @@ impl Workbench {
             webview_panels: Default::default(),
             notebook_views: notebook_editor::NotebookViews::new(cx),
             editor_type_controls: Default::default(),
+            memento_custom_editors: None,
             scm: scm_view::ScmView::new(cx),
             timeline: timeline_view::TimelineView::new(cx),
             scm_graph: Default::default(),
@@ -801,7 +808,6 @@ impl Workbench {
             quick_diffs: Default::default(),
             github_clients: Default::default(),
             command_icons: HashMap::new(),
-            url_handlers: Default::default(),
             webview_views: Default::default(),
             extensions_viewlet: extensions_view::ExtensionsViewlet::new(cx),
             extension_editors: Vec::new(),
@@ -1230,15 +1236,26 @@ impl Workbench {
                     workbench.execute_command("workbench.action.quickOpenWithModes", Vec::new(), window, cx);
                 }
             }));
+        let toolbars = self.title_bar_toolbars(window);
+        let [command_center_bar, update_bar, actions_bar] = toolbars;
+        for bar in toolbars {
+            self.forget_action_bar_items(bar);
+        }
+        let title_item = |bar: &'static str, key: &str, item: Stateful<Div>, cx: &gpui::App| self.action_bar_item(bar, key, item, cx).into_any_element();
+        let title_bar_toolbar = |bar: &'static str, toolbar: Div, cx: &mut Context<Self>| self.action_bar(bar, false, self.title_bar_tab_order(bar, toolbars, auxiliary), toolbar, cx);
         let title = div().id("window-title").flex().items_center().map(|title| match command_center_visible {
-            true => title
-                .when(contextkey::truthy(Some(&self.setting("workbench.navigationControl.enabled"))), |title| {
-                    title
-                        .child(self.navigation_button("arrow-left", "Go Back", "workbench.action.navigateBack", self.can_navigate(true), foreground, disabled, cx))
-                        .child(self.navigation_button("arrow-right", "Go Forward", "workbench.action.navigateForward", self.can_navigate(false), foreground, disabled, cx).ml(px(4.)).mr(px(10.)))
-                })
-                .child(command_center)
-                .child(div().w(px(6.))),
+            // commandCenterControl.ts: the navigation buttons and the center are `MenuId.CommandCenter`'s toolbar.
+            true => {
+                let mut items = Vec::new();
+                if contextkey::truthy(Some(&self.setting("workbench.navigationControl.enabled"))) {
+                    let back = self.navigation_button("arrow-left", "Go Back", "workbench.action.navigateBack", self.can_navigate(true), foreground, disabled, cx);
+                    let forward = self.navigation_button("arrow-right", "Go Forward", "workbench.action.navigateForward", self.can_navigate(false), foreground, disabled, cx).ml(px(4.)).mr(px(10.));
+                    items.push(title_item(command_center_bar, "back", back, cx));
+                    items.push(title_item(command_center_bar, "forward", forward, cx));
+                }
+                items.push(title_item(command_center_bar, "center", command_center, cx));
+                title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().children(items), cx)).child(div().w(px(6.)))
+            }
             false => title.text_size(px(12.)).text_color(foreground).child(self.window_title()),
         });
         // On macOS a right-click or a Cmd+click on the title shows the title's own menu (titlebarPart.ts).
@@ -1276,7 +1293,7 @@ impl Workbench {
         let editor_actions = !auxiliary && self.title_bar_has_editor_actions();
         let mut editor_action_items = Vec::new();
         if editor_actions && self.editors.active_index().is_some() {
-            editor_action_items = self.editor_title_primary_actions(foreground, window, cx);
+            editor_action_items = self.editor_title_primary_actions(Some(actions_bar), foreground, window, cx);
             editor_action_items.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
         }
         let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
@@ -1286,6 +1303,62 @@ impl Workbench {
             (if self.is_part_visible(layout::Part::Panel) { "layout-panel" } else { "layout-panel-off" }, "Toggle Panel", "workbench.action.togglePanel"),
             (if self.is_part_visible(layout::Part::AuxiliaryBar) { "layout-sidebar-right" } else { "layout-sidebar-right-off" }, "Toggle Secondary Side Bar", "workbench.action.toggleAuxiliaryBar"),
         ];
+        // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
+        let mut actions = Vec::new();
+        // titlebarPart.ts: a compact editor window shows `MenuId.CompactWindowEditorTitle` (a diff's Previous and
+        // Next Change).
+        if compact {
+            for (key, (_, action)) in self.diff_title_actions(cx).into_iter().filter(|(order, _)| *order < 12.).enumerate() {
+                actions.push(title_item(actions_bar, &key.to_string(), action, cx));
+            }
+        }
+        if let Some(state) = editor_window.filter(|_| layout_control_enabled) {
+            for (command, action) in self.editor_window_title_actions(state, foreground, cx) {
+                actions.push(title_item(actions_bar, command, action, cx));
+            }
+        }
+        actions.extend(editor_action_items);
+        if !auxiliary && layout_control_enabled {
+            for (name, title, command) in layout_actions.into_iter().filter(|(_, _, command)| !editor_actions || *command != "workbench.action.customizeLayout") {
+                let action = self.icon(name, 22., 16., foreground)
+                    .id(command)
+                    .debug_selector(move || command.to_owned())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
+                    .child(self.action_hover(title, command, HoverOptions::instant()));
+                actions.push(title_item(actions_bar, command, action, cx));
+            }
+        }
+        // titlebarPart.ts: the global actions (`MenuId.TitleBar`, the bell) come after the layout controls.
+        if let Some(bell) = self.notifications_title_bar_item(foreground, cx).filter(|_| !auxiliary) {
+            actions.push(title_item(actions_bar, "notifications", bell, cx));
+        }
+        // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
+        // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
+        if !auxiliary && self.compact_activity_bar_location().is_some() {
+            let show_manage_menu = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let context = workbench.key_context(window);
+                let actions = crate::menus::menu_actions(&workbench.menus, MenuId::GlobalActivity, &context);
+                workbench.show_context_menu_actions(actions, &context, workbench.manage_bounds.get(), Vec::new(), window, cx);
+            };
+            let manage = self.icon("settings-gear", 22., 16., foreground)
+                .id("manage-title")
+                .cursor_pointer()
+                .child(output_view::bounds_tracker(self.manage_bounds.clone()))
+                .child(self.hover_target("manage-title", HoverContent::Text("Manage".into()), HoverOptions::instant()))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| show_manage_menu(workbench, window, cx)))
+                .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+                    if event.is_keyboard() {
+                        show_manage_menu(workbench, window, cx);
+                    }
+                }));
+            actions.push(title_item(actions_bar, "manage", manage, cx));
+        }
+        // The toolbar's overflow ends it: the editor actions' secondary ones and Customize Layout.
+        if editor_actions && (layout_control_enabled || self.editors.active_index().is_some()) {
+            let more = self.editor_title_more_button(foreground, true, cx);
+            actions.push(title_item(actions_bar, "more", more, cx));
+        }
         let right = div()
             .absolute()
             .top(px(7.5 - lift))
@@ -1294,34 +1367,8 @@ impl Workbench {
             .flex()
             .gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!auxiliary, |right| right.children(self.notifications_title_bar_item(foreground, cx)))
-            .when(!compact, |right| right.children(self.update_title_bar_entry(!auxiliary, cx)))
-            // titlebarPart.ts: a compact editor window shows `MenuId.CompactWindowEditorTitle` (a diff's Previous and
-            // Next Change).
-            .when(compact, |right| right.children(self.diff_title_actions(cx).into_iter().filter(|(order, _)| *order < 12.).map(|(_, action)| action)))
-            .when_some(editor_window.filter(|_| layout_control_enabled), |right, state| right.children(self.editor_window_title_actions(state, foreground, cx)))
-            .children(editor_action_items)
-            .when(!auxiliary && layout_control_enabled, |right| {
-                let layout_actions = layout_actions.into_iter().filter(|(_, _, command)| !editor_actions || *command != "workbench.action.customizeLayout");
-                right.children(layout_actions.map(|(name, title, command)| self.icon(name, 22., 16., foreground).debug_selector(move || command.to_owned()).cursor_pointer().child(self.action_hover(title, command, HoverOptions::instant()))))
-            })
-            // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
-            // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
-            .when(!auxiliary && self.compact_activity_bar_location().is_some(), |right| {
-                right.child(
-                    self.icon("settings-gear", 22., 16., foreground)
-                        .cursor_pointer()
-                        .child(output_view::bounds_tracker(self.manage_bounds.clone()))
-                        .child(self.hover_target("manage-title", HoverContent::Text("Manage".into()), HoverOptions::instant()))
-                        .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
-                            let context = workbench.key_context(window);
-                            let actions = crate::menus::menu_actions(&workbench.menus, MenuId::GlobalActivity, &context);
-                            workbench.show_context_menu_actions(actions, &context, workbench.manage_bounds.get(), Vec::new(), window, cx);
-                        })),
-                )
-            })
-            // The toolbar's overflow ends it: the editor actions' secondary ones and Customize Layout.
-            .when(editor_actions && (layout_control_enabled || self.editors.active_index().is_some()), |right| right.child(self.editor_title_more_button(foreground, true, cx)));
+            .when(!compact, |right| right.children(self.update_title_bar_entry(update_bar, self.title_bar_tab_order(update_bar, toolbars, auxiliary), !auxiliary, cx)))
+            .child(title_bar_toolbar(actions_bar, div().flex().gap(px(4.)).children(actions), cx));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         div()
@@ -1339,6 +1386,22 @@ impl Workbench {
                 _ => window.start_window_move(),
             })
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_title_bar_context_menu(MenuId::TitleBarContext, event.position, window, cx)))
+    }
+
+    /// The title bar toolbars of `window`: an editor window's are bars of their own, named after its part.
+    fn title_bar_toolbars(&self, window: &Window) -> [&'static str; 3] {
+        match self.auxiliary_part_of_window(window) {
+            Some(part) => TITLE_BAR_TOOLBARS.map(|bar| self.part_action_bar(bar, part)),
+            None => TITLE_BAR_TOOLBARS,
+        }
+    }
+
+    /// titlebarPart.ts's toolbars in the DOM order, each one tab stop, before the activity bar in the main window;
+    /// an editor window's editor part comes after them (`move_tab_focus`).
+    fn title_bar_tab_order(&self, bar: &'static str, toolbars: [&'static str; 3], auxiliary: bool) -> action_bar::TabOrder {
+        let at = toolbars.iter().position(|toolbar| *toolbar == bar).expect("a title bar toolbar");
+        let after = if auxiliary { None } else { Some("activity") };
+        action_bar::TabOrder { previous: toolbars[..at].iter().rev().copied().collect(), next: toolbars[at + 1..].iter().copied().chain(after).collect() }
     }
 
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
@@ -1440,7 +1503,7 @@ impl Workbench {
             .child(self.action_bar(
                 "activity",
                 true,
-                action_bar::TabOrder { previous: vec![update_title_bar::TOOLBAR], next: vec!["global-activity"] },
+                action_bar::TabOrder { previous: TITLE_BAR_TOOLBARS.iter().rev().copied().collect(), next: vec!["global-activity"] },
                 div()
                     .flex()
                     .flex_col()
@@ -1628,8 +1691,7 @@ impl Workbench {
             };
             let file_icon = self.file_icons.as_ref().and_then(|icons| match is_dir {
                 true => {
-                    let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
-                    let folder = FolderIcon { name: &name, is_root: tree.is_root(&path), expanded: row.expanded };
+                    let folder = FolderIcon { path: &path, is_root: tree.is_root(&path), expanded: row.expanded };
                     icons.folder_icon(folder, self.theme.kind, 13., label_line, foreground)
                 }
                 false => icons.file_icon(&icon_path, self.languages.language_of(&icon_path, ""), self.theme.kind, 13., label_line, foreground),

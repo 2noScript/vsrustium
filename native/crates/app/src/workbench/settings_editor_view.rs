@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use config::service::Target;
 use gpui::{
-    AnyElement, ClipboardItem, Context, FocusHandle, FontWeight, InteractiveText, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Rgba, StyledText, Task,
-    MouseMoveEvent, MouseUpEvent, TextRun, Window, anchored, canvas, deferred, div, font, list, point, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, FocusHandle, FontStyle, FontWeight, InteractiveText, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Rgba, StyledText, Task,
+    MouseMoveEvent, MouseUpEvent, StrikethroughStyle, TextRun, Window, anchored, canvas, deferred, div, font, list, point, prelude::*, px,
 };
 use serde_json::{Value, json};
 
@@ -27,10 +27,11 @@ use crate::commands::Outcome;
 use crate::default_settings::{SettingsGroup, registered_groups};
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
+use crate::markdown::{Block, Inline, Span};
 use crate::menus::MenuAction;
 use crate::split_view::{SplitView, View};
 use crate::settings_editor::{
-    self as model, Filters, Inspection, MarkdownRun, Model, Row, TocRow, ValueType, inspect_setting, markdown_runs, parse_query, setting_key_to_display_format, tree_rows, value_type,
+    self as model, Filters, Inspection, Model, Row, TocRow, ValueType, description_blocks, inspect_setting, parse_query, setting_key_to_display_format, tree_rows, value_type,
 };
 use crate::settings_editor::validation::{invalid_type_error, js_string_to_number, validate};
 
@@ -1406,51 +1407,110 @@ impl Workbench {
         indicators
     }
 
-    /// `renderSettingMarkdown` or the plain description: code spans in the monospace font on `textPreformat`, links open their target.
+    /// `renderSettingMarkdown` or the plain description.
     fn setting_description(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let setting = &self.settings_editor.model.settings[index];
         let source = setting.description.join("\n");
-        let (text, runs) = if setting.description_is_markdown { markdown_runs(&model::fix_setting_links(&source, true)) } else { (source, Vec::new()) };
-        let foreground = self.color("foreground");
-        let base = window.text_style().to_run(0);
-        let plain = TextRun { color: foreground.into(), ..base.clone() };
-        let link = TextRun { color: self.color("textLink.foreground").into(), ..base.clone() };
-        let code = TextRun {
-            font: font("Menlo"),
-            color: self.color("textPreformat.foreground").into(),
-            background_color: Some(self.color("textPreformat.background").into()),
-            ..base
+        let id = format!("setting-description-{index}");
+        let description = match setting.description_is_markdown {
+            true => self.setting_markdown(&id, &description_blocks(&source), window, cx).into_any_element(),
+            false => self.setting_markdown_text(&id, &Inline { text: source, ..Inline::default() }, false, window, cx),
         };
-        let mut text_runs = Vec::new();
+        // `.monaco-list-row` line-height 1.4em.
+        div().line_height(gpui::relative(1.4)).opacity(0.9).child(description).into_any_element()
+    }
+
+    /// `.setting-item-markdown`: every block and list item 8px above the next (`*:not(:last-child)`), lists indented
+    /// by the browser's 40px.
+    fn setting_markdown(&self, id: &str, blocks: &[Block], window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut column = div().flex().flex_col().gap(px(8.));
+        for (index, block) in blocks.iter().enumerate() {
+            let id = format!("{id}-{index}");
+            column = column.child(match block {
+                Block::Paragraph(inline) => self.setting_markdown_text(&id, inline, false, window, cx),
+                // The browser's h1-h6 sizes.
+                Block::Heading(level, inline) => {
+                    let scale = [2., 1.5, 1.17, 1., 0.83, 0.67][(*level as usize).clamp(1, 6) - 1];
+                    let size = window.text_style().font_size.to_pixels(window.rem_size()) * scale;
+                    div().text_size(size).child(self.setting_markdown_text(&id, inline, true, window, cx)).into_any_element()
+                }
+                Block::Code { text, .. } => div().font_family("Menlo").child(text.clone()).into_any_element(),
+                Block::List { start, items } => {
+                    let mut list = div().flex().flex_col().gap(px(8.)).pl(px(40.));
+                    for (number, item) in items.iter().enumerate() {
+                        let marker = match start {
+                            Some(first) => format!("{}.", first + number as u64),
+                            None => "\u{2022}".to_owned(),
+                        };
+                        let marker = div().absolute().ml(px(-20.)).w(px(16.)).flex().justify_end().child(marker);
+                        list = list.child(div().relative().child(marker).child(self.setting_markdown(&format!("{id}-{number}"), item, window, cx)));
+                    }
+                    list.into_any_element()
+                }
+                Block::Quote(blocks) => self.setting_markdown(&id, blocks, window, cx).into_any_element(),
+                // The browser's `hr`: a 1px inset border on each side.
+                Block::Rule => div().border_1().border_color(gpui::rgb(0x808080)).into_any_element(),
+            });
+        }
+        column
+    }
+
+    /// A paragraph's runs: code spans in the monospace font on `textPreformat`, links in `textLink.foreground` (code in a
+    /// link too, `a > code`) that open their target.
+    fn setting_markdown_text(&self, id: &str, inline: &Inline, bold: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let base = window.text_style().to_run(0);
+        let foreground = self.color("foreground");
+        let link_color = self.color("textLink.foreground");
+        let code_color = self.color("textPreformat.foreground");
+        let code_background = self.color("textPreformat.background");
+        let run = |len: usize, span: Option<&Span>| {
+            let mut run = TextRun { len, color: foreground.into(), ..base.clone() };
+            let Some(span) = span else { return run };
+            if span.code {
+                run.font = font("Menlo");
+                run.color = code_color.into();
+                run.background_color = Some(code_background.into());
+            }
+            if bold || span.bold {
+                run.font.weight = FontWeight::BOLD;
+            }
+            if span.italic {
+                run.font.style = FontStyle::Italic;
+            }
+            if span.strike {
+                run.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: None });
+            }
+            if span.link.is_some() {
+                run.color = link_color.into();
+            }
+            run
+        };
+        let mut runs = Vec::new();
         let mut links = Vec::new();
         let mut hrefs = Vec::new();
         let mut end = 0;
-        for (range, run) in runs {
-            if range.start > end {
-                text_runs.push(TextRun { len: range.start - end, ..plain.clone() });
+        for span in &inline.spans {
+            if span.range.start > end {
+                runs.push(run(span.range.start - end, None));
             }
-            let style = match run {
-                MarkdownRun::Code => &code,
-                MarkdownRun::Link(href) => {
-                    links.push(range.clone());
-                    hrefs.push(href);
-                    &link
-                }
-            };
-            text_runs.push(TextRun { len: range.len(), ..style.clone() });
-            end = range.end;
+            runs.push(run(span.range.len(), Some(span)));
+            if let Some(href) = &span.link {
+                links.push(span.range.clone());
+                hrefs.push(href.clone());
+            }
+            end = span.range.end;
         }
-        if text.len() > end {
-            text_runs.push(TextRun { len: text.len() - end, ..plain });
+        if inline.text.len() > end {
+            runs.push(run(inline.text.len() - end, None));
         }
+        // GPUI text runs carry no font size: code spans keep 13px where settingsEditor2.css sets 11px.
         let weak = cx.entity().downgrade();
-        let text = InteractiveText::new(("setting-description", index), StyledText::new(text).with_runs(text_runs)).on_click(links, move |link, window, cx| {
-            let href = hrefs[link].clone();
-            let _ = weak.update(cx, |workbench, cx| workbench.open_setting_link(&href, window, cx));
-        });
-        // `.monaco-list-row` line-height 1.4em. GPUI text runs carry no font size, so code spans keep 13px
-        // where settingsEditor2.css sets 11px.
-        div().line_height(gpui::relative(1.4)).opacity(0.9).child(text).into_any_element()
+        InteractiveText::new(id.to_owned(), StyledText::new(inline.text.clone()).with_runs(runs))
+            .on_click(links, move |link, window, cx| {
+                let href = hrefs[link].clone();
+                let _ = weak.update(cx, |workbench, cx| workbench.open_setting_link(&href, window, cx));
+            })
+            .into_any_element()
     }
 
     /// `onDidClickSettingLink` for `#key` links, the opener service otherwise.
