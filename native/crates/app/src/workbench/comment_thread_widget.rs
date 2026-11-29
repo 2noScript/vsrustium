@@ -245,8 +245,8 @@ impl Workbench {
             self.comment_editor_blurred(window, cx);
         }
         let comment = self.comment_editor().map(|editor| editor.model_id);
-        let peek = self.editors.peek_editor.as_ref().map(|editor| editor.model_id);
-        let tab = self.editors.active_tab().map(|tab| tab.model_id).filter(|_| [comment, peek].contains(&Some(model_id)));
+        let peek = self.editors.peek_editors.iter().any(|peek| peek.editor.model_id == model_id);
+        let tab = self.editors.active_tab().map(|tab| tab.model_id).filter(|_| peek || comment == Some(model_id));
         self.editors.zone_editor = tab.map(|tab| (tab, model_id));
         tab.is_some()
     }

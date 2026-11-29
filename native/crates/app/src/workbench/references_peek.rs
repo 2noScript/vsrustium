@@ -10,7 +10,7 @@ use super::Workbench;
 use super::peek_view::{LayoutStorage, PeekKind, PeekLayout, UI_FONT};
 use crate::commands::Outcome;
 use crate::editor::decoration_types::TextDecoration;
-use crate::editor::{OpenEditor, Position, Selection, TextDocument, VerticalReveal, Viewport, char_column, utf16_column};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VerticalReveal, Viewport, char_column, utf16_column};
 use crate::references_model::{Location, ReferencesModel};
 
 /// referencesTree.ts `Delegate.getHeight`.
@@ -39,7 +39,7 @@ struct PeekWidget {
     selected: Option<TreeRow>,
     expanded: Vec<bool>,
     tree_scroll: f32,
-    /// `_revealedReference`, shown in the preview (`EditorGroup::peek_editor`).
+    /// `_revealedReference`, shown in the preview (`EditorGroup::peek_editor`, `PeekOwner::References`).
     revealed: Option<usize>,
     /// The files of references that no editor has open, read for the preview (`createModelReference`).
     documents: Vec<TextDocument>,
@@ -68,7 +68,7 @@ impl Workbench {
         });
         // referencesController.ts `changeFocusBetweenPreviewAndReferences`.
         self.commands.register("togglePeekWidgetFocus", |workbench, _, window, cx| {
-            match workbench.editors.peek_editor.as_ref().map(|editor| editor.model_id) {
+            match workbench.editors.peek_editor(PeekOwner::References).map(|editor| editor.model_id) {
                 Some(_) if workbench.peek_preview_focused(window) => workbench.focus_references_tree(window, cx),
                 Some(preview) => workbench.focus_code_editor(preview, window, cx),
                 None => {}
@@ -112,7 +112,7 @@ impl Workbench {
 
     /// referencesWidget.ts `isPreviewEditorFocused`: the preview's `hasTextFocus`.
     fn peek_preview_focused(&self, window: &Window) -> bool {
-        self.editor_focus.is_focused(window) && self.editors.active().is_some_and(|editor| editor.peek_preview.is_some())
+        self.peek_editor_focused(PeekOwner::References, window)
     }
 
     /// `focusOnReferenceTree`: the preview, if it had the focus, gives it up to the tree.
@@ -133,6 +133,10 @@ impl Workbench {
         if self.peek_preview_focused(window) {
             context.insert("inReferenceSearchEditor".into(), json!(true));
             context.insert("isInEmbeddedEditor".into(), json!(true));
+        }
+        // The hierarchy preview is an `EmbeddedCodeEditorWidget` too; the quick diff's diff editor is not.
+        if self.peek_editor_focused(PeekOwner::Hierarchy, window) {
+            context.insert("inReferenceSearchEditor".into(), json!(true));
         }
         let Some(widget) = &self.references_peek.widget else { return };
         if !self.references_peek.tree_focus.is_focused(window) {
@@ -186,7 +190,7 @@ impl Workbench {
     pub(super) fn close_references_peek(&mut self, focus_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(widget) = self.references_peek.widget.take() else { return };
         self.close_peek_zone(&widget.layout, Some(&LAYOUT));
-        self.drop_peek_editor();
+        self.drop_peek_editor(PeekOwner::References);
         if focus_editor {
             window.focus(&self.editor_focus, cx);
         }
@@ -204,18 +208,7 @@ impl Workbench {
         }
         let widget = self.references_peek.widget.take().expect("checked above");
         self.close_peek_zone(&widget.layout, None);
-        self.drop_peek_editor();
-    }
-
-    /// The preview's code editor goes with the widget (`ReferenceWidget.dispose`).
-    fn drop_peek_editor(&mut self) {
-        let Some(preview) = self.editors.peek_editor.take() else { return };
-        if self.editors.zone_editor.is_some_and(|(_, id)| id == preview.model_id) {
-            self.editors.zone_editor = None;
-        }
-        self.drop_code_editor(preview.model_id);
-        self.find_editor_changed();
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.drop_peek_editor(PeekOwner::References);
     }
 
     fn focused_reference_row(&self) -> Option<usize> {
@@ -261,11 +254,11 @@ impl Workbench {
             self.editors.open_model(document);
         }
         let (languages, settings) = (&self.languages, &self.settings);
-        self.editors.show_in_peek_editor(&scheme, &path, || TextDocument::from_text("inmemory", std::path::Path::new("/model"), "no preview available", "utf8".into(), Some("plaintext"), languages, &settings.lock().unwrap()));
-        let preview = self.editors.peek_editor.as_ref().expect("just shown").model_id;
+        let preview = self.editors.show_in_peek_editor(PeekOwner::References, &scheme, &path, || TextDocument::from_text("inmemory", std::path::Path::new("/model"), "no preview available", "utf8".into(), Some("plaintext"), languages, &settings.lock().unwrap())).editor.model_id;
         let viewport = Viewport { height: body_height, ..self.code_editor_viewport(preview) };
-        self.editors.peek_viewport = viewport;
-        let preview = self.editors.peek_editor.as_mut().expect("just shown");
+        let peek = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::References).expect("just shown");
+        peek.viewport = viewport;
+        let preview = &mut peek.editor;
         if !preview.document().is(&scheme, &path) {
             return preview.text_decorations.clear();
         }
@@ -334,7 +327,7 @@ impl Workbench {
         let Some(widget) = self.references_peek.widget.take() else { return };
         let location = widget.model.references[reference].location.clone();
         self.close_peek_zone(&widget.layout, None);
-        self.drop_peek_editor();
+        self.drop_peek_editor(PeekOwner::References);
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.start.0, "endColumn": range.start.1 });
         if self.try_show_text_document(&location.resource, &json!({ "selection": selection, "pinned": pinned }), window, cx).is_err() {
@@ -365,7 +358,7 @@ impl Workbench {
         self.goto_peek_reference(target, false, window, cx);
         if editor_focused {
             window.focus(&self.editor_focus, cx);
-        } else if let Some(preview) = self.editors.peek_editor.as_ref().map(|editor| editor.model_id).filter(|_| preview_focused) {
+        } else if let Some(preview) = self.editors.peek_editor(PeekOwner::References).map(|editor| editor.model_id).filter(|_| preview_focused) {
             self.focus_code_editor(preview, window, cx);
         }
     }
@@ -493,13 +486,7 @@ impl Workbench {
 
     /// The preview of the revealed reference's file with the file's references marked (`reference-decoration`).
     fn peek_preview(&self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let preview = div().id("references-peek-preview").w(px(width)).h(px(height)).flex_none().flex().overflow_hidden().relative().bg(self.color("peekViewEditor.background"));
-        let Some(editor) = self.editors.peek_editor.as_ref() else { return preview };
-        let gutter_width = self.editor_metrics(editor, window).content_left();
-        let gutter = div().absolute().top_0().left_0().h_full().w(px(gutter_width)).bg(self.color("peekViewEditorGutter.background"));
-        preview
-            .child(gutter)
-            .child(self.embedded_code_editor(editor, window, cx))
+        self.peek_editor_view(PeekOwner::References, "references-peek-preview", width, height, window, cx)
             // The press goes to the preview's own text area first; then a double click opens the reference.
             .capture_any_mouse_down(cx.listener(|_, event: &MouseDownEvent, window, cx| {
                 if event.button != MouseButton::Left || event.click_count != 2 {

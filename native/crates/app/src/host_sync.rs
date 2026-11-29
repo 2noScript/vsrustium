@@ -209,13 +209,13 @@ impl HostSync {
         let panel = group.panel_editor_shown.then(|| group.group_active(crate::editor::PANEL_GROUP)).flatten().filter(|(editor, _)| is_text(editor));
         // An embedded editor is a text editor without a column (`_findEditorPosition`); the preview's "no preview available"
         // model is no model of the model service (referencesWidget.ts `_previewNotAvailableMessage`), so no text editor.
-        let peek = group.peek_editor.as_ref().filter(|peek| open.iter().any(|editor| std::rc::Rc::ptr_eq(&editor.model, &peek.model))).map(|peek| (peek, group.peek_viewport));
-        let peek_listed = peek.is_some();
+        let peeks: Vec<(&OpenEditor, crate::editor::Viewport)> = group.peek_editors.iter().filter(|peek| open.iter().any(|editor| std::rc::Rc::ptr_eq(&editor.model, &peek.editor.model))).map(|peek| (&peek.editor, peek.viewport)).collect();
+        let peek_listed = |editor: &OpenEditor| peeks.iter().any(|(peek, _)| peek.model_id == editor.model_id);
         let visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> = visible
             .into_iter()
             .map(|(column, editor, viewport)| (Some(column), editor, viewport))
             .chain(panel.map(|(editor, viewport)| (None, editor, viewport)))
-            .chain(peek.map(|(editor, viewport)| (None, editor, viewport)))
+            .chain(peeks.iter().map(|&(editor, viewport)| (None, editor, viewport)))
             .collect();
         let ids: Vec<String> = visible.iter().map(|(_, editor, _)| snapshot_id(editor)).collect();
         let removed_editors: Vec<&String> = self.editors.iter().filter(|id| !ids.contains(id)).collect();
@@ -236,7 +236,7 @@ impl HostSync {
             delta.insert("addedEditors".into(), Value::Array(added_editors));
         }
         // `_getActiveEditorFromCodeEditor`: a focused comment editor is a simple widget, the pane's editor stays active.
-        let active_id = group.active().filter(is_text).filter(|editor| editor.peek_preview.is_none() || peek_listed).or_else(|| group.pane_editor().filter(is_text)).map(snapshot_id);
+        let active_id = group.active().filter(is_text).filter(|editor| editor.peek_preview.is_none() || peek_listed(editor)).or_else(|| group.pane_editor().filter(is_text)).map(snapshot_id);
         if active_id != self.active_editor || delta.contains_key("removedEditors") || delta.contains_key("addedEditors") {
             delta.insert("newActiveEditor".into(), json!(active_id));
         }

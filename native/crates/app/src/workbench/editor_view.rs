@@ -944,7 +944,10 @@ impl Workbench {
         }
         let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
-        if self.editors.active_diff().is_some() {
+        if self.quick_diff_editor_diff(editor).is_some() {
+            // The quick diff peek's embedded diff editor keeps the default `lineDecorationsWidth` (10), not '2ch'.
+            metrics.decorations_width = self.diff_side_decorations_width(editor, DECORATIONS_WIDTH - 16.);
+        } else if self.editors.active_diff().is_some() {
             metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
         } else if self.is_interactive_input(editor) || is_comment_input(editor) {
             // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
@@ -1021,7 +1024,8 @@ impl Workbench {
         let workbench = cx.entity();
         let laid_out = cx.entity();
         let view_line_count = editor.view_line_count();
-        let sticky_scroll_lines = self.sticky_scroll_lines();
+        // quickDiffWidget.ts `_fillBody`: `stickyScroll: { enabled: false }`.
+        let sticky_scroll_lines = if self.quick_diff_editor_diff(editor).is_some() { 0 } else { self.sticky_scroll_lines() };
         let top_whitespace = self.editors.viewport.top_whitespace;
         let stop_rendering_line_after = self.stop_rendering_line_after;
         let minimap_settings = self.minimap_settings();
