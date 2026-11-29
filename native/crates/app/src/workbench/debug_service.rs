@@ -478,6 +478,10 @@ impl Workbench {
                 let reply = self.start_debugging(folder, configuration, json!({ "parentSessionID": session_id }), DebugTasks::PreLaunch, window, cx);
                 answer_with(reply, session_id.to_owned(), request.clone(), |started| if started == true { Ok(Value::Null) } else { Err("Failed to start debugging".into()) }, window, cx);
             }
+            Some("launchVSCode") => {
+                let opened = super::host::open_extension_development_host_window(&launch_vs_code_args(&arguments), cx);
+                self.send_response(session_id, request, opened.map(|()| json!({})).map_err(|error| format!("{error:#}")));
+            }
             _ => self.send_response(session_id, request, Err(format!("Unknown request '{}'", request["command"].as_str().unwrap_or_default()))),
         }
     }
@@ -1155,6 +1159,18 @@ impl Workbench {
         receiver
     }
 
+    /// debugUtils.ts `getExtensionHostDebugSession`: the session or its nearest parent that debugs an extension host.
+    fn extension_host_debug_session(&self, session_id: &str) -> Option<&Session> {
+        let mut session = self.debug.session(session_id)?;
+        loop {
+            let debug_type = session.configuration["type"].as_str()?;
+            if debug_type.eq_ignore_ascii_case("extensionhost") || debug_type.eq_ignore_ascii_case("pwa-extensionhost") {
+                return Some(session);
+            }
+            session = self.debug.session(session.parent.as_deref()?)?;
+        }
+    }
+
     /// debugSession.ts `restart`: the request goes to the parent of a child whose lifecycle it manages.
     fn restart_request(&mut self, session_id: &str) -> Reply {
         let Some(session) = self.debug.session(session_id) else { return ready(Value::Null) };
@@ -1163,6 +1179,43 @@ impl Workbench {
         }
         let arguments = session.configuration.clone();
         self.dap_request(session_id, "restart", json!({ "arguments": arguments }))
+    }
+
+    /// debugService.ts `onAttachSession`: the extension host a session launched is up with its inspector on `port`, so
+    /// the session, active or ended, attaches to it on a new adapter (debugSession.ts `initialize` shuts the old one down).
+    pub(crate) fn attach_session(&mut self, session_id: &str, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+        let session = match self.debug.sessions.iter().position(|session| session.id == session_id) {
+            Some(index) => {
+                drop(self.dap_request(session_id, "disconnect", json!({})));
+                let session = self.debug.sessions.remove(index);
+                self.host.send("ExtHostDebugService", "$stopDASession", vec![json!(session.handle)]);
+                session
+            }
+            None => {
+                let Some(index) = self.debug.inactive_sessions.iter().position(|session| session.id == session_id) else { return };
+                self.debug.inactive_sessions.remove(index)
+            }
+        };
+        let mut configuration = session.configuration;
+        configuration["request"] = json!("attach");
+        configuration["port"] = json!(port);
+        self.debug.next_handle += 1;
+        let mut attaching = Session::new(session.id, self.debug.next_handle, configuration, session.unresolved_configuration, session.folder_uri, session.options);
+        attaching.name = session.name;
+        attaching.parent = session.parent;
+        self.debug.sessions.push(attaching);
+        let session_id = session_id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Err((message, show_user)) = launch_or_attach(&this, cx, &session_id).await else { return };
+            let _ = on_workbench(&this, cx, |workbench, window, cx| {
+                drop(workbench.disconnect_session(session_id, false, true, window, cx));
+                if show_user {
+                    workbench.notify_error(message);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// debugSession.ts `initialize` for a restart: a connection still open is shut down, then the ended session
@@ -1196,6 +1249,13 @@ impl Workbench {
     /// debugService.ts `onDidEndAdapter`: the session leaves the model, its requests fail, the focus moves on.
     pub(super) fn session_ended(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.debug.sessions.iter().position(|session| session.id == session_id) else { return };
+        // #3905: 'Run Without Debugging' ends the extension development host with its adapter.
+        if let Some(extension_session) = self.extension_host_debug_session(session_id)
+            && extension_session.initialized
+            && extension_session.configuration["noDebug"] == true
+        {
+            super::host::run_in_extension_development_host(&extension_session.id, "workbench.action.closeWindow", cx);
+        }
         let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
         session.exited = true;
@@ -1301,6 +1361,24 @@ fn ready(value: Value) -> Reply {
     let (sender, receiver) = oneshot::channel();
     let _ = sender.send(Ok(value));
     receiver
+}
+
+/// rawDebugSession.ts `launchVsCode`: each argument's `prefix` and `path` joined, the environment as
+/// `--extensionEnvironment`.
+fn launch_vs_code_args(arguments: &Value) -> Vec<String> {
+    let mut args = Vec::new();
+    for arg in arguments["args"].as_array().into_iter().flatten() {
+        let arg = format!("{}{}", arg["prefix"].as_str().unwrap_or_default(), arg["path"].as_str().unwrap_or_default());
+        // js-debug turns a folder or file argument into `--folder-uri` or `--file-uri`; as paths they open the same.
+        match arg.split_once('=') {
+            Some(("--folder-uri" | "--file-uri", path)) => args.push(path.to_owned()),
+            _ => args.push(arg),
+        }
+    }
+    if arguments["env"].is_object() {
+        args.push(format!("--extensionEnvironment={}", arguments["env"]));
+    }
+    args
 }
 
 /// The DAP `Source` of a breakpoint's resource: a file's path, else the URI string.
@@ -1645,6 +1723,14 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
         }
     })?;
     let tasks = if restart_data.is_some() { DebugTasks::None } else { DebugTasks::Restart };
+    // An extension host session reloads its development window instead.
+    let extension_host = on_workbench(this, cx, |workbench, _, _| Some((workbench.extension_host_debug_session(session_id)?.id.clone(), workbench.debug.session(session_id)?.configuration.clone())))?;
+    if let Some((extension_session_id, configuration)) = extension_host {
+        if run_debug_tasks(this, cx, tasks, &configuration).await? {
+            on_workbench(this, cx, |_, _, cx| super::host::run_in_extension_development_host(&extension_session_id, "workbench.action.reloadWindow", cx))?;
+        }
+        return Ok(());
+    }
     let found = on_workbench(this, cx, |workbench, _, _| {
         let session = workbench.debug.session(session_id)?;
         Some((session.folder_uri.clone(), session.configuration.clone(), session.unresolved_configuration.clone(), session.capabilities["supportsRestartRequest"] == true))
@@ -1761,6 +1847,8 @@ async fn launch_or_attach(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCont
         session.capabilities = if capabilities.is_object() { capabilities.clone() } else { json!({}) };
         session.initialized = true;
         let filters = session.capabilities["exceptionBreakpointFilters"].as_array().cloned().unwrap_or_default();
+        // debugSession.ts `launchOrAttach`: js-debug passes the id to an extension host it launches as `--debugId`.
+        session.configuration["__sessionId"] = json!(session_id);
         let (request, configuration) = (session.configuration["request"].as_str().unwrap_or("launch").to_owned(), session.configuration.clone());
         workbench.debug.model.set_exception_breakpoints_for_session(session_id, &filters);
         workbench.store_debug_model();
@@ -1772,7 +1860,10 @@ async fn launch_or_attach(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCont
         Some(launch)
     });
     let Ok(Some(launch)) = launch else { return Err(("Canceled".into(), false)) };
-    match launch.await.unwrap_or(Err(Value::Null)) {
+    // debugSession.ts `shutdown` drops a connection without answering its requests: the launch an attach replaced
+    // (`attach_session`) waits on, as upstream's does.
+    let Ok(result) = launch.await else { return std::future::pending().await };
+    match result {
         Ok(_) => Ok(()),
         Err(error) => Err((error_message(&error), error["showUser"] != false)),
     }

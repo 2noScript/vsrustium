@@ -139,7 +139,7 @@ use config::configuration::Overrides;
 use config::registry::Registry;
 use config::service::Settings;
 use config::workspace::Workspace;
-use exthost::extension_development::ExtensionDevelopment;
+use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use exthost::extension_management::{UserExtensions, WindowExtensions, add_user_extensions};
 use exthost::main_thread_configuration::MainThreadConfiguration;
 use exthost::main_thread_files::MainThreadFiles;
@@ -261,7 +261,7 @@ fn main() -> anyhow::Result<()> {
     // app.ts: a start with a forced profile opens only its new empty window.
     let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     let app = AppState { args: args.clone(), runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
-    let startup = WindowRequest { workspace, files, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
+    let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
     let application = application();
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
     application.on_reopen(|cx| {
@@ -339,7 +339,8 @@ impl gpui::Global for AppState {}
 pub(crate) struct WindowRequest {
     pub workspace: Option<Workspace>,
     pub files: workbench::command_line::FilesToOpen,
-    development: Option<ExtensionDevelopment>,
+    pub development: Option<ExtensionDevelopment>,
+    pub host_debug: ExtensionHostDebug,
     open_url: Option<String>,
     screenshot: Option<PathBuf>,
     screenshot_keys: Vec<Keystroke>,
@@ -381,7 +382,7 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let WindowRequest { workspace, files, development, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile } = request;
+    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -534,6 +535,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.skip_dialogs = development.as_ref().is_some_and(|development| development.tests_path.is_some());
                 workbench.refresh_keyboard_mapper();
                 workbench.extension_development = development.is_some();
+                workbench.development = development.clone();
+                workbench.extension_host_debug = host_debug.clone();
                 workbench.proposed_api = proposed_api.clone();
                 workbench.cli_profile = cli_profile.clone();
                 workbench.load_keybindings(keybindings::default_keybindings(&extensions), keybindings_file.clone());
@@ -609,11 +612,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 }
                 let (session_ended, ended) = futures::channel::oneshot::channel::<()>();
                 workbench.watch_session_end(session_closed.clone(), ended, cx);
+                let start = workbench.extension_host_started(cx);
                 std::thread::Builder::new()
                     .name("exthost-session".into())
                     .spawn(move || {
                         let runs_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
-                        if let Err(error) = run_extension_host(runtime, app_root, extensions, settings, storage, workspace_trusted, user_data, workspace, development, main_thread, request_sender, replies, &sender, &session_closed) {
+                        if let Err(error) = run_extension_host(runtime, app_root, extensions, settings, storage, workspace_trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, &sender, &session_closed) {
                             if runs_tests {
                                 eprintln!("extension host failed: {error:#}");
                                 std::process::exit(1);
@@ -628,6 +632,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 cx.spawn_in(window, async move |workbench, cx| {
                     while let Some(line) = receiver.next().await {
                         eprintln!("{line}");
+                        if line == EXITED_LINE {
+                            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
+                        }
                         if line.starts_with(HANDSHAKE_PREFIX) {
                             let _ = workbench.update(cx, |workbench, _| {
                                 workbench.host.installed_extensions_registered = true;
@@ -703,6 +710,7 @@ fn run_extension_host(
     user_data: PathBuf,
     workspace: Option<Workspace>,
     development: Option<ExtensionDevelopment>,
+    host_debug: ExtensionHostDebug,
     main_thread: WorkbenchMainThread,
     workbench_requests: UnboundedSender<ForwardedRequest>,
     workbench_replies: Receiver<(u32, Result<serde_json::Value, serde_json::Value>)>,
@@ -722,9 +730,13 @@ fn run_extension_host(
     if let Some(development) = &development {
         development.add_to_init_data(&mut init);
     }
+    init["environment"]["isExtensionDevelopmentDebug"] = json!(host_debug.port.is_some());
     let entry = exthost_entry(&app_root);
-
-    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: vec![], extra_args: vec![] }, &init)?;
+    let (runtime, extra_args) = match host_debug.port {
+        Some(port) => (Runtime::Node, host_debug.node_args(port)),
+        None => (runtime, Vec::new()),
+    };
+    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env, extra_args }, &init)?;
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
     let mut session = Session::new(host);
     let folders: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
@@ -755,7 +767,8 @@ fn run_extension_host(
     perf::mark("code/willStartExtensionHost");
     session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
     perf::mark("code/didStartExtensionHost");
-    let reply = session.call("ExtHostExtensionService", "$test_latency", vec![Arg::Json(json!(7))], Duration::from_secs(10))?;
+    // No timeout: a host paused in a debugger answers once it runs on.
+    let reply = session.request("ExtHostExtensionService", "$test_latency", vec![Arg::Json(json!(7))], None)?;
     let _ = status.unbounded_send(format!("main -> host: $test_latency(7) = {reply:?}"));
     let _ = status.unbounded_send(format!("host -> main: {} requests so far", session.log.host_calls.values().sum::<u32>()));
     let _ = status.unbounded_send(format!("{ACTIVATED_PREFIX}{}", session.log.activated.join(", ")));
@@ -777,7 +790,7 @@ fn run_extension_host(
         drop(session);
         std::process::exit(code);
     }
-    let _ = status.unbounded_send("extension host exited".into());
+    let _ = status.unbounded_send(EXITED_LINE.into());
     Ok(())
 }
 
@@ -789,6 +802,7 @@ static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match 
 
 const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
+const EXITED_LINE: &str = "extension host exited";
 
 /// A step of `--screenshot-input`: `right X Y` (a right click), `move X Y` or `key KEYSTROKE`, in window points.
 fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
