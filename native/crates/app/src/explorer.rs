@@ -3,6 +3,7 @@
 
 mod nesting;
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,6 +50,15 @@ pub struct FileTree {
     filter: Option<Filter>,
     /// `IAccessibilityService.isScreenReaderOptimized`, kept by the workbench each frame.
     pub screen_reader_optimized: bool,
+    /// Each folder's sorted entries as last read, with what they were read under.
+    entries_cache: RefCell<HashMap<PathBuf, (EntriesKey, Vec<Entry>)>>,
+}
+
+#[derive(PartialEq)]
+struct EntriesKey {
+    mtime: SystemTime,
+    sorter: FileSorter,
+    nesting: [Value; 2],
 }
 
 struct Filter {
@@ -171,6 +181,7 @@ impl FileTree {
             compressed_index: HashMap::new(),
             filter: None,
             screen_reader_optimized: false,
+            entries_cache: RefCell::default(),
         }
     }
 
@@ -516,7 +527,7 @@ impl FileTree {
         self.filter.as_ref().is_some_and(|filter| !filter.marked.contains(path))
     }
 
-    /// Read from disk on every call: no file watcher yet, so a redraw shows the folder as it is now.
+    /// A folder changed on disk is read again (`entries`), so a redraw shows the folder as it is now.
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         if !self.shows_roots() {
@@ -599,9 +610,28 @@ impl FileTree {
     /// `explorer.fileNesting.enabled`, a file nested under another is left out and listed, sorted, in its parent's
     /// `nested` (explorerModel.ts `fetchChildren`). Names are matched lowercased, as `getPlatformAwareName` on a disk
     /// without PathCaseSensitive.
+    /// A folder is read again when its mtime changes; one changed in the last 2 s, on every call, as the file system's
+    /// mtime granularity may hide a second change (git's racy entries). `modified` order reads every file's mtime.
     fn entries(&self, folder: &Path) -> Vec<Entry> {
-        let children = read_children(folder);
         let sorter = self.file_sorter();
+        let mtime = std::fs::metadata(folder).and_then(|metadata| metadata.modified()).ok();
+        let settled = mtime.filter(|mtime| SystemTime::now().duration_since(*mtime).is_ok_and(|age| age.as_secs() >= 2));
+        let cacheable = sorter.order != "modified" && self.new_item.as_ref().is_none_or(|item| item.parent != folder);
+        let Some(mtime) = settled.filter(|_| cacheable) else { return self.read_entries(folder, sorter) };
+        let nesting = ["explorer.fileNesting.enabled", "explorer.fileNesting.patterns"].map(|key| self.nesting_setting(folder, key));
+        let key = EntriesKey { mtime, sorter, nesting };
+        if let Some((cached, entries)) = self.entries_cache.borrow().get(folder)
+            && *cached == key
+        {
+            return entries.clone();
+        }
+        let entries = self.read_entries(folder, key.sorter.clone());
+        self.entries_cache.borrow_mut().insert(folder.to_path_buf(), (key, entries.clone()));
+        entries
+    }
+
+    fn read_entries(&self, folder: &Path, sorter: FileSorter) -> Vec<Entry> {
+        let children = read_children(folder);
         let visible = |name: &str| !EXCLUDED_NAMES.contains(&name);
         // `files.exclude` filters the tree after nesting, so an excluded file still nests the files under it.
         let nests = self.nester(folder).map(|nester| {
@@ -671,6 +701,7 @@ impl FileTree {
 }
 
 /// An item of a folder, with the files nested under it; `is_new` marks the item being created, with an empty name.
+#[derive(Clone)]
 struct Entry {
     child: Child,
     nested: Vec<Child>,
@@ -704,6 +735,7 @@ fn read_children(folder: &Path) -> Vec<Child> {
 
 /// explorerViewer.ts `FileSorter` with `explorer.sortOrder`, `explorer.sortOrderLexicographicOptions` and
 /// `explorer.sortOrderReverse`.
+#[derive(Clone, PartialEq)]
 struct FileSorter {
     order: String,
     lexicographic: String,
@@ -809,6 +841,25 @@ mod tests {
 
     fn names(tree: &FileTree) -> Vec<(String, usize)> {
         tree.rows().into_iter().map(|row| (row.name, row.depth)).collect()
+    }
+
+    /// A folder unchanged for 2 s is read from disk once while its mtime stays; a change to its mtime reads it again.
+    #[test]
+    fn reads_a_folder_again_when_its_mtime_changes() {
+        let root = std::env::temp_dir().join(format!("explorer-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        let set_mtime = |seconds_ago| std::fs::File::open(&root).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds_ago)).unwrap();
+        set_mtime(10);
+        let mtime = std::fs::metadata(&root).unwrap().modified().unwrap();
+        let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
+        assert_eq!(names(&tree), [("a.txt".to_string(), 1)]);
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        std::fs::File::open(&root).unwrap().set_modified(mtime).unwrap();
+        assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the mtime did not change, so the folder was not read");
+        set_mtime(5);
+        assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
