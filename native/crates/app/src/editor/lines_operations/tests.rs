@@ -422,12 +422,24 @@ fn transpose() {
     }
 }
 
+fn default_classifier() -> WordClassifier {
+    WordClassifier::new(crate::editor::word_operations::DEFAULT_WORD_SEPARATORS, &[])
+}
+
+#[test]
+fn the_case_actions_take_the_word_separators_at_an_empty_cursor() {
+    // getConfiguredWordAtPosition: `editor.wordSeparators` without `-` keeps `foo-bar` one word.
+    let mut model = with_selections(&["foo-bar baz"], &[(1, 2, 1, 2)]);
+    model.transform_case(CaseTransform::Upper, &WordClassifier::new(" ", &[]));
+    assert_eq!(model.document().lines[0], "FOO-BAR baz");
+}
+
 /// Runs the case action on one selection, then the line and the selection's range.
 fn case_steps(lines: &[&str], steps: &[(Sel, CaseTransform, &str, Option<Sel>)]) {
     let mut model = with_selections(lines, &[]);
     for &(given, transform, line, expected) in steps {
         set(&mut model, &[given]);
-        model.transform_case(transform);
+        model.transform_case(transform, &default_classifier());
         assert_eq!(model.document().lines[given.0 - 1], line, "{given:?} {transform:?}");
         if let Some(expected) = expected {
             assert_eq!(ranges(&model), [expected], "{given:?} {transform:?}");
@@ -489,7 +501,7 @@ fn toggle_case() {
         ],
     );
     let mut model = with_selections(&lines, &[(14, 1, 17, 14)]);
-    model.transform_case(Snake);
+    model.transform_case(Snake, &default_classifier());
     assert_eq!(model.document().lines[13..17], ["function hello_world() {", "return some_global_object.print_hello_world(\"en\", \"utf-8\");", "}", "hello_world();"]);
 
     case_steps(
@@ -532,7 +544,7 @@ fn toggle_case() {
         ],
     );
     let mut model = with_selections(&camel_lines, &[(9, 1, 11, 2)]);
-    model.transform_case(Camel);
+    model.transform_case(Camel, &default_classifier());
     assert_eq!(model.document().lines[8..11], ["\tfunction helloWorld() {", "\t\treturn someGlobalObject;", "\t}"]);
 
     case_steps(
@@ -614,10 +626,10 @@ fn toggle_case() {
     let mut model = with_selections(&pascal_lines, &[]);
     for &(given, transform, ..) in &pascal_steps[..10] {
         set(&mut model, &[given]);
-        model.transform_case(transform);
+        model.transform_case(transform, &default_classifier());
     }
     set(&mut model, &[(9, 1, 10, 11)]);
-    model.transform_case(Pascal);
+    model.transform_case(Pascal, &default_classifier());
     assert_eq!(model.document().lines[8..10], ["ParseHTML4String", "KebabCase"]);
     assert_eq!(ranges(&model), [(9, 1, 10, 10)]);
 }

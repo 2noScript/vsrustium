@@ -154,7 +154,8 @@ impl Workbench {
                 if workbench.edit_blocked(false, cx) {
                     return Outcome::done();
                 }
-                workbench.run_on_active_editor(|editor: &mut OpenEditor| editor.transform_case(transform), cx)
+                let Some(classifier) = workbench.word_classifier(false) else { return Outcome::done() };
+                workbench.run_on_active_editor(|editor: &mut OpenEditor| editor.transform_case(transform, &classifier), cx)
             });
         }
         let comment_actions = [
