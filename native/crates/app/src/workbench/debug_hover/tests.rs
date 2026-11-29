@@ -194,6 +194,40 @@ fn the_tree_height_keeps_an_above_hover_off_the_hovered_line() {
     assert_eq!(tree_height(600., 100, 19.), 330.);
 }
 
+/// mouseTarget.ts: the caret goes to the nearer edge of the character under the mouse, a tab's middle included.
+#[gpui::test]
+fn the_hover_position_is_the_nearer_edge_of_a_tab(cx: &mut TestAppContext) {
+    let file = temp_file("tab-edge", "\tvalue\n");
+    let (workbench, _host, cx) = workbench(cx, &file, json!({}));
+    let columns = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        [1., 3., 4.2].map(|visible| hover_position(editor, 0, visible).map(|anchor| anchor.start))
+    });
+    assert_eq!(columns, [Some(0), Some(1), Some(1)]);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// debugEditorContribution.ts `onEditorMouseMove`: the glyph margin clears the editor hover lockout while stopped,
+/// unless Alt is down.
+#[gpui::test]
+fn the_glyph_margin_lifts_the_editor_hover_lockout(cx: &mut TestAppContext) {
+    let file = temp_file("glyph-margin", "let a = 1;\n");
+    let (workbench, _host, cx) = workbench(cx, &file, json!({}));
+    let lockout_after_move = |alt: bool, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, _| {
+            let session = workbench.debug.session_mut("s").unwrap();
+            session.initialized = true;
+            session.thread_mut(1).unwrap().stopped = true;
+            workbench.debug_hover.lockout = true;
+            workbench.debug_hover.alt_pressed = alt;
+            workbench.debug_hover_glyph_margin_moved();
+            workbench.debug_hover.lockout
+        })
+    };
+    assert!(!lockout_after_move(false, cx));
+    assert!(lockout_after_move(true, cx));
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
 /// The focused tree takes the list keys: Down focuses the first row, Right expands it and then enters it, Left goes
 /// back and collapses, a typed name focuses its row, End and Home jump, Enter selects, and Escape clears the
 /// selection before it hides the hover.
