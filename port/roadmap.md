@@ -6,7 +6,7 @@ Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Cod
 
 Mouse cursors are part of the look (Artur): every element gets the cursor the reference CSS gives it (`rg 'cursor:' src/vs --glob '*.css'`): `pointer` on clickable items (activity bar, tabs, list rows, status bar items with a command, buttons, links), `text` over editor text and input fields, the resize cursors on sashes, `default` elsewhere. GPUI: `.cursor_pointer()`, `.cursor_text()`, `.cursor_ew_resize()` and the like on the element, never a window-wide cursor.
 
-Ledger today: 368 verified, 71 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
+Ledger today: 370 verified, 69 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
 
 ## Open work
 
@@ -17,9 +17,9 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 | section | open | owner |
 |---|---:|---|
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
-| [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
-| [Gap audit: shell](#gap-audit-shell) | 30 | branch `port-audit-shell` |
+| [Gap audit: editor](#gap-audit-editor) | 39 | branch `port-audit-editor` |
+| [Gap audit: views](#gap-audit-views) | 19 | branch `port-audit-views` |
+| [Gap audit: shell](#gap-audit-shell) | 31 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 7 | branch `port-audit-platform` |
 | [Linux](#linux) | 18 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
@@ -193,7 +193,7 @@ Gaps of the Linux build (roadmap milestone 23): a macOS feature the Linux build 
 
 ## Milestones
 
-Status of every milestone. Built means its scope works end to end and its done-when checks ran; the rows it left `ported` name their gaps, and those gaps are the "Open work" tables above. Ported counts are from the ledger today.
+Status of every milestone. Built means its scope works end to end and its done-when checks ran; the rows it left `ported` name their gaps, and those gaps are the "Open work" tables above. The ledger counts are in "Ledger today" at the top.
 
 | milestone | status | evidence or what is left |
 |---|---|---|
@@ -202,21 +202,21 @@ Status of every milestone. Built means its scope works end to end and its done-w
 | 3 open a folder | done | `port/results/pixels.md` milestone 3 |
 | 4 open a file | done | `port/results/pixels.md` milestone 4 |
 | 5 edit and save | done | `port/notes.md` milestone 5, `cargo test -p app` with `live_host` |
-| 6 API test harness | done | `port/tools/api-tests`, `port/results/api-tests.md`; 1 row ported |
-| 7 syntax colors and themes | done | colorize fixtures match the reference; 1 row ported |
-| 8 editor viewport and editing | built, gaps open | 11 rows ported |
-| 9 commands, keybindings, menus, quick input | built, gaps open | 3 rows ported |
-| 10 settings, storage, profiles | built, gaps open | 4 rows ported |
-| 11 workbench layout and chrome | built, gaps open | 5 rows ported |
-| 12 files, explorer, search, workspace | built, gaps open | 6 rows ported |
-| 13 language features | built, gaps open | 19 rows ported |
-| 14 source control and diff | built, gaps open | 4 rows ported |
-| 15 terminal, tasks, output | built, gaps open | 3 rows ported |
-| 16 debug and testing | built, gaps open | 2 rows ported |
-| 17 webviews and notebooks | built, gaps open | 6 rows ported |
-| 18 extensions: install, update, gallery | built, gaps open | 3 rows ported |
-| 19 product shell, privacy, accessibility, release | built, gaps open | 2 rows ported; signed and notarized `v1.147.0-insider` published |
-| 20 parity | partly met | api-tests 318/28/0 and 4/0/0 met, pixel-check met; ledger not met: 71 rows ported |
+| 6 API test harness | done | `port/tools/api-tests`, `port/results/api-tests.md`; 1 row left `ported` |
+| 7 syntax colors and themes | done | colorize fixtures match the reference; 1 row left `ported` |
+| 8 editor viewport and editing | built, gaps open | rows left `ported` in the ledger |
+| 9 commands, keybindings, menus, quick input | built, gaps open | rows left `ported` in the ledger |
+| 10 settings, storage, profiles | built, gaps open | rows left `ported` in the ledger |
+| 11 workbench layout and chrome | built, gaps open | rows left `ported` in the ledger |
+| 12 files, explorer, search, workspace | built, gaps open | rows left `ported` in the ledger |
+| 13 language features | built, gaps open | rows left `ported` in the ledger |
+| 14 source control and diff | built, gaps open | rows left `ported` in the ledger |
+| 15 terminal, tasks, output | built, gaps open | rows left `ported` in the ledger |
+| 16 debug and testing | built, gaps open | rows left `ported` in the ledger |
+| 17 webviews and notebooks | built, gaps open | rows left `ported` in the ledger |
+| 18 extensions: install, update, gallery | built, gaps open | rows left `ported` in the ledger |
+| 19 product shell, privacy, accessibility, release | built, gaps open | rows left `ported` in the ledger; signed and notarized `v1.147.0-insider` published |
+| 20 parity | partly met | api-tests 318/28/0 and 4/0/0 met, pixel-check met; ledger not met: rows left `ported` (count in "Ledger today") |
 | 21 uplift to 1.148.0 | waiting | starts when milestone 20 closes; what changed and what it needs: `port/notes.md` "VS Code 1.148.0" |
 | 22 split from the VS Code tree | done | `main` holds the port only, `upstream/` at 1.147.0; clean clone build and api-tests (release check) |
 | 23 Linux build | in progress | branch `port-linux`: build container done, `cargo check` on Linux next |
