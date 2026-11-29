@@ -12,9 +12,16 @@ use super::extensions_view::{Pane, SEARCH_HEADER_HEIGHT};
 use super::view_panes::{PaneContainer, ViewPane};
 use crate::extension_enablement::EnablementState;
 use crate::extensions_model::{Extension, ExtensionState};
-use crate::menus::MenuAction;
+use crate::menus::{MenuAction, MenuId};
+
+#[cfg(test)]
+mod tests;
 
 /// `EXTENSION_LIST_ELEMENT_HEIGHT`.
+/// extensions.ts: the ExtensionContext groups ManageExtensionAction places among its own actions.
+const THEME_ACTIONS_GROUP: &str = "_theme_";
+const INSTALL_ACTIONS_GROUP: &str = "0_install";
+const UPDATE_ACTIONS_GROUP: &str = "0_update";
 const ROW_HEIGHT: f32 = 72.;
 
 /// An action button of a row or of the extension editor.
@@ -523,17 +530,46 @@ impl Workbench {
     /// `ManageExtensionAction`: enablement, auto update, install and uninstall, then the extension context menu.
     pub(super) fn show_manage_extension_menu(&mut self, id: &str, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(extension) = self.find_extension(id) else { return };
-        let actions = self.manage_extension_actions(&extension);
+        let actions = self.manage_extension_actions(&extension, window);
         let anchor = gpui::Bounds::new(position, gpui::size(px(0.), px(0.)));
         self.show_context_menu_actions(actions, &Default::default(), anchor, vec![json!(extension.identifier().id)], window, cx);
     }
 
-    fn manage_extension_actions(&self, extension: &Extension) -> Vec<MenuAction> {
+    /// extensionsActions.ts `getContextMenuActionsGroups`: the keys `MenuId.ExtensionContext` is read with, those the
+    /// port can tell.
+    fn extension_context(&self, extension: &Extension, window: &Window) -> std::collections::HashMap<String, Value> {
+        let manifest = extension.local.as_ref().map(|local| &local.description["contributes"]);
+        let contributes = |key: &str| manifest.is_some_and(|contributes| !contributes[key].is_null());
+        let status = match extension.state {
+            ExtensionState::Installing => "installing",
+            ExtensionState::Installed => "installed",
+            ExtensionState::Uninstalling => "uninstalling",
+            ExtensionState::Uninstalled => "uninstalled",
+        };
+        let mut context = self.key_context(window);
+        context.insert("extension".into(), json!(extension.identifier().id));
+        context.insert("isBuiltinExtension".into(), json!(extension.is_builtin()));
+        context.insert("isGalleryExtension".into(), json!(extension.gallery.is_some()));
+        // extensions.contribution.ts sets it from product.json `extensionsGallery.itemUrl`; every gallery entry of the port has its `detail_link`.
+        context.insert("galleryHasExtensionLink".into(), json!(extension.gallery.is_some()));
+        context.insert("extensionHasConfiguration".into(), json!(contributes("configuration")));
+        context.insert("extensionHasKeybindings".into(), json!(contributes("keybindings")));
+        context.insert("extensionHasCommands".into(), json!(contributes("commands")));
+        context.insert("isExtensionEnabled".into(), json!(extension.enablement.is_enabled()));
+        context.insert("extensionStatus".into(), json!(status));
+        context
+    }
+
+    fn manage_extension_actions(&self, extension: &Extension, window: &Window) -> Vec<MenuAction> {
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
+        let context = self.extension_context(extension, window);
+        let menu = |keep: &dyn Fn(&str) -> bool| crate::menus::menu_group_actions(&self.menus, MenuId::ExtensionContext, &context, keep);
         let installed = extension.state == ExtensionState::Installed;
         let gallery = extension.gallery.is_some();
         let has_workspace = self.folder.is_some();
-        let mut groups: Vec<Vec<MenuAction>> = Vec::new();
+        let mut groups: Vec<Vec<MenuAction>> = vec![menu(&|group| group == THEME_ACTIONS_GROUP)];
+        let mut update = Vec::new();
+        let mut install = menu(&|group| group == INSTALL_ACTIONS_GROUP);
         if installed {
             let disabled = !extension.enablement.is_enabled();
             let mut enable = Vec::new();
@@ -555,26 +591,16 @@ impl Workbench {
             groups.push(disable);
             if !extension.is_builtin() {
                 let checked = self.is_auto_update_enabled_for(extension);
-                groups.push(vec![MenuAction::Command { id: "workbench.extensions.action.toggleAutoUpdateForExtension".into(), title: "Auto Update".into(), enabled: true, checked, alt: None }]);
-                groups.push(vec![command("extensions.uninstall", "Uninstall")]);
+                update.push(MenuAction::Command { id: "workbench.extensions.action.toggleAutoUpdateForExtension".into(), title: "Auto Update".into(), enabled: true, checked, alt: None });
+                install.push(command("extensions.uninstall", "Uninstall"));
             }
         } else if extension.state == ExtensionState::Uninstalled && gallery {
-            groups.push(vec![command("extensions.install", "Install")]);
+            install.insert(0, command("extensions.install", "Install"));
         }
-        let mut copy = vec![command("workbench.extensions.action.copyExtension", "Copy"), command("workbench.extensions.action.copyExtensionId", "Copy Extension ID")];
-        if gallery {
-            copy.push(command("workbench.extensions.action.copyLink", "Copy Link"));
-        }
-        groups.push(copy);
-        let manifest = extension.local.as_ref().map(|local| &local.description);
-        let mut configure = Vec::new();
-        if installed && manifest.is_some_and(|manifest| !manifest["contributes"]["configuration"].is_null()) {
-            configure.push(command("workbench.extensions.action.configure", "Settings"));
-        }
-        if installed && manifest.is_some_and(|manifest| manifest["contributes"]["keybindings"].as_array().is_some_and(|keys| !keys.is_empty())) {
-            configure.push(command("workbench.extensions.action.configureKeybindings", "Keyboard Shortcuts"));
-        }
-        groups.push(configure);
+        update.extend(menu(&|group| group == UPDATE_ACTIONS_GROUP));
+        groups.push(update);
+        groups.push(install);
+        groups.push(menu(&|group| ![THEME_ACTIONS_GROUP, UPDATE_ACTIONS_GROUP, INSTALL_ACTIONS_GROUP].contains(&group)));
         let mut actions = Vec::new();
         for group in groups.into_iter().filter(|group| !group.is_empty()) {
             if !actions.is_empty() {
@@ -657,25 +683,4 @@ fn extension_local_icon(extension: &Extension) -> Option<std::path::PathBuf> {
 fn capitalize(name: &str) -> String {
     let mut chars = name.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use crate::menus::MenuAction;
-
-    #[test]
-    fn only_a_stable_build_installs_the_release_version_first() {
-        let install = |quality| {
-            let _quality = crate::product::test_quality::set(quality);
-            let button = super::install_dropdown("pub.ext".into(), true);
-            let [MenuAction::Command { id, title, .. }] = button.dropdown.as_slice() else { panic!("one dropdown command") };
-            (button.label, button.args[1].clone(), id.clone(), title.clone())
-        };
-        assert_eq!(install(Some("stable")), ("Install".into(), json!(false), "extensions.installPreRelease".into(), "Install Pre-Release Version".into()));
-        for quality in [Some("insider"), None] {
-            assert_eq!(install(quality), ("Install Pre-Release".into(), json!(true), "extensions.install".into(), "Install Release Version".into()));
-        }
-    }
 }
