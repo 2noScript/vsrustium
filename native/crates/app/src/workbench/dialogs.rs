@@ -33,7 +33,7 @@ impl Workbench {
         };
         let cancel = buttons.len().checked_sub(1);
         let buttons = buttons.into_iter().map(|label| DialogButton { label, detail: None }).collect();
-        let answer = self.show_custom_dialog(CustomDialog { icon, message, detail, details: Vec::new(), checkbox_checked: checkbox.as_ref().is_some_and(|(_, checked)| *checked), checkbox: checkbox.map(|(label, _)| label), buttons, cancel }, cx);
+        let answer = self.show_custom_dialog(CustomDialog { icon, message, detail, details: Vec::new(), inputs: Vec::new(), checkbox_checked: checkbox.as_ref().is_some_and(|(_, checked)| *checked), checkbox: checkbox.map(|(label, _)| label), buttons, cancel }, cx);
         let (sender, receiver) = oneshot::channel();
         cx.background_executor()
             .spawn(async move {
