@@ -357,6 +357,30 @@ fn progress_at_a_view_container_badges_its_activity_bar_item(cx: &mut TestAppCon
     assert!(!badges(window_cx).contains(&Badge::Progress));
 }
 
+/// webviewViewPane.ts `updateBadge`: a webview view's `$setWebviewViewBadge` badges the Explorer's item until cleared.
+#[gpui::test]
+fn a_webview_view_badge_shows_on_the_explorer_item(cx: &mut TestAppContext) {
+    use super::super::activity::Badge;
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("code-gpui-webview-view-badge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, window_cx) = open(Some(dir.clone()), &stores(), cx);
+    let views = json!({ "contributes": { "views": { "explorer": [{ "type": "webview", "id": "port.view", "name": "Port View" }] } } });
+    workbench.update_in(window_cx, |workbench, window, cx| {
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.test".into(), location: PathBuf::new(), description: views });
+        drop(workbench.handle_webview_views_request("$registerWebviewViewProvider", &[json!({ "id": "port.test" }), json!("port.view"), json!({})], window, cx));
+        workbench.open_webview_view("port.view", true, window, cx);
+        workbench.update_webview_views();
+    });
+    let badge = |value: serde_json::Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_views_request("$setWebviewViewBadge", &[json!("webview-view-1"), value], window, cx)));
+        workbench.read_with(cx, |workbench, _| workbench.container_badges("workbench.view.explorer"))
+    };
+    assert!(badge(json!({ "value": 3, "tooltip": "3 items" }), window_cx).contains(&Badge::Number(3)));
+    assert!(!badge(serde_json::Value::Null, window_cx).contains(&Badge::Number(3)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// compositeBarActions.ts `CompositeBarActionViewItem` click: Source Control, Run and Debug and Extensions open their views.
 #[gpui::test]
 fn the_source_control_run_and_debug_and_extensions_items_open_their_views(cx: &mut TestAppContext) {
