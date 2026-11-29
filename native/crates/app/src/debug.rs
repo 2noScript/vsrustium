@@ -117,6 +117,10 @@ impl BaseBreakpoint {
         self.data.as_ref().is_none_or(|data| data.verified)
     }
 
+    pub fn sessions_that_verified(&self) -> impl Iterator<Item = &str> {
+        self.session_data.iter().filter(|data| data.verified).map(|data| data.session_id.as_str())
+    }
+
     pub fn id_from_adapter(&self, session_id: &str) -> Option<i64> {
         self.session_data.iter().find(|data| data.session_id == session_id)?.id
     }

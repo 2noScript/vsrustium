@@ -80,7 +80,6 @@ Ledger wording:
 ## Gap audit: views
 
 - [ ] debug_console.rs:225 ANSI SGR; :35 filter box and session picker (contrib/debug) M
-- [ ] debug_commands.rs:237 run-to-cursor breakpoint session-only (contrib/debug) S
 - [ ] Debug console history across windows (contrib/debug) S
 - [ ] Disassembly view (contrib/debug) L
 - [ ] extensionHost launch type (contrib/debug) L

@@ -679,6 +679,7 @@ impl Workbench {
 
     /// debugSession.ts `handleStop` and debugService.ts's focus: threads, the top frame, focus, then the rest.
     fn session_stopped(&mut self, session_id: String, body: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_run_to_cursor_breakpoint(cx);
         let threads = self.dap_request(&session_id, "threads", Value::Null);
         cx.spawn_in(window, async move |this, cx| {
             let threads = answer(threads).await.unwrap_or_default();
@@ -1049,6 +1050,7 @@ impl Workbench {
         self.debug.model.set_exception_breakpoint_fallback_session(session_id);
         self.debug.model.remove_exception_breakpoints_for_session(session_id);
         self.update_breakpoints_hint(cx);
+        self.remove_run_to_cursor_breakpoint(cx);
         let post_debug_task = session.configuration["postDebugTask"].clone();
         if !post_debug_task.is_null() {
             cx.spawn_in(window, async move |this, cx| {
