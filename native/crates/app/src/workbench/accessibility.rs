@@ -35,7 +35,7 @@ pub struct AccessibilityState {
     screen_reader_attached: bool,
     prompted: bool,
     /// The live region's message and a counter that gives each message its own node, so a repeat is read again.
-    alert: Option<(String, u64)>,
+    pub(super) alert: Option<(String, u64)>,
     /// The same for aria.ts `status`, read politely.
     pub(super) status: Option<(String, u64)>,
     /// editorTextPropertySignalsContribution.ts per model: the cursor last seen, `lastLine`,
@@ -737,6 +737,13 @@ mod tests {
         // A warning appearing at the cursor plays its position signal, which also stands for the line's.
         set_markers(vec![marker(ERROR, 5, 6), marker(WARNING, 1, 2)], cx);
         assert_eq!(alert(cx).unwrap(), ("Warning".to_owned(), count + 2));
+
+        // gotoErrorWidget.ts `MessageWidget.update`: the marker reaches the polite live region.
+        set_markers(vec![marker(ERROR, 5, 6)], cx);
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.marker.next", vec![], window, cx));
+        cx.run_until_parked();
+        let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().unwrap().0);
+        assert_eq!(status, "let y, Error: bad at 2:5. ");
 
         // accessibility.dimUnfocused: the editor dims once the focus leaves it.
         let opacities = workbench.update_in(cx, |workbench, window, cx| {

@@ -77,7 +77,7 @@ fn the_editor_menu_moves_the_cursor_to_the_pointer_unless_a_selection_holds_it(c
 #[gpui::test]
 fn the_tab_menu_closes_around_the_right_clicked_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("tab-menu", &["a.txt", "b.txt", "c.txt", "d.txt"], cx);
-    let pointer = point(px(200.), px(50.));
+    let pointer = super::point_anchor(point(px(200.), px(50.)));
     workbench.update_in(cx, |workbench, window, cx| workbench.show_tab_context_menu(1, pointer, window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["Close", "Close Others", "Close to the Right", "Close Saved", "Close All", "---", "Copy Path", "Copy Relative Path", "---", "Reopen Editor With...", "---", "Reveal in Finder", "Reveal in Explorer View", "---", "(Keep Open)", "Pin", "---", "Split Right", "Split & Move >", "---", "Move into New Window", "Copy into New Window"]);
     cx.simulate_keystrokes("escape");
@@ -161,7 +161,7 @@ fn pinned_editors_go_first_and_survive_the_mass_closes(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("cmd-k shift-enter");
     assert_eq!(open_names(&workbench, cx), ["c.txt", "a.txt", "b.txt"]);
     assert_eq!(sticky(cx), [true, false, false]);
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_tab_context_menu(0, point(px(200.), px(50.)), window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_tab_context_menu(0, super::point_anchor(point(px(200.), px(50.))), window, cx));
     assert!(menu_titles(&workbench, cx).contains(&"Unpin".to_string()));
     cx.simulate_keystrokes("escape");
 

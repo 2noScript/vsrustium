@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, Bounds, BoxShadow, Context, FontWeight, MouseButton, Size, Task, Window, canvas, deferred, div, point, prelude::*, px, rgba};
+use gpui::{AnyElement, Bounds, BoxShadow, Context, FontWeight, MouseButton, ScrollHandle, Size, Task, Window, canvas, deferred, div, point, prelude::*, px, rgba};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -41,6 +41,10 @@ pub(super) struct ParameterHints {
     /// The model the hints are for.
     model_id: Option<u32>,
     widget_bounds: Rc<Cell<Option<Bounds<f32>>>>,
+    /// The body's `DomScrollableElement`, for docs taller than the widget.
+    body_scroll: ScrollHandle,
+    /// `announcedLabel`: the last hint read out, so typing in the same parameter does not repeat it.
+    announced_label: Option<String>,
 }
 
 #[derive(Default)]
@@ -106,9 +110,9 @@ impl Workbench {
             return;
         }
         self.parameter_hints.trigger_id += 1;
-        let trigger_id = self.parameter_hints.trigger_id;
         self.parameter_hints.pending.push((kind, character));
-        // `Delayer.trigger`: a pending timer keeps its deadline unless the new delay is shorter.
+        // `Delayer.trigger`: a pending timer keeps its deadline unless the new delay is shorter, and runs the latest
+        // trigger's `doTrigger`.
         if self.parameter_hints.delayer.is_some() && delay == DELAY {
             return;
         }
@@ -116,7 +120,7 @@ impl Workbench {
             cx.background_executor().timer(delay).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.parameter_hints.delayer = None;
-                workbench.do_trigger_parameter_hints(trigger_id, cx);
+                workbench.do_trigger_parameter_hints(workbench.parameter_hints.trigger_id, cx);
             });
         }));
     }
@@ -175,8 +179,12 @@ impl Workbench {
             Some(hints) => {
                 self.parameter_hints.state = State::Active(hints);
                 self.parameter_hints.model_id = Some(model_id);
+                self.announce_parameter_hint();
             }
-            None => self.parameter_hints.state = State::Default,
+            None => {
+                self.parameter_hints.state = State::Default;
+                self.parameter_hints.announced_label = None;
+            }
         }
         cx.notify();
     }
@@ -186,6 +194,7 @@ impl Workbench {
         let was_shown = self.active_parameter_hints().is_some();
         self.parameter_hints.state = State::Default;
         self.parameter_hints.delayer = None;
+        self.parameter_hints.announced_label = None;
         if was_shown {
             cx.notify();
         }
@@ -209,7 +218,36 @@ impl Workbench {
             (false, false) => active - 1,
         };
         hints["activeSignature"] = json!(next);
+        self.announce_parameter_hint();
         cx.notify();
+    }
+
+    /// `render`'s announcement: the active parameter's label and the docs, read out when they change.
+    fn announce_parameter_hint(&mut self) {
+        let Some(hints) = self.active_parameter_hints() else { return };
+        let signatures = signatures(hints);
+        let signature = &signatures[(hints["activeSignature"].as_u64().unwrap_or(0) as usize).min(signatures.len() - 1)];
+        let index = signature["activeParameter"].as_u64().or(hints["activeParameter"].as_u64()).map(|index| index as usize);
+        let Some(parameter) = index.and_then(|index| signature["parameters"].get(index)) else { return };
+        let mut label = match parameter["label"].as_str() {
+            Some(label) => label.to_string(),
+            None => {
+                let signature_label = signature["label"].as_str().unwrap_or_default();
+                let (start, end) = parameter_label_offsets(signature_label, Some(parameter));
+                signature_label[start..end].to_string()
+            }
+        };
+        for documentation in [&parameter["documentation"], &signature["documentation"]] {
+            match documentation {
+                Value::String(text) if !text.is_empty() => label.push_str(&format!(", {text}")),
+                Value::Object(markdown) => label.push_str(&format!(", {}", markdown.get("value").and_then(Value::as_str).unwrap_or_default())),
+                _ => {}
+            }
+        }
+        if self.parameter_hints.announced_label.as_deref() != Some(label.as_str()) {
+            self.aria_alert(&format!("{label}, hint"));
+            self.parameter_hints.announced_label = Some(label);
+        }
     }
 
     fn parameter_hints_setting(&self, key: &str) -> Value {
@@ -273,7 +311,6 @@ impl Workbench {
 
     /// The widget at the cursor, above the line when it fits, else below; at most 440px wide and a quarter of the
     /// editor (at least 250px) high.
-    // shortcut: the docs do not scroll when taller than the widget and screen readers get no "hint" announcement.
     pub(super) fn parameter_hints_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hints = self.active_parameter_hints().filter(|_| self.parameter_hints.model_id == Some(editor.model_id))?;
         let signatures = signatures(hints);
@@ -328,7 +365,17 @@ impl Workbench {
             .font_family(EDITOR_FONT)
             .child(code)
             .when(has_docs, |row| row.border_b_1().border_color(border.opacity(0.5)));
-        let body = div().flex_1().min_w_0().flex().flex_col().child(signature_row).when(has_docs, |body| body.child(div().pl(px(5.)).pr(px(10.)).children(docs)));
+        let body = div()
+            .id("parameter-hints-body")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            // shortcut: the docs scroll without the 6px scrollbar of the DomScrollableElement, as in gotoError.
+            .overflow_y_scroll()
+            .track_scroll(&self.parameter_hints.body_scroll)
+            .child(signature_row)
+            .when(has_docs, |body| body.child(div().pl(px(5.)).pr(px(10.)).children(docs)));
         let widget_bounds = self.parameter_hints.widget_bounds.clone();
         let measure = canvas(
             move |bounds, window, _| {

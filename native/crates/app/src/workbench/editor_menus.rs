@@ -183,7 +183,8 @@ impl Workbench {
 
     /// `onTabContextMenu`: `MenuId.EditorTitleContext` with the context keys of the right-clicked editor, which
     /// stays inactive; the commands get its resource and `{ groupId, editorIndex }`. Focus goes back to the group.
-    pub(super) fn show_tab_context_menu(&mut self, index: usize, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `anchor` is the pointer, or the tab itself for Shift+F10.
+    pub(super) fn show_tab_context_menu(&mut self, index: usize, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let editors = &self.editors.editors;
         let mut context = self.key_context(window);
         let editor_keys = [
@@ -201,7 +202,7 @@ impl Workbench {
         context.extend(editor_keys.map(|(key, value)| (key.to_string(), value)));
         let args = vec![document_uri(&editors[index]), json!({ "groupId": 0, "editorIndex": index })];
         window.focus(&self.editor_focus, cx);
-        self.show_context_menu(MenuId::EditorTitleContext, &context, point_anchor(pointer), args, window, cx);
+        self.show_context_menu(MenuId::EditorTitleContext, &context, anchor, args, window, cx);
     }
 
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each
@@ -267,7 +268,7 @@ fn document_uri(editor: &crate::editor::OpenEditor) -> Value {
     editor.document().uri()
 }
 
-fn point_anchor(pointer: Point<Pixels>) -> Bounds<Pixels> {
+pub(super) fn point_anchor(pointer: Point<Pixels>) -> Bounds<Pixels> {
     Bounds { origin: pointer, size: Size::default() }
 }
 

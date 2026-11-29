@@ -392,6 +392,10 @@ impl Workbench {
         window.focus(&self.workbench_hover_focus, cx);
     }
 
+    pub(super) fn painted_hover_bounds(&self, id: &ElementId) -> Option<Bounds<Pixels>> {
+        self.hovers.painted.borrow().get(id).map(|target| target.bounds)
+    }
+
     /// The target the last frame painted inside `bounds`, the focused item's: the item's hover.
     pub(super) fn painted_hover_within(&self, bounds: Bounds<Pixels>) -> Option<ElementId> {
         let painted = self.hovers.painted.borrow();

@@ -94,8 +94,8 @@ impl Workbench {
             FocusPart::AuxiliaryBar => self.is_part_visible(Part::AuxiliaryBar),
             FocusPart::SideBar => self.is_part_visible(Part::SideBar),
             FocusPart::ActivityBar => self.is_part_visible(Part::ActivityBar),
-            // The auxiliary window's status bar takes no focus in the port.
-            FocusPart::StatusBar => self.auxiliary_part_of_window(window).is_none() && self.is_status_bar_visible(),
+            // Compact mode hides an editor window's status bar (auxiliaryEditorPart.ts); focusing it there is a no-op upstream.
+            FocusPart::StatusBar => self.is_status_bar_visible() && self.auxiliary_part_of_window(window).is_none_or(|part| !self.is_compact_part(part)),
             FocusPart::Chat => false,
         }
     }
