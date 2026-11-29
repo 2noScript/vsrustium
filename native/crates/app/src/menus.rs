@@ -119,6 +119,8 @@ pub enum MenuId {
     TimelineItemContext,
     /// `MenuId.TestItem`: a test row's inline actions and context menu in the Testing view.
     TestItem,
+    /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
+    DebugCallStackContext,
     /// timeline.contribution.ts "Filter Timeline": a toggle per timeline source.
     TimelineFilterSubMenu,
     ViewTitle,
@@ -434,6 +436,20 @@ const WORKBENCH_MENUS: &[Row] = &[
     // debugEditorActions.ts `OpenDisassemblyViewAction`.
     (MenuId::EditorContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "debug", 5., Some("inDebugMode && !panelFocus && debugState == 'stopped' && editorTextFocus && disassembleRequestSupported && languageSupportsDisassembleRequest"), Some("focusedStackFrameHasInstructionReference")),
     (MenuId::EditorContext, None, "workbench.action.showCommands", "Command Palette...", "z_commands", 1., Some("!editorSimpleInput"), None),
+    // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugCallStackContext, ...)`, then OpenDisassemblyViewAction.
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.restart", "Restart", "3_modification", 10., Some("callStackItemType == 'session'"), None),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.disconnect", "Disconnect", "3_modification", 20., Some("callStackItemType == 'session'"), None),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.disconnectAndSuspend", "Disconnect and Suspend", "3_modification", 21., Some("callStackItemType == 'session' && suspendDebuggeeSupported && terminateDebuggeeSupported"), None),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.stop", "Stop", "3_modification", 30., Some("callStackItemType == 'session'"), None),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.pause", "Pause", "navigation", 10., Some("callStackItemType == 'thread' && debugState == 'running' && !focusedSessionIsNoDebug"), None),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.continue", "Continue", "navigation", 10., Some("callStackItemType == 'thread' && debugState == 'stopped'"), None),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.stepOver", "Step Over", "navigation", 20., Some("callStackItemType == 'thread'"), Some("debugState == 'stopped'")),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.stepInto", "Step Into", "navigation", 30., Some("callStackItemType == 'thread'"), Some("debugState == 'stopped'")),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.stepOut", "Step Out", "navigation", 40., Some("callStackItemType == 'thread'"), Some("debugState == 'stopped' && threadHasMultipleStackFrames")),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.terminateThread", "Terminate Thread", "termination", 10., Some("callStackItemType == 'thread'"), Some("terminateThreadsSupported")),
+    (MenuId::DebugCallStackContext, None, "workbench.action.debug.restartFrame", "Restart Frame", "navigation", 10., Some("callStackItemType == 'stackFrame' && restartFrameSupported"), Some("stackFrameSupportsRestart")),
+    (MenuId::DebugCallStackContext, None, "debug.copyStackTrace", "Copy Call Stack", "3_modification", 20., Some("callStackItemType == 'stackFrame'"), None),
+    (MenuId::DebugCallStackContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "z_commands", 50., Some("inDebugMode && debugState == 'stopped' && callStackItemType == 'stackFrame' && disassembleRequestSupported"), Some("focusedStackFrameHasInstructionReference")),
     // output.contribution.ts and viewsService.ts `openCommandActionDescriptor.mnemonicTitle`
     (MenuId::EditorContext, None, "workbench.output.action.clearOutput", "Clear Output", "", 0., Some("inOutput"), None),
     // markers.contribution.ts: Problems before Output in the panel group.
@@ -858,7 +874,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 41] = [
+const API_MENUS: [(&str, MenuId); 42] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -886,6 +902,7 @@ const API_MENUS: [(&str, MenuId); 41] = [
     ("timeline/title", MenuId::TimelineTitle),
     ("timeline/item/context", MenuId::TimelineItemContext),
     ("testing/item/context", MenuId::TestItem),
+    ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("view/title", MenuId::ViewTitle),
     ("view/item/context", MenuId::ViewItemContext),
     ("editor/context/copy", MenuId::EditorContextCopy),
