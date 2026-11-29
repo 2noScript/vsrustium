@@ -22,6 +22,7 @@ use crate::editor::{
     on_disk, selections_after, text_between, uri_string,
 };
 use crate::commands::Outcome;
+use crate::editor::injected_text::InjectionOwner;
 use crate::languages::Languages;
 use crate::host_sync::snapshot_id;
 
@@ -106,6 +107,11 @@ impl Workbench {
                 for editor in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others) {
                     editor.text_decorations.retain(|decoration| decoration.key != key);
                 }
+                let content: Vec<_> = self.editors.all_editors().map(|editor| self.decoration_content_text(editor)).collect();
+                let others = self.editors.other_groups.iter_mut().flat_map(|group| &mut group.editors);
+                for (editor, injections) in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others).zip(content) {
+                    editor.set_injected_text(InjectionOwner::DecorationContent, injections);
+                }
                 cx.notify();
                 Ok(null)
             }
@@ -147,6 +153,8 @@ impl Workbench {
                         let editor = workbench.editors.active_mut().expect("the group's active editor has the id");
                         editor.text_decorations.retain(|decoration| decoration.key != key);
                         editor.text_decorations.extend(decorations);
+                        let injections = workbench.decoration_content_text(workbench.editors.active().expect("found above"));
+                        workbench.editors.active_mut().expect("found above").set_injected_text(InjectionOwner::DecorationContent, injections);
                         cx.notify();
                         Ok(Value::Null)
                     }
