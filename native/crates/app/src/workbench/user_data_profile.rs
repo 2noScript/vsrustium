@@ -303,12 +303,40 @@ impl Workbench {
         self.on_did_change_profiles(window, cx);
     }
 
-    /// `changeCurrentProfile`: the configuration, keybindings, storage and user extensions move to the profile's
-    /// files, and the extension host restarts when the profile or what it shares with the default one changed.
+    /// `changeCurrentProfile`: the extension host stops first when the profile or what it shares with the default one
+    /// changed; a veto keeps the current profile and gives the workspace back to it.
     pub(crate) fn change_current_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = &self.user_data_profiles.state else { return };
+        if state.current.id == profile.id && state.current.use_default_flags == profile.use_default_flags {
+            return self.update_current_profile(profile, false, window, cx);
+        }
+        let stopped = self.stop_extension_hosts("Switching to a profile", window, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let stopped = stopped.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                if stopped {
+                    workbench.update_current_profile(profile, true, window, cx);
+                    workbench.profiles_changed(cx);
+                    return;
+                }
+                let Some(state) = &workbench.user_data_profiles.state else { return };
+                let (workspace, current) = (state.workspace.clone(), state.current.id.clone());
+                let exists = cx.global::<UserDataProfilesService>().profiles.profiles().iter().any(|profile| profile.id == current);
+                if let Some(workspace) = workspace.filter(|_| exists)
+                    && let Err(error) = workbench.edit_profiles(cx, |profiles, storage| profiles.set_profile_for_workspace(&workspace, &current, storage))
+                {
+                    workbench.notify_error(error);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `updateCurrentProfile`: the configuration, keybindings, storage and user extensions move to the profile's
+    /// files; `restart` starts the stopped extension host again.
+    fn update_current_profile(&mut self, profile: Profile, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.user_data_profiles.state.as_mut() else { return };
         let previous = std::mem::replace(&mut state.current, profile.clone());
-        let restart = previous.id != profile.id || previous.use_default_flags != profile.use_default_flags;
         let window_id = cx.entity_id();
         let removed = cx.update_global(|service: &mut UserDataProfilesService, _| {
             service.set_window_profile(window_id, Some(&profile));
@@ -340,7 +368,7 @@ impl Workbench {
         self.rescan_installed_extensions();
         self.configuration_changed(&change, before, cx);
         if restart {
-            self.restart_extension_host(window, cx);
+            self.start_extension_hosts(window, cx);
         }
         self.install_template_extensions(window, cx);
     }

@@ -204,7 +204,7 @@ impl Workbench {
                 drop(self.run_extension_jobs(vec![Job::Delta(to_add, Vec::new())], None, cx, |error| error));
             }
         } else {
-            self.restart_extension_host(window, cx);
+            self.restart_extension_host("Changing workspace trust", window, cx);
         }
         self.configuration_changed(&change, before, cx);
         self.schedule_unsupported_settings_markers(cx);
