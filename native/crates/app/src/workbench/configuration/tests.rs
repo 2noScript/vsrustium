@@ -64,6 +64,29 @@ fn an_edit_of_settings_json_on_disk_reaches_the_host_the_theme_and_the_models(cx
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// workbenchThemeService.ts: the theme registries' `onDidChange` restores the themes the settings name, so themes
+/// named before their extension is installed (an import) apply once it is.
+#[gpui::test]
+fn installed_extensions_bring_the_themes_the_settings_name(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let defaults = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(std::slice::from_ref(&defaults), "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-configuration-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.colorTheme": "Abyss", "workbench.iconTheme": "vs-seti" }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let looks = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.theme.settings_id.clone(), workbench.file_icons.is_some()));
+    assert_eq!(looks(cx), ("Dark 2026".to_owned(), false));
+
+    let mut running = vec![defaults];
+    running.extend(["theme-abyss", "theme-seti"].map(|name| scan_extension(&app_root.join("extensions").join(name), true).unwrap()));
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(running, cx));
+    assert_eq!(looks(cx), ("Abyss".to_owned(), true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 #[cfg(target_os = "macos")]
 fn the_app_icon_setting_swaps_the_dock_icon_and_follows_the_appearance(cx: &mut TestAppContext) {

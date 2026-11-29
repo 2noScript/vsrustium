@@ -123,6 +123,19 @@ impl Workbench {
         }
     }
 
+    /// `restoreFileIconTheme`.
+    pub(super) fn restore_file_icon_theme(&mut self) {
+        match crate::settings_file_icons(&self.extensions, &self.settings.lock().unwrap()) {
+            Ok(file_icons) => self.file_icons = file_icons,
+            Err(error) => eprintln!("loading the file icon theme: {error:#}"),
+        }
+    }
+
+    /// `restoreProductIconTheme`.
+    pub(super) fn restore_product_icon_theme(&mut self) {
+        self.product_icons = crate::product_icons::settings_product_icons(&self.extensions, &self.settings.lock().unwrap());
+    }
+
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
@@ -130,17 +143,11 @@ impl Workbench {
         if theme_keys.iter().any(|key| affects(change, key)) {
             self.restore_color_theme(cx);
         }
-        // `restoreFileIconTheme`
         if affects(change, "workbench.iconTheme") {
-            let file_icons = crate::settings_file_icons(&self.extensions, &self.settings.lock().unwrap());
-            match file_icons {
-                Ok(file_icons) => self.file_icons = file_icons,
-                Err(error) => eprintln!("loading the file icon theme: {error:#}"),
-            }
+            self.restore_file_icon_theme();
         }
-        // `restoreProductIconTheme`
         if affects(change, "workbench.productIconTheme") {
-            self.product_icons = crate::product_icons::settings_product_icons(&self.extensions, &self.settings.lock().unwrap());
+            self.restore_product_icon_theme();
         }
         if ["workbench.colorCustomizations", "editor.tokenColorCustomizations", "editor.semanticTokenColorCustomizations"].iter().any(|key| affects(change, key)) {
             self.customize_theme();

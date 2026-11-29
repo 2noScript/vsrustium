@@ -127,6 +127,13 @@ impl Drop for Storage {
     }
 }
 
+/// One item of a database another app owns (an import): opened read-only, so neither the file nor its journal
+/// changes; `None` when the file or the key is missing or the database is locked.
+pub fn read_item(path: &Path, key: &str) -> Option<String> {
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    connection.query_row("SELECT value FROM ItemTable WHERE key = ?1", params![key], |row| row.get_ref(0).map(text)).ok()
+}
+
 fn connect(path: &Path) -> (Connection, bool) {
     let error = match do_connect(path) {
         Ok(connection) => return (connection, false),

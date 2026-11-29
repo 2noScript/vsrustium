@@ -326,6 +326,8 @@ pub struct Workbench {
     pub(crate) extension_commands: HashMap<String, crate::commands::Registration>,
     /// Extension tests run: dialogs answer their default without showing (abstractFileDialogService.ts skipDialogs).
     pub skip_dialogs: bool,
+    /// product.json `extensionsGallery.serviceUrl` of the installs; tests point it at a local gallery.
+    pub(crate) gallery_url: String,
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
@@ -723,6 +725,7 @@ impl Workbench {
             commands: Commands::default(),
             extension_commands: HashMap::new(),
             skip_dialogs: false,
+            gallery_url: exthost::gallery::SERVICE_URL.into(),
             host_colors: themes::host_color_scheme(),
             app_icon: None,
             wait_files: Vec::new(),

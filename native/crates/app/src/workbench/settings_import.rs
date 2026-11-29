@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::Workbench;
 use crate::commands::Outcome;
+use crate::extension_enablement::{Enablement, EnablementState, Identifier};
 use crate::notifications::Severity;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::settings_import::{self, Import, Source, Target};
@@ -94,14 +95,16 @@ impl Workbench {
                 settings: if chosen.contains(&0) { import.settings } else { Default::default() },
                 keybindings: if chosen.contains(&1) { import.keybindings } else { Vec::new() },
                 snippets: if chosen.contains(&2) { import.snippets } else { Vec::new() },
+                keybindings_text: import.keybindings_text,
                 extensions: if chosen.contains(&3) { import.extensions } else { Vec::new() },
+                disabled_extensions: if chosen.contains(&3) { import.disabled_extensions } else { Vec::new() },
             };
-            let _ = workbench.update(cx, |workbench, cx| workbench.write_settings_import(source.name, import, cx));
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(source.name, import, window, cx));
         })
         .detach();
     }
 
-    fn write_settings_import(&mut self, name: &str, import: Import, cx: &mut Context<Self>) {
+    fn write_settings_import(&mut self, name: &'static str, import: Import, window: &mut Window, cx: &mut Context<Self>) {
         let Some(profile) = self.user_data_profiles.state.as_ref().map(|state| state.current.clone()) else { return };
         let settings_file = self.settings.lock().unwrap().user_files().settings.clone();
         let target = Target { settings: &settings_file, keybindings: &profile.keybindings_resource, snippets_home: &profile.snippets_home };
@@ -113,8 +116,14 @@ impl Workbench {
         self.reload_changed_settings_files(cx);
         let installed: Vec<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
         let missing: Vec<String> = import.extensions.into_iter().filter(|id| !installed.contains(id)).collect();
-        for id in &missing {
-            drop(self.install_from_gallery(id.clone(), None, false, cx));
+        // extensionsResource.ts: an extension disabled there is disabled here before it is installed and started.
+        let disabled: Vec<&String> = import.disabled_extensions.iter().filter(|id| missing.contains(id)).collect();
+        if !disabled.is_empty() {
+            let mut profile = self.profile_storage.lock().unwrap();
+            let mut enablement = Enablement { profile: &mut profile, workspace: None };
+            for id in disabled {
+                enablement.set_user_state(&Identifier { id: id.clone(), uuid: None }, EnablementState::DisabledGlobally);
+            }
         }
         let message = format!(
             "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files; installing {} extensions from Open VSX.",
@@ -125,6 +134,20 @@ impl Workbench {
         );
         drop(self.prompt_notification(Severity::Info, message, &[]));
         cx.notify();
+        if missing.is_empty() {
+            return;
+        }
+        let failed = self.install_gallery_extensions(missing, window, cx);
+        cx.spawn(async move |workbench, cx| {
+            let failed = failed.await;
+            if failed.is_empty() {
+                return;
+            }
+            let lines: Vec<String> = failed.iter().map(|(id, reason)| format!("{id}: {reason}")).collect();
+            let message = format!("Extensions from {name} that were not installed:\n{}", lines.join("\n"));
+            let _ = workbench.update(cx, |workbench, _| workbench.notify_error(message));
+        })
+        .detach();
     }
 }
 
@@ -173,6 +196,60 @@ mod tests {
         let keybindings = workbench.read_with(cx, |workbench, _| workbench.user_data_profiles.state.as_ref().unwrap().current.keybindings_resource.clone());
         assert!(std::fs::read_to_string(user.join("settings.json")).unwrap().contains(r#""editor.fontSize": 17"#));
         assert!(std::fs::read_to_string(keybindings).unwrap().contains("cmd+alt+7"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A gallery on localhost that answers every request with `body`.
+    fn serve_gallery(body: String) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 65536]);
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        url
+    }
+
+    /// extensionManagementService.ts `installGalleryExtensions`: the extensions of two untrusted publishers ask for
+    /// trust once, in one dialog that names both.
+    #[gpui::test]
+    fn imported_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
+        let yaml: Value = serde_json::from_str(include_str!("../../../exthost/src/gallery/vscode-yaml-latest.json")).unwrap();
+        let mut other = yaml.clone();
+        other["publisher"]["publisherName"] = "beta".into();
+        other["publisher"]["displayName"] = "Beta".into();
+        other["extensionId"] = "00000000-0000-0000-0000-000000000002".into();
+        let body = serde_json::json!({ "results": [{ "extensions": [yaml, other], "resultMetadata": [{ "metadataType": "ResultCount", "metadataItems": [{ "name": "TotalCount", "count": 2 }] }] }] });
+        let gallery_url = serve_gallery(body.to_string());
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-settings-import-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let user = dir.join("data/User");
+        std::fs::create_dir_all(&user).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut profiles = crate::user_data_profile::UserDataProfilesService::load(&dir.join("data"), &dir.join("extensions"));
+            let profile = profiles.resolve(None, None, false, false);
+            cx.set_global(profiles);
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.set_user_data_profiles(profile, cx);
+            workbench.gallery_url = gallery_url;
+            workbench
+        });
+        let ids = vec!["redhat.vscode-yaml".to_owned(), "beta.vscode-yaml".to_owned()];
+        let import = Import { extensions: ids, disabled_extensions: vec!["beta.vscode-yaml".into()], ..Import::default() };
+        workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import("VS Code", import, window, cx));
+        cx.run_until_parked();
+        let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect());
+        assert_eq!(messages, ["Do you trust publishers \"Red Hat\" and \"Beta\"?"]);
+        let disabled = workbench.read_with(cx, |workbench, _| crate::extension_enablement::identifiers(&workbench.profile_storage.lock().unwrap(), crate::extension_enablement::DISABLED_EXTENSIONS_STORAGE_PATH));
+        assert_eq!(disabled.iter().map(|identifier| identifier.id.as_str()).collect::<Vec<_>>(), ["beta.vscode-yaml"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

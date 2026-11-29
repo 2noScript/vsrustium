@@ -86,14 +86,22 @@ impl Workbench {
         self.application_storage.lock().unwrap().set(STORAGE_KEY, Value::Object(trusted).to_string());
     }
 
-    /// `checkForTrustedPublishers` of one extension with its pack and dependencies: `None` when its publisher is
-    /// trusted, else the dialog's answer, true once "Trust Publisher & Install" trusted every publisher it names.
-    /// While extension tests run, DialogService.prompt refuses the dialog and the install fails.
-    pub(super) fn check_trusted_publishers(&mut self, extension: &GalleryExtension, others: Vec<Publisher>, cx: &mut Context<Self>) -> anyhow::Result<Option<oneshot::Receiver<bool>>> {
-        if extension.private || is_publisher_trusted(extension, crate::product::get("trustedExtensionPublishers"), &self.user_trusted_publishers()) {
+    /// `checkForTrustedPublishers` of the extensions, `others` the publishers of one extension's pack and dependencies:
+    /// `None` when every publisher is trusted, else the one dialog's answer, true once "Trust Publisher & Install"
+    /// trusted every publisher it names. While extension tests run, DialogService.prompt refuses the dialog.
+    pub(super) fn check_trusted_publishers(&mut self, extensions: &[GalleryExtension], others: Vec<Publisher>, cx: &mut Context<Self>) -> anyhow::Result<Option<oneshot::Receiver<bool>>> {
+        let user_trusted = self.user_trusted_publishers();
+        let product_trusted = crate::product::get("trustedExtensionPublishers");
+        let untrusted: Vec<&GalleryExtension> = extensions.iter().filter(|extension| !extension.private && !is_publisher_trusted(extension, product_trusted, &user_trusted)).collect();
+        if untrusted.is_empty() {
             return Ok(None);
         }
-        let mut publishers = vec![Publisher::of(extension)];
+        let mut publishers: Vec<Publisher> = Vec::new();
+        for extension in &untrusted {
+            if !publishers.iter().any(|publisher| publisher.publisher == extension.publisher) {
+                publishers.push(Publisher::of(extension));
+            }
+        }
         publishers.extend(others.iter().cloned());
         if self.skip_dialogs {
             anyhow::bail!("DialogService: refused to show dialog in tests. Contents: {}", title(&publishers));
@@ -103,7 +111,7 @@ impl Workbench {
             icon: "warning",
             message: title(&publishers),
             detail: None,
-            details: details(extension, &others, &publishers),
+            details: details(&untrusted, &others, &publishers),
             inputs: Vec::new(),
             checkbox: None,
             checkbox_checked: false,
@@ -188,7 +196,12 @@ fn title(publishers: &[Publisher]) -> String {
 }
 
 /// The dialog's markdown, one paragraph per `appendText('\n')`.
-fn details(extension: &GalleryExtension, others: &[Publisher], publishers: &[Publisher]) -> Vec<String> {
+fn details(untrusted: &[&GalleryExtension], others: &[Publisher], publishers: &[Publisher]) -> Vec<String> {
+    let [extension] = untrusted else {
+        let (first, last) = (&publishers[0], &publishers[publishers.len() - 1]);
+        let first = format!("This is the first time you're installing extensions from publishers {} and {}.", publisher_link(first), publisher_link(last));
+        return publisher_paragraphs(first, publishers);
+    };
     let mut first = format!("The extension {} is published by {}.", extension_link(extension), publisher_link(&Publisher::of(extension)));
     if others.is_empty() {
         first.push_str(" This is the first extension you're installing from this publisher.");
@@ -203,6 +216,11 @@ fn details(extension: &GalleryExtension, others: &[Publisher], publishers: &[Pub
         };
         first.push_str(&format!("&nbsp;Installing this extension will also install [extensions]({command}) published by {named}.&nbsp;This is the first time you're installing extensions from these publishers."));
     }
+    publisher_paragraphs(first, publishers)
+}
+
+/// The first paragraph, then the publishers' verification and the closing warning.
+fn publisher_paragraphs(first: String, publishers: &[Publisher]) -> Vec<String> {
     let mut paragraphs = vec![first];
     let verified: Vec<&Publisher> = publishers.iter().filter(|publisher| publisher.domain.as_ref().is_some_and(|(_, verified)| *verified)).collect();
     let unverified: Vec<&Publisher> = publishers.iter().filter(|publisher| !publisher.domain.as_ref().is_some_and(|(_, verified)| *verified)).collect();
@@ -311,13 +329,24 @@ mod tests {
         let publishers = [Publisher::of(&extension)];
         assert_eq!(title(&publishers), "Do you trust the publisher \"MS-CEINTL\"?");
         assert_eq!(
-            details(&extension, &[], &publishers),
+            details(&[&extension], &[], &publishers),
             [
                 "The extension [Deutsch Language Pack](https://open-vsx.org/extension/MS-CEINTL/pack) is published by MS\\-CEINTL. This is the first extension you're installing from this publisher.",
                 "$(unverified)&nbsp;MS\\-CEINTL is [**not** verified](https://aka.ms/vscode-verify-publisher).",
                 "VSRustium has no control over the behavior of third-party extensions, including how they manage your personal data. Proceed only if you trust the publisher.",
             ]
         );
+    }
+
+    /// extensionManagementService.ts `multiInstallMessage`: several extensions name the first and the last publisher.
+    #[test]
+    fn several_extensions_name_their_first_and_last_publisher() {
+        let extensions = [extension("alpha", "Alpha", None), extension("beta", "Beta", None), extension("gamma", "Gamma", None)];
+        let publishers: Vec<Publisher> = extensions.iter().map(Publisher::of).collect();
+        assert_eq!(title(&publishers), "Do you trust the publisher \"Alpha\" and 2 others?");
+        let details = details(&extensions.iter().collect::<Vec<_>>(), &[], &publishers);
+        assert_eq!(details[0], "This is the first time you're installing extensions from publishers [Alpha](https://open-vsx.org/namespace/alpha) and [Gamma](https://open-vsx.org/namespace/gamma).");
+        assert_eq!(details[1], "$(unverified)&nbsp;All publishers are [**not** verified](https://aka.ms/vscode-verify-publisher).");
     }
 
     #[test]
@@ -336,7 +365,7 @@ mod tests {
         let mut publishers = vec![Publisher::of(&pack)];
         publishers.extend(others.iter().cloned());
         assert_eq!(title(&publishers), "Do you trust the publisher \"Alpha\" and 2 others?");
-        let details = details(&pack, &others, &publishers);
+        let details = details(&[&pack], &others, &publishers);
         assert!(details[0].contains("Installing this extension will also install [extensions](command:extension.open?%5B%22alpha.pack%22%2C%22extensionPack%22%5D) published by [Beta](https://open-vsx.org/namespace/beta) and [Gamma Inc\\.](https://open-vsx.org/namespace/gamma)."));
         assert_eq!(details[1], "$(verified-filled)&nbsp;[Alpha](https://open-vsx.org/namespace/alpha) has verified ownership of [$(link-external) example\\.com](https://example.com).");
         assert_eq!(details[2], "$(unverified)&nbsp;[Beta](https://open-vsx.org/namespace/beta) and [Gamma Inc\\.](https://open-vsx.org/namespace/gamma) are [**not** verified](https://aka.ms/vscode-verify-publisher).");
@@ -365,7 +394,7 @@ mod tests {
             workbench.skip_dialogs = true;
             workbench
         });
-        let refused = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&extension("ms-vscode", "ms-vscode", None), Vec::new(), cx)).unwrap_err();
+        let refused = workbench.update(cx, |workbench, cx| workbench.check_trusted_publishers(&[extension("ms-vscode", "ms-vscode", None)], Vec::new(), cx)).unwrap_err();
         assert_eq!(refused.to_string(), "DialogService: refused to show dialog in tests. Contents: Do you trust the publisher \"ms-vscode\"?");
         workbench.read_with(cx, |workbench, _| assert!(workbench.dialogs.is_empty()));
     }
