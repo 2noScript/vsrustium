@@ -4,13 +4,14 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use serde_json::Value;
 use textmate::{StandardTokenType, Style};
 
 /// The brackets of one language: `LanguageBracketsConfiguration` turned into `BracketTokens`.
 pub struct LanguageBrackets {
-    tokens: HashMap<String, BracketToken>,
+    tokens: HashMap<String, Arc<BracketToken>>,
     regex: Option<onig::Regex>,
 }
 
@@ -56,10 +57,10 @@ impl LanguageBrackets {
         }
         let mut tokens = HashMap::new();
         for open in openings {
-            tokens.insert(open.to_string(), BracketToken { opening: true, id: id(open), ids: vec![id(open)], colorized_openings: Vec::new() });
+            tokens.insert(open.to_string(), Arc::new(BracketToken { opening: true, id: id(open), ids: vec![id(open)], colorized_openings: Vec::new() }));
         }
         for (close, opened, colorized_openings) in closings {
-            tokens.insert(close.to_string(), BracketToken { opening: false, id: opened[0].clone(), ids: opened, colorized_openings });
+            tokens.insert(close.to_string(), Arc::new(BracketToken { opening: false, id: opened[0].clone(), ids: opened, colorized_openings }));
         }
         let mut texts: Vec<&String> = tokens.keys().collect();
         texts.sort();
@@ -72,7 +73,7 @@ impl LanguageBrackets {
     }
 
     /// `BracketTokens.getToken`: the map holds the configured texts, the lookup is lower case.
-    fn token(&self, text: &str) -> Option<&BracketToken> {
+    fn token(&self, text: &str) -> Option<&Arc<BracketToken>> {
         self.tokens.get(&text.to_lowercase())
     }
 
@@ -184,8 +185,18 @@ pub struct DocumentBrackets {
 
 impl DocumentBrackets {
     pub fn new(lines: &[(&str, Vec<Span>)], languages: &HashMap<String, LanguageBrackets>) -> Self {
-        let found = scan(lines, languages);
+        let found: Vec<_> = lines.iter().map(|(text, spans)| line_brackets(text, spans, languages)).collect();
+        let found: Vec<_> = found.iter().map(Vec::as_slice).collect();
         let document_end = lines.last().map_or((0, 0), |(text, _)| (lines.len() - 1, text.len()));
+        DocumentBrackets::from_lines(&found, document_end)
+    }
+
+    /// The pairs over the brackets of each line; an unclosed pair at the end runs to `document_end`.
+    pub fn from_lines(lines: &[&[LineBracket]], document_end: (usize, usize)) -> Self {
+        let mut found = Vec::new();
+        for (line, brackets) in lines.iter().enumerate() {
+            found.extend(brackets.iter().map(|bracket| Found { line, range: bracket.range.clone(), token: &bracket.token }));
+        }
         let mut parser = Parser { found: &found, next: 0, document_end };
         let mut nodes = Vec::new();
         while parser.next < found.len() {
@@ -241,36 +252,41 @@ struct Found<'a> {
     token: &'a BracketToken,
 }
 
-/// `NonPeekableTextBufferTokenizer.read`: brackets only in `Other` tokens that may hold balanced
+/// A bracket on a line: it holds as long as the line's text and tokens do.
+#[derive(Clone)]
+pub struct LineBracket {
+    range: Range<usize>,
+    token: Arc<BracketToken>,
+}
+
+/// `NonPeekableTextBufferTokenizer.read` over one line: brackets only in `Other` tokens that may hold balanced
 /// brackets, with neighbor tokens of equal metadata read as one.
-fn scan<'a>(lines: &[(&str, Vec<Span>)], languages: &'a HashMap<String, LanguageBrackets>) -> Vec<Found<'a>> {
+pub fn line_brackets(text: &str, spans: &[Span], languages: &HashMap<String, LanguageBrackets>) -> Vec<LineBracket> {
     let mut found = Vec::new();
-    for (line, (text, spans)) in lines.iter().enumerate() {
-        let (mut position, mut index) = (0, 0);
-        while index < spans.len() {
-            let span = spans[index];
-            while index + 1 < spans.len() && spans[index + 1].same_metadata(&span) {
+    let (mut position, mut index) = (0, 0);
+    while index < spans.len() {
+        let span = spans[index];
+        while index + 1 < spans.len() && spans[index + 1].same_metadata(&span) {
+            index += 1;
+        }
+        let end = spans[index].end.min(text.len());
+        let mut bracket = None;
+        if span.token_type == StandardTokenType::Other && span.balanced_brackets && position < end
+            && let Some(brackets) = languages.get(span.language)
+            && let Some(regex) = &brackets.regex
+            && let Some((start, match_end)) = regex.find(&text[position..end])
+        {
+            bracket = brackets.token(&text[position + start..position + match_end]).map(|token| (position + start..position + match_end, token));
+        }
+        match bracket {
+            // A token can hold more brackets, so read on from the bracket's end.
+            Some((range, token)) => {
+                position = range.end;
+                found.push(LineBracket { range, token: token.clone() });
+            }
+            None => {
                 index += 1;
-            }
-            let end = spans[index].end.min(text.len());
-            let mut bracket = None;
-            if span.token_type == StandardTokenType::Other && span.balanced_brackets && position < end
-                && let Some(brackets) = languages.get(span.language)
-                && let Some(regex) = &brackets.regex
-                && let Some((start, match_end)) = regex.find(&text[position..end])
-            {
-                bracket = brackets.token(&text[position + start..position + match_end]).map(|token| (position + start..position + match_end, token));
-            }
-            match bracket {
-                // A token can hold more brackets, so read on from the bracket's end.
-                Some((range, token)) => {
-                    position = range.end;
-                    found.push(Found { line, range, token });
-                }
-                None => {
-                    index += 1;
-                    position = end;
-                }
+                position = end;
             }
         }
     }
