@@ -670,22 +670,27 @@ pub fn expand_tabs(line: &str, tab_size: usize) -> String {
     let mut out = String::with_capacity(line.len());
     let mut visible = 0;
     for c in line.chars() {
-        if c == '\t' {
-            let width = tab_size - visible % tab_size;
-            out.extend(std::iter::repeat_n(' ', width));
-            visible += width;
-        } else if c.is_ascii_control() {
-            out.push(' ');
-            visible += 1;
-        } else if is_bidi_format_character(c) {
-            out.push_str("        ");
-            visible += 8;
-        } else {
-            out.push(c);
-            visible += char_columns(c, visible, tab_size);
-        }
+        visible += push_drawn_char(&mut out, c, visible, tab_size);
     }
     out
+}
+
+/// Appends char `c` as `expand_tabs` draws it at visible column `visible`; returns the columns it takes.
+pub fn push_drawn_char(out: &mut String, c: char, visible: usize, tab_size: usize) -> usize {
+    if c == '\t' {
+        let width = tab_size - visible % tab_size;
+        out.extend(std::iter::repeat_n(' ', width));
+        width
+    } else if c.is_ascii_control() {
+        out.push(' ');
+        1
+    } else if is_bidi_format_character(c) {
+        out.push_str("        ");
+        8
+    } else {
+        out.push(c);
+        char_columns(c, visible, tab_size)
+    }
 }
 
 /// The text model (textModel.ts) with what lives on it rather than on an editor: its version, its undo stack,

@@ -1996,7 +1996,7 @@ impl Workbench {
                 let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
                 let mut show_more = None;
                 match line_overflow(text, self.stop_rendering_line_after) {
-                    None => content = content.children(injected_text_view::line_text_pieces(expand_tabs(text, tab_size), runs.collect(), text, &layout, tab_size, char_width)),
+                    None => content = content.children(injected_text_view::line_text_pieces(runs.collect(), text, &layout, tab_size, char_width)),
                     Some((limit, byte, label)) => {
                         // viewLineRenderer.ts: the first `stopRenderingLineAfter` chars, then the .mtkoverflow "Show more" span.
                         let rendered = expand_tabs(&text[..byte], tab_size);

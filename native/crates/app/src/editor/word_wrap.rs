@@ -117,15 +117,14 @@ impl LineBreaks {
 /// ask for any width; without injected text a char's pixel width is its column width times
 /// `typicalHalfwidthCharacterWidth`, so this measures in columns. Offsets count chars, where upstream counts
 /// UTF-16 units: a char past U+FFFF is one char here and two units there, and both never split it. `injections`
-/// are (char column, width in columns) of the injected text, by column.
+/// are (char column, width in columns, content) of the injected text, by column.
 // shortcut: an injected text breaks only before itself, never inside, where upstream breaks the text with its
 // injections as one string; a hint wider than the wrapping column overflows its view line.
-pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, injections: &[(usize, f32)]) -> Option<LineBreaks> {
+pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, injections: &[(usize, f32, &str)]) -> Option<LineBreaks> {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= 1 && injections.is_empty() {
         return None;
     }
-    let injected_at = |column: usize| -> f64 { injections.iter().filter(|(at, _)| *at == column).map(|(_, width)| *width as f64).sum() };
     let tab_size = options.tab_size as f64;
     let full_width = if options.two_cell_full_width { 2. } else { options.columns_for_full_width_char };
     let char_width = |c: char, visible: f64| -> f64 {
@@ -141,6 +140,18 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
             1.
         }
     };
+    // `applyInjectedText`: the tab stops count the injected chars, the wrapping their drawn width. The drawn width
+    // of the injections at `column` and the tab stop column after their chars.
+    let injected_at = |column: usize, mut tab_visible: f64| -> (f64, f64) {
+        let mut width = 0.;
+        for (_, injected_width, content) in injections.iter().filter(|(at, ..)| *at == column) {
+            width += *injected_width as f64;
+            for c in content.chars() {
+                tab_visible += char_width(c, tab_visible);
+            }
+        }
+        (width, tab_visible)
+    };
     let class_of = |c: char| if (c as u32) > 0xFFFF { CharClass::None } else { classifier.get(c) };
     let first_break_column = options.column as f64;
     let wrapped_indent = wrapped_indent_length(&chars, options.tab_size, options.column, full_width, options.indent);
@@ -152,15 +163,18 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
     let mut break_visible = 0.;
     let mut breaking_width = first_break_column;
     let Some(&first) = chars.first() else { return None };
-    // Tab stops leave the injected widths out, as `LineLayout` does.
-    let mut injected = injected_at(0);
-    let mut visible = injected + char_width(first, 0.);
+    let (injected, mut tab_visible) = injected_at(0, 0.);
+    let first_width = char_width(first, tab_visible);
+    tab_visible += first_width;
+    let mut visible = injected + first_width;
     let mut prev_class = class_of(first);
     for (i, &c) in chars.iter().enumerate().skip(1) {
         let class = class_of(c);
-        let injected_here = injected_at(i);
-        injected += injected_here;
-        let width = injected_here + char_width(c, visible + injected_here - injected);
+        let (injected, after_injected) = injected_at(i, tab_visible);
+        tab_visible = after_injected;
+        let char_columns = char_width(c, tab_visible);
+        tab_visible += char_columns;
+        let width = injected + char_columns;
         let mut escaped_line_feed = false;
         if options.wrap_on_escaped_line_feeds && is_escaped_line_break_at(&chars, i) {
             (break_offset, break_visible) = (i, visible);
@@ -183,7 +197,7 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
         }
         prev_class = class;
     }
-    visible += injected_at(chars.len());
+    visible += injected_at(chars.len(), tab_visible).0;
     if offsets.is_empty() {
         return None;
     }
@@ -192,9 +206,9 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
     Some(LineBreaks { offsets, visible_columns, wrapped_indent })
 }
 
-/// The (column, width) of the injected texts on `line`, from all of them by position.
-fn line_injections(injected: &[InjectedText], line: usize) -> Vec<(usize, f32)> {
-    injected.iter().filter(|injection| injection.position.line == line).map(|injection| (injection.position.column, injection.columns)).collect()
+/// The (column, width, content) of the injected texts on `line`, from all of them by position.
+fn line_injections(injected: &[InjectedText], line: usize) -> Vec<(usize, f32, &str)> {
+    injected.iter().filter(|injection| injection.position.line == line).map(|injection| (injection.position.column, injection.columns, injection.content.as_str())).collect()
 }
 
 /// `isEscapedLineBreakAtPosition`: `\n` written with an odd number of backslashes ends right before `i`.
