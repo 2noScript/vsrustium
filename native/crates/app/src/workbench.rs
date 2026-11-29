@@ -1915,7 +1915,11 @@ impl Workbench {
                     }))
                 })
         };
-        let rows: Vec<_> = tree_rows.into_iter().enumerate().map(|row| render_row(row, false)).collect();
+        // listView.ts renders only the rows in the viewport, which the window's height bounds; padding stands for the rest.
+        let first = ((-f32::from(self.explorer.scroll.offset().y) / 22.) as usize).min(tree_rows.len());
+        let last = (first + (f32::from(window.viewport_size().height) / 22.) as usize + 2).min(tree_rows.len());
+        let (above, below) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.));
+        let rows: Vec<_> = tree_rows.into_iter().enumerate().skip(first).take(last - first).map(|row| render_row(row, false)).collect();
         let sticky_elements = sticky_rows.into_iter().map(|row| render_row(row, true).into_any_element()).collect();
         let sticky_container = self.tree_sticky_container(list_scroll::ListId::Explorer, &sticky, sticky_elements, cx);
         // explorerView.ts `setEditable`: no horizontal scrolling while a name is edited.
@@ -1939,8 +1943,8 @@ impl Workbench {
                     .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_explorer_context_menu(None, event.position, window, cx)))
                     // abstractTree.ts `AbstractFindController.open`: `paddingTop: 30` while the find widget shows.
                     .when(self.explorer.find.is_open(), |tree| tree.pt(px(30.)))
-                    // `horizontalScrolling`: unwrapped rows as wide as the widest, at least the view.
-                    .child(div().flex_none().flex().flex_col().when(horizontal, |rows| rows.self_start().min_w_full().whitespace_nowrap()).children(rows))
+                    // `horizontalScrolling`: unwrapped rows as wide as the widest rendered one, at least the view.
+                    .child(div().flex_none().flex().flex_col().pt(above).pb(below).when(horizontal, |rows| rows.self_start().min_w_full().whitespace_nowrap()).children(rows))
                     .child(self.explorer_empty_area(cx)),
                 ).child(self.list_scroll_layer(list_scroll::ListId::Explorer, cx)).children(sticky_container).children(self.high_contrast_list_outline(tree_focused, tree.focused.is_some())).children(self.explorer_find_widget(window, cx)).into_any_element() }
     }
@@ -2099,6 +2103,8 @@ fn letterpress_path() -> String {
     PATH.clone()
 }
 
+#[cfg(test)]
+mod scroll_frame_time;
 #[cfg(test)]
 mod tests {
     use std::path::Path;
