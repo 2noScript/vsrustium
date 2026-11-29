@@ -165,6 +165,36 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// actions.ts `FocusFileListAction` moves the keyboard focus into the list; its keys move the list's focus and Enter
+/// opens the focused file, which takes the focus (multiDiffEditorFileList.ts `_open`).
+#[gpui::test]
+fn focus_file_list_takes_the_keys_and_enter_opens_the_file(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-file-list-focus", cx);
+    let (a, b, c) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")), file_uri(&dir.join("c.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }, { "modifiedUri": c }] });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true));
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.focusFileList", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let input = workbench.editors.active_multi_diff().unwrap();
+            let context = workbench.key_context(window);
+            (input.cursor.map(|cursor| cursor.0), input.file_list_focus, context.get("multiDiffEditorFileListFocus") == Some(&json!(true)), workbench.editor_focus.is_focused(window))
+        })
+    };
+    assert_eq!(state(cx), (Some(0), None, true, false));
+    cx.simulate_keystrokes("down");
+    assert_eq!(state(cx), (Some(0), Some(1), true, false), "the list's focus moves, the selection stays");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(cx), (Some(1), None, false, true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each side of each file is a code editor with its own comments controller: every side's commenting ranges are
 /// asked for, so the original side reserves its comment lane too.
 #[gpui::test]
