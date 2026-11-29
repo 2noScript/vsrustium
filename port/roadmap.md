@@ -6,7 +6,7 @@ Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Cod
 
 Mouse cursors are part of the look (Artur): every element gets the cursor the reference CSS gives it (`rg 'cursor:' src/vs --glob '*.css'`): `pointer` on clickable items (activity bar, tabs, list rows, status bar items with a command, buttons, links), `text` over editor text and input fields, the resize cursors on sashes, `default` elsewhere. GPUI: `.cursor_pointer()`, `.cursor_text()`, `.cursor_ew_resize()` and the like on the element, never a window-wide cursor.
 
-Ledger today: 354 verified, 85 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
+Ledger today: 355 verified, 84 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
 
 ## Done
 
@@ -201,11 +201,13 @@ Target:
 
 Steps: 1) route every upstream path through one setting (`VSCODE_SRC`, default `upstream/`, the repo root while the tree is not split) in build.rs, the tools and the app's dev paths, in today's tree, with the full check green; 2) turn the 11 edits into patches applied at build time, full check green; 3) create the new `main` (decision below), check out `upstream/` at 1.147.0, rebuild the Studio mirrors and `vscode-ref`; 4) a clean clone builds, tests, packages and passes the full check.
 
-Decision (Artur): the new `main` starts from one commit with today's port tree, without `git filter-repo`; the port's history stays readable on the old branch.
+Decision (Artur): the new `main` keeps its history: a fast-forward of `main` (aee21790069) by the port's branch plus one commit that removes the VS Code tree. No orphan commit, no `git filter-repo`, no force-push.
 
 Done: steps 1 and 2 (branch `port-m22-split`). `VSCODE_SRC` is resolved by `native/vscode_src.rs` (build scripts of app, diff, files; `env!("VSCODE_SRC")`), `port/tools/vscode-src.sh` and `port/tools/vscode-src.ts`; the dev app root is `VSCODE_SRC` (runtime env over the build's value), the host bundle stays in the checkout's `out-exthost/`. The edits are `port/patches/src-*.patch` (build-exthost, on a copy in `out-exthost/build`, product and package inlined) and `extensions-*.patch` (package-app), `port/product.json` is the overlay; the VS Code files in the tree equal the 1.147.0 tag except `.gitignore` (the port's two lines, gone with step 3).
 
-Port version after the split: the followed VS Code version is `package.json`'s `version` in `VSCODE_SRC` (upstream's, at the checked-out tag), which `uplift-diff.ts` reads as its default `from`; no port-side version file.
+Done: step 3 (branch `port-release`). One commit `git rm`s the VS Code tree (21458 files); the root keeps `native/`, `port/`, `.agents/skills/vscode-uplift`, the port's README (a0f82180e34, its Build section corrected to the clean clone's steps: pnpm, not `npm ci`, and the compiled reference package-app reads), an AGENTS.md for the port, `LICENSE.txt` and a `.gitignore` for the port (`ThirdPartyNotices.txt` and `LICENSE.txt` ship from `VSCODE_SRC`, package-app). `VSCODE_SRC` defaults to `upstream/` with no repo-root fallback. Three step 1 leftovers read the repo root and now read `VSCODE_SRC`: `exthost`'s `proposed_api.rs` `include_str!` (exthost gained the shared build script), `run-app-check`'s extensions default (now the reference's, as pixel-check) and the dev host's AMD modules (iconv-lite-umd, jschardet: `nodeModulesPath` is the folder beside `out-exthost`, so `build-exthost` links `node_modules` there to `VSCODE_SRC`'s; the clean clone's api-tests failed the 4 workspace `encoding:` tests without it). `native/Cargo.lock` gains exthost's missing `objc2` entry, which every unlocked build had been adding. A Studio mirror of a tree without `src/` links `upstream` to `~/Developer/vscode-ref` (`port/tools/studio`), so the mirrors move with their branch and need no rebuild; `vscode-ref` stays the 1.147.0 checkout. The vscode-uplift skill reads the versions and the diff from `upstream/`.
+
+Port version after the split: the followed VS Code version is `package.json`'s `version` in `VSCODE_SRC` (upstream's, at the checked-out tag), which `uplift-diff.ts` reads as its default `from` and package-app as its default `VERSION`; `VERSION` in main.rs (the API version extensions see) repeats it.
 
 Done when: `main` holds no upstream file; checking out `upstream/` at the tag plus the documented build gives the same app, unit tests, api-tests and pixel-check as before the split.
 

@@ -25,21 +25,33 @@ pub struct Archive {
 const END_OF_CENTRAL_DIRECTORY: u32 = 0x0605_4b50;
 const CENTRAL_DIRECTORY_HEADER: u32 = 0x0201_4b50;
 const LOCAL_FILE_HEADER: u32 = 0x0403_4b50;
+const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR: u32 = 0x0706_4b50;
+const ZIP64_END_OF_CENTRAL_DIRECTORY: u32 = 0x0606_4b50;
+const ZIP64_EXTENDED_INFORMATION: u16 = 0x0001;
 
 impl Archive {
     pub fn open(bytes: Vec<u8>) -> anyhow::Result<Archive> {
         // The end record is 22 bytes plus a comment of at most 65535.
         let search_from = bytes.len().saturating_sub(22 + 0xFFFF);
         let end = (search_from..bytes.len().saturating_sub(21)).rev().find(|&at| u32_at(&bytes, at) == END_OF_CENTRAL_DIRECTORY).context("end of central directory record signature not found")?;
-        let count = u16_at(&bytes, end + 10) as usize;
+        let mut count = u16_at(&bytes, end + 10) as usize;
         let mut at = u32_at(&bytes, end + 16) as usize;
+        // yauzl reads the zip64 records only when one of these two fields is saturated.
         if count == 0xFFFF || at == 0xFFFF_FFFF {
-            // shortcut: zip64 archives (over 65535 entries or 4 GB) are refused; no VSIX on Open VSX is one.
-            bail!("zip64 archives are not supported");
+            if end < 20 || u32_at(&bytes, end - 20) != ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR {
+                bail!("invalid zip64 end of central directory locator signature");
+            }
+            let record = u64_at(&bytes, end - 20 + 8);
+            if record.saturating_add(56) > bytes.len() || u32_at(&bytes, record) != ZIP64_END_OF_CENTRAL_DIRECTORY {
+                bail!("invalid zip64 end of central directory record signature");
+            }
+            count = u64_at(&bytes, record + 32);
+            at = u64_at(&bytes, record + 48);
         }
-        let mut entries = Vec::with_capacity(count);
+        // Each central directory header takes at least 46 bytes: a forged count cannot reserve more.
+        let mut entries = Vec::with_capacity(count.min(bytes.len() / 46));
         for _ in 0..count {
-            if at + 46 > bytes.len() || u32_at(&bytes, at) != CENTRAL_DIRECTORY_HEADER {
+            if at.saturating_add(46) > bytes.len() || u32_at(&bytes, at) != CENTRAL_DIRECTORY_HEADER {
                 bail!("invalid central directory file header signature");
             }
             let flags = u16_at(&bytes, at + 8);
@@ -55,15 +67,21 @@ impl Archive {
                 0 => 0o100644,
                 mode => mode,
             };
-            entries.push(Entry {
-                name: String::from_utf8_lossy(name).into_owned(),
-                mode: unix_mode & 0o777,
-                method: u16_at(&bytes, at + 10),
-                crc: u32_at(&bytes, at + 16),
-                compressed_size: u32_at(&bytes, at + 20) as usize,
-                size: u32_at(&bytes, at + 24) as usize,
-                header_offset: u32_at(&bytes, at + 42) as usize,
-            });
+            let name = String::from_utf8_lossy(name).into_owned();
+            let mut size = u32_at(&bytes, at + 24) as usize;
+            let mut compressed_size = u32_at(&bytes, at + 20) as usize;
+            let mut header_offset = u32_at(&bytes, at + 42) as usize;
+            if size == 0xFFFF_FFFF || compressed_size == 0xFFFF_FFFF || header_offset == 0xFFFF_FFFF {
+                let extra = bytes.get(at + 46 + name_length..at + 46 + name_length + extra_length).context("extra field past the end of the archive")?;
+                let mut fields = zip64_extended_information(extra).context("expected zip64 extended information extra field")?.chunks_exact(8);
+                for (value, what) in [(&mut size, "uncompressed size"), (&mut compressed_size, "compressed size"), (&mut header_offset, "relative offset of local header")] {
+                    if *value == 0xFFFF_FFFF {
+                        let field = fields.next().with_context(|| format!("zip64 extended information extra field does not include {what}"))?;
+                        *value = u64_at(field, 0);
+                    }
+                }
+            }
+            entries.push(Entry { name, mode: unix_mode & 0o777, method: u16_at(&bytes, at + 10), crc: u32_at(&bytes, at + 16), compressed_size, size, header_offset });
             at += 46 + name_length + extra_length + comment_length;
         }
         Ok(Archive { bytes, entries })
@@ -75,15 +93,15 @@ impl Archive {
 
     pub fn read(&self, entry: &Entry) -> anyhow::Result<Vec<u8>> {
         let at = entry.header_offset;
-        if at + 30 > self.bytes.len() || u32_at(&self.bytes, at) != LOCAL_FILE_HEADER {
+        if at.saturating_add(30) > self.bytes.len() || u32_at(&self.bytes, at) != LOCAL_FILE_HEADER {
             bail!("invalid local file header signature: {}", entry.name);
         }
         let start = at + 30 + u16_at(&self.bytes, at + 26) as usize + u16_at(&self.bytes, at + 28) as usize;
-        let data = self.bytes.get(start..start + entry.compressed_size).with_context(|| format!("{} runs past the end of the archive", entry.name))?;
+        let data = self.bytes.get(start..start.saturating_add(entry.compressed_size)).with_context(|| format!("{} runs past the end of the archive", entry.name))?;
         let contents = match entry.method {
             0 => data.to_vec(),
             8 => {
-                let mut contents = Vec::with_capacity(entry.size);
+                let mut contents = Vec::new();
                 flate2::read::DeflateDecoder::new(data).read_to_end(&mut contents).with_context(|| format!("inflating {}", entry.name))?;
                 contents
             }
@@ -125,6 +143,23 @@ fn u16_at(bytes: &[u8], at: usize) -> u16 {
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> usize {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes")) as usize
+}
+
+/// The data of the extra field with id 0x0001, as yauzl's `extraFields` find it.
+fn zip64_extended_information(mut extra: &[u8]) -> Option<&[u8]> {
+    while extra.len() >= 4 {
+        let (id, length) = (u16_at(extra, 0), u16_at(extra, 2) as usize);
+        let data = extra.get(4..4 + length)?;
+        if id == ZIP64_EXTENDED_INFORMATION {
+            return Some(data);
+        }
+        extra = &extra[4 + length..];
+    }
+    None
 }
 
 /// Writes a stored zip, for tests of the readers of VSIX files.
@@ -191,6 +226,50 @@ mod tests {
         let archive = Archive::open(write_stored(&[("extension/../../escape", b"x")])).unwrap();
         let error = archive.extract("extension", &std::env::temp_dir().join("zip-escape")).unwrap_err();
         assert_eq!(error.to_string(), "Error extracting ../../escape. Invalid file.");
+    }
+
+    #[test]
+    fn reads_zip64_records_and_extended_information() {
+        let (name, contents) = (b"extension/a", b"zip64");
+        let mut crc = flate2::Crc::new();
+        crc.update(contents);
+        let mut bytes = LOCAL_FILE_HEADER.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&crc.sum().to_le_bytes());
+        bytes.extend_from_slice(&[5, 0, 0, 0, 5, 0, 0, 0, name.len() as u8, 0, 0, 0]);
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(contents);
+        let central_offset = bytes.len() as u64;
+        bytes.extend_from_slice(&CENTRAL_DIRECTORY_HEADER.to_le_bytes());
+        bytes.extend_from_slice(&[45, 3, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&crc.sum().to_le_bytes());
+        bytes.extend_from_slice(&[0xFF; 8]);
+        bytes.extend_from_slice(&[name.len() as u8, 0, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&[0xFF; 4]);
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(&[1, 0, 24, 0]);
+        for value in [5u64, 5, 0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let central_size = bytes.len() as u64 - central_offset;
+        let record = bytes.len() as u64;
+        bytes.extend_from_slice(&ZIP64_END_OF_CENTRAL_DIRECTORY.to_le_bytes());
+        bytes.extend_from_slice(&44u64.to_le_bytes());
+        bytes.extend_from_slice(&[45, 3, 45, 0]);
+        bytes.extend_from_slice(&[0; 8]);
+        for value in [1u64, 1, central_size, central_offset] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&record.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&END_OF_CENTRAL_DIRECTORY.to_le_bytes());
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&[0xFF; 12]);
+        bytes.extend_from_slice(&[0; 2]);
+        let archive = Archive::open(bytes).unwrap();
+        assert_eq!(archive.read(archive.entry("extension/a").unwrap()).unwrap(), contents);
     }
 
     #[test]

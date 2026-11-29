@@ -247,7 +247,7 @@ impl Workbench {
                 more_filters_checked: !view.filters.show_resolved || !view.filters.show_unresolved,
                 badge: (total != shown && total != 0).then(|| format!("Showing {shown} of {total}")),
                 menu_bounds: view.menu_bounds.clone(),
-                show_menu: Workbench::show_comments_filter_menu,
+                show_menu: Some(Workbench::show_comments_filter_menu),
             },
             cx,
         )

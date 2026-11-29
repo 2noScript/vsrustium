@@ -47,10 +47,42 @@ const MENU_ITEM_RADIUS: f32 = 6.;
 /// contextMenuHandler.ts `runOnceToEnableMouseUp`.
 const MENU_MOUSE_UP_DELAY: Duration = Duration::from_millis(100);
 
-/// `onTreeContextMenu`'s actions; `None` is the separator. Debug (`attachTo`) is left out: it runs
-/// `debug.startFromConfig`, which the port's debug service does not register.
-const MENU_ITEMS: [Option<(MenuCommand, &str)>; 5] =
+type MenuItem = Option<(MenuCommand, &'static str)>;
+
+/// `onTreeContextMenu`'s actions; `None` is the separator. Debug follows for a process `isDebuggable` accepts.
+const MENU_ITEMS: [MenuItem; 5] =
     [Some((MenuCommand::Kill, "Kill Process")), Some((MenuCommand::ForceKill, "Force Kill Process")), None, Some((MenuCommand::Copy, "Copy")), Some((MenuCommand::CopyAll, "Copy All"))];
+
+/// processExplorerControl.ts `DEBUG_FLAGS_PATTERN` and `DEBUG_PORT_PATTERN`.
+static DEBUG_FLAGS_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\s--inspect(?:-brk|port)?=(?<port>\d+)?").unwrap());
+static DEBUG_PORT_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\s--inspect-port=(?<port>\d+)").unwrap());
+
+fn menu_items(cmd: &str) -> Vec<MenuItem> {
+    let mut items = MENU_ITEMS.to_vec();
+    if is_debuggable(cmd) {
+        items.extend([None, Some((MenuCommand::Debug, "Debug"))]);
+    }
+    items
+}
+
+/// `isDebuggable`: a debug flag with a port other than 0, or a Node.js process.
+fn is_debuggable(cmd: &str) -> bool {
+    let flagged = DEBUG_FLAGS_PATTERN.captures(cmd).is_some_and(|captures| captures.name("port").is_none_or(|port| port.as_str() != "0"));
+    flagged || cmd.contains("node ") || cmd.contains("node.exe")
+}
+
+/// `attachTo`'s launch configuration: the debug port from the flags, else the pid to signal with SIGUSR1.
+fn attach_config(pid: u32, cmd: &str) -> Value {
+    let mut config = json!({ "type": "node", "request": "attach", "name": format!("process {pid}") });
+    match DEBUG_FLAGS_PATTERN.captures(cmd) {
+        Some(captures) => config["port"] = json!(captures.name("port").and_then(|port| port.as_str().parse::<u32>().ok())),
+        None => config["processId"] = json!(pid.to_string()),
+    }
+    if let Some(port) = DEBUG_PORT_PATTERN.captures(cmd).and_then(|captures| captures["port"].parse::<u32>().ok()) {
+        config["port"] = json!(port);
+    }
+    config
+}
 
 impl Workbench {
     pub(super) fn register_process_explorer_commands(&mut self) {
@@ -217,10 +249,12 @@ enum MenuCommand {
     ForceKill,
     Copy,
     CopyAll,
+    Debug,
 }
 
 struct ProcessMenu {
     pid: u32,
+    items: Vec<MenuItem>,
     origin: Point<Pixels>,
     focused: Option<usize>,
     keyboard_navigation: bool,
@@ -416,7 +450,9 @@ impl ProcessExplorer {
         let viewport = window.viewport_size();
         let viewport = Size { width: f32::from(viewport.width), height: f32::from(viewport.height) };
         let anchor = Bounds { origin: point(f32::from(position.x), f32::from(position.y)), size: Size { width: 2., height: 2. } };
-        let origin = layout2d(viewport, Size { width: menu_width(window), height: menu_height() }, anchor, LayoutAnchorPosition::Before, LayoutAnchorPosition::Before);
+        let cmd = self.rows().into_iter().find(|row| row.id == RowId::Process(pid)).map(|row| row.cmd).unwrap_or_default();
+        let items = menu_items(&cmd);
+        let origin = layout2d(viewport, Size { width: menu_width(&items, window), height: menu_height(&items) }, anchor, LayoutAnchorPosition::Before, LayoutAnchorPosition::Before);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let blur = cx.on_blur(&focus, window, |explorer, window, cx| explorer.hide_menu(window, cx));
@@ -425,7 +461,7 @@ impl ProcessExplorer {
                 explorer.hide_menu(window, cx);
             }
         });
-        self.menu = Some(ProcessMenu { pid, origin, focused: None, keyboard_navigation: false, shown_at: Instant::now(), focus, _blur: blur, _window_deactivated: window_deactivated });
+        self.menu = Some(ProcessMenu { pid, items, origin, focused: None, keyboard_navigation: false, shown_at: Instant::now(), focus, _blur: blur, _window_deactivated: window_deactivated });
         cx.notify();
     }
 
@@ -452,6 +488,14 @@ impl ProcessExplorer {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text(&self.rows(), &pids)));
             }
             MenuCommand::CopyAll => cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_all_text(&self.rows()))),
+            MenuCommand::Debug => {
+                let Some(row) = self.rows().into_iter().find(|row| row.id == RowId::Process(pid)) else { return };
+                let config = attach_config(pid, &row.cmd);
+                let Some(workbench) = self.workbench.upgrade() else { return };
+                let windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
+                let Some(handle) = windows.into_iter().find(|handle| handle.entity(cx).is_ok_and(|entity| entity == workbench)) else { return };
+                let _ = handle.update(cx, |workbench, window, cx| drop(workbench.execute_command("debug.startFromConfig", vec![config], window, cx)));
+            }
         }
     }
 
@@ -463,16 +507,17 @@ impl ProcessExplorer {
             return;
         }
         menu.keyboard_navigation = true;
+        let items = menu.items.clone();
         let step = |start: usize, forward: bool| {
             let mut index = start;
             loop {
-                index = if forward { (index + 1) % MENU_ITEMS.len() } else { (index + MENU_ITEMS.len() - 1) % MENU_ITEMS.len() };
-                if MENU_ITEMS[index].is_some() {
+                index = if forward { (index + 1) % items.len() } else { (index + items.len() - 1) % items.len() };
+                if items[index].is_some() {
                     return index;
                 }
             }
         };
-        let last = MENU_ITEMS.len() - 1;
+        let last = items.len() - 1;
         match event.keystroke.key.as_str() {
             "down" => menu.focused = Some(step(menu.focused.unwrap_or(last), true)),
             "up" => menu.focused = Some(step(menu.focused.unwrap_or(0), false)),
@@ -480,7 +525,7 @@ impl ProcessExplorer {
             "end" | "pagedown" => menu.focused = Some(step(0, false)),
             "escape" => return self.hide_menu(window, cx),
             "enter" | "space" => {
-                let Some((command, _)) = menu.focused.and_then(|index| MENU_ITEMS[index]) else { return };
+                let Some((command, _)) = menu.focused.and_then(|index| items[index]) else { return };
                 return self.run_menu_command(command, window, cx);
             }
             _ => return,
@@ -595,7 +640,7 @@ impl ProcessExplorer {
         let theme = &workbench.theme;
         let high_contrast = theme.kind.is_high_contrast();
         let border = theme.color("menu.border").or(theme.color("editorWidget.border"));
-        let items: Vec<AnyElement> = MENU_ITEMS.iter().enumerate().map(|(index, item)| self.render_menu_item(menu, index, *item, workbench, cx)).collect();
+        let items: Vec<AnyElement> = menu.items.iter().enumerate().map(|(index, item)| self.render_menu_item(menu, index, *item, workbench, cx)).collect();
         let panel = div()
             .id("process-explorer-menu")
             .track_focus(&menu.focus)
@@ -702,9 +747,9 @@ impl Render for ProcessExplorer {
 }
 
 /// context_menu.rs `menu_width` for these items: the widest label, its padding, the empty keybinding's and the border.
-fn menu_width(window: &Window) -> f32 {
+fn menu_width(items: &[MenuItem], window: &Window) -> f32 {
     let font = window.text_style().font();
-    let widest = MENU_ITEMS.iter().flatten().map(|(_, title)| {
+    let widest = items.iter().flatten().map(|(_, title)| {
         let run = TextRun { len: title.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         f32::from(window.text_system().shape_line((*title).into(), px(MENU_FONT_SIZE), &[run], None).width)
     });
@@ -712,8 +757,8 @@ fn menu_width(window: &Window) -> f32 {
     content.max(MENU_MIN_WIDTH) + 2.
 }
 
-fn menu_height() -> f32 {
-    let rows: f32 = MENU_ITEMS.iter().map(|item| if item.is_some() { MENU_ITEM_HEIGHT } else { MENU_SEPARATOR_HEIGHT }).sum();
+fn menu_height(items: &[MenuItem]) -> f32 {
+    let rows: f32 = items.iter().map(|item| if item.is_some() { MENU_ITEM_HEIGHT } else { MENU_SEPARATOR_HEIGHT }).sum();
     2. + 2. * MENU_BAR_PADDING + rows
 }
 
@@ -732,6 +777,17 @@ mod tests {
 
     fn ids(rows: &[Row]) -> Vec<RowId> {
         rows.iter().map(|row| row.id).collect()
+    }
+
+    #[test]
+    fn a_node_process_gets_debug_which_attaches_by_its_inspect_port_or_its_pid() {
+        let last = |cmd: &str| menu_items(cmd).last().copied().flatten().map(|(command, _)| command);
+        assert_eq!(last("/bin/zsh -l"), Some(MenuCommand::CopyAll));
+        assert_eq!(last("/usr/bin/python3 --inspect=0"), Some(MenuCommand::CopyAll));
+        assert_eq!(last("/usr/local/bin/node server.js"), Some(MenuCommand::Debug));
+        assert_eq!(attach_config(7, "/usr/local/bin/node server.js"), json!({ "type": "node", "request": "attach", "name": "process 7", "processId": "7" }));
+        assert_eq!(attach_config(7, "electron --inspect-brk=9229 main.js")["port"], 9229);
+        assert_eq!(attach_config(7, "electron --inspect=9229 --inspect-port=9230 main.js")["port"], 9230);
     }
 
     #[test]

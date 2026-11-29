@@ -53,6 +53,8 @@ pub struct DebugService {
     pub adapter_types: Vec<String>,
     pub providers: Vec<ConfigurationProvider>,
     pub sessions: Vec<Session>,
+    /// Ended sessions debugModel.ts keeps (`State.Inactive`) until a session of the same configuration starts.
+    pub inactive_sessions: Vec<Session>,
     next_handle: u32,
     pub focus: DebugFocus,
     /// The scopes of the focused frame, then each expanded row's children by `(session, variablesReference)`.
@@ -82,6 +84,36 @@ pub struct DebugService {
 impl DebugService {
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|session| session.id == id)
+    }
+
+    /// `getSessions(true)` in start order.
+    pub fn sessions_including_inactive(&self) -> Vec<&Session> {
+        let mut sessions: Vec<&Session> = self.sessions.iter().chain(&self.inactive_sessions).collect();
+        sessions.sort_by_key(|session| session.handle);
+        sessions
+    }
+
+    /// debugModel.ts `addSession`: drops the inactive sessions `shouldDisposeSession` names, with their console output.
+    pub(super) fn add_session(&mut self, session: Session) {
+        let disposed: Vec<String> = self.inactive_sessions.iter().filter(|inactive| self.should_dispose_session(inactive, &session)).map(|inactive| inactive.id.clone()).collect();
+        self.inactive_sessions.retain(|inactive| !disposed.contains(&inactive.id));
+        self.repl.retain(|element| !disposed.iter().any(|id| id == super::debug_console::repl_element_session(element)));
+        self.sessions.push(session);
+    }
+
+    fn should_dispose_session(&self, inactive: &Session, new: &Session) -> bool {
+        let name = &new.configuration["name"];
+        if &inactive.configuration["name"] == name {
+            return true;
+        }
+        if new.parent.is_some() {
+            return false;
+        }
+        let mut root = inactive;
+        while let Some(parent) = root.parent.as_deref().and_then(|id| self.sessions_including_inactive().into_iter().find(|session| session.id == id)) {
+            root = parent;
+        }
+        self.inactive_sessions.iter().any(|session| session.id == root.id) && &root.configuration["name"] == name
     }
 
     pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
@@ -787,6 +819,7 @@ impl Workbench {
         let session_changed = focus.session != self.debug.focus.session;
         self.debug.focus = focus;
         if session_changed {
+            self.debug_console.selected_session = None;
             let dto = self.debug.focused_session().map(|session| self.debug.session_dto(session));
             self.host.send("ExtHostDebugService", "$acceptDebugSessionActiveChanged", vec![dto.unwrap_or(Value::Null)]);
             self.update_breakpoints_hint(cx);
@@ -1037,8 +1070,9 @@ impl Workbench {
     }
 
     /// debugService.ts `onDidEndAdapter`: the session leaves the model, its requests fail, the focus moves on.
-    fn session_ended(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn session_ended(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.debug.sessions.iter().position(|session| session.id == session_id) else { return };
+        let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
         session.exited = true;
         session.cancel_pending();
@@ -1069,7 +1103,10 @@ impl Workbench {
             let dto = self.debug.focused_session().map(|session| self.debug.session_dto(session));
             self.host.send("ExtHostDebugService", "$acceptDebugSessionActiveChanged", vec![dto.unwrap_or(Value::Null)]);
             self.send_stack_frame_focus();
+            // repl.ts `onDidFocusSession(undefined)` keeps the console's session in the tree.
+            self.debug_console.selected_session = if self.debug.focus.session.is_some() { None } else { shown_repl };
         }
+        self.debug.inactive_sessions.push(session);
         if self.debug.sessions.is_empty() {
             // Data breakpoints that cannot persist end with the last session.
             let transient: Vec<String> = self.debug.model.data_breakpoints.iter().filter(|breakpoint| !breakpoint.can_persist).map(|breakpoint| breakpoint.base.id.clone()).collect();
@@ -1378,7 +1415,7 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         let id = crate::debug::generate_uuid();
         workbench.debug.next_handle += 1;
         let session = Session::new(id.clone(), workbench.debug.next_handle, config.clone(), unresolved, folder_uri.clone(), options.clone());
-        workbench.debug.sessions.push(session);
+        workbench.debug.add_session(session);
         // debug.openDebug: the view opens on the first session start, not for Run Without Debugging.
         let open_debug = workbench.setting("debug.openDebug");
         if config["noDebug"] != true && options["suppressDebugView"] != true && (open_debug == "openOnSessionStart" || open_debug == "openOnFirstSessionStart" && !workbench.debug.first_session_started) {

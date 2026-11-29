@@ -954,14 +954,14 @@ impl Workbench {
     }
 
     /// Runs the text search on a background thread; the files it finds, except `skip`, arrive on the receiver.
-    pub(super) fn spawn_text_search(&self, query: search::query::Query, skip: Vec<PathBuf>, cx: &mut Context<Self>) -> (Arc<Cancellation>, UnboundedReceiver<(PathBuf, Vec<Value>)>, Task<Result<bool, String>>) {
+    pub(super) fn spawn_text_search(&self, query: search::query::Query, skip: Vec<PathBuf>, cx: &mut Context<Self>) -> (Arc<Cancellation>, UnboundedReceiver<(PathBuf, Vec<Value>)>, Task<Result<search::text_search::Complete, String>>) {
         let rg = search::ripgrep::rg_path(&self.app_root);
         let cancellation = Arc::new(Cancellation::default());
         let (sender, receiver) = futures::channel::mpsc::unbounded::<(PathBuf, Vec<Value>)>();
         let search_cancellation = cancellation.clone();
         let search = cx.background_spawn(async move {
             match query.folder_queries.is_empty() {
-                true => Ok(false),
+                true => Ok(Default::default()),
                 false => search::text_search::search(&query, &rg, &search_cancellation, &mut |path, results| {
                     if !skip.iter().any(|known| known == path) {
                         let _ = sender.unbounded_send((path.to_path_buf(), results));
@@ -973,13 +973,13 @@ impl Workbench {
     }
 
     /// `onSearchComplete` and `onSearchError`.
-    fn search_complete(&mut self, finished: Result<bool, String>, cancellation: &Cancellation, include: &str, exclude: &str, cx: &mut Context<Self>) {
+    fn search_complete(&mut self, finished: Result<search::text_search::Complete, String>, cancellation: &Cancellation, include: &str, exclude: &str, cx: &mut Context<Self>) {
         self.search.state = SearchUiState::Idle;
         self.search.cancellation = None;
-        let limit_hit = match finished {
-            Ok(limit_hit) => limit_hit,
+        let complete = match finished {
+            Ok(complete) => complete,
             Err(error) if !cancellation.is_cancelled() => return self.show_search_error(error, cx),
-            Err(_) => false,
+            Err(_) => Default::default(),
         };
         let completed = !cancellation.is_cancelled();
         self.update_replace_previews();
@@ -992,8 +992,11 @@ impl Workbench {
         } else {
             self.update_result_count_message();
         }
-        if completed && limit_hit {
+        if completed && complete.limit_hit {
             self.search.warnings.push(LIMIT_HIT_WARNING.to_string());
+        }
+        if completed {
+            self.search.warnings.extend(complete.messages);
         }
         cx.notify();
     }

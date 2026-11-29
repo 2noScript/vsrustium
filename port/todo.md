@@ -70,12 +70,11 @@ Ledger wording:
 
 ## Gap audit: views
 
-- [ ] debug_console.rs:35 filter box and session picker (contrib/debug) M
-- [ ] Debug console history across windows (contrib/debug) S
+- [ ] Restart (`workbench.action.debug.restart`, a `terminated` event with `restart`) starts a new session; debugService.ts `restartSession` relaunches the same session object, so its Debug Console output stays in the same console (contrib/debug) M
 - [ ] Disassembly view (contrib/debug) L
 - [ ] extensionHost launch type (contrib/debug) L
-- [ ] processExplorer: Debug entry (`debug.startFromConfig`) (contrib/processExplorer) S
-- [ ] Debug notes: configurationResolver "not merged", hover/inline values "wait m13", Testing badge "waits m11": likely class 1, prove
+- [ ] Debug hover and inline values: debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) are not ported (contrib/debug) L
+- [ ] Testing view count badge: testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) is not ported (contrib/testing) M
 - [ ] testing_service.rs:235 workspace trust prompt (contrib/testing) S
 - [ ] task_service.rs:394 Tasks output channel; :601 `${selectedText}` (contrib/tasks, configurationResolver) S
 - [ ] timeline_view.rs:354 pageSize from view height (contrib/timeline) S
@@ -119,12 +118,9 @@ Session audit-platform (branch `port-audit-platform`). Classified and accepted b
 
 Class 3:
 - [ ] exthost/session.rs:755 generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe (seam/rpc) L
-- [ ] main_thread_errors: workspace trust and virtual workspace messages for a disabled dependency (MainThreadExtensionService) S
 - [ ] exthost/request.rs `http.proxyStrictSSL` not applied: needs an NSURLSession delegate accepting the server trust (platform/request) S
-- [ ] config/workspace.rs:101 folders of non-file schemes (platform/workspace) L
+- [ ] config/workspace.rs:101 folders of non-file schemes (platform/workspace), with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace (MainThreadExtensionService) L
 - [ ] exthost/settings_file_system.rs:3 `vscode://defaultsettings` only through openTextDocument (MainThreadFileSystem) M
-- [ ] exthost/zip.rs:37 zip64 VSIX refused (platform/extensionManagement) S
-- [ ] search/text_search.rs:129, search/file_search.rs:90 symlink loop rerun (workbench/services/search) S
 - [ ] files/encoding.rs:251 language-scoped `files.encoding` S; :286 cp950 table as data, 1:1 with iconv-lite M (workbench/services/textfile)
 - [ ] config/json_schema.rs:13 schema registries of installed extensions (platform/jsonschemas) L
 - [ ] host_sync.rs:179 notebook cells: only rendered ones (MainThreadTextEditors) M
@@ -136,7 +132,6 @@ Class 3:
 - [ ] webview.rs:398 non-file resources (workbench/contrib/webview) M
 - [ ] output.rs:265 logger group and `when` (workbench/services/output) M
 - [ ] snippets.rs:29 SnippetBodyInsights (workbench/contrib/snippets) M
-- [ ] main_thread_commands.rs:111 two MainThreadUrls modules, cleanup (MainThreadUrls) S
 - [ ] output/filter.rs:100 hidden areas (workbench/contrib/output) M: last, after the editor audit lands hidden areas; report if it never does
 
 

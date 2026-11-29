@@ -50,10 +50,11 @@ pub enum InputId {
     ProfileName,
     IconSelectSearch,
     CommentsFilter,
+    DebugConsoleFilter,
     TrustedPath,
 }
 
-const INPUTS: [InputId; 27] = [
+const INPUTS: [InputId; 28] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -80,6 +81,7 @@ const INPUTS: [InputId; 27] = [
     InputId::ProfileName,
     InputId::IconSelectSearch,
     InputId::CommentsFilter,
+    InputId::DebugConsoleFilter,
     InputId::TrustedPath,
 ];
 
@@ -164,6 +166,7 @@ impl Workbench {
             InputId::DebugView => &self.debug_view.input_view,
             InputId::BreakpointWidget => &self.debug_view.widget_view,
             InputId::CommentsFilter => &self.comments.view.filter_view,
+            InputId::DebugConsoleFilter => &self.debug_console.filter_view,
             InputId::DebugConsole => &self.debug_console.input_view,
             InputId::TerminalFind => &self.terminal_view.find.view,
             InputId::NotebookFind => &self.notebook_views.find.find_view,
@@ -201,6 +204,7 @@ impl Workbench {
             InputId::DebugView => &mut self.debug_view.input_view,
             InputId::BreakpointWidget => &mut self.debug_view.widget_view,
             InputId::CommentsFilter => &mut self.comments.view.filter_view,
+            InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
             InputId::DebugConsole => &mut self.debug_console.input_view,
             InputId::TerminalFind => &mut self.terminal_view.find.view,
             InputId::NotebookFind => &mut self.notebook_views.find.find_view,
@@ -235,6 +239,7 @@ impl Workbench {
             InputId::DebugView => &self.debug_view.input_focus,
             InputId::BreakpointWidget => &self.debug_view.widget_focus,
             InputId::CommentsFilter => &self.comments.view.filter_focus,
+            InputId::DebugConsoleFilter => &self.debug_console.filter_focus,
             InputId::DebugConsole => &self.debug_console.input_focus,
             InputId::TerminalFind => &self.terminal_view.find.focus,
             InputId::NotebookFind => &self.notebook_views.find.find_focus,
@@ -269,6 +274,7 @@ impl Workbench {
             InputId::DebugView => self.debug_view.editing.as_ref().map(|_| &self.debug_view.input),
             InputId::BreakpointWidget => self.breakpoint_widget.as_ref().map(|widget| &widget.input),
             InputId::CommentsFilter => Some(&self.comments.view.filter),
+            InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
             InputId::NotebookFind => Some(&self.notebook_views.find.find_input),
@@ -371,6 +377,10 @@ impl Workbench {
             }
             InputId::CommentsFilter => {
                 self.edit_comments_filter(edit, window, cx);
+                Outcome::done()
+            }
+            InputId::DebugConsoleFilter => {
+                self.edit_debug_console_filter(edit, window, cx);
                 Outcome::done()
             }
             InputId::DebugConsole => {
@@ -622,6 +632,7 @@ impl Workbench {
                 InputId::DebugView => "debug-view-input-text".into(),
                 InputId::BreakpointWidget => "breakpoint-widget-input-text".into(),
                 InputId::CommentsFilter => "comments-filter-text".into(),
+                InputId::DebugConsoleFilter => "debug-console-filter-text".into(),
                 InputId::DebugConsole => "debug-console-input-text".into(),
                 InputId::TerminalFind => "terminal-find-text".into(),
                 InputId::NotebookFind => "notebook-find-text".into(),

@@ -10,7 +10,7 @@ use crate::scan::ScannedExtension;
 
 /// extensionsApiProposals.ts `allApiProposals`: the keys of its `_allApiProposals` object.
 static ALL_API_PROPOSALS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
-    let source = include_str!("../../../../src/vs/platform/extensions/common/extensionsApiProposals.ts");
+    let source = include_str!(concat!(env!("VSCODE_SRC"), "/src/vs/platform/extensions/common/extensionsApiProposals.ts"));
     source.lines().filter_map(|line| line.strip_prefix('\t')?.strip_suffix(": {")).collect()
 });
 
