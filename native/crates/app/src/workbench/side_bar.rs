@@ -1,11 +1,12 @@
 //! The side bar card (sidebarPart.ts) and, with `workbench.activityBar.location` `top` or `bottom`, its compact
 //! activity bar (`.header-or-footer` of paneCompositePart.ts).
 
-use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg};
 
 use super::Workbench;
 use super::hover::{HoverOptions, HoverPosition};
 use super::search_view::SideBarView;
+use super::view_containers::ContainerIcon;
 
 /// The view containers of the activity bar: icon in the activity bar, icon in the compact bar, title, command, view.
 /// Icons are registered icon ids, resolved through the product icon theme and their defaults.
@@ -57,19 +58,52 @@ impl Workbench {
     fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
         let hover = HoverOptions::composite_bar(if footer { HoverPosition::Above } else { HoverPosition::Below });
         let unpinned = self.unpinned_containers();
-        let containers = VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command));
-        let tabs: Vec<_> = containers.map(|(_, icon, title, command, view)| {
-            let active = view.is_some_and(|view| view == self.side_bar_view);
+        let containers = self.activity_bar_containers().into_iter().filter(|(command, _)| !unpinned.iter().any(|id| id == command));
+        let tabs: Vec<_> = containers.map(|(command, title)| {
+            let view = self.compact_activity_view(command);
+            let active = view == self.side_bar_view;
             let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
-            self.icon(icon, 36., 16., color)
+            self.compact_activity_icon(command, color)
                 .h(px(32.))
                 .id(command)
+                .debug_selector(move || command.to_owned())
                 .cursor_pointer()
                 .when(active, |tab| tab.bg(self.color("sideBar.background")).when(footer, |tab| tab.rounded_b(px(7.))).when(!footer, |tab| tab.rounded_t(px(7.))))
                 .child(self.action_hover(title, command, hover))
-                .when(view.is_some(), |tab| tab.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
+                .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| match view {
+                    SideBarView::Generated(id) => workbench.generated_activity_item_clicked(active, id, event, cx),
+                    _ => workbench.activity_item_clicked(active, command, event, window, cx),
+                }))
         }).collect();
         div().h(px(32.)).flex_none().flex().bg(self.tab_strip_background()).children(tabs)
+    }
+
+    /// The side bar view an `activity_bar_containers` entry opens.
+    fn compact_activity_view(&self, container: &'static str) -> SideBarView {
+        if let Some((.., view)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
+            return view.expect("a built-in container opens a view");
+        }
+        match container {
+            "workbench.view.testing" => SideBarView::Testing,
+            id if self.tree_views.containers.iter().any(|contributed| contributed.id == id) => SideBarView::Contributed(id),
+            id => SideBarView::Generated(id),
+        }
+    }
+
+    /// An `activity_bar_containers` entry's 16px icon: the compact bar's codicon of a built-in container, else the
+    /// icon its activity bar item shows.
+    fn compact_activity_icon(&self, container: &'static str, color: Rgba) -> Div {
+        if let Some((_, icon, ..)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
+            return self.icon(icon, 36., 16., color);
+        }
+        match self.compact_activity_view(container) {
+            SideBarView::Testing => self.icon("beaker", 36., 16., color),
+            SideBarView::Contributed(id) => match &self.tree_views.containers.iter().find(|contributed| contributed.id == id).expect("a contributed container").icon {
+                ContainerIcon::Codicon(name) => self.icon(name, 36., 16., color),
+                ContainerIcon::File(path) => div().w(px(36.)).flex().items_center().justify_center().child(svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)).text_color(color)),
+            },
+            _ => self.icon(self.generated_container_view(container).expect("a container with a view").icon, 36., 16., color),
+        }
     }
 
     /// paneCompositeBar.ts `ViewContainerActivityAction.run`: a double click runs once, and the active view's icon
