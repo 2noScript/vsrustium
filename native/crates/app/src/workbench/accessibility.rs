@@ -45,7 +45,7 @@ pub struct AccessibilityState {
     cursor: Option<(u32, Position)>,
     line: Option<(u32, usize)>,
     ignored_line_signals: HashSet<&'static str>,
-    version: (u32, u32, Instant),
+    version: (u32, u32, Option<Instant>),
     pending: Vec<Task<()>>,
     watched: Vec<(bool, bool)>,
     pub view: super::accessible_view::AccessibleViewState,
@@ -54,7 +54,7 @@ pub struct AccessibilityState {
 impl AccessibilityState {
     pub fn new(app_root: &Path, cx: &mut Context<Workbench>) -> Self {
         let view = super::accessible_view::AccessibleViewState::new(cx);
-        AccessibilityState { sounds: SoundPlayer::new(app_root), screen_reader_attached: false, prompted: false, alert: None, status: None, cursor: None, line: None, ignored_line_signals: HashSet::new(), version: (0, 0, Instant::now()), pending: Vec::new(), watched: Vec::new(), view }
+        AccessibilityState { sounds: SoundPlayer::new(app_root), screen_reader_attached: false, prompted: false, alert: None, status: None, cursor: None, line: None, ignored_line_signals: HashSet::new(), version: (0, 0, None), pending: Vec::new(), watched: Vec::new(), view }
     }
 }
 
@@ -288,12 +288,15 @@ impl Workbench {
         };
         let position = editor.selections[0].head;
         let (model_id, version) = (editor.model_id, editor.text_model().version_id);
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let state = &mut self.accessibility;
-        if (state.version.0, state.version.1) != (model_id, version) {
-            state.version = (model_id, version, now);
+        // `onDidChangeModelContent`: another model showing is no content change.
+        if state.version.0 != model_id {
+            state.version = (model_id, version, None);
+        } else if state.version.1 != version {
+            state.version = (model_id, version, Some(now));
         }
-        let typed = now.duration_since(state.version.2) < Duration::from_millis(100);
+        let typed = state.version.2.is_some_and(|changed| now.duration_since(changed) < Duration::from_millis(100));
         if state.cursor != Some((model_id, position)) {
             state.cursor = Some((model_id, position));
             state.pending.clear();
