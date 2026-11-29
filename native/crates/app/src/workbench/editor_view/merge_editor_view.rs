@@ -15,6 +15,7 @@ use super::diff_editor_view::{char_ranges, diagonal_fill};
 use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::diff_editor::{Side, ZoneSide};
+use crate::editor::edit_stack::UndoElement;
 use crate::editor::{EditReason, OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs};
 use crate::menus::MenuAction;
 use crate::merge_editor::{DocumentRangeMap, Input, InputData, LAYOUT_KEY, Layout, LineEdit, MERGE_EDITOR_SCHEME, MergeInput, MergeModel, SHOW_NON_CONFLICTING_KEY, State, ViewZones, Zone, ZoneKind, ZoneOptions, text_edit, text_of};
@@ -477,17 +478,25 @@ impl Workbench {
         }
     }
 
-    // shortcut: Ignore is not undoable; upstream pushes it on the result's undo stack, which carries text edits only here.
     fn run_merge_action(&mut self, action: MergeAction, cx: &mut Context<Self>) {
         match action {
             MergeAction::SetState(index, state) => self.set_merge_state(index, state, cx),
-            MergeAction::Ignore(index, input) => {
-                if let Some(model) = self.active_merge_model_mut() {
-                    model.set_input_handled(index, input);
-                }
-                cx.notify();
-            }
+            MergeAction::Ignore(index, input) => self.set_merge_input_handled(index, input, cx),
         }
+    }
+
+    /// mergeEditorModel.ts `setInputHandled`: an undo element on the result's stack marks the input handled.
+    fn set_merge_input_handled(&mut self, index: usize, input: Input, cx: &mut Context<Self>) {
+        let Some(merge) = self.editors.active_merge() else { return };
+        let Some(model) = merge.model.as_ref() else { return };
+        let (handled1, handled2) = model.handled[index];
+        if (input == Input::One && handled1) || (input == Input::Two && handled2) {
+            return;
+        }
+        let element = UndoElement::MergeHandled { scheme: merge.result.scheme.clone(), path: merge.result.path.clone(), index, input, handled: true };
+        self.editors.undo_redo.borrow_mut().push("Set Input Handled".into(), element.resources(), files::operations::new_undo_group(), 0, false, element);
+        self.active_merge_model_mut().expect("checked above").set_input_handled(index, input, true);
+        cx.notify();
     }
 
     /// `acceptAll`: every range takes `input` too.

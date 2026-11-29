@@ -67,6 +67,14 @@ impl Workbench {
             }
             return service.borrow_mut().finish(running);
         }
+        if let UndoElement::MergeHandled { scheme, path, index, input, handled } = &running.work {
+            let merge = self.editors.merges.values_mut().find(|merge| merge.result.scheme == *scheme && merge.result.path == *path);
+            if let Some(model) = merge.and_then(|merge| merge.model.as_mut()) {
+                model.set_input_handled(*index, *input, *handled == (direction == Direction::Redo));
+            }
+            cx.notify();
+            return service.borrow_mut().finish(running);
+        }
         let mut elements = running.work.model_elements(direction == Direction::Undo);
         // `SingleModelEditStackElement.undo` throws for a model that went without invalidating its elements.
         if elements.iter().any(|element| self.editors.model(&element.scheme, &element.path).is_none()) {

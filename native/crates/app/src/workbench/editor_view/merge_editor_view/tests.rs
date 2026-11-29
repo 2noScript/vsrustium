@@ -98,6 +98,23 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()));
 }
 
+/// conflictActions.ts Ignore: mergeEditorModel.ts `setInputHandled` pushes an element on the result's undo stack.
+#[gpui::test]
+fn ignore_is_undone_and_redone_on_the_results_stack(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-ignore", cx);
+    let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&dir.join("result.txt")) });
+    run(&workbench, cx, "_open.mergeEditor", vec![args]);
+    workbench.update(cx, |workbench, _| assert!(workbench.sync_merge()));
+    let handled = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active_merge().unwrap().model.as_ref().unwrap().handled[0]);
+    workbench.update(cx, |workbench, cx| workbench.run_merge_action(super::MergeAction::Ignore(0, crate::merge_editor::Input::One), cx));
+    assert_eq!(handled(cx), (true, false));
+    run(&workbench, cx, "undo", Vec::new());
+    assert_eq!(handled(cx), (false, false));
+    run(&workbench, cx, "redo", Vec::new());
+    assert_eq!(handled(cx), (true, false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// devCommands.ts `MergeEditorOpenContentsFromJSON`: the JSON in an input box with the clipboard's text, the result
 /// or initial result from a quick pick, the files named with the language's extension.
 #[gpui::test]
