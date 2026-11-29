@@ -301,3 +301,18 @@ fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// mainThreadDocuments.ts `_handleAsResourceInput`: `openTextDocument(uri, { encoding })` of an open, clean model of
+/// an extension's file system provider decodes the bytes the provider reads again (textFileEditorModel.ts `setEncodingInternal`).
+#[gpui::test]
+fn open_document_with_an_encoding_decodes_a_provider_model_again(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("provider-encoding", cx);
+    let uri = json!({ "scheme": "fake-fs", "path": "/a/latin.txt" });
+    let bytes = json!(b"caf\xe9".to_vec());
+    let open = |encoding: Value, cx: &mut VisualTestContext| workbench.update(cx, |workbench, cx| workbench.try_open_document(&uri, &json!({ "encoding": encoding }), &bytes, false, cx));
+    open(json!("utf8"), cx).unwrap();
+    open(json!("iso88591"), cx).unwrap();
+    let document = workbench.read_with(cx, |workbench, _| workbench.editors.model("fake-fs", Path::new("/a/latin.txt")).map(|model| (model.document().lines.join("\n"), model.document().encoding.clone())));
+    assert_eq!(document, Some(("café".to_string(), "iso88591".to_string())));
+    std::fs::remove_dir_all(dir).unwrap();
+}

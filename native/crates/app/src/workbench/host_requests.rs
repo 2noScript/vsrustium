@@ -193,7 +193,8 @@ impl Workbench {
         if let Some(model) = self.editors.model_mut(scheme, path) {
             model.text_model_mut().host_reference = Some(Instant::now());
             if let Some(requested) = requested {
-                self.set_model_encoding(uri, scheme, path, requested, cx)
+                let provider_bytes = provider_content.is_array().then(|| serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs"));
+                self.set_model_encoding(uri, scheme, path, requested, provider_bytes, cx)
                     .map_err(|detail| serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path))))?;
             }
             return Ok(uri.clone());
@@ -243,8 +244,9 @@ impl Workbench {
     }
 
     /// `setEncoding(encoding, EncodingMode.Decode)` of an open model: an untitled model takes the encoding, a clean
-    /// file model is read again in it (`forceResolveFromFile`) and takes the encoding the read settled on.
-    pub(super) fn set_model_encoding(&mut self, uri: &Value, scheme: &str, path: &Path, requested: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    /// file model is read again in it (`forceResolveFromFile`) and takes the encoding the read settled on. A model of an
+    /// extension's file system provider is decoded from `provider_bytes`, which the session thread read through it.
+    pub(super) fn set_model_encoding(&mut self, uri: &Value, scheme: &str, path: &Path, requested: &str, provider_bytes: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<(), String> {
         let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
         if model.document().encoding == requested {
             return Ok(());
@@ -257,10 +259,9 @@ impl Workbench {
         if model.is_dirty() {
             return Err("Cannot re-open a dirty text document with different encoding. Save it first.".into());
         }
-        // shortcut: a model of an extension's file system provider keeps its text, as the GPUI thread cannot read through the provider; it takes the encoding.
         let bytes = match on_disk(scheme) {
             true => Some(std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
-            false => None,
+            false => provider_bytes,
         };
         let settings = self.settings.lock().unwrap();
         let resource = on_disk(scheme).then_some(path);
