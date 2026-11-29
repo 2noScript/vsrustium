@@ -10,6 +10,7 @@ mod accessibility_signals;
 mod anything_quick_access;
 mod argv;
 mod cli;
+mod cli_process;
 mod backups;
 mod brackets;
 mod bulk_edit_preview;
@@ -195,7 +196,7 @@ fn main() -> anyhow::Result<()> {
     encoding_guess::set_app_root(&app_root);
     // code.sh runs the binary with `ELECTRON_RUN_AS_NODE=1` for cli.js.
     if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
-        std::process::exit(cli::main(args));
+        std::process::exit(cli::main(args, &user_data, &working_dir));
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", argv::build_version_message(product::get("version").as_str(), product::get("commit").as_str()));

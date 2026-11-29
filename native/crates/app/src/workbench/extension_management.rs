@@ -372,7 +372,7 @@ impl Workbench {
 }
 
 /// `getIdAndVersion`: `publisher.name@1.2.3` or `publisher.name@prerelease`, the id lowercased.
-fn id_and_version(arg: &str) -> (String, Option<String>) {
+pub(crate) fn id_and_version(arg: &str) -> (String, Option<String>) {
     let split = arg.rsplit_once('@').filter(|(id, version)| {
         let semver = || {
             let core = version.split_once('-').map_or(*version, |(core, _)| core);

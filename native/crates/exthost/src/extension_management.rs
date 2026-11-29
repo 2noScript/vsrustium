@@ -76,9 +76,7 @@ impl UserExtensions {
     }
 
     fn install(&self, vsix: &Path, gallery: Option<&GalleryExtension>) -> anyhow::Result<ScannedExtension> {
-        let archive = Archive::open(std::fs::read(vsix).with_context(|| format!("reading {}", vsix.display()))?)?;
-        let manifest_entry = archive.entry("extension/package.json").context("extension/package.json not found in zip")?;
-        let manifest: Value = serde_json::from_slice(&archive.read(manifest_entry)?).map_err(|_| anyhow::anyhow!("VSIX invalid: package.json is not a JSON file."))?;
+        let (archive, manifest) = read_vsix(vsix)?;
         let id = gallery_extension_id(&manifest);
         let version = manifest["version"].as_str().unwrap_or_default();
         if let Some(gallery) = gallery
@@ -414,6 +412,18 @@ pub fn add_user_extensions(extensions: &mut Vec<ScannedExtension>, user: Vec<Sca
             None => extensions.push(extension),
         }
     }
+}
+
+/// `getManifest(vsix)`: the VSIX's `extension/package.json`.
+pub fn vsix_manifest(vsix: &Path) -> anyhow::Result<Value> {
+    Ok(read_vsix(vsix)?.1)
+}
+
+fn read_vsix(vsix: &Path) -> anyhow::Result<(Archive, Value)> {
+    let archive = Archive::open(std::fs::read(vsix).with_context(|| format!("reading {}", vsix.display()))?)?;
+    let manifest_entry = archive.entry("extension/package.json").context("extension/package.json not found in zip")?;
+    let manifest = serde_json::from_slice(&archive.read(manifest_entry)?).map_err(|_| anyhow::anyhow!("VSIX invalid: package.json is not a JSON file."))?;
+    Ok((archive, manifest))
 }
 
 /// `getGalleryExtensionId`: lowercase `<publisher>.<name>`.
