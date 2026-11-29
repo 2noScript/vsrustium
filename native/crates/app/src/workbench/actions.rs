@@ -335,10 +335,10 @@ impl Workbench {
         }
     }
 
-    /// `AbstractCloseAllAction.run` and `handleDirtyClosing`: dirty editors among `indices` ask to save first;
-    /// Cancel keeps every editor open.
+    /// `AbstractCloseAllAction.run` and `handleDirtyClosing`: dirty editors among `indices` ask to save first,
+    /// except one still open in another group (`isOpenedInOtherGroup`); Cancel keeps every editor open.
     pub(super) fn close_editors(&mut self, indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let dirty: Vec<usize> = indices.iter().copied().filter(|index| self.tab_is_dirty(*index)).collect();
+        let dirty: Vec<usize> = indices.iter().copied().filter(|index| self.tab_is_dirty(*index) && !self.tab_is_opened_in_other_group(*index)).collect();
         // showSaveConfirm answers Don't Save without a dialog while extension tests run.
         if dirty.is_empty() || self.skip_dialogs {
             self.discard_and_close(&dirty, &indices, cx);
@@ -378,6 +378,15 @@ impl Workbench {
         if closed {
             self.editors_changed(cx);
         }
+    }
+
+    /// editorGroupView.ts `isOpenedInOtherGroup`: another group has a tab of the same document, a diff or merge
+    /// editor only matching itself.
+    fn tab_is_opened_in_other_group(&self, index: usize) -> bool {
+        let compound = |editor: &crate::editor::OpenEditor| self.editors.diffs.contains_key(&editor.model_id) || self.editors.merges.contains_key(&editor.model_id);
+        let editor = &self.editors.editors[index];
+        let document = editor.document();
+        !compound(editor) && self.editors.other_groups.iter().flat_map(|group| &group.editors).any(|other| !compound(other) && other.document().is(&document.scheme, &document.path))
     }
 
     /// The tab's working copy is dirty: its text model, or a notebook tab's notebook.

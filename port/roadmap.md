@@ -19,7 +19,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 1 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 39 | branch `port-audit-editor` |
 | [Gap audit: views](#gap-audit-views) | 21 | branch `port-audit-views` |
-| [Gap audit: shell](#gap-audit-shell) | 29 | branch `port-audit-shell` |
+| [Gap audit: shell](#gap-audit-shell) | 28 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 13 | branch `port-audit-platform` |
 | [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
@@ -115,7 +115,6 @@ Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays
 | workspace_editing.rs:243, :379 | window reopens in place (L); (S) | workbench/services/workspaces | 3 | L |
 | opener.rs:268 | fromWorkspace | workbench/contrib/url | 3 | S |
 | side-by-side editor | editor type for custom editors and media, copied/reopened opens as primary, host sees primary only | workbench/services/preferences | 3 | M |
-| command_line.rs:159, :197 | small | | 3 | S |
 | workspace_actions.rs:129 | small | | 3 | S |
 | relauncher.rs:49 | small | | 3 | S |
 | scroll_locking.rs:21 | small | | 3 | S |
