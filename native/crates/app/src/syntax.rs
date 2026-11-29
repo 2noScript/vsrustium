@@ -173,15 +173,11 @@ impl Tokenization {
     }
 
     /// The minimap's view of line `index` (`getMinimapLinesRenderingData`): each token's end byte offset with
-    /// its foreground. Bracket pair colors are decorations upstream, so the minimap does not show them.
-    pub fn minimap_runs(&self, theme: &Theme, lines: &[String], index: usize) -> Vec<(usize, [u8; 3])> {
-        let color_map = theme.tokens.color_map();
-        let color = |id: usize| {
-            let color = Rgba::try_from(color_map[id].as_str()).expect("the token color map holds hex colors");
-            [color.r, color.g, color.b].map(|channel| (channel * 255.).round() as u8)
-        };
+    /// its foreground. Bracket pair colors are decorations upstream, so the minimap does not show them. `colors` is
+    /// `theme.tokens.color_map()` as `minimap_colors` parses it.
+    pub fn minimap_runs(&self, theme: &Theme, colors: &[[u8; 3]], lines: &[String], index: usize) -> Vec<(usize, [u8; 3])> {
         let text = &lines[index];
-        let default_run = vec![(text.len(), color(1))];
+        let default_run = vec![(text.len(), colors[1])];
         if self.grammar.is_none() {
             return default_run;
         }
@@ -191,7 +187,18 @@ impl Tokenization {
         if tokens.is_empty() {
             return default_run;
         }
-        tokens.iter().map(|token| (token.end.min(text.len()), color(theme.tokens.style(&token.scopes).foreground))).collect()
+        tokens.iter().map(|token| (token.end.min(text.len()), colors[theme.tokens.style(&token.scopes).foreground])).collect()
+    }
+
+    /// The token color map as the RGB bytes `minimap_runs` takes; index 0, "not set", is black.
+    pub fn minimap_colors(theme: &Theme) -> Vec<[u8; 3]> {
+        let color_map = theme.tokens.color_map();
+        let mut colors = vec![[0; 3]];
+        for hex in &color_map[1..] {
+            let color = Rgba::try_from(hex.as_str()).expect("the token color map holds hex colors");
+            colors.push([color.r, color.g, color.b].map(|channel| (channel * 255.).round() as u8));
+        }
+        colors
     }
 
     /// The byte offsets where `renderViewLine` starts a span on line `index`: a token whose style differs from the
