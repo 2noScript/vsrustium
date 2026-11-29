@@ -155,7 +155,8 @@ impl Workbench {
                 .line_height(px(16.))
                 .bg(self.color("button.background"))
                 .text_color(foreground)
-                .when_some(self.theme.color("button.border"), |button, border| button.border_1().border_color(border))
+                .border_1()
+                .border_color(self.theme.color("button.border").unwrap_or(gpui::transparent_black().into()))
                 .child(self.button_label(label, foreground))
                 .when(!enabled, |button| button.opacity(0.4))
                 .when(enabled, |button| {

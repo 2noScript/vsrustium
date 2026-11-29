@@ -248,3 +248,137 @@ fn the_host_color_scheme_picks_the_preferred_theme_setting(cx: &mut TestAppConte
     assert_eq!(written["workbench.preferredDarkColorTheme"], "Dark Modern");
     assert_eq!(written.get("workbench.colorTheme"), None);
 }
+
+/// Where the last frame drew: the bounds of every debug selector, then of every hitbox and icon sprite.
+/// The test platform's text system draws no glyphs: text shows through the hitboxes of its rows and buttons.
+fn drawn_layout(cx: &mut gpui::VisualTestContext) -> (Vec<String>, Vec<String>) {
+    let mut selectors: Vec<String> = cx.all_debug_bounds().into_iter().map(|(selector, bounds)| format!("{selector} {bounds:?}")).collect();
+    selectors.sort();
+    let mut boxes = cx.read_rendered_frame(|scene, hitboxes| {
+        let mut boxes = Vec::new();
+        for hitbox in hitboxes {
+            boxes.push(format!("hitbox y {} x {} {}x{}", hitbox.origin.y, hitbox.origin.x, hitbox.size.width, hitbox.size.height));
+        }
+        for bounds in scene.monochrome_sprites.iter().map(|sprite| sprite.bounds).chain(scene.polychrome_sprites.iter().map(|sprite| sprite.bounds)) {
+            boxes.push(format!("icon y {} x {} {}x{} (device px)", bounds.origin.y.0, bounds.origin.x.0, bounds.size.width.0, bounds.size.height.0));
+        }
+        boxes
+    });
+    boxes.sort();
+    (selectors, boxes)
+}
+
+/// The entries of `a` not in `b`, as a multiset.
+fn missing_from(a: &[String], b: &[String]) -> Vec<String> {
+    let mut rest = b.to_vec();
+    let mut missing = Vec::new();
+    for entry in a {
+        match rest.iter().position(|other| other == entry) {
+            Some(index) => drop(rest.swap_remove(index)),
+            None => missing.push(entry.clone()),
+        }
+    }
+    missing
+}
+
+/// A window on a folder with two open files, the panel and a toast with two buttons, under Dark Modern, and the
+/// temporary directory it reads.
+fn laid_out_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, std::path::PathBuf) {
+    use crate::notifications::{Action, Notification, Run, Severity};
+    use config::workspace::Workspace;
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let mut extensions = Vec::new();
+    for entry in std::fs::read_dir(app_root.join("extensions")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().to_string_lossy().starts_with("theme-") {
+            extensions.push(scan_extension(&path, true).unwrap());
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("code-gpui-theme-layout-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    let files = [dir.join("folder/a.txt"), dir.join("folder/b.txt")];
+    for file in &files {
+        std::fs::write(file, "hello world\nsecond line").unwrap();
+    }
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let workspace = Some(Workspace::folder(dir.join("folder")));
+        let mut workbench = Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.skip_dialogs = true;
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        for file in &files {
+            workbench.open_file(file.clone(), true, window, cx);
+        }
+        workbench
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.action.togglePanel", Vec::new(), window, cx));
+        let action = |label: &str| Action { id: label.into(), label: label.into(), run: Run::Command(String::new(), Vec::new()) };
+        let mut notification = Notification::new(Severity::Info, "message");
+        notification.primary = vec![action("Yes"), action("No")];
+        drop(workbench.notify(notification));
+    });
+    cx.run_until_parked();
+    (workbench, cx, dir)
+}
+
+/// What `after` draws elsewhere than `before`, empty when nothing moved.
+fn moved(before: &(Vec<String>, Vec<String>), after: &(Vec<String>, Vec<String>)) -> String {
+    let gone = [missing_from(&before.0, &after.0), missing_from(&before.1, &after.1)].concat();
+    let new = [missing_from(&after.0, &before.0), missing_from(&after.1, &before.1)].concat();
+    if gone.is_empty() && new.is_empty() {
+        return String::new();
+    }
+    format!("\n  was {gone:?}\n  now {new:?}")
+}
+
+// Upstream's parts keep their size and place across non-high-contrast themes: a border color a theme leaves
+// undefined still lays out, or is drawn as an outline that takes no space (workbench/browser/media/part.css).
+#[gpui::test]
+fn switching_the_color_theme_moves_nothing(cx: &mut TestAppContext) {
+    use super::SettingTarget;
+    let (workbench, cx, dir) = laid_out_workbench(cx);
+    let dark_modern = drawn_layout(cx);
+    assert!(dark_modern.1.len() > 50, "{:?}", dark_modern.1);
+    let themes = workbench.read_with(cx, |workbench, _| workbench.color_themes.iter().filter(|theme| !theme.kind.is_high_contrast()).map(|theme| theme.settings_id.clone()).collect::<Vec<_>>());
+    let mut moves = Vec::new();
+    for theme in themes.iter().chain(["Dark Modern".to_string()].iter()) {
+        workbench.update(cx, |workbench, cx| workbench.set_color_theme(theme, SettingTarget::Preview, cx));
+        cx.run_until_parked();
+        let diff = moved(&dark_modern, &drawn_layout(cx));
+        if !diff.is_empty() {
+            moves.push(format!("{theme}:{diff}"));
+        }
+    }
+    assert!(moves.is_empty(), "{}", moves.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Third-party themes define borders no built-in one does. Upstream lays out only these when defined:
+// window.activeBorder insets the grid (layout.ts), contrastBorder and contrastActiveBorder add high contrast borders.
+#[gpui::test]
+fn defining_a_border_color_moves_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = laid_out_workbench(cx);
+    let undefined = drawn_layout(cx);
+    let mut moves = Vec::new();
+    for key in include_str!("../../webview/color_ids.txt").lines().filter(|id| id.to_lowercase().ends_with("border")) {
+        if matches!(key, "contrastBorder" | "contrastActiveBorder" | "window.activeBorder" | "window.inactiveBorder") {
+            continue;
+        }
+        let colors = Value::Object([(key.to_string(), json!("#ff00ff"))].into_iter().collect());
+        workbench.update(cx, |workbench, cx| {
+            workbench.theme.set_customizations(&colors, &Value::Null);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let diff = moved(&undefined, &drawn_layout(cx));
+        if !diff.is_empty() {
+            moves.push(format!("{key}:{diff}"));
+        }
+    }
+    assert!(moves.is_empty(), "{}", moves.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
