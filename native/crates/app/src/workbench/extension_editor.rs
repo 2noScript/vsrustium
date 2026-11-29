@@ -540,7 +540,8 @@ impl Workbench {
         let content = match id {
             "runtimeStatus" => {
                 let id = &extension.identifier().id;
-                let markdown = extension_features::runtime_status_markdown(crate::perf::activation(id), &crate::perf::runtime_errors(id), &crate::perf::messages(id));
+                let messages = extension_features::extension_messages(id, &self.settings.lock().unwrap().registry);
+                let markdown = extension_features::runtime_status_markdown(crate::perf::activation(id), &crate::perf::runtime_errors(id), &messages);
                 self.feature_markdown("runtime-status", &markdown, cx)
             }
             _ => match extension_features::feature_data(manifest, id) {

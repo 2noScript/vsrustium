@@ -54,6 +54,13 @@ pub const PROFILE_SCOPES: [Scope; 5] = [Scope::Machine, Scope::Window, Scope::Re
 pub const WORKSPACE_SCOPES: [Scope; 4] = [Scope::Window, Scope::Resource, Scope::LanguageOverridable, Scope::MachineOverridable];
 pub const FOLDER_SCOPES: [Scope; 3] = [Scope::Resource, Scope::LanguageOverridable, Scope::MachineOverridable];
 
+/// An extension point's `collector.warn` or `collector.error` message.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CollectorMessage {
+    Warning(String),
+    Error(String),
+}
+
 /// `IRegisteredConfigurationPropertySchema`: the schema as registered, plus what the registry derives from it.
 #[derive(Clone, Debug)]
 pub struct Property {
@@ -90,6 +97,8 @@ pub struct Registry {
     pub semantic_token_types: Vec<Value>,
     pub semantic_token_modifiers: Vec<Value>,
     pub debuggers: Vec<crate::debuggers::Debugger>,
+    /// The `configuration` and `configurationDefaults` points' collector messages, by extension id.
+    pub messages: Vec<(String, CollectorMessage)>,
 }
 
 /// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
@@ -299,29 +308,77 @@ impl Registry {
             _ => Vec::new(),
         };
         for node in nodes {
+            if js_truthy(&node["title"]) && !node["title"].is_string() {
+                self.messages.push((extension_id.to_owned(), CollectorMessage::Error("'configuration.title' must be a string".into())));
+            }
             let section = json!({
                 "id": node["id"].as_str().unwrap_or(extension_id),
                 "title": node["title"].as_str().or(display_name).unwrap_or(extension_id),
                 "order": node["order"],
                 "extensionInfo": { "id": extension_id, "displayName": display_name },
             });
-            for (key, schema) in node["properties"].as_object().into_iter().flatten() {
-                // validateProperty, and the extension point's object check.
-                if key.trim().is_empty() || is_override_key(key) || self.properties.contains_key(key) || !schema.is_object() {
-                    continue;
-                }
-                // `included: false` goes to the excluded properties, which only policies and experiments read.
-                if schema["included"] == false {
-                    self.excluded.insert(key.clone(), schema.clone());
-                    continue;
-                }
-                let mut schema = schema.clone();
-                schema["section"] = section.clone();
-                let scope = schema["scope"].as_str().map_or(Scope::Window, Scope::parse);
-                let restricted = schema["restricted"].as_bool().unwrap_or_else(|| restricted.contains(&key.as_str()));
-                let default = schema.get("default").cloned();
-                self.insert(key.clone(), Property { scope, restricted, default: Value::Null, default_default: default, source: Some(extension_id.to_owned()), schema });
+            self.register_properties(extension_id, description, node, &section, &restricted);
+        }
+    }
+
+    /// configurationExtensionPoint.ts `validateProperties` of a node and its `allOf` nodes, then the registration of
+    /// the properties that pass.
+    fn register_properties(&mut self, extension_id: &str, description: &Value, node: &Value, section: &Value, restricted: &[&str]) {
+        let mut report = |message| self.messages.push((extension_id.to_owned(), message));
+        let properties = &node["properties"];
+        if js_truthy(properties) && !properties.is_object() && !properties.is_array() {
+            report(CollectorMessage::Error("'configuration.properties' must be an object".into()));
+        }
+        let proposed = description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|proposal| proposal == "agentsWindowConfiguration"));
+        let mut accepted = Vec::new();
+        for (key, schema) in properties.as_object().into_iter().flatten() {
+            // configurationRegistry.ts `validateProperty`; a key seen earlier in this delta is registered already.
+            let invalid = if key.trim().is_empty() {
+                Some("Cannot register an empty property".to_owned())
+            } else if is_override_key(key) {
+                Some(format!("Cannot register '{key}'. This matches property pattern '\\[.*\\]$' for describing language specific editor settings. Use 'configurationDefaults' contribution."))
+            } else if self.properties.contains_key(key) || accepted.iter().any(|(accepted, _)| accepted == key) {
+                Some(format!("Cannot register '{key}'. This property is already registered."))
+            } else if js_truthy(&schema["policy"]) && js_truthy(&schema["policyReference"]) {
+                Some(format!("Cannot register '{key}'. A setting must not declare both 'policy' and 'policyReference'."))
+            } else {
+                None
+            };
+            if let Some(message) = invalid {
+                report(CollectorMessage::Warning(message));
+                continue;
             }
+            if !schema.is_object() {
+                report(CollectorMessage::Error(format!("configuration.properties property '{key}' must be an object")));
+                continue;
+            }
+            if js_truthy(&schema["agentsWindow"]) && !proposed {
+                report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use 'agentsWindow' property on configuration '{key}' without enabling the 'agentsWindowConfiguration' API proposal.")));
+            }
+            if js_truthy(&schema["agentHost"]) {
+                report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use the 'agentHost' property on configuration '{key}'.")));
+            }
+            accepted.push((key.clone(), schema));
+        }
+        let sub_nodes = &node["allOf"];
+        if js_truthy(sub_nodes) {
+            report(CollectorMessage::Error("'configuration.allOf' is deprecated and should no longer be used. Instead, pass multiple configuration sections as an array to the 'configuration' contribution point.".into()));
+        }
+        for (key, schema) in accepted {
+            // `included: false` goes to the excluded properties, which only policies and experiments read.
+            if schema["included"] == false {
+                self.excluded.insert(key, schema.clone());
+                continue;
+            }
+            let mut schema = schema.clone();
+            schema["section"] = section.clone();
+            let scope = schema["scope"].as_str().map_or(Scope::Window, Scope::parse);
+            let restricted = schema["restricted"].as_bool().unwrap_or_else(|| restricted.contains(&key.as_str()));
+            let default = schema.get("default").cloned();
+            self.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: Some(extension_id.to_owned()), schema });
+        }
+        for sub_node in sub_nodes.as_array().into_iter().flatten() {
+            self.register_properties(extension_id, description, sub_node, section, restricted);
         }
     }
 
@@ -333,9 +390,11 @@ impl Registry {
         for (key, value) in overrides {
             let property = self.properties.get(key);
             if property.is_some_and(|p| p.schema["disallowConfigurationDefault"] == true) {
+                self.messages.push((extension_id.to_owned(), CollectorMessage::Warning(format!("Cannot register configuration defaults for '{key}'. This setting does not allow contributing configuration defaults."))));
                 continue;
             }
             if !is_override_key(key) && property.is_some_and(|p| !ALLOWED.contains(&p.scope)) {
+                self.messages.push((extension_id.to_owned(), CollectorMessage::Warning(format!("Cannot register configuration defaults for '{key}'. Only defaults for machine-overridable, window, resource and language overridable scoped settings are supported."))));
                 continue;
             }
             allowed.insert(key.clone(), value.clone());
@@ -452,6 +511,15 @@ impl Registry {
 }
 
 /// `getDefaultValue(type)`.
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(number) => number.as_f64() != Some(0.),
+        Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
+}
+
 fn default_for_type(type_: &Value) -> Value {
     let first = match type_ {
         Value::Array(types) => types.first().and_then(Value::as_str),

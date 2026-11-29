@@ -473,6 +473,20 @@ fn colors_table(colors: &Value) -> FeatureData {
 }
 
 /// `RuntimeStatusMarkdownRenderer.createElement` without the feature access data, which only AI features record.
+/// The extension's collector messages: those of the points the workbench handles, then the configuration
+/// registry's.
+pub(super) fn extension_messages(id: &str, registry: &config::registry::Registry) -> Vec<(Severity, String)> {
+    let mut messages = crate::perf::messages(id);
+    for (extension, message) in &registry.messages {
+        match message {
+            _ if !extension.eq_ignore_ascii_case(id) => {}
+            config::registry::CollectorMessage::Warning(text) => messages.push((Severity::Warning, text.clone())),
+            config::registry::CollectorMessage::Error(text) => messages.push((Severity::Error, text.clone())),
+        }
+    }
+    messages
+}
+
 pub(super) fn runtime_status_markdown(activation: Option<crate::perf::Activation>, runtime_errors: &[String], messages: &[(Severity, String)]) -> String {
     let state = match activation {
         Some(activation) if activation.startup => format!("Activated on Startup: `{}ms`", activation.activate_call),
