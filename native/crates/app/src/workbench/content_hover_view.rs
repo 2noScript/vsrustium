@@ -109,14 +109,14 @@ impl Workbench {
         let natural_width = self.content_hover.natural_width.clone();
         let set_width = natural_width.get();
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let bounds: Bounds<f32> = bounds.map(f32::from);
                 if natural_width.get().is_none() {
                     natural_width.set(Some(bounds.size.width));
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
                 if widget_bounds.get().map(|old| old.size) != Some(bounds.size) {
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
                 widget_bounds.set(Some(bounds));
             },
@@ -222,11 +222,11 @@ impl Workbench {
         separator.a *= 0.5;
         let content_height = self.content_hover.content_height.clone();
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let height = f32::from(bounds.size.height);
                 if content_height.get() != height {
                     content_height.set(height);
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
             },
             |_, _, _, _| (),
@@ -488,12 +488,12 @@ impl Workbench {
         let widget_bounds = self.content_hover.widget_bounds.clone();
         let bottom = overflow.borrow().get(&index).copied().unwrap_or(0.);
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let Some(visible) = widget_bounds.get() else { return };
                 let (top, bottom, visible_bottom) = (f32::from(bounds.top()), f32::from(bounds.bottom()), visible.bottom());
                 let below_view = if top >= visible_bottom { 0. } else { (bottom - visible_bottom).max(0.) };
                 if overflow.borrow_mut().insert(index, below_view) != Some(below_view) {
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
             },
             |_, _, _, _| (),

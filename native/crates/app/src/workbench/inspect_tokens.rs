@@ -195,10 +195,10 @@ impl Workbench {
         let top = if fits_below || !fits_above { below_top } else { above_top };
         let widget_bounds = self.inspect_tokens.widget_bounds.clone();
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let bounds: Bounds<f32> = bounds.map(f32::from);
                 if widget_bounds.get().map(|old| old.size) != Some(bounds.size) {
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
                 widget_bounds.set(Some(bounds));
             },

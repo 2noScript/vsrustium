@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Axis, Bounds, Context, DispatchPhase, Hitbox, HitboxBehavior, IntoElement, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    App, Axis, Bounds, Context, DispatchPhase, EntityId, Hitbox, HitboxBehavior, IntoElement, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, Rgba, ScrollDelta, ScrollHandle, ScrollWheelEvent, Styled, Task, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use serde_json::{Value, json};
@@ -109,6 +109,8 @@ pub struct ListScroll {
     animation: Option<Task<()>>,
     /// When the pointer last entered or left the list.
     hover_changed: Option<Instant>,
+    /// The view the list was last painted in, which a scroll alone redraws (part_view.rs).
+    view: Option<EntityId>,
 }
 
 #[derive(Clone, Copy)]
@@ -232,14 +234,21 @@ impl Workbench {
                 workbench.update(cx, |workbench, cx| workbench.hide_list_scrollbars(list, cx)).ok();
             }));
         }
-        cx.notify();
+        self.notify_list_view(list, cx);
     }
 
     fn hide_list_scrollbars(&mut self, list: ListId, cx: &mut Context<Self>) {
         let scroll = self.list_scroll(list);
         if !scroll.bars.mouse_over && scroll.drag.is_none() {
             scroll.bars.set_shown(false, Instant::now());
-            cx.notify();
+            self.notify_list_view(list, cx);
+        }
+    }
+
+    fn notify_list_view(&mut self, list: ListId, cx: &mut Context<Self>) {
+        match self.list_scroll(list).view {
+            Some(view) => App::notify(cx, view),
+            None => cx.notify(),
         }
     }
 
@@ -419,7 +428,9 @@ impl Workbench {
                 }
                 (list_hitbox, tracks)
             },
-            move |_, (list_hitbox, tracks), window, _| {
+            move |_, (list_hitbox, tracks), window, cx| {
+                let view = window.current_view();
+                workbench.update(cx, |workbench, _| workbench.list_scroll(list).view = Some(view));
                 let mut sliders = Vec::new();
                 for (hitbox, track, axis, bar) in &tracks {
                     // multieditortabscontrol.css: the tabs' scrollbar is `cursor: default` in the pointer strip.

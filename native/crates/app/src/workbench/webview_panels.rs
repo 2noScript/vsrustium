@@ -59,7 +59,7 @@ pub(super) struct WebviewPanel {
     pub(super) html: String,
     /// `IWebviewContentOptions`.
     pub(super) content_options: Value,
-    retain_context_when_hidden: bool,
+    pub(super) retain_context_when_hidden: bool,
     /// `do-update-state`: what `vscode.setState` stored, given back when a released webview loads again.
     pub(super) state: Value,
     /// `$setIconPath`: the light and the dark theme's icon file.
