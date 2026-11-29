@@ -223,6 +223,9 @@ impl Workbench {
     }
 
     fn focus_tree_view(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree_views.views.iter().any(|view| view.id == id && view.webview) {
+            return self.focus_webview_view(id, window, cx);
+        }
         let focus = self.tree_views.focus.entry(id.to_owned()).or_insert_with(|| cx.focus_handle()).clone();
         window.focus(&focus, cx);
     }

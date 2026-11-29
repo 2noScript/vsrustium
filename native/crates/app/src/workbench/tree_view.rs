@@ -24,7 +24,7 @@ use crate::notifications::{Node, Severity, parse_linked_text};
 #[cfg(test)]
 mod tests;
 
-/// A tree view of `contributes.views`.
+/// A tree or webview view of `contributes.views`.
 pub(super) struct ContributedView {
     pub id: &'static str,
     pub name: String,
@@ -37,6 +37,8 @@ pub(super) struct ContributedView {
     pub collapsed: bool,
     /// `accessibilityHelpContent`, read only with the `contribAccessibilityHelpContent` proposal enabled.
     pub accessibility_help_content: Option<String>,
+    /// `type: webview`: a webview view (webview_views.rs), whose pane holds a webview, not a tree.
+    pub webview: bool,
 }
 
 #[derive(Default)]
@@ -92,8 +94,7 @@ pub(super) fn static_id(id: &str) -> &'static str {
     interned
 }
 
-/// viewsExtensionPoint.ts: the tree views of every container, in extension order. Webview views (`type: webview`)
-/// are webview_views.rs's.
+/// viewsExtensionPoint.ts: the tree and webview views of every container, in extension order.
 pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ContributedView> {
     let mut known_containers: HashSet<String> = ["explorer", "debug", "scm", "remote"].map(String::from).into();
     known_containers.extend(super::view_containers::valid_view_containers(extensions).into_iter().filter(|(_, location, _)| ["activitybar", "panel", "secondarySidebar"].contains(location)).filter_map(|(_, _, descriptor)| descriptor["id"].as_str().map(String::from)));
@@ -146,11 +147,8 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
                     }
                 };
                 ids.insert(id);
-                if webview {
-                    continue;
-                }
                 let (hide_by_default, collapsed) = super::view_visibility::initial_visibility(view);
-                views.push(ContributedView { id: static_id(id), name: view["name"].as_str().expect("validated").to_owned(), container: container.clone(), when: view["when"].as_str().and_then(Expr::deserialize), hide_by_default, collapsed, accessibility_help_content: accessibility_help_content(extension, view) });
+                views.push(ContributedView { id: static_id(id), name: view["name"].as_str().expect("validated").to_owned(), container: container.clone(), when: view["when"].as_str().and_then(Expr::deserialize), hide_by_default, collapsed, accessibility_help_content: accessibility_help_content(extension, view), webview });
             }
         }
     }
@@ -270,7 +268,7 @@ impl Workbench {
 
     /// The `$setBadge` value of a contributed view (`{ value, tooltip }`).
     pub(super) fn tree_view_badge(&self, id: &str) -> Option<&Value> {
-        self.tree_views.trees.get(id).and_then(|tree| tree.badge.as_ref())
+        self.tree_views.trees.get(id).and_then(|tree| tree.badge.as_ref()).or_else(|| self.webview_view_badge(id))
     }
 
     fn update_tree(&mut self, id: &str, update: impl FnOnce(&mut CustomTree), cx: &mut Context<Self>) {
@@ -462,8 +460,12 @@ impl Workbench {
     /// The pane of a contributed view: its title (the view's `name`, or `TreeView.title`), title actions, message
     /// and rows.
     pub(super) fn tree_view_pane(&self, id: &'static str, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
+        let view = self.tree_views.views.iter().find(|view| view.id == id);
+        let name = view.map(|view| view.name.clone()).unwrap_or_default();
+        if view.is_some_and(|view| view.webview) {
+            return self.webview_view_pane(id, name, window, cx);
+        }
         let focus = self.tree_views.focus[id].clone();
-        let name = self.tree_views.views.iter().find(|view| view.id == id).map(|view| view.name.clone()).unwrap_or_default();
         let empty = CustomTree::default();
         let tree = self.tree_views.trees.get(id).unwrap_or(&empty);
         let title = tree.title.clone().unwrap_or(name);
