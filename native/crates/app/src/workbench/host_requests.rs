@@ -47,6 +47,8 @@ pub const HOST_REQUESTS: &[(&str, &str)] = &[
     ("MainThreadTextEditors", "$removeTextEditorDecorationType"),
     ("MainThreadTextEditors", "$trySetDecorations"),
     ("MainThreadTextEditors", "$trySetDecorationsFast"),
+    ("MainThreadTextEditors", "$tryShowEditor"),
+    ("MainThreadTextEditors", "$tryHideEditor"),
     ("MainThreadPower", "$getSystemIdleState"),
     ("MainThreadPower", "$getSystemIdleTime"),
     ("MainThreadPower", "$getCurrentThermalState"),
@@ -104,6 +106,22 @@ impl Workbench {
                     editor.text_decorations.retain(|decoration| decoration.key != key);
                 }
                 cx.notify();
+                Ok(null)
+            }
+            // mainThreadEditors.ts: an editor the host no longer has is left alone, without an error.
+            ("MainThreadTextEditors", method @ ("$tryShowEditor" | "$tryHideEditor")) => {
+                let id = arg(0).as_str().unwrap_or_default();
+                let groups = self.groups_in_grid_order();
+                let Some(group) = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id)) else { return Ok(null) };
+                if method == "$tryShowEditor" {
+                    let uri = self.editors.group_active(group).expect("found above").0.document().uri();
+                    self.try_show_text_document(&uri, &json!({ "position": arg(1), "preserveFocus": false }), window, cx)?;
+                    return Ok(null);
+                }
+                self.focus_group(group, window, cx);
+                let index = self.editors.active_index().expect("the group shows the editor");
+                // shortcut: answers before a dirty editor's save prompt closes it, upstream awaits closeEditor; route through the forwarded requests if an extension awaits it.
+                drop(self.close_editors(vec![index], window, cx));
                 Ok(null)
             }
             ("MainThreadTextEditors", method) => {
