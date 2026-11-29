@@ -8,7 +8,7 @@ use textmate::StandardTokenType;
 use super::OpenEditor;
 use super::auto_indent::{AutoIndent, parse_regex};
 use super::cursor::{Position, Selection};
-use super::edit::{ContentChanged, CursorEdit, EditKind, Replace, TYPED};
+use super::edit::{ContentChanged, CursorEdit, EditKind, EditReason, Replace, TYPED};
 use super::word_operations::{CharClass, DEFAULT_WORD_SEPARATORS, WordClassifier};
 
 /// characterPair.ts `DEFAULT_AUTOCLOSE_BEFORE_LANGUAGE_DEFINED_QUOTES` and `..._BRACKETS`.
@@ -255,6 +255,32 @@ impl OpenEditor {
         change
     }
 
+    /// cursor.ts `executeEdits` from a snippet or a suggestion: when every edit's text ends in the close of a one-char
+    /// pair after its open, those closes are remembered as auto-closed (`_findAutoClosingPairs`).
+    pub fn execute_edits_tracking_pairs(&mut self, edits: Vec<(Position, Position, String, bool)>, end_selections: Option<Vec<Selection>>, reason: EditReason, pairs: &[(String, String)]) -> Option<ContentChanged> {
+        let Some(indices) = find_auto_closing_pairs(&edits, pairs) else { return self.execute_edits(edits, end_selections, reason) };
+        let mut by_position: Vec<_> = edits.iter().zip(indices).map(|((start, end, text, _), indices)| (*start, *end, text.chars().count(), indices)).collect();
+        by_position.sort_by_key(|edit| edit.0);
+        let change = self.execute_edits(edits, end_selections, reason)?;
+        // Where each text landed: lines move up by the line breaks the earlier edits removed, columns move only after
+        // an earlier edit that ended on the same line.
+        let mut action = AutoClosedAction::default();
+        let (mut removed_lines, mut previous): (usize, Option<(Position, usize)>) = (0, None);
+        for (start, end, length, (open, close)) in by_position {
+            let column = match previous {
+                Some((previous_end, new_end_column)) if previous_end.line == start.line => new_end_column + start.column - previous_end.column,
+                _ => start.column,
+            };
+            let line = start.line - removed_lines;
+            action.characters.push((Position::new(line, column + close), Position::new(line, column + close + 1)));
+            action.enclosing.push((Position::new(line, column + open), Position::new(line, column + close + 1)));
+            removed_lines += end.line - start.line;
+            previous = Some((end, column + length));
+        }
+        self.auto_closed.push(action);
+        Some(change)
+    }
+
     /// `getAutoClosingPair` for typing `ch` at every cursor, all empty: the pair whose open it completes, with the close
     /// to insert.
     pub(super) fn auto_closing_pair(&self, ch: char, auto: AutoIndent) -> Option<(String, String)> {
@@ -428,6 +454,33 @@ fn contained_pair<'p>(pairs: &'p [Pair], pair: &Pair) -> Option<&'p Pair> {
 fn is_before_closing_brace(pairs: &[Pair], after: &str) -> bool {
     let starts_with = |token: &str| !token.is_empty() && after.starts_with(token);
     !pairs.iter().any(|pair| starts_with(&pair.open)) && pairs.iter().any(|pair| starts_with(&pair.close))
+}
+
+
+/// `_findAutoClosingPairs`: per edit, the char indices of the open and the close of the one-char pair whose close is
+/// the text's last closing char, or nothing when one edit has no such pair or a line break.
+fn find_auto_closing_pairs(edits: &[(Position, Position, String, bool)], pairs: &[(String, String)]) -> Option<Vec<(usize, usize)>> {
+    if edits.is_empty() {
+        return None;
+    }
+    let mut indices = Vec::new();
+    for (_, _, text, _) in edits {
+        if text.is_empty() || text.contains('\n') {
+            return None;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let close_index = chars.iter().rposition(|c| ")]}>'\"`".contains(*c))?;
+        let close = chars[close_index];
+        let mut candidates = pairs.iter().filter(|(open, pair_close)| open.chars().count() == 1 && pair_close.chars().eq([close]));
+        let (open, _) = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        let open = open.chars().next().expect("a one-char open");
+        let open_index = chars[..close_index].iter().rposition(|&c| c == open)?;
+        indices.push((open_index, close_index));
+    }
+    Some(indices)
 }
 
 #[cfg(test)]

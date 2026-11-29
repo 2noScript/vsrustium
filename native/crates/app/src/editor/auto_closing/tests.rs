@@ -656,3 +656,42 @@ fn issue_78527_does_not_close_quote_on_odd_count() {
         assert_eq!(cursor.line(1), expected, "{ch}");
     }
 }
+
+fn auto_closing_pairs(cursor: &Cursor) -> Vec<(String, String)> {
+    cursor.languages.rules("testLanguage").expect("configured").auto_closing_pairs.clone()
+}
+
+#[test]
+fn issue_78975_parentheses_swallowing_does_not_work_when_parentheses_are_inserted_by_autocomplete() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["<div id"]);
+    cursor.select(&[(1, 8)]);
+    let pairs = auto_closing_pairs(&cursor);
+    let edits = vec![(Position::new(0, 5), Position::new(0, 7), "id=\"\"".to_string(), false)];
+    cursor.editor.execute_edits_tracking_pairs(edits, Some(vec![Selection::caret(Position::new(0, 9))]), EditReason::Unknown("snippet"), &pairs);
+    assert_eq!(cursor.line(1), "<div id=\"\"");
+    cursor.type_text("a");
+    assert_eq!(cursor.line(1), "<div id=\"a\"");
+    cursor.type_text("\"");
+    assert_eq!(cursor.line(1), "<div id=\"a\"");
+}
+
+#[test]
+fn issue_315131_parentheses_inserted_by_a_suggestion_are_tracked_as_auto_closed() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["flo"]);
+    cursor.select(&[(1, 4)]);
+    let pairs = auto_closing_pairs(&cursor);
+    let edits = vec![(Position::new(0, 0), Position::new(0, 3), "floor()".to_string(), false)];
+    cursor.editor.execute_edits_tracking_pairs(edits, Some(vec![Selection::caret(Position::new(0, 6))]), EditReason::Unknown("suggest"), &pairs);
+    cursor.delete_left(false);
+    assert_eq!(cursor.line(1), "floor");
+}
+
+#[test]
+fn pairs_from_several_edits_on_one_line_are_tracked_where_they_land() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["a b"]);
+    let pairs = auto_closing_pairs(&cursor);
+    let edits = vec![(Position::new(0, 0), Position::new(0, 1), "f()".to_string(), false), (Position::new(0, 2), Position::new(0, 3), "g()".to_string(), false)];
+    cursor.editor.execute_edits_tracking_pairs(edits, Some(vec![Selection::caret(Position::new(0, 2)), Selection::caret(Position::new(0, 6))]), EditReason::Unknown("snippet"), &pairs);
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "f() g()");
+}
