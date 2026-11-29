@@ -309,7 +309,7 @@ impl Workbench {
     }
 
     /// Runs a primary action, as its button does, and closes the notification.
-    fn run_notification_action(&mut self, key: u64, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_notification_action(&mut self, key: u64, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(action) = self.notifications.model.item(key).and_then(|item| item.primary.get(index)).cloned() else { return };
         drop(self.run_action(key, action, window, cx));
         self.close_notification(key, window, cx);

@@ -1,12 +1,15 @@
 //! platform/accessibilitySignal: the signals of accessibilitySignalService.ts with their sounds and settings,
 //! `checkEnabledState`, the volume, and playback of the upstream mp3 files through NSSound.
 
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use objc2::AnyThread;
-use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+use objc2::{AnyThread, rc::Retained};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::NSSound;
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
 use serde_json::Value;
 
@@ -99,14 +102,25 @@ pub fn volume_percent(setting: &Value) -> f64 {
 /// keeps its `HTMLAudioElement`s.
 pub struct SoundPlayer {
     media: PathBuf,
+    #[cfg(target_os = "macos")]
     sounds: HashMap<&'static str, Retained<NSSound>>,
 }
 
 impl SoundPlayer {
     pub fn new(app_root: &Path) -> Self {
-        SoundPlayer { media: app_root.join("src/vs/platform/accessibilitySignal/browser/media"), sounds: HashMap::new() }
+        SoundPlayer {
+            media: app_root.join("src/vs/platform/accessibilitySignal/browser/media"),
+            #[cfg(target_os = "macos")]
+            sounds: HashMap::new(),
+        }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn play(&mut self, file_name: &'static str, _volume_percent: f64) {
+        eprintln!("Error while playing sound: no audio output on Linux yet ({})", self.media.join(file_name).display());
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn play(&mut self, file_name: &'static str, volume_percent: f64) {
         if !self.sounds.contains_key(file_name) {
             let path = NSString::from_str(&self.media.join(file_name).to_string_lossy());

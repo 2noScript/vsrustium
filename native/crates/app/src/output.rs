@@ -36,6 +36,7 @@ pub fn log_level_name(level: u8) -> &'static str {
     LOG_LEVELS.iter().find(|(known, _, _)| *known == level).expect("a log level").1
 }
 
+#[derive(Clone)]
 pub struct OutputChannel {
     pub id: String,
     pub label: String,

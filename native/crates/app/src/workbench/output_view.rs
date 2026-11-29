@@ -49,6 +49,7 @@ pub struct OutputView {
     channel_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
     filter_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
     level_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
+    more_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl OutputView {
@@ -66,6 +67,7 @@ impl OutputView {
             channel_menu_bounds: Rc::default(),
             filter_menu_bounds: Rc::default(),
             level_menu_bounds: Rc::default(),
+            more_menu_bounds: Rc::default(),
         }
     }
 }
@@ -296,8 +298,7 @@ impl Workbench {
     }
 
     /// The view's title actions in the panel title: the filter, the channel dropdown, Clear
-    /// Output, Toggle Auto Scrolling and the log level gear (output.contribution.ts `MenuId.ViewTitle` items).
-    // shortcut: no "..." menu; its Save Output As, Export Logs, Add Compound Log and Import Log are not ported.
+    /// Output, Toggle Auto Scrolling, the log level gear and More Actions... (output.contribution.ts `MenuId.ViewTitle` items).
     pub(super) fn output_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let channel = self.output.active_channel();
         let label = channel.map(|channel| channel.label.clone()).unwrap_or_default();
@@ -312,6 +313,7 @@ impl Workbench {
             .child(self.action_bar_item(OUTPUT_VIEW_ID, "clear", self.search_action("clear-all", "workbench.output.action.clearOutput", true, cx), cx))
             .child(self.action_bar_item(OUTPUT_VIEW_ID, "scroll", self.search_action(scroll_icon, "workbench.output.action.toggleAutoScroll", true, cx), cx))
             .when(level_settable, |actions| actions.child(self.action_bar_item(OUTPUT_VIEW_ID, "level", self.output_dropdown_action("gear", self.output_view.level_menu_bounds.clone(), Workbench::show_output_log_level_menu, cx), cx)))
+            .child(self.action_bar_item(OUTPUT_VIEW_ID, "more", self.output_more_actions(cx), cx))
     }
 
     /// The filter dropdown shows as checked while level or category filters hide lines.
@@ -392,6 +394,11 @@ impl Workbench {
                     show(workbench, bounds.get(), window, cx);
                 }
             }))
+    }
+
+    fn output_more_actions(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let hover = super::hover::HoverContent::Text("Views and More Actions...".into());
+        self.output_dropdown_action("toolbar-more", self.output_view.more_menu_bounds.clone(), Workbench::show_output_more_menu, cx).child(self.hover_target("output-more-actions-hover", hover, super::hover::HoverOptions::action_item()))
     }
 
     /// `OutputViewPane.onDidChangeContent`: the view follows the end of the text.
