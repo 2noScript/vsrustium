@@ -404,6 +404,50 @@ fn a_folder_dropped_on_the_root_is_added_to_the_workspace(cx: &mut TestAppContex
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerViewer.ts `doHandleRootDrop`: a root dragged to a root's upper half goes before it, to its lower half after
+/// it, below the rows to the end.
+#[gpui::test]
+fn dragging_a_root_reorders_the_workspace_folders(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-explorer-root-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "one", "two", "three"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three" }] }"#).unwrap();
+    let workspace = Workspace::open(file.clone());
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.skip_dialogs = true;
+        workbench
+    });
+    cx.run_until_parked();
+    let folders = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+    // Root rows are 22px from y 96: one, two, three.
+    let drag = |from, to, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(px(120.), px(140.)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        let root_drop = workbench.read_with(cx, |workbench, _| workbench.explorer.root_drop.clone().map(|drop| (drop.target.map(|target| super::file_name(&target)), drop.after)));
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        root_drop
+    };
+    // A folder change restarts the file watcher, whose thread reports to the test scheduler.
+    cx.executor().allow_parking();
+    // The first folder stays: changing it restarts the extension host.
+    assert_eq!(drag(point(px(120.), px(151.)), point(px(120.), px(121.)), cx), Some((Some("two".into()), false)));
+    assert_eq!(folders(cx), ["one", "three", "two"]);
+    assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(400.)), cx), Some((None, true)));
+    assert_eq!(folders(cx), ["one", "two", "three"]);
+    assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(158.)), cx), Some((Some("three".into()), true)));
+    assert_eq!(folders(cx), ["one", "three", "two"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `contributes.menus` `explorer/context` items show by the right-clicked row's resource keys.
 #[gpui::test]
 fn extension_items_follow_the_right_clicked_rows_resource(cx: &mut TestAppContext) {

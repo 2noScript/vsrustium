@@ -45,6 +45,8 @@ pub struct ExplorerState {
     pub edit: Option<ExplorerEdit>,
     /// The folder a drag over the tree would drop into; it and its rows draw `list.dropBackground`.
     pub drop_target: Option<PathBuf>,
+    /// Where dragged workspace roots would go (explorerViewer.ts `doHandleRootDrop`).
+    pub root_drop: Option<RootDrop>,
     expand_timer: Option<Task<()>>,
     pub scroll: ScrollHandle,
     pub find: ExplorerFind,
@@ -61,9 +63,17 @@ pub struct ExplorerEdit {
     _blur: Subscription,
 }
 
+/// The root under the pointer and whether the drop goes after it (`ListViewTargetSector` CENTER_BOTTOM or BOTTOM);
+/// with no root the roots go to the end.
+#[derive(Clone, PartialEq)]
+pub struct RootDrop {
+    pub target: Option<PathBuf>,
+    pub after: bool,
+}
+
 impl ExplorerState {
     pub fn new(cx: &mut gpui::App) -> Self {
-        ExplorerState { focus: cx.focus_handle(), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, expand_timer: None, scroll: ScrollHandle::new(), find: ExplorerFind::new(cx), type_navigation: Default::default() }
+        ExplorerState { focus: cx.focus_handle(), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, root_drop: None, expand_timer: None, scroll: ScrollHandle::new(), find: ExplorerFind::new(cx), type_navigation: Default::default() }
     }
 }
 
@@ -866,11 +876,11 @@ impl Workbench {
     /// folders do not move.
     pub(super) fn explorer_drag(&self, path: &Path) -> Option<DraggedItems> {
         let tree = self.folder.as_ref()?;
-        if tree.is_root(path) || self.setting("explorer.enableDragAndDrop") != json!(true) {
+        if !tree.shows_roots() && tree.is_root(path) || self.setting("explorer.enableDragAndDrop") != json!(true) {
             return None;
         }
         let paths = match tree.selected.iter().any(|selected| selected == path) {
-            true => tree.context(true, false).into_iter().filter(|stat| !tree.is_root(stat)).collect(),
+            true => tree.context(true, false),
             false => vec![path.to_path_buf()],
         };
         Some(DraggedItems {
@@ -883,9 +893,17 @@ impl Workbench {
 
     /// `handleDragOver` with the pointer over `over`, or over the empty area below the rows: the folder it drops into
     /// (a file drops into its folder, the empty area into the last workspace folder), unless that would move an item
-    /// onto itself, into its own folder or below itself.
-    pub(super) fn explorer_drag_over(&mut self, over: Option<&Path>, items: &DraggedItems, window: &mut Window, cx: &mut Context<Self>) {
+    /// onto itself, into its own folder or below itself. Roots alone reorder: over a root, before or after it by
+    /// `after` (the pointer in the row's lower half), over the empty area to the end.
+    pub(super) fn explorer_drag_over(&mut self, over: Option<&Path>, after: bool, items: &DraggedItems, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.folder.as_ref() else { return };
+        let root_drop = RootDrop { target: over.filter(|path| tree.is_root(path)).map(Path::to_path_buf), after };
+        if items.paths.iter().all(|path| tree.is_root(path)) {
+            let accepted = over.is_none() || root_drop.target.is_some();
+            self.set_explorer_root_drop(accepted.then_some(root_drop), cx);
+            return self.set_explorer_drop_target(None, over, window, cx);
+        }
+        let tree = self.folder.as_ref().expect("checked above");
         let copy = window.modifiers().alt;
         let target = match over {
             Some(path) => tree.folder_for(path),
@@ -897,13 +915,15 @@ impl Workbench {
                 None => return self.set_explorer_drop_target(None, over, window, cx),
             },
         };
-        let rejected = items.paths.iter().any(|source| *source == target || (!copy && source.parent() == Some(&target)) || target.starts_with(source));
+        let rejected = items.paths.iter().filter(|source| !tree.is_root(source)).any(|source| *source == target || (!copy && source.parent() == Some(&target)) || target.starts_with(source));
+        self.set_explorer_root_drop((!rejected).then_some(root_drop), cx);
         self.set_explorer_drop_target((!rejected).then_some(target), over, window, cx);
     }
 
     /// `handleDragOver` for files dragged in from another app (`NativeDragAndDropData`): always a copy, into the
     /// folder under the pointer or the last workspace folder.
     pub(super) fn explorer_external_drag_over(&mut self, over: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_explorer_root_drop(None, cx);
         let Some(tree) = self.folder.as_ref() else { return };
         let target = match over {
             _ if self.setting("explorer.enableDragAndDrop") != json!(true) => None,
@@ -911,6 +931,13 @@ impl Workbench {
             None => last_root(tree),
         };
         self.set_explorer_drop_target(target, over, window, cx);
+    }
+
+    fn set_explorer_root_drop(&mut self, root_drop: Option<RootDrop>, cx: &mut Context<Self>) {
+        if self.explorer.root_drop != root_drop {
+            self.explorer.root_drop = root_drop;
+            cx.notify();
+        }
     }
 
     /// A collapsed folder held under the pointer for 500ms expands (`autoExpand`).
@@ -973,7 +1000,7 @@ impl Workbench {
                         if event.bounds.contains(&event.event.position) {
                             cx.stop_propagation();
                             let items = event.drag(cx).clone();
-                            workbench.explorer_drag_over(Some(&over), &items, window, cx);
+                            workbench.explorer_drag_over(Some(&over), false, &items, window, cx);
                         }
                     }))
                     .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, window, cx| {
@@ -995,27 +1022,47 @@ impl Workbench {
         }
     }
 
-    /// `handleExplorerDrop`: Alt copies, otherwise the items move after `explorer.confirmDragAndDrop` asks.
+    /// `handleExplorerDrop`: Alt copies, otherwise the items move after `explorer.confirmDragAndDrop` asks; dragged
+    /// roots reorder first (`doHandleRootDrop`).
     pub(super) fn explorer_drop(&mut self, items: &DraggedItems, window: &mut Window, cx: &mut Context<Self>) {
         self.explorer.expand_timer = None;
-        let Some(target) = self.explorer.drop_target.take() else { return };
+        let target = self.explorer.drop_target.take();
+        let root_drop = self.explorer.root_drop.take();
+        let Some(tree) = self.folder.as_ref() else { return };
         cx.notify();
         let copy = window.modifiers().alt;
-        let sources: Vec<PathBuf> = items.paths.iter().filter(|stat| !items.paths.iter().any(|other| other != *stat && stat.starts_with(other))).cloned().collect();
+        let distinct: Vec<PathBuf> = items.paths.iter().filter(|stat| !items.paths.iter().any(|other| other != *stat && stat.starts_with(other))).cloned().collect();
+        let (roots, sources): (Vec<PathBuf>, Vec<PathBuf>) = distinct.iter().cloned().partition(|stat| tree.is_root(stat));
+        let accepted = match sources.is_empty() {
+            true => root_drop.is_some(),
+            false => target.is_some(),
+        };
+        if !accepted {
+            return;
+        }
+        let root_name = |root: &Path| tree.workspace.folders.iter().find(|folder| folder.path == root).map_or_else(|| file_name(root), |folder| folder.name.clone());
+        let target_name = target.as_deref().map(file_name).unwrap_or_default();
+        let (message, detail) = match distinct.as_slice() {
+            [_, _, ..] if sources.is_empty() => ("Are you sure you want to change the order of multiple root folders in your workspace?".to_string(), None),
+            [_, _, ..] => (format!("Are you sure you want to move the following {} files into '{target_name}'?", distinct.len()), Some(file_actions::file_names_message(&distinct.iter().map(|stat| file_name(stat)).collect::<Vec<_>>()))),
+            [item] if roots.is_empty() => (format!("Are you sure you want to move '{}' into '{target_name}'?", file_name(item)), None),
+            [root] => (format!("Are you sure you want to change the order of root folder '{}' in your workspace?", root_name(root)), None),
+            _ => return,
+        };
         let confirm_move = !copy && self.setting("explorer.confirmDragAndDrop") == json!(true);
         let naming = self.incremental_naming();
         let confirm_undo = self.setting("explorer.confirmUndo");
-        let target_name = file_name(&target);
         cx.spawn_in(window, async move |workbench, cx| {
-            if confirm_move {
-                let (message, detail) = match sources.as_slice() {
-                    [source] => (format!("Are you sure you want to move '{}' into '{target_name}'?", file_name(source)), None),
-                    _ => (format!("Are you sure you want to move the following {} files into '{target_name}'?", sources.len()), Some(file_actions::file_names_message(&sources.iter().map(|source| file_name(source)).collect::<Vec<_>>()))),
-                };
-                if !confirm_or_stop_asking(&workbench, cx, PromptLevel::Info, message, detail, "Move", "explorer.confirmDragAndDrop").await {
-                    return;
+            if confirm_move && !confirm_or_stop_asking(&workbench, cx, PromptLevel::Info, message, detail, "Move", "explorer.confirmDragAndDrop").await {
+                return;
+            }
+            if let Some(root_drop) = root_drop.filter(|_| !roots.is_empty()) {
+                let reordered = workbench.update_in(cx, |workbench, window, cx| workbench.reorder_workspace_roots(&roots, &root_drop, window, cx));
+                if let Ok(Err(error)) = reordered {
+                    notify_error(&workbench, cx, error).await;
                 }
             }
+            let Some(target) = target.filter(|_| !sources.is_empty()) else { return };
             let suffix = label_suffix(&sources);
             let result = match copy {
                 true => {
@@ -1071,6 +1118,40 @@ impl Workbench {
         .detach();
     }
 
+    /// explorerViewer.ts `doHandleRootDrop`: the roots move before or after the target root, or to the end, with
+    /// every folder written back with its name.
+    fn reorder_workspace_roots(&mut self, roots: &[PathBuf], root_drop: &RootDrop, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let folders = self.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
+        let mut target_index = None;
+        let mut source_indices = Vec::new();
+        let mut kept = Vec::new();
+        let mut moved = Vec::new();
+        for (index, folder) in folders.into_iter().enumerate() {
+            if root_drop.target.as_ref() == Some(&folder.path) {
+                target_index = Some(index);
+            }
+            let data = (folder.path.clone(), Some(folder.name));
+            match roots.contains(&folder.path) {
+                true => {
+                    source_indices.push(index);
+                    moved.push(data);
+                }
+                false => kept.push(data),
+            }
+        }
+        let mut at = target_index.map_or(kept.len(), |index| index + usize::from(root_drop.after));
+        if target_index.is_some() {
+            for source_index in source_indices {
+                if source_index < at {
+                    at -= 1;
+                }
+            }
+        }
+        let at = at.min(kept.len());
+        kept.splice(at..at, moved);
+        self.update_workspace_folders(0, kept.len(), kept, window, cx)
+    }
+
     /// The tree below its last row. A drop there has no target row (explorerViewer.ts `drop`), so it goes into the
     /// last workspace folder; with no root rows that folder is the whole list, highlighted here too.
     pub(super) fn explorer_empty_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1083,7 +1164,7 @@ impl Workbench {
             .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<DraggedItems>, window, cx| {
                 if event.bounds.contains(&event.event.position) {
                     let items = event.drag(cx).clone();
-                    workbench.explorer_drag_over(None, &items, window, cx);
+                    workbench.explorer_drag_over(None, true, &items, window, cx);
                 }
             }))
             .on_drag_move(cx.listener(|workbench, event: &DragMoveEvent<ExternalPaths>, window, cx| {
