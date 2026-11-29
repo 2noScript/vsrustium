@@ -459,8 +459,10 @@ fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
     }
     use PartStop::{Copy, Verbosity};
     let part = |index: usize| [Some((index, None)), Some((index, Some(Verbosity(1)))), Some((index, Some(Verbosity(-1)))), Some((index, Some(Copy)))];
-    let forward: Vec<_> = part(0).into_iter().chain(part(1)).chain([Some((1, Some(Copy)))]).collect();
-    let backward: Vec<_> = forward[..7].iter().rev().copied().chain([None, None]).collect();
+    let parts: Vec<_> = part(0).into_iter().chain(part(1)).collect();
+    // Tab past the last element leaves the hover for the stop after the editor; Shift+Tab comes back in at its end.
+    let forward: Vec<_> = parts.iter().copied().chain([None]).collect();
+    let backward: Vec<_> = parts.iter().rev().copied().chain([None]).collect();
     assert_eq!(moves, [forward, backward].concat());
     cx.simulate_keystrokes("tab tab tab tab tab");
     assert_eq!(focused_part(&workbench, cx), Some(1));

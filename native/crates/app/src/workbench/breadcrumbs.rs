@@ -32,7 +32,7 @@ pub(super) struct Breadcrumbs {
 
 impl Breadcrumbs {
     pub fn new(cx: &mut gpui::App) -> Self {
-        Self { focus: cx.focus_handle(), focused: None, picker: None, item_bounds: Rc::default() }
+        Self { focus: cx.focus_handle().tab_stop(true), focused: None, picker: None, item_bounds: Rc::default() }
     }
 }
 

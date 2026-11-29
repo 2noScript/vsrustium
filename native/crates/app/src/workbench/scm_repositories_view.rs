@@ -44,7 +44,7 @@ pub struct RepositoriesView {
 impl RepositoriesView {
     pub fn new(cx: &mut App) -> Self {
         Self {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             toggled: HashSet::new(),
             explorer_toggled: HashSet::new(),
             restored: HashSet::new(),

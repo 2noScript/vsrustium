@@ -495,11 +495,12 @@ impl Workbench {
     }
 
     /// Tab in the hover, in DOM order: the container, then each rendered part (its `tabIndex = 0`) followed by the
-    /// focusable elements inside it.
-    /// shortcut: Tab stops at the hover's ends where the browser moves on to the page's next element; port that once
-    /// the editor's overflow widgets join the workbench's tab order.
-    pub(super) fn tab_in_content_hover(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.content_hover.shown.as_ref().map_or(0, hover_parts_count);
+    /// focusable elements inside it. From outside, Shift+Tab enters at the last element
+    /// (a Tab in the editor's text hides the hover, contentHoverController.ts `_onKeyDown`).
+    /// False at the hover's ends, where the focus leaves it (`move_tab_focus`).
+    pub(super) fn tab_in_content_hover(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = &self.content_hover.shown else { return false };
+        let count = hover_parts_count(shown);
         let mut order = vec![None];
         for index in 0..count {
             order.push(Some((index, None)));
@@ -508,12 +509,14 @@ impl Workbench {
             }
         }
         let current = self.focused_hover_part_index(window).map(|index| (index, self.focused_hover_stop(window).map(|(_, stop)| stop)));
-        let Some(position) = order.iter().position(|element| *element == current) else { return };
-        let next = match backwards {
-            true => position.checked_sub(1),
-            false => Some(position + 1).filter(|&next| next < order.len()),
+        let position = order.iter().position(|element| *element == current).filter(|_| self.content_hover_focused(window));
+        let next = match (position, backwards) {
+            (None, false) => None,
+            (None, true) => Some(order.len() - 1),
+            (Some(position), true) => position.checked_sub(1),
+            (Some(position), false) => Some(position + 1).filter(|&next| next < order.len()),
         };
-        let Some(next) = next else { return };
+        let Some(next) = next else { return false };
         match order[next] {
             Some((index, stop)) => {
                 self.content_hover.focused_stop = stop.map(|stop| (index, stop));
@@ -522,6 +525,7 @@ impl Workbench {
             None => window.focus(&self.content_hover_focus, cx),
         }
         cx.notify();
+        true
     }
 
     /// The part holding the focus and the element inside it that has it.

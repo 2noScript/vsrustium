@@ -35,6 +35,7 @@ const keys: Record<string, { key: string; code: string; windowsVirtualKeyCode: n
 	J: { key: 'j', code: 'KeyJ', windowsVirtualKeyCode: 74 },
 	Comma: { key: ',', code: 'Comma', windowsVirtualKeyCode: 188 },
 	Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 },
+	Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
 };
 // CDP `modifiers` bits, for keys written as `shift+alt+F12`.
 const modifierBits: Record<string, number> = { alt: 1, ctrl: 2, meta: 4, shift: 8 };

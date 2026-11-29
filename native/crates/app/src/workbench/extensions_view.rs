@@ -246,8 +246,8 @@ impl ExtensionsViewlet {
         ExtensionsViewlet {
             search: InputBox::default(),
             search_view: InputView::default(),
-            search_focus: cx.focus_handle(),
-            list_focus: cx.focus_handle(),
+            search_focus: cx.focus_handle().tab_stop(true),
+            list_focus: cx.focus_handle().tab_stop(true),
             panes: Vec::new(),
             builtins: Vec::new(),
             user: None,
