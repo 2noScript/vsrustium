@@ -15,9 +15,10 @@ use super::snippet_completions::SNIPPET_PROVIDER;
 use super::tab_completion::TAB_COMPLETION_PROVIDER;
 use super::snippet_controller::{SNIPPET_CHOICE_PROVIDER, SnippetInsert};
 use crate::commands::Outcome;
-use crate::editor::{EditReason, OpenEditor, Position, Selection, utf16_column, word_at};
+use crate::editor::{EditReason, OpenEditor, Position, Selection, pattern_words, utf16_column, word_definition};
 use crate::filters::FuzzyScoreOptions;
 use crate::language_features::Candidate;
+use crate::languages::Languages;
 use crate::suggest::memory::Memory;
 use crate::suggest::word_distance::WordDistance;
 use crate::suggest::{CompletionItem, CompletionModel, INSERT_AS_SNIPPET, KIND_TEXT, LineContext, SnippetSort, compare_provided};
@@ -303,7 +304,7 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return false };
         let head = editor.selection().head;
         let text = &editor.document().lines[head.line];
-        let Some(word) = word_at(text, head.column) else { return false };
+        let Some(word) = editor.document().word_at(&self.languages, head.line, head.column) else { return false };
         if word.end != head.column && word.start + 1 != head.column {
             return false;
         }
@@ -346,11 +347,11 @@ impl Workbench {
         }
     }
 
-    fn line_context(editor: &OpenEditor) -> Context_ {
+    fn line_context(editor: &OpenEditor, languages: &Languages) -> Context_ {
         let head = editor.selection().head;
         let text = &editor.document().lines[head.line];
         let leading_line_content: String = text.chars().take(head.column).collect();
-        let (leading_word_start, leading_word) = match word_at(text, head.column) {
+        let (leading_word_start, leading_word) = match editor.document().word_at(languages, head.line, head.column) {
             Some(word) if word.start < head.column => (word.start, text.chars().skip(word.start).take(head.column - word.start).collect()),
             _ => (head.column, String::new()),
         };
@@ -360,7 +361,7 @@ impl Workbench {
     /// `trigger`: asks the providers in `orderedGroups`, a group at a time until one gives items.
     pub(super) fn trigger_suggest(&mut self, options: TriggerOptions, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
-        let context = Self::line_context(editor);
+        let context = Self::line_context(editor, &self.languages);
         let model_id = editor.model_id;
         let line_suffix = editor.document().lines[context.line].chars().count() - context.column;
         self.cancel_suggest(options.retrigger, cx);
@@ -479,11 +480,11 @@ impl Workbench {
         }
         let snippet_sort = snippet_sort(&self.suggest_setting(editor, "editor.snippetSuggestions"));
         items.sort_by(|a, b| compare_provided(a, b, snippet_sort));
-        let context = Self::line_context(editor);
+        let context = Self::line_context(editor, &self.languages);
         let filter_graceful = self.suggest_setting(editor, "editor.suggest.filterGraceful") != Value::Bool(false);
         let fuzzy_options = FuzzyScoreOptions { first_match_can_be_weak: self.suggest_setting(editor, "editor.suggest.matchOnWordStartOnly") == Value::Bool(false), ..FuzzyScoreOptions::default() };
         let word_distance = match self.suggest_setting(editor, "editor.suggest.localityBonus") == Value::Bool(true) {
-            true => WordDistance::new(&editor.document().lines, position, editor.bracket_selection_ranges(&self.languages, Position::new(position.line, position.column + 1))),
+            true => WordDistance::new(&editor.document(), &self.languages, position, editor.bracket_selection_ranges(&self.languages, Position::new(position.line, position.column + 1))),
             false => None,
         };
         let session = self.suggest.session.as_mut().expect("checked above");
@@ -495,7 +496,7 @@ impl Workbench {
     /// `_refilterCompletionItems`.
     fn refilter_suggest(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
-        let context = Self::line_context(editor);
+        let context = Self::line_context(editor, &self.languages);
         if let Some(session) = self.suggest.session.as_mut() {
             session.options.refilter = true;
         }
@@ -564,13 +565,15 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let selection_mode = self.suggest_setting(editor, "editor.suggest.selectionMode");
         let head = editor.selection().head;
-        let (language, line) = (editor.document().language_id.clone(), editor.document().lines[head.line].clone());
         let session = self.suggest.session.as_mut().expect("a session suggests");
         let options = session.options.clone();
         session.model.as_mut().expect("a model suggests").items();
         let items = self.suggest_items();
         // `_selectors`: the inline completions' preselector (priority 100) before the memory's.
-        let index = self.inline_completion_preselect(items).unwrap_or_else(|| self.suggest.memory.as_ref().expect("suggest_memory loaded it").select(&language, &line, head.column, items));
+        let index = self.inline_completion_preselect(items).unwrap_or_else(|| {
+            let editor = self.editors.active().expect("checked above");
+            self.suggest.memory.as_ref().expect("suggest_memory loaded it").select(&editor.document(), &self.languages, head, items)
+        });
         let no_focus = options.auto
             && match selection_mode.as_str().unwrap_or("always") {
                 "never" => true,
@@ -603,8 +606,7 @@ impl Workbench {
         self.load_suggest_memory();
         let Some(editor) = self.editors.active() else { return };
         let head = editor.selection().head;
-        let line = &editor.document().lines[head.line];
-        self.suggest.memory.as_mut().expect("loaded above").memorize(&editor.document().language_id, line, head.column, item);
+        self.suggest.memory.as_mut().expect("loaded above").memorize(&editor.document(), &self.languages, head, item);
         self.suggest.persist_memory = Some(cx.spawn(async |workbench, cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let _ = workbench.update(cx, |workbench, _| workbench.save_suggest_memory());
@@ -675,7 +677,7 @@ impl Workbench {
             return Value::Null;
         }
         let text = &editor.document().lines[head.line];
-        let word = word_at(text, head.column);
+        let word = editor.document().word_at(&self.languages, head.line, head.column);
         let current: Option<String> = word.clone().map(|word| text.chars().skip(word.start).take(word.len()).collect());
         let mut models = vec![editor];
         if mode != "currentDocument" {
@@ -685,11 +687,13 @@ impl Workbench {
                 }
             }
         }
+        let pattern = word_definition(&self.languages, &editor.document().language_id);
         let mut seen: Vec<String> = Vec::new();
         let mut known = std::collections::HashSet::new();
         'models: for model in models {
             for line in &model.document().lines {
-                for word in line_words(line) {
+                for word in pattern_words(pattern, line) {
+                    let word: String = line.chars().skip(word.start).take(word.len()).collect();
                     if current.as_deref() == Some(word.as_str()) || word.parse::<f64>().is_ok() || !known.insert(word.clone()) {
                         continue;
                     }
@@ -906,22 +910,6 @@ pub(super) struct InsertFlags {
     pub alternative_overwrite: bool,
 }
 
-/// The words of a line as the default word pattern splits it.
-fn line_words(line: &str) -> Vec<String> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut words = Vec::new();
-    let mut column = 0;
-    while column < chars.len() {
-        match word_at(line, column).filter(|word| word.start == column) {
-            Some(word) => {
-                words.push(chars[word.clone()].iter().collect());
-                column = word.end;
-            }
-            None => column += 1,
-        }
-    }
-    words
-}
 
 fn memory_key(memory: &Memory) -> String {
     format!("suggest/memories/{}", memory.name())

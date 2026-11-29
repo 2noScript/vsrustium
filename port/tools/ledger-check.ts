@@ -1,0 +1,77 @@
+#!/usr/bin/env bun
+// Checks that port/ledger.md's Work and Units tables agree; prints each disagreement and exits 1 if any.
+// Run after editing the ledger: bun port/tools/ledger-check.ts
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const [head, unitsTable] = readFileSync(join(import.meta.dir, '../../port/ledger.md'), 'utf8').split('\n## Units');
+const rowsOf = (table: string) => table.split('\n').filter(line => line.startsWith('| ') && !line.startsWith('|---')).slice(1);
+
+const workStatuses = ['open', 'in progress', 'waiting on Artur', 'later', 'done', 'decided'];
+const unitStatuses = ['todo', 'stub', 'ported', 'verified', 'removed', 'n/a'];
+const gapClasses = ['1', '2', '3', 'scheduling', 'linux'];
+const unfinished = (status: string) => ['ported', 'todo', 'stub'].includes(status);
+const errors: string[] = [];
+
+const milestones = new Map<string, string>();
+for (const line of rowsOf(head.split('\n## Work')[1])) {
+	const [area, item, status] = line.slice(1, -1).split('|').map(cell => cell.trim());
+	if (!workStatuses.includes(status)) {
+		errors.push(`Work ${item}: unknown status "${status}"`);
+	}
+	if (area === 'Milestones') {
+		milestones.set(item.match(/^M\d+/)![0], status);
+	}
+}
+
+// Evidence may hold `|` (MOCHA_GREP alternations), so the row ends at the last cell.
+const unitsOf = new Map<string, string[]>();
+for (const line of rowsOf(unitsTable)) {
+	const match = line.match(/^\| (\S+) \| [^|]+ \| (M\d+)? ?\| (\S+) \| ([^|]*?) ?\| .* \|$/);
+	if (!match) {
+		errors.push(`unit row does not parse: ${line.slice(0, 80)}`);
+		continue;
+	}
+	const [, id, milestone, status, gapCell] = match;
+	const gaps = gapCell ? gapCell.split(' <br> ') : [];
+	if (!unitStatuses.includes(status)) {
+		errors.push(`\`${id}\`: unknown status "${status}"`);
+	}
+	if (milestone && !milestones.has(milestone)) {
+		errors.push(`\`${id}\`: ${milestone} is not a Work milestone row`);
+	}
+	if (milestone) {
+		unitsOf.set(milestone, [...(unitsOf.get(milestone) ?? []), status]);
+	}
+	if (unfinished(status) && !milestone) {
+		errors.push(`\`${id}\` (${status}) has no milestone`);
+	}
+	if (status === 'ported' && gaps.length === 0) {
+		errors.push(`\`${id}\`: ported with no open gap`);
+	}
+	for (const gap of gaps) {
+		const gapClass = gap.match(/^\[(\S+)(?: [SML])?\] /)?.[1];
+		if (!gapClass || !gapClasses.includes(gapClass)) {
+			errors.push(`\`${id}\`: gap without a known [class size]: ${gap.slice(0, 60)}`);
+		}
+		if (gapClass === '3' && !unfinished(status)) {
+			errors.push(`\`${id}\`: an open class 3 gap, but the row is ${status}`);
+		}
+	}
+}
+
+for (const [milestone, status] of milestones) {
+	const units = unitsOf.get(milestone) ?? [];
+	const open = units.filter(unfinished).length;
+	if (status === 'done' && open > 0) {
+		errors.push(`${milestone}: done, but ${open} of its unit rows are not verified`);
+	}
+	if (status !== 'done' && units.length > 0 && open === 0) {
+		errors.push(`${milestone}: ${status}, but every unit row is verified, removed or n/a`);
+	}
+}
+
+for (const error of errors) {
+	console.log(error);
+}
+process.exit(errors.length > 0 ? 1 : 0);

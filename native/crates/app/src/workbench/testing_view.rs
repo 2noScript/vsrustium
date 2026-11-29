@@ -42,6 +42,22 @@ pub fn state_icon(state: ResultState) -> (&'static str, &'static str) {
 }
 
 impl Workbench {
+    /// testingExplorerView.ts `renderActivityBadge`: the spinner while a run is live, else the newest result's count
+    /// of `testing.countBadge` (failed by default) when not zero. Continuous runs are not ported, so no watch icon.
+    pub(super) fn testing_badge(&self) -> Option<super::activity::Badge> {
+        if self.testing.is_running() {
+            return Some(super::activity::Badge::Icon("loading~spin"));
+        }
+        let last = self.testing.results.first()?;
+        let count = match self.setting("testing.countBadge").as_str() {
+            Some("off") => return None,
+            Some("passed") => last.count(ResultState::Passed),
+            Some("skipped") => last.count(ResultState::Skipped),
+            _ => last.count(ResultState::Errored) + last.count(ResultState::Failed),
+        };
+        (count > 0).then_some(super::activity::Badge::Number(count as u64))
+    }
+
     pub(super) fn register_testing_commands(&mut self) {
         self.commands.register("workbench.view.testing", |workbench, _, _, cx| {
             workbench.side_bar_view = super::search_view::SideBarView::Testing;

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px, relative, svg};
+use gpui::{Animation, AnimationExt, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder, px, relative, svg};
 use serde_json::Value;
 
 use super::Workbench;
@@ -32,6 +32,16 @@ fn progress_icon_path() -> &'static str {
 pub(super) enum Badge {
     Number(u64),
     Progress,
+    /// `IconBadge`: a codicon id, `~spin` turning it.
+    Icon(&'static str),
+}
+
+/// What an activity bar item's badge shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum BadgeContent {
+    Progress,
+    Icon(&'static str),
+    Text(String),
 }
 
 /// A container's `ProgressBadge` from a running `withProgress`: shown after its delay, kept its minimum time.
@@ -62,22 +72,25 @@ pub(super) struct Activities {
     bars: HashMap<u64, ScopedProgress>,
 }
 
-/// compositeBarActions.ts `getVisibleBadges` and `updateActivity`: progress wins over numbers; numbers add up and
-/// show as `1K`, `1K+` past 999. `None` shows no badge.
-pub(super) fn visible_badge(badges: &[Badge]) -> Option<Option<String>> {
+/// compositeBarActions.ts `getVisibleBadges` and `updateActivity`: progress wins over icons, icons over numbers (the
+/// first icon shows); numbers add up and show as `1K`, `1K+` past 999. `None` shows no badge.
+pub(super) fn visible_badge(badges: &[Badge]) -> Option<BadgeContent> {
     if badges.contains(&Badge::Progress) {
-        return Some(None);
+        return Some(BadgeContent::Progress);
+    }
+    if let Some(icon) = badges.iter().find_map(|badge| if let Badge::Icon(icon) = badge { Some(*icon) } else { None }) {
+        return Some(BadgeContent::Icon(icon));
     }
     let total: u64 = badges.iter().map(|badge| if let Badge::Number(number) = badge { *number } else { 0 }).sum();
     if total == 0 {
         return None;
     }
     if total <= 999 {
-        return Some(Some(total.to_string()));
+        return Some(BadgeContent::Text(total.to_string()));
     }
     let thousands = total as f64 / 1000.;
     let floor = thousands.floor();
-    Some(Some(if thousands > floor { format!("{floor}K+") } else { format!("{floor}K") }))
+    Some(BadgeContent::Text(if thousands > floor { format!("{floor}K+") } else { format!("{floor}K") }))
 }
 
 impl Workbench {
@@ -117,6 +130,7 @@ impl Workbench {
             "workbench.view.explorer" => badges.push(Badge::Number(self.dirty_working_copy_count())),
             "workbench.view.scm" => badges.push(Badge::Number(self.scm_badge())),
             "workbench.view.extensions" => badges.push(Badge::Number(self.extensions_badge().map_or(0, |(count, _)| count as u64))),
+            "workbench.view.testing" => badges.extend(self.testing_badge()),
             _ => {}
         }
         badges
@@ -126,8 +140,7 @@ impl Workbench {
         Some(self.activity_badge(visible_badge(&self.container_badges(container))?))
     }
 
-    /// A number badge, or the progress badge for `None`.
-    pub(super) fn activity_badge(&self, content: Option<String>) -> Div {
+    pub(super) fn activity_badge(&self, content: BadgeContent) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
         let badge = div()
             .absolute()
@@ -142,8 +155,23 @@ impl Workbench {
             .text_color(foreground)
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border));
         match content {
-            Some(text) => badge.min_w(px(16.)).px(px(4.)).text_size(px(9.)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(16.)).child(text),
-            None => badge.w(px(16.)).child(svg().external_path(progress_icon_path()).size(px(13.)).text_color(foreground).into_any_element()),
+            BadgeContent::Text(text) => badge.min_w(px(16.)).px(px(4.)).text_size(px(9.)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(16.)).child(text),
+            BadgeContent::Progress => badge.w(px(16.)).child(svg().external_path(progress_icon_path()).size(px(13.)).text_color(foreground).into_any_element()),
+            // activityaction.css `.badge .codicon.badge-content`: the 13px glyph; codicon-animations.css `spin`: one turn
+            // in 1.5s in 30 steps.
+            BadgeContent::Icon(icon) => {
+                let (name, spin) = icon.strip_suffix("~spin").map_or((icon, false), |name| (name, true));
+                let glyph = match spin {
+                    true => svg()
+                        .external_path(crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(name)).to_string_lossy().into_owned())
+                        .size(px(13.))
+                        .text_color(foreground)
+                        .with_animation("activity-badge-spin", Animation::new(Duration::from_millis(1500)).repeat(), |icon, delta| icon.with_transformation(Transformation::rotate(percentage((delta * 30.).floor() / 30.))))
+                        .into_any_element(),
+                    false => self.icon(name, 13., 13., foreground).into_any_element(),
+                };
+                badge.w(px(16.)).child(glyph)
+            }
         }
     }
 
@@ -246,20 +274,21 @@ impl Workbench {
 
 #[cfg(test)]
 mod tests {
-    use super::{Badge, visible_badge};
+    use super::{Badge, BadgeContent, visible_badge};
 
     #[test]
     fn progress_wins_and_numbers_add_up() {
-        assert_eq!(visible_badge(&[Badge::Number(2), Badge::Progress]), Some(None));
-        assert_eq!(visible_badge(&[Badge::Number(2), Badge::Number(3)]), Some(Some("5".into())));
+        assert_eq!(visible_badge(&[Badge::Number(2), Badge::Progress]), Some(BadgeContent::Progress));
+        assert_eq!(visible_badge(&[Badge::Number(2), Badge::Icon("loading~spin")]), Some(BadgeContent::Icon("loading~spin")));
+        assert_eq!(visible_badge(&[Badge::Number(2), Badge::Number(3)]), Some(BadgeContent::Text("5".into())));
         assert_eq!(visible_badge(&[Badge::Number(0)]), None);
         assert_eq!(visible_badge(&[]), None);
     }
 
     #[test]
     fn numbers_past_999_show_thousands() {
-        assert_eq!(visible_badge(&[Badge::Number(999)]), Some(Some("999".into())));
-        assert_eq!(visible_badge(&[Badge::Number(1000)]), Some(Some("1K".into())));
-        assert_eq!(visible_badge(&[Badge::Number(1500)]), Some(Some("1K+".into())));
+        assert_eq!(visible_badge(&[Badge::Number(999)]), Some(BadgeContent::Text("999".into())));
+        assert_eq!(visible_badge(&[Badge::Number(1000)]), Some(BadgeContent::Text("1K".into())));
+        assert_eq!(visible_badge(&[Badge::Number(1500)]), Some(BadgeContent::Text("1K+".into())));
     }
 }

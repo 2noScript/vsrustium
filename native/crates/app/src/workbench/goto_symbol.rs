@@ -9,7 +9,7 @@ use super::Workbench;
 use super::editor_message::MessagePart;
 use super::host_requests::uri_parts;
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, Position, utf16_column, word_at};
+use crate::editor::{OpenEditor, Position, utf16_column};
 use crate::language_features::Candidate;
 use crate::references_model::{Location, ReferencesModel};
 
@@ -264,7 +264,7 @@ impl Workbench {
                     Some(message) => message,
                     None => return,
                 },
-                None => match word_at(&line, head.column) {
+                None => match editor.document().word_at(&self.languages, head.line, head.column) {
                     Some(word) => action.kind.no_result_word.replace("{0}", &line.chars().skip(word.start).take(word.len()).collect::<String>()),
                     None => action.kind.no_result.to_string(),
                 },

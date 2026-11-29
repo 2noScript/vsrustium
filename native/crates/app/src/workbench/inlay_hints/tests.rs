@@ -26,9 +26,10 @@ fn a_fixed_length_cuts_or_pads_the_label() {
 
 #[test]
 fn a_hint_after_a_word_attaches_after_it() {
-    let lines = vec!["let value = f(arg);".to_owned()];
-    let type_hint = hint_item(&lines, 1, json!({ "label": ": number", "position": { "lineNumber": 1, "column": 10 } }));
+    let languages = Languages::new(&[]);
+    let document = TextDocument::untitled(std::path::Path::new("Untitled-1"), "let value = f(arg);", Some("plaintext"), &languages, &crate::default_settings().lock().unwrap());
+    let type_hint = hint_item(&document, &languages, 1, json!({ "label": ": number", "position": { "lineNumber": 1, "column": 10 } }));
     assert_eq!((type_hint.position, type_hint.after), (Position::new(0, 9), true));
-    let parameter = hint_item(&lines, 1, json!({ "label": "x:", "position": { "lineNumber": 1, "column": 15 } }));
+    let parameter = hint_item(&document, &languages, 1, json!({ "label": "x:", "position": { "lineNumber": 1, "column": 15 } }));
     assert_eq!((parameter.position, parameter.after), (Position::new(0, 14), false));
 }

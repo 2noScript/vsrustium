@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::editor::{Indentation, expand_snippet, utf16_column, word_at};
+use crate::editor::{Indentation, TextDocument, expand_snippet, utf16_column};
 use crate::filters::is_pattern_in_word;
+use crate::languages::Languages;
 use crate::suggest::{INSERT_AS_SNIPPET, KIND_SNIPPET};
 use crate::theme::strip_jsonc;
 
@@ -346,12 +347,13 @@ pub fn filter_and_sort_snippets<'a>(snippets: Vec<&'a Snippet>, path: Option<&st
 }
 
 /// `SnippetCompletionProvider.provideCompletionItems` as an extension host completion list: `line` is the 0-based
-/// line, `column` the cursor's char column in `line_text`; `trigger_character` is set for a trigger-character
+/// line, `column` the cursor's char column in it; `trigger_character` is set for a trigger-character
 /// request; `snippets` are the selected and filtered ones, each item's `x` is its index in them.
-pub fn snippet_completions(line_text: &str, line: usize, column: usize, trigger_character: Option<&str>, auto_closing_pairs: &[(String, String)], snippets: &[&Snippet]) -> Value {
+pub fn snippet_completions(document: &TextDocument, languages: &Languages, line: usize, column: usize, trigger_character: Option<&str>, auto_closing_pairs: &[(String, String)], snippets: &[&Snippet]) -> Value {
+    let line_text = &document.lines[line];
     let line_low = lower_chars(line_text);
-    let word = word_at(line_text, column).unwrap_or(column..column);
-    let anchors = snippet_positions(line_text, word.clone(), &line_low[..word.end]);
+    let word = document.word_at(languages, line, column).unwrap_or(column..column);
+    let anchors = snippet_positions(document, languages, line, word.clone(), &line_low[..word.end]);
     let trigger_low = trigger_character.map(lower_chars).unwrap_or_default();
 
     let mut remaining: Vec<usize> = Vec::new();
@@ -452,13 +454,13 @@ fn escaped_code_block_fence(code: &str, language: &str) -> String {
 
 /// `_computeSnippetPositions`: every word start before the cursor's word, the char after each word, every other
 /// char, then the cursor's word; each with the lowercased line from there to the end of the cursor's word.
-fn snippet_positions<'a>(line_text: &str, word: std::ops::Range<usize>, line_with_word_low: &'a [char]) -> Vec<(usize, &'a [char])> {
+fn snippet_positions<'a>(document: &TextDocument, languages: &Languages, line: usize, word: std::ops::Range<usize>, line_with_word_low: &'a [char]) -> Vec<(usize, &'a [char])> {
     let tail = |start: usize| &line_with_word_low[start.min(line_with_word_low.len())..];
     let mut result = Vec::new();
     let mut column = 0;
     while column < word.start {
         result.push((column, tail(column)));
-        match word_at(line_text, column) {
+        match document.word_at(languages, line, column) {
             Some(found) => {
                 result.push((found.end, tail(found.end)));
                 column = found.end + 1;

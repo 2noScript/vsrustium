@@ -3,9 +3,12 @@ use serde_json::{Value, json};
 use super::*;
 use crate::suggest::{CompletionModel, KIND_KEYWORD, LineContext, SnippetSort};
 use crate::filters::FuzzyScoreOptions;
+use crate::languages::Languages;
 
-fn lines(text: &str) -> Vec<String> {
-    text.split('\n').map(String::from).collect()
+fn word_distance(text: &str, position: Position, ranges: Vec<Span>) -> Option<WordDistance> {
+    let languages = Languages::new(&[]);
+    let document = TextDocument::untitled(std::path::Path::new("Untitled-1"), text, Some("plaintext"), &languages, &crate::default_settings().lock().unwrap());
+    WordDistance::new(&document, &languages, position, ranges)
 }
 
 /// wordDistance.test.ts `createSuggestItem`: `overwrite_before` chars before `position` (0-based column) are replaced.
@@ -28,7 +31,7 @@ fn block_ranges() -> Vec<Span> {
 #[test]
 fn suggest_locality_bonus_can_boost_current_word_90515() {
     let position = Position::new(1, 1);
-    let distance = WordDistance::new(&lines("function abc(aa, ab){\na\n}"), position, block_ranges()).unwrap();
+    let distance = word_distance("function abc(aa, ab){\na\n}", position, block_ranges()).unwrap();
     let d1 = distance.distance(1, position, &item("a", 1, position));
     let d2 = distance.distance(1, position, &item("aa", 1, position));
     let d3 = distance.distance(1, position, &item("ab", 1, position));
@@ -38,10 +41,10 @@ fn suggest_locality_bonus_can_boost_current_word_90515() {
 
 #[test]
 fn equal_scores_sort_the_word_used_in_the_block_first() {
-    let text = lines("function f(){\n  near\n  \n}\nfar");
+    let text = "function f(){\n  near\n  \n}\nfar";
     let position = Position::new(2, 2);
     let ranges = vec![(Position::new(0, 14), Position::new(3, 1)), (Position::new(0, 13), Position::new(3, 2)), (Position::new(0, 1), Position::new(3, 2))];
-    let distance = WordDistance::new(&text, position, ranges);
+    let distance = word_distance(text, position, ranges);
     let items = vec![item("far", 0, position), item("near", 0, position)];
     let context = LineContext { leading_line_content: "  ".into(), character_count_delta: 0 };
     let mut model = CompletionModel::new(items, 2, context, true, SnippetSort::Inline, FuzzyScoreOptions::default(), distance);
@@ -52,10 +55,10 @@ fn equal_scores_sort_the_word_used_in_the_block_first() {
 #[test]
 fn a_moved_cursor_or_a_keyword_ends_the_bonus() {
     let position = Position::new(1, 1);
-    let distance = WordDistance::new(&lines("function abc(aa, ab){\na\n}"), position, block_ranges()).unwrap();
+    let distance = word_distance("function abc(aa, ab){\na\n}", position, block_ranges()).unwrap();
     assert_eq!(distance.distance(2, position, &item("aa", 1, position)), 0);
     let mut keyword = item("aa", 1, position);
     keyword.kind = KIND_KEYWORD;
     assert_eq!(distance.distance(1, position, &keyword), 2 << 20);
-    assert!(WordDistance::new(&lines("a"), Position::new(0, 1), Vec::new()).is_none());
+    assert!(word_distance("a", Position::new(0, 1), Vec::new()).is_none());
 }

@@ -338,6 +338,13 @@ impl Workbench {
         }
     }
 
+    /// replModel.ts `removeReplExpressions`: empties the session's console, the parent's when it merges with it.
+    pub(super) fn remove_repl_expressions(&mut self, session_id: &str) {
+        let owner = self.repl_owner(session_id);
+        let repl = std::mem::take(&mut self.debug.repl);
+        self.debug.repl = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != owner).collect();
+    }
+
     pub(super) fn debug_console_visible(&self) -> bool {
         self.panel_view_visible(DEBUG_PANEL_ID)
     }
@@ -594,6 +601,7 @@ mod tests {
     use std::path::Path;
 
     use gpui::TestAppContext;
+    use serde_json::Value;
 
     use super::*;
 
@@ -729,5 +737,78 @@ mod tests {
             assert_eq!(ids(workbench.repl_sessions()), ["c", "b"]);
             assert!(matches!(workbench.debug.repl[..], [ReplElement::Output { ref value, .. }] if value == "from c"));
         });
+    }
+
+    fn workbench_with_host(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, &mut gpui::VisualTestContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        (workbench, receiver, cx)
+    }
+
+    fn running(capabilities: Value) -> crate::debug::session::Session {
+        let mut session = crate::debug::session::Session::new("a".into(), 7, json!({ "type": "node", "name": "A", "request": "launch" }), json!({}), None, json!({}));
+        session.capabilities = capabilities;
+        session.initialized = true;
+        session
+    }
+
+    /// The `$sendDAMessage` requests and `$startDASession` session DTOs sent so far.
+    fn adapter_traffic(receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> (Vec<Value>, Vec<(Value, Value)>) {
+        let (mut requests, mut starts) = (Vec::new(), Vec::new());
+        for message in receiver.try_iter() {
+            match message.method {
+                "$sendDAMessage" => requests.push(message.args[1].clone()),
+                "$startDASession" => starts.push((message.args[0].clone(), message.args[1].clone())),
+                _ => {}
+            }
+        }
+        (requests, starts)
+    }
+
+    #[gpui::test]
+    fn an_adapter_restart_relaunches_the_same_session_and_keeps_its_console(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = workbench_with_host(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.sessions = vec![running(json!({}))];
+            workbench.debug.repl = vec![output("a", "before the restart")];
+            workbench.debug.focus.session = Some("a".into());
+            drop(workbench.restart_session("a".into(), Some(json!({ "port": 9229 })), window, cx));
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let (requests, starts) = adapter_traffic(&receiver);
+        assert_eq!(requests[0]["command"], "disconnect");
+        assert_eq!(requests[0]["arguments"], json!({ "restart": true, "terminateDebuggee": false }));
+        let [(handle, dto)] = &starts[..] else { panic!("one relaunch, got {starts:?}") };
+        assert_ne!(handle, &json!(7));
+        assert_eq!(dto["id"], "a");
+        assert_eq!(dto["configuration"]["__restart"], json!({ "port": 9229 }));
+        workbench.update(cx, |workbench, _| {
+            assert_eq!(workbench.debug.sessions.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["a"]);
+            assert!(matches!(workbench.debug.repl[..], [ReplElement::Output { ref value, .. }] if value == "before the restart"));
+        });
+    }
+
+    #[gpui::test]
+    fn the_restart_command_clears_the_console_and_sends_restart_when_the_adapter_supports_it(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = workbench_with_host(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.sessions = vec![running(json!({ "supportsRestartRequest": true }))];
+            workbench.debug.repl = vec![output("a", "before the restart")];
+            workbench.debug.focus.session = Some("a".into());
+            drop(workbench.execute_command("workbench.action.debug.restart", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        let (requests, starts) = adapter_traffic(&receiver);
+        assert_eq!(requests.iter().map(|request| request["command"].clone()).collect::<Vec<_>>(), [json!("restart")]);
+        assert_eq!(requests[0]["arguments"]["arguments"]["name"], "A");
+        assert!(starts.is_empty());
+        workbench.update(cx, |workbench, _| assert!(workbench.debug.repl.is_empty()));
     }
 }

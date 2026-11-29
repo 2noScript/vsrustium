@@ -603,7 +603,7 @@ impl Workbench {
         let text = match selection.is_empty() {
             true if allow_unselected_word => {
                 let line = &lines[selection.head.line];
-                let Some(word) = crate::editor::word_at(line, selection.head.column) else { return false };
+                let Some(word) = document.word_at(&self.languages, selection.head.line, selection.head.column) else { return false };
                 line.chars().skip(word.start).take(word.len()).collect()
             }
             true => return false,
