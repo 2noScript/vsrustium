@@ -338,18 +338,24 @@ impl Workbench {
             let view = self.generated_container_view(id).expect("a container with a view");
             let active = self.side_bar_view == SideBarView::Generated(id) && self.is_part_visible(Part::SideBar);
             let icon = if active { self.active_view_icon(view.icon) } else { self.icon(view.icon, 36., 24., inactive) };
-            items.push(self.action_bar_item("activity", id, icon.id(id), cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| {
-                if event.click_count() > 1 {
-                    return;
-                }
-                let toggles = active && workbench.setting("workbench.activityBar.iconClickBehavior") != "focus";
-                match toggles {
-                    true => workbench.set_part_hidden(Part::SideBar, true, cx),
-                    false => workbench.open_view_container_of(id, view.id, cx),
-                }
-            })));
+            items.push(self.action_bar_item("activity", id, icon.id(id), cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| workbench.generated_activity_item_clicked(active, id, event, cx))));
         }
         items
+    }
+
+    /// `activity_item_clicked` for a generated container, which has no open command.
+    pub(super) fn generated_activity_item_clicked(&mut self, active: bool, id: &'static str, event: &ClickEvent, cx: &mut Context<Self>) {
+        if event.click_count() > 1 {
+            return;
+        }
+        let toggles = active && self.setting("workbench.activityBar.iconClickBehavior") != "focus";
+        match toggles {
+            true => self.set_part_hidden(Part::SideBar, true, cx),
+            false => {
+                let view = self.generated_container_view(id).expect("a container with a view");
+                self.open_view_container_of(id, view.id, cx);
+            }
+        }
     }
 
     /// The pane of a view drawn outside its own container's code.
