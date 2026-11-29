@@ -190,3 +190,25 @@ fn testing_draws_contributed_views_as_panes_after_the_test_explorer(cx: &mut Tes
     assert!(cx.debug_bounds("pane-header-port.testView").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// viewsService.ts `registerOpenViewContainerAction`: an extension's side bar container is "View: Show <title>" in the
+/// Command Palette while one of its views is active (`viewContainer.<id>.enabled`).
+#[gpui::test]
+fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
+    let extension = scan_extension(&fixture, false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let labels = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().rows.iter().map(|row| row.item.label.clone()).collect::<Vec<_>>());
+    // set_tree_views runs twice, as after an install: the entry is not doubled.
+    assert_eq!(labels.iter().filter(|label| *label == "View: Show Port Panes").count(), 1, "{labels:?}");
+}

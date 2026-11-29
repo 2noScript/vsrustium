@@ -15,7 +15,9 @@ use super::layout::Part;
 use super::search_view::SideBarView;
 use super::tree_view::static_id;
 use super::view_panes::{FILE_VIEW, OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
+use crate::command_palette::MenuItem;
 use crate::commands::Outcome;
+use crate::contextkey::Expr;
 use crate::notifications::Severity;
 
 pub(super) struct ViewContainer {
@@ -98,6 +100,10 @@ impl Workbench {
                     Outcome::done()
                 });
             }
+            // viewsService.ts `registerOpenViewContainerAction`, f1: "Show <title>" in the side bar.
+            let enabled = Expr::deserialize(&format!("viewContainer.{id}.enabled"));
+            let title = format!("Show {}", container.title);
+            self.quick_access.menu.push(MenuItem { id: id.into(), title, category: Some("View".into()), description: None, when: enabled.clone(), precondition: enabled, source: None });
         }
         for view in &self.tree_views.views {
             let id = view.id;
@@ -262,6 +268,10 @@ impl Workbench {
 
     /// viewDescriptorService.ts `<view id>.active` of the contributed views.
     pub(super) fn view_containers_context(&self, context: &mut HashMap<String, Value>) {
+        for container in &self.tree_views.containers {
+            let enabled = self.views_in(container.id).iter().any(|view| self.view_when_holds(view));
+            context.insert(format!("viewContainer.{}.enabled", container.id), json!(enabled));
+        }
         for view in &self.tree_views.views {
             if view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) {
                 context.insert(format!("{}.active", view.id), json!(true));
