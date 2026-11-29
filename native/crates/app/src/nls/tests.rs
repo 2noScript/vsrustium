@@ -12,6 +12,24 @@ fn index_maps_english_messages_to_the_pack() {
 }
 
 #[test]
+fn a_palette_title_two_modules_translate_resolves_per_module() {
+    let reference: Value = serde_json::from_str(include_str!("../command_palette/reference-commands.json")).unwrap();
+    let contents = json!({
+        "vs/workbench/electron-browser/actions/windowActions": { "zoomIn": "Vergrößern" },
+        "vs/workbench/contrib/mediaPreview/browser/mediaPreviewActions": { "imagePreview.zoomIn": "Bild vergrößern" },
+    });
+    let mut titles: Vec<_> = reference["commandPalette"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["title"] == "Zoom In")
+        .map(|item| (item["id"].as_str().unwrap(), keyed(&contents, item["titleKey"].as_str().expect("a titleKey"), "Zoom In").into_owned()))
+        .collect();
+    titles.sort();
+    assert_eq!(titles, [("imagePreview.zoomIn", "Bild vergrößern".to_owned()), ("workbench.action.browser.zoomIn", "Zoom In".to_owned()), ("workbench.action.zoomIn", "Vergrößern".to_owned())]);
+}
+
+#[test]
 fn the_build_index_holds_workbench_messages() {
     assert!(INDEX.lines().any(|line| line == "vs/workbench/contrib/localization/common/localizationsActions\tchooseLocale\tSelect Display Language"));
     assert!(INDEX.lines().any(|line| line == "vs/workbench/services/localization/electron-browser/localeService\trestart\t&&Restart"), "an object key with a comment");

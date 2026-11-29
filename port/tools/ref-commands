@@ -2,11 +2,13 @@
 // Dumps the command titles the reference's Keyboard Shortcuts editor and Command Palette read: MenuRegistry.getCommands()
 // (title, category, metadata description, precondition; extension commands left out, the port reads them from package.json), the labels and
 // preconditions of EditorExtensionsRegistry.getEditorActions(), the MenuId.CommandPalette items with their `when`, and the
-// CommandsRegistry ids with `metadata.args`.
+// CommandsRegistry ids with `metadata.args`. Palette items carry `titleKey`, `categoryKey` and `descriptionKey` (`module#key` of
+// the localize call that made the text, from a ref-nls-clone.ts clone) for the display language (src/nls.rs).
 // Usage: port/tools/ref-commands [out.json]   (env REF as port/tools/ref-screenshot). Run on the Studio.
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { taggedClone, untagSource } from './ref-nls-clone.ts';
 
 const out = process.argv[2] ?? 'native/crates/app/src/command_palette/reference-commands.json';
 // contextkey.ts `getContextKeyInfo`: RawContextKey.all() sorted by key, the context key descriptions keybindings.json completes.
@@ -16,6 +18,7 @@ const electron = join(ref, '.build/electron/Code - OSS.app/Contents/MacOS/Code -
 const port = 9338;
 
 await takeGuiLock();
+const clone = taggedClone(ref);
 const userData = mkdtempSync(join(tmpdir(), 'ref-commands-'));
 mkdirSync(join(userData, 'User'));
 writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({
@@ -25,7 +28,7 @@ writeFileSync(join(userData, 'User/settings.json'), JSON.stringify({
 	'chat.disableAIFeatures': true,
 	'security.workspace.trust.enabled': false,
 }));
-const app = Bun.spawn([electron, ref, '--user-data-dir', userData, `--remote-debugging-port=${port}`, '--disable-extension', 'GitHub.copilot-chat', '--disable-extension', 'vscode.vscode-api-tests'], {
+const app = Bun.spawn([electron, clone, '--user-data-dir', userData, `--remote-debugging-port=${port}`, '--disable-extension', 'GitHub.copilot-chat', '--disable-extension', 'vscode.vscode-api-tests'], {
 	env: { ...process.env, VSCODE_DEV: '1', NODE_ENV: 'development' },
 	stdout: 'ignore',
 	stderr: 'ignore',
@@ -42,7 +45,9 @@ try {
 		const { EditorExtensionsRegistry } = await load('/vs/editor/browser/editorExtensions.js');
 		const { RawContextKey } = await load('/vs/platform/contextkey/common/contextkey.js');
 		const { CommandsRegistry } = await load('/vs/platform/commands/common/commands.js');
+		${untagSource}
 		const text = value => typeof value === 'string' ? value : value?.value;
+		const key = value => untag(text(value)).key;
 		const label = command => command.category ? text(command.category) + ': ' + text(command.title) : text(command.title);
 		// KeybindingsEditor.getActionsLabels, then toKeybindingEntry's MenuRegistry.getCommand first.
 		const labels = {};
@@ -55,7 +60,7 @@ try {
 				continue;
 			}
 			labels[item.command.id] = label(item.command);
-			commandPalette.push({ id: item.command.id, title: text(item.command.title), category: text(item.command.category), description: text(item.command.metadata?.description), when: item.when?.serialize(), precondition: item.command.precondition?.serialize() });
+			commandPalette.push({ id: item.command.id, title: text(item.command.title), titleKey: key(item.command.title), category: text(item.command.category), categoryKey: key(item.command.category), description: text(item.command.metadata?.description), descriptionKey: key(item.command.metadata?.description), when: item.when?.serialize(), precondition: item.command.precondition?.serialize() });
 		}
 		for (const [id, command] of MenuRegistry.getCommands()) {
 			if (!command.source) {
@@ -67,7 +72,7 @@ try {
 		const contextKeys = [...RawContextKey.all()].sort((a, b) => a.key.localeCompare(b.key));
 		return { labels, commandPalette, commandsWithArgs, contextKeys };
 	})()`);
-	const { contextKeys, ...commands } = dump;
+	const { contextKeys, ...commands } = JSON.parse(JSON.stringify(dump).replace(/\uE000[\uE001-\uF000]{2}/g, ''));
 	writeFileSync(out, JSON.stringify(commands, null, '\t') + '\n');
 	writeFileSync(contextKeysOut, JSON.stringify(contextKeys, null, '\t') + '\n');
 	console.log(`${contextKeys.length} context keys: ${contextKeysOut}`);
@@ -76,6 +81,7 @@ try {
 	app.kill('SIGKILL');
 	await app.exited;
 	rmSync(userData, { recursive: true, force: true });
+	rmSync(join(clone, '..'), { recursive: true, force: true });
 }
 process.exit(0);
 
