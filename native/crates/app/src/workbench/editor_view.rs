@@ -43,7 +43,7 @@ use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
     HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, LINE_HEIGHT, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
-    expand_tabs, line_overflow, show_more_width, visible_column, word_at,
+    expand_tabs, line_overflow, show_more_width, visible_column,
 };
 use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
@@ -1042,6 +1042,9 @@ impl Workbench {
         let editor_origin = self.text_area_bounds.get().origin;
         let middle_scroll_dot = self.middle_scroll_dot(point(px(editor_origin.x), px(editor_origin.y)));
         let middle_scrolling = middle_scroll_dot.is_some();
+        let selecting = self.selecting_text.is_some() && self.text_drag.is_none();
+        let drag_scrolling = self.drag_scrolling.is_some();
+        let content_right = metrics.content_left() + self.editors.viewport.width - if minimap_width > 0. && margin_shift == 0. { 0. } else { VERTICAL_SCROLLBAR_WIDTH };
         let scrolled = cx.entity();
         let group = self.editors.id;
         let inactive = self.editor_groups.drawing_inactive;
@@ -1120,13 +1123,11 @@ impl Workbench {
                 workbench.cancel_text_drag(cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
-                workbench.selecting_text = false;
-                workbench.line_select_start = None;
+                workbench.selecting_text = None;
                 workbench.cancel_text_drag(cx);
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|workbench, _, _, cx| {
-                workbench.selecting_text = false;
-                workbench.line_select_start = None;
+                workbench.selecting_text = None;
                 workbench.cancel_text_drag(cx);
             }))
             .child(
@@ -1170,6 +1171,19 @@ impl Workbench {
                                 cx.stop_propagation();
                             });
                         }
+                        // The focused group's own editor only: mouseHandler.ts watches the drag from the editor pressed.
+                        if selecting && !inactive && drawn.is_none() {
+                            let (dragged, origin, height) = (scrolled.clone(), point(bounds.left() + px(margin_shift), bounds.top()), f32::from(bounds.size.height));
+                            // Capture runs before the lines' bubble listeners, so they see whether this move scrolls.
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture && event.pressed_button == Some(MouseButton::Left) {
+                                    dragged.update(cx, |workbench, cx| workbench.drag_select_moved(origin, height, (metrics.content_left(), content_right), event.position, event.modifiers, cx));
+                                }
+                            });
+                        }
+                        if drag_scrolling && !inactive && drawn.is_none() && scrolled.update(cx, |workbench, cx| workbench.drag_scroll_frame(cx)) {
+                            window.request_animation_frame();
+                        }
                         if middle_scrolling && scrolled.update(cx, |workbench, cx| workbench.middle_scroll_frame(cx)) {
                             // observeWindowMousePos: the pointer anywhere in the window steers the session.
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -1200,7 +1214,7 @@ impl Workbench {
                         cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                             window.focus(&workbench.editor_focus, cx);
                             let last = workbench.editors.active().expect("the text area shows an editor").document().lines.len() - 1;
-                            workbench.selecting_text = true;
+                            workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                             workbench.click_text(last, f32::MAX, event.modifiers, event.modifiers.shift, event.click_count, cx);
                         }),
                     ))
@@ -2026,7 +2040,7 @@ impl Workbench {
                         if workbench.start_text_drag(index, visible, modifiers, event.click_count) {
                             return;
                         }
-                        workbench.selecting_text = true;
+                        workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         workbench.click_text(index, visible, modifiers, modifiers.shift, event.click_count, cx);
                         workbench.keep_click_at_row_end(view_line, visible);
@@ -2040,7 +2054,7 @@ impl Workbench {
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         window.focus(&workbench.editor_focus, cx);
-                        workbench.selecting_text = true;
+                        workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         let visible = visible_at(workbench, event.position.x);
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         workbench.column_select_text(index, visible, event.modifiers.shift, cx);
@@ -2083,14 +2097,13 @@ impl Workbench {
                         workbench.content_hover.row_target = Some((index, visible_at(workbench, event.position.x)));
                         workbench.definition_link_mouse_moved(index, visible_at(workbench, event.position.x), event.modifiers, event.pressed_button.is_some(), cx);
                         match event.pressed_button {
-                            Some(MouseButton::Left) if workbench.line_select_start.is_some() => workbench.gutter_line_select_drag(index, cx),
                             Some(MouseButton::Left) if workbench.text_drag.is_some() => workbench.drag_text(index, visible_at(workbench, event.position.x), event.modifiers.alt, cx),
-                            Some(MouseButton::Left) if workbench.selecting_text => {
+                            Some(MouseButton::Left) if workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() => {
                                 let visible = visible_at(workbench, event.position.x);
-                                workbench.click_text(index, visible, event.modifiers, true, 1, cx);
+                                workbench.drag_select(index, visible, event.modifiers, cx);
                                 workbench.keep_click_at_row_end(view_line, visible);
                             }
-                            Some(MouseButton::Middle) if workbench.selecting_text => workbench.column_select_text(index, visible_at(workbench, event.position.x), true, cx),
+                            Some(MouseButton::Middle) if workbench.selecting_text.is_some() => workbench.column_select_text(index, visible_at(workbench, event.position.x), true, cx),
                             _ => {}
                         }
                     }));
@@ -2233,11 +2246,6 @@ impl Workbench {
         matches
     }
 
-    /// viewController.ts `dispatchMouse` on the text: a click places the cursor, Shift or a drag extends the
-    /// selection, a double click selects the word and a triple click the line. With Alt (`multiCursorModifier`)
-    /// a click adds or removes a cursor, a drag extends the cursor added last, a double or triple click
-    /// selects its word or line, and with Shift too it selects a column.
-    /// shortcut: a drag selects only while the pointer is over the lines, and by chars, not by the words or lines it started with.
     /// longLinesHelper.ts: a press on the text at or past the cut renders every line whole from then on.
     fn show_long_line(&mut self, line: usize, visible: f32, char_width: f32, cx: &mut Context<Self>) {
         let editor = self.editors.active().expect("text is clickable only with an editor open");
@@ -2279,14 +2287,30 @@ impl Workbench {
         self.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
         cx.notify();
     }
+
+    /// A move over the lines with the button of a selecting press held.
+    pub(super) fn drag_select(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        let position = self.text_position(line, visible);
+        self.drag_select_at(position, visible, modifiers, true, cx);
+    }
+
+    /// viewController.ts `dispatchMouse` in selection mode with the press's click count, by lines from a gutter press.
+    pub(super) fn drag_select_at(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, reveal: bool, cx: &mut Context<Self>) {
+        let Some(down) = self.selecting_text else { return };
+        match down.on_gutter {
+            true => self.gutter_line_select(position.line, modifiers, true, reveal, cx),
+            false => self.dispatch_mouse(position, visible, modifiers, true, down.count, reveal, cx),
+        }
+    }
+
     pub(super) fn click_text(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, cx: &mut Context<Self>) {
-        let column_selection = self.setting("editor.columnSelection") == json!(true);
-        // viewController.ts `_hasMulticursorModifier` and `_hasNonMulticursorModifier`; `ctrlCmd` is Cmd on macOS.
-        let (multi_cursor, non_multi_cursor) = match self.multi_cursor_modifier_is_cmd() {
-            true => (modifiers.platform, modifiers.control || modifiers.alt),
-            false => (modifiers.alt, modifiers.control || modifiers.platform),
-        };
-        let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
+        let position = self.text_position(line, visible);
+        self.dispatch_mouse(position, visible, modifiers, select, click_count, true, cx);
+    }
+
+    /// The position a press at visible column `visible` of `line` takes.
+    pub(super) fn text_position(&self, line: usize, visible: f32) -> Position {
+        let editor = self.editors.active().expect("text is clickable only with an editor open");
         let document = editor.document();
         let text = &document.lines[line];
         let tab_size = document.indentation.tab_size;
@@ -2295,28 +2319,45 @@ impl Workbench {
             Some((limit, _, _)) if visible >= visible_column(text, limit, tab_size) as f32 => limit - 1,
             _ => column_at_visible(text, visible, tab_size),
         };
-        let word = word_at(text, column).unwrap_or(column..column);
-        let line_end = if line + 1 < document.lines.len() { Position::new(line + 1, 0) } else { Position::new(line, text.chars().count()) };
-        drop(document);
-        let position = Position::new(line, column);
+        Position::new(line, column)
+    }
+
+    /// viewController.ts `dispatchMouse` on the text, `select` being its selection mode (Shift, or a drag): a click
+    /// places the cursor or extends the selection, a double click selects the word (with
+    /// `editor.doubleClickSelectsBlock`, the inside of brackets or a string touching the press), a triple click the
+    /// line, four clicks everything; their drags go on by words or lines. With Alt (`multiCursorModifier`) a click
+    /// adds or removes a cursor, and a drag or a double or triple click works on the cursor added last; with Shift
+    /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
+        let column_selection = self.setting("editor.columnSelection") == json!(true);
+        let selects_block = self.setting("editor.doubleClickSelectsBlock") != json!(false);
+        let classifier = self.word_classifier(false).expect("text is clickable only with an editor open");
+        // viewController.ts `_hasMulticursorModifier` and `_hasNonMulticursorModifier`; `ctrlCmd` is Cmd on macOS.
+        let (multi_cursor, non_multi_cursor) = match self.multi_cursor_modifier_is_cmd() {
+            true => (modifiers.platform, modifiers.control || modifiers.alt),
+            false => (modifiers.alt, modifiers.control || modifiers.platform),
+        };
+        let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
+        let line = position.line;
         let before = editor.selections.clone();
         if multi_cursor && click_count < 4 {
             if click_count == 1 && non_multi_cursor {
                 return;
             }
             // Only the column selection reveals; the other `_lastCursor*` commands and `createCursor` do not.
-            let reveal = match click_count {
+            let shown = match click_count {
                 2 => {
-                    editor.last_cursor_select_word(position);
+                    editor.last_cursor_word_select(&classifier, position);
                     Reveal::Nothing
                 }
                 3 => {
-                    editor.last_cursor_select_line(line);
+                    editor.last_cursor_line_select(position, select);
                     Reveal::Nothing
                 }
                 _ if modifiers.shift => editor.column_select_to_pointer(line, mouse_column(visible), true),
                 _ if select => {
-                    editor.last_cursor_select_to(position);
+                    editor.last_cursor_move_to_select(position);
                     Reveal::Nothing
                 }
                 _ => {
@@ -2324,27 +2365,27 @@ impl Workbench {
                     Reveal::Nothing
                 }
             };
-            self.cursors_changed(before, reveal, "mouse", cx);
+            self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
             return;
         }
         match click_count {
-            2 => {
-                editor.move_to(Position::new(line, word.start), false);
-                editor.move_to(Position::new(line, word.end), true);
-            }
-            3.. => {
-                editor.move_to(Position::new(line, 0), false);
-                editor.move_to(line_end, true);
-            }
+            4.. => editor.select_all(),
+            3 => editor.line_select(position, select),
+            2 if select => editor.word_select(&classifier, position, true),
+            2 => match selects_block.then(|| editor.double_click_block(&self.languages, position)).flatten() {
+                Some(block) => editor.set_selections(vec![block]),
+                None => editor.word_select(&classifier, position, false),
+            },
             _ if select && (column_selection || modifiers.alt) => {
-                let reveal = editor.column_select_to_pointer(line, mouse_column(visible), true);
-                self.cursors_changed(before, reveal, "mouse", cx);
+                let shown = editor.column_select_to_pointer(line, mouse_column(visible), true);
+                self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
                 return;
             }
-            _ => editor.move_to(Position::new(line, column), select),
+            _ if select => editor.move_to_select(position),
+            _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
-        self.editor_edited(None, moved, "mouse", cx);
+        self.editor_edited_revealing(None, moved, "mouse", reveal, cx);
     }
 
     /// `editor.multiCursorModifier`: any value but `ctrlCmd` is Alt (editorOptions.ts `_multiCursorModifierFromString`).
@@ -2964,6 +3005,14 @@ pub(super) fn selected_columns(selection: Selection, line: usize, text: &str) ->
     let first = if line == start.line { start.column } else { 0 };
     let last = if line == end.line { end.column } else { text.chars().count() };
     Some((first, last, line < end.line))
+}
+
+/// mouseHandler.ts `MouseDownState` of a left or middle press that selects: its click count, and whether it started
+/// on the gutter (`startedOnLineNumbers`).
+#[derive(Clone, Copy)]
+pub(super) struct MouseDown {
+    pub(super) count: usize,
+    pub(super) on_gutter: bool,
 }
 
 /// mouseTarget.ts `mouseColumn` less one: the visible column nearest the pointer, past the line end too.

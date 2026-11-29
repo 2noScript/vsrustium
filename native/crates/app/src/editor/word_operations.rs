@@ -198,6 +198,45 @@ fn is_lone_separator(word: &Word) -> bool {
     word.kind == WordType::Separator && word.end - word.start == 1 && word.next == CharClass::Regular
 }
 
+/// `WordOperations.word` on a cursor whose selection started from `selection_start`: a press (none) selects the
+/// word or the whitespace between words at `position`, a drag extends by whole words. Returns the selection start
+/// and the head, as `SingleCursorState` keeps them.
+pub fn word(classifier: &WordClassifier, lines: &[String], selection_start: Option<(Position, Position)>, position: Position) -> ((Position, Position), Position) {
+    let text = chars(lines, position.line);
+    let at = |column| Position::new(position.line, column);
+    let column = position.column;
+    let previous = previous_word(&text, classifier, column);
+    let next = next_word(&text, classifier, column);
+    let Some(start) = selection_start else {
+        // A regular word touches the position at either end, a separator word only from its start.
+        let touches = |word: &Word| match word.kind {
+            WordType::Regular => word.start <= column && column <= word.end,
+            WordType::Separator => word.start <= column && column < word.end,
+        };
+        let (start, end) = match (previous.filter(touches), next.filter(touches)) {
+            (Some(word), _) | (None, Some(word)) => (word.start, word.end),
+            (None, None) => (previous.map_or(0, |word| word.end), next.map_or(text.len(), |word| word.start)),
+        };
+        return ((at(start), at(end)), at(end));
+    };
+    let inside = |word: &Word| word.kind == WordType::Regular && word.start < column && column < word.end;
+    let (word_start, word_end) = match previous.filter(inside).or(next.filter(inside)) {
+        Some(word) => (word.start, word.end),
+        None => (column, column),
+    };
+    let contains = |position: Position| start.0 <= position && position <= start.1;
+    let head = if contains(position) {
+        at(start.1.column)
+    } else if position <= start.0 {
+        if contains(at(word_start)) { at(start.1.column) } else { at(word_start) }
+    } else if contains(at(word_end)) {
+        at(start.0.column)
+    } else {
+        at(word_end)
+    };
+    (start, head)
+}
+
 /// `moveWordLeft`.
 pub fn move_word_left(classifier: &WordClassifier, lines: &[String], position: Position, navigation: WordNavigation, has_multicursor: bool) -> Position {
     let Position { mut line, mut column } = position;

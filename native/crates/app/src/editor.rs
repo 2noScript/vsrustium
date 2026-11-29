@@ -47,6 +47,7 @@ pub mod view_zones;
 pub mod view_state;
 pub mod minimap;
 pub mod model_service;
+mod mouse_selection;
 mod multicursor;
 pub mod section_headers;
 pub mod smart_select;
@@ -640,6 +641,9 @@ pub struct OpenEditor {
     leftovers: Vec<(isize, isize)>,
     /// The last column selection and the selections it made: it goes on while they are unchanged (`_columnSelectData`).
     column_select: Option<(ColumnSelectData, Vec<Selection>)>,
+    /// The word or line range a mouse selection started from and the selection it made (`selectionStart`): it goes on
+    /// while a cursor holds that selection.
+    selection_start: Option<((Position, Position), Selection)>,
     /// The ranges of the last Expand or Shrink Selection and the selections it made: kept while they are unchanged.
     smart_select: Option<(Vec<smart_select::SelectionRanges>, Vec<Selection>)>,
     cursor_states: cursor_undo::CursorStates,
@@ -702,7 +706,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new() };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new() };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
