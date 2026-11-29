@@ -6,6 +6,7 @@ use super::*;
 use crate::editor::auto_indent::Strategy;
 use crate::editor::cursor::Selection;
 use crate::editor::edit::tests::editor;
+use crate::editor::word_operations::{AutoClosing, DELETE_COMMANDS, NO_AUTO_CLOSING};
 use crate::languages::Languages;
 use crate::syntax::Tokenization;
 
@@ -95,6 +96,18 @@ impl Cursor {
     fn type_text(&mut self, text: &str) {
         let auto = AutoIndent { languages: &self.languages, strategy: Strategy::Full, closing: self.options };
         self.editor.type_keyboard(text, auto, false);
+    }
+
+    /// `CoreEditingCommands.DeleteLeft`, or with `word` `DeleteWordLeft`, with the language's pairs.
+    fn delete_left(&mut self, word: bool) {
+        let pairs = self.languages.rules("testLanguage").map(|rules| rules.auto_closing_pairs.clone()).unwrap_or_default();
+        let auto_closing = AutoClosing { pairs: &pairs, ..NO_AUTO_CLOSING };
+        if !word {
+            self.editor.delete_left(&auto_closing);
+            return;
+        }
+        let (id, word_delete) = DELETE_COMMANDS.into_iter().find(|(id, _)| *id == "deleteWordLeft").unwrap();
+        self.editor.delete_word(&WordClassifier::new(DEFAULT_WORD_SEPARATORS, &[]), &auto_closing, word_delete, id);
     }
 
     fn carets(&self) -> Vec<(usize, usize)> {
@@ -594,4 +607,52 @@ fn issue_41825_special_handling_of_quotes_in_surrounding_pairs() {
     cursor.select_ranges(&[((1, 9), (1, 10)), ((1, 12), (1, 13))]);
     cursor.type_text("'");
     assert_eq!(cursor.value(), "var x = 'hi';");
+}
+
+#[test]
+fn issue_118270_auto_closing_deletes_only_those_characters_that_it_inserted() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["", "y=();"]);
+    cursor.type_text("x=(");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.type_text("asd");
+    assert_eq!(cursor.line(1), "x=(asd)");
+    for _ in 0..3 {
+        cursor.delete_left(false);
+    }
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.delete_left(false);
+    assert_eq!(cursor.line(1), "x=", "delete closing char");
+    cursor.select(&[(2, 4)]);
+    cursor.delete_left(false);
+    assert_eq!(cursor.line(2), "y=);", "do not delete closing char");
+}
+
+#[test]
+fn delete_word_left_deletes_an_auto_closed_pair() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["", "y=();"]);
+    cursor.type_text("x=(");
+    cursor.delete_left(true);
+    assert_eq!(cursor.line(1), "x=");
+    cursor.select(&[(2, 4)]);
+    cursor.delete_left(true);
+    assert_eq!(cursor.line(2), "y);", "deletes the word, not the pair it did not insert");
+}
+
+#[test]
+fn all_cursors_should_do_the_same_thing_when_deleting_left() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["var a = ()"]);
+    cursor.select(&[(1, 4), (1, 10)]);
+    cursor.delete_left(false);
+    assert_eq!(cursor.value(), "va a = )");
+}
+
+#[test]
+fn issue_78527_does_not_close_quote_on_odd_count() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["std::cout << '\"' << entryMap"]);
+    cursor.select(&[(1, 29)]);
+    let steps = [("[", "std::cout << '\"' << entryMap[]"), ("\"", "std::cout << '\"' << entryMap[\"\"]"), ("a", "std::cout << '\"' << entryMap[\"a\"]"), ("\"", "std::cout << '\"' << entryMap[\"a\"]"), ("]", "std::cout << '\"' << entryMap[\"a\"]")];
+    for (ch, expected) in steps {
+        cursor.type_text(ch);
+        assert_eq!(cursor.line(1), expected, "{ch}");
+    }
 }

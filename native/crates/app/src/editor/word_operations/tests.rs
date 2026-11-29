@@ -18,7 +18,6 @@ fn value(editor: &OpenEditor) -> String {
     editor.document().lines.join("\n")
 }
 
-const NO_AUTO_CLOSING: AutoClosing = AutoClosing { delete: "auto", brackets: "languageDefined", quotes: "languageDefined", pairs: &[], auto_closed: &[] };
 
 fn run_move(editor: &mut OpenEditor, id: &str, locales: &[String]) {
     let (_, word_move) = MOVE_COMMANDS.into_iter().find(|(command, _)| *command == id).expect("a word move command");

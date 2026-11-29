@@ -554,7 +554,21 @@ impl OpenEditor {
         self.apply_cursor_edits(edits, command("lineBreakInsert"))
     }
 
-    pub fn delete_left(&mut self) -> Option<ContentChanged> {
+    /// `deleteLeft`: with every cursor between an auto-closing pair's open and its close, both go.
+    pub fn delete_left(&mut self, auto_closing: &AutoClosing) -> Option<ContentChanged> {
+        let auto_closed = self.auto_closed_characters();
+        let pair_delete = self.selections.iter().all(|&selection| word_operations::is_auto_closing_pair_delete(auto_closing, &auto_closed, &self.document().lines, selection));
+        if pair_delete {
+            let edits = self.each_cursor(|selection| {
+                let head = selection.head;
+                let open = Position::new(head.line, head.column - 1);
+                CursorEdit::replace(open, Position::new(head.line, head.column + 1), String::new(), open)
+            });
+            self.push_undo_stop();
+            let change = self.apply_cursor_edits(edits, command("deleteLeft"));
+            self.text_model_mut().history.last_kind = EditKind::DeletingLeft;
+            return change;
+        }
         let indentation = self.document().indentation;
         self.delete(|lines, selection| cursor::delete_left_range(lines, selection, indentation), Some(EditKind::DeletingLeft), command("deleteLeft"))
     }
@@ -566,8 +580,9 @@ impl OpenEditor {
     /// wordOperations.ts and wordPartOperations.ts `DeleteWordCommand`s: each cursor's range of `word_delete`,
     /// or nothing at the document edge, between undo stops.
     pub fn delete_word(&mut self, classifier: &WordClassifier, auto_closing: &AutoClosing, word_delete: WordDelete, id: &'static str) -> Option<ContentChanged> {
+        let auto_closed = self.auto_closed_characters();
         let range = |lines: &[String], selection: Selection| {
-            let ctx = DeleteWordContext { classifier, lines, selection, whitespace_heuristics: word_delete.whitespace_heuristics, auto_closing };
+            let ctx = DeleteWordContext { classifier, lines, selection, whitespace_heuristics: word_delete.whitespace_heuristics, auto_closing, auto_closed: &auto_closed };
             let range = match word_delete.kind {
                 WordDeleteKind::Left(navigation) => word_operations::delete_word_left(&ctx, navigation),
                 WordDeleteKind::Right(navigation) => word_operations::delete_word_right(&ctx, navigation),
@@ -1563,7 +1578,7 @@ pub(super) mod tests {
         assert_eq!(editor.selection(), Selection::caret(at(2, 1)));
 
         editor.set_selections(vec![Selection { anchor: at(0, 3), head: at(0, 1) }]);
-        let change = editor.delete_left().unwrap();
+        let change = editor.delete_left(&word_operations::NO_AUTO_CLOSING).unwrap();
         assert_eq!(text(&editor), "h\na\nbx");
         assert_eq!((change.changes[0].start_column, change.changes[0].end_column, change.changes[0].range_length), (2, 5, 3));
     }
@@ -1591,9 +1606,9 @@ pub(super) mod tests {
     fn deletes_group_until_they_cross_a_line_or_change_direction() {
         let mut editor = editor("ab\ncd", "\n");
         editor.move_to(at(1, 2), false);
-        editor.delete_left();
-        editor.delete_left();
-        editor.delete_left();
+        editor.delete_left(&word_operations::NO_AUTO_CLOSING);
+        editor.delete_left(&word_operations::NO_AUTO_CLOSING);
+        editor.delete_left(&word_operations::NO_AUTO_CLOSING);
         assert_eq!(text(&editor), "ab");
         editor.undo();
         assert_eq!(text(&editor), "ab\n");
@@ -1774,14 +1789,14 @@ pub(super) mod tests {
         // Touching deletes both apply, then the cursors meet and merge.
         let mut touching = editor("abc", "\n");
         touching.set_selections(vec![range((0, 2), (0, 2)), range((0, 3), (0, 3))]);
-        touching.delete_left();
+        touching.delete_left(&word_operations::NO_AUTO_CLOSING);
         assert_eq!(text(&touching), "a");
         assert_eq!(touching.selections, [Selection::caret(at(0, 1))]);
         // Overlapping deletes: the later cursor loses its edit (`_getLoserCursorMap`) and only follows the text.
         let mut overlapping = editor("ab cd", "\n");
         overlapping.set_selections(vec![range((0, 4), (0, 4)), range((0, 5), (0, 5))]);
         let (_, delete_word_left) = word_operations::DELETE_COMMANDS[2];
-        overlapping.delete_word(&WordClassifier::new(word_operations::DEFAULT_WORD_SEPARATORS, &[]), &AutoClosing { delete: "auto", brackets: "languageDefined", quotes: "languageDefined", pairs: &[], auto_closed: &[] }, delete_word_left, "deleteWordLeft");
+        overlapping.delete_word(&WordClassifier::new(word_operations::DEFAULT_WORD_SEPARATORS, &[]), &word_operations::NO_AUTO_CLOSING, delete_word_left, "deleteWordLeft");
         assert_eq!(text(&overlapping), "ab d");
         assert_eq!(overlapping.selections, [Selection::caret(at(0, 3)), Selection::caret(at(0, 4))]);
     }

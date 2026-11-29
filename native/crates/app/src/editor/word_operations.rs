@@ -440,14 +440,16 @@ pub const DELETE_COMMANDS: [(&str, WordDelete); 8] = {
 };
 
 /// `editor.autoClosingDelete`, `editor.autoClosingBrackets` and `editor.autoClosingQuotes` with the language's
-/// auto-closing pairs and the auto-closed characters of the cursors (start positions).
+/// auto-closing pairs.
 pub struct AutoClosing<'a> {
     pub delete: &'a str,
     pub brackets: &'a str,
     pub quotes: &'a str,
     pub pairs: &'a [(String, String)],
-    pub auto_closed: &'a [Position],
 }
+
+#[cfg(test)]
+pub const NO_AUTO_CLOSING: AutoClosing = AutoClosing { delete: "auto", brackets: "languageDefined", quotes: "languageDefined", pairs: &[] };
 
 /// `DeleteWordContext`.
 pub struct DeleteWordContext<'a> {
@@ -456,6 +458,8 @@ pub struct DeleteWordContext<'a> {
     pub selection: Selection,
     pub whitespace_heuristics: bool,
     pub auto_closing: &'a AutoClosing<'a>,
+    /// The starts of the cursors' auto-closed characters.
+    pub auto_closed: &'a [Position],
 }
 
 pub type Range = (Position, Position);
@@ -466,7 +470,7 @@ fn ordered(a: Position, b: Position) -> Range {
 
 /// `DeleteOperations.isAutoClosingPairDelete` for one cursor: the cursor sits between an auto-closing pair's
 /// one-char open and its close.
-fn is_auto_closing_pair_delete(auto_closing: &AutoClosing, lines: &[String], selection: Selection) -> bool {
+pub(super) fn is_auto_closing_pair_delete(auto_closing: &AutoClosing, auto_closed: &[Position], lines: &[String], selection: Selection) -> bool {
     if auto_closing.brackets == "never" && auto_closing.quotes == "never" || auto_closing.delete == "never" || !selection.is_empty() {
         return false;
     }
@@ -486,7 +490,7 @@ fn is_auto_closing_pair_delete(auto_closing: &AutoClosing, lines: &[String], sel
     }
     let found = candidates.iter().any(|(open, close)| open.chars().eq([character]) && close.chars().eq([after]));
     // `auto` deletes only a pair the editor inserted itself.
-    found && (auto_closing.delete != "auto" || auto_closing.auto_closed.contains(&position))
+    found && (auto_closing.delete != "auto" || auto_closed.contains(&position))
 }
 
 /// `_deleteWordLeftWhitespace`: two or more blanks before the cursor.
@@ -503,7 +507,7 @@ pub fn delete_word_left(ctx: &DeleteWordContext, navigation: WordNavigation) -> 
         return Some((selection.start(), selection.end()));
     }
     let position = selection.head;
-    if is_auto_closing_pair_delete(ctx.auto_closing, ctx.lines, selection) {
+    if is_auto_closing_pair_delete(ctx.auto_closing, ctx.auto_closed, ctx.lines, selection) {
         return Some((Position::new(position.line, position.column - 1), Position::new(position.line, position.column + 1)));
     }
     if position == Position::new(0, 0) {
