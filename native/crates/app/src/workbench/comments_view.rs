@@ -570,7 +570,7 @@ impl Workbench {
         }
         let blocks = preview_blocks(body);
         let hover = plain_text(&blocks);
-        let style = MarkdownStyle { font_size: 13., line_height: ROW_HEIGHT, foreground: self.foreground_or("foreground"), action_handler: None, code_foreground: Some(self.color("textPreformat.foreground")) };
+        let style = MarkdownStyle { font_size: 13., line_height: ROW_HEIGHT, foreground: self.foreground_or("foreground"), action_handler: None, code_foreground: Some(self.color("textPreformat.foreground")), code_background: None };
         let rendered = match blocks.first() {
             None => div().into_any_element(),
             Some(Block::Heading(_, inline)) => div().child(inline.text.clone()).into_any_element(),
