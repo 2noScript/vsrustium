@@ -298,7 +298,7 @@ mod tests {
             let document = crate::editor::TextDocument::untitled(&untitled, "", None, &workbench.languages, &workbench.settings.lock().unwrap());
             workbench.editors.open_model(document);
             let edit = json!({ "resource": { "scheme": "untitled", "path": "Untitled-1" }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "import os\n" } });
-            workbench.apply_workspace_text_edits(&json!([edit]), &json!([]), files::operations::new_undo_group(), cx).unwrap();
+            workbench.apply_workspace_text_edits(&json!([edit]), &json!([]), files::operations::new_undo_group(), None, cx).unwrap();
         });
         cx.run_until_parked();
         let scheduled = workbench.read_with(cx, |workbench, _| workbench.language_detection.auto_detect.contains_key(&("untitled".to_owned(), untitled.clone())));

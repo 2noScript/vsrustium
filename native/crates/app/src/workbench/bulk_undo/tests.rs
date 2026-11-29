@@ -219,7 +219,7 @@ fn undo_across_files_loads_a_closed_user_data_model_again(cx: &mut TestAppContex
     let edit = |scheme: &str, path: &Path, text: &str| json!({ "resource": { "scheme": scheme, "path": path.to_string_lossy() }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } });
     let edits = json!([edit("file", &a, "1"), edit(user_data, &b, "2")]);
     workbench.update(cx, |workbench, cx| {
-        workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), cx).unwrap();
+        workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), None, cx).unwrap();
         std::fs::write(&b, "2beta").unwrap();
         workbench.editors.model_mut(user_data, &b).unwrap().mark_saved();
         let index = workbench.editors.editors.iter().position(|editor| editor.document().is(user_data, &b)).unwrap();
