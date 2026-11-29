@@ -2,7 +2,7 @@
 //! views of every container (viewsService.ts): the activity bar items of containers with an active view, their side
 //! bar, the contributed views appended to the Source Control, Run and Debug and Testing side bars, and the
 //! `<view id>.focus` and `workbench.view.extension.<id>` commands.
-// Not ported yet: `viewsContainers.panel`, moving views between containers, hiding views.
+// Not ported yet: `viewsContainers.panel` (port/ledger.md, workbench/services/views).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
