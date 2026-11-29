@@ -623,7 +623,7 @@ impl Render for Workbench {
         let window_border = self.theme.color("window.activeBorder");
         // The reference lays the grid out at the full window size and shifts it inside the 1px window border.
         let inset = if window_border.is_some() { 1. } else { 0. };
-        self.editors.sync_editors();
+        self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
         let editor = self.in_part(editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx));

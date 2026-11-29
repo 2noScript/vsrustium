@@ -26,6 +26,8 @@ pub(super) struct FoldingProviders {
     generation: u64,
     /// The model id and version of the active editor last triggered for.
     seen: Option<(u32, u32)>,
+    /// Each update Delayer trigger of the editors whose model another editor edited: an older one does nothing.
+    stale_generation: u64,
     /// folding.ts `updateDebounceInfo`: `for(foldingRangeProvider, 'Folding', { min: 200 })`, max `min ** 2`.
     debounce: FeatureDebounce<200, 40_000>,
 }
@@ -82,12 +84,32 @@ impl Workbench {
         }
     }
 
+    /// The editors follow the edits other editors of their model made; `triggerFoldingModelChanged` of those whose
+    /// regions moved: they are computed again after the model's update delay, a later edit restarting it.
+    pub(super) fn sync_editors(&mut self, cx: &mut Context<Self>) {
+        let Some((model_id, model)) = self.editors.sync_editors() else { return };
+        let key = self.folding_debounce_key(model_id, &model.borrow().document);
+        let delay = self.folding_providers.debounce.get(&key);
+        self.folding_providers.stale_generation += 1;
+        let generation = self.folding_providers.stale_generation;
+        cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                if generation == workbench.folding_providers.stale_generation {
+                    workbench.editors.refresh_stale_folding();
+                    workbench.folding_regions_changed(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// `triggerFoldingModelChanged` of the active editor: its regions are computed again after the update delay, the
     /// `updateScheduler` Delayer's `defaultDelay` learned from how long the updates took.
     pub(crate) fn trigger_folding_model_changed(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let model_id = editor.model_id;
-        let key = self.folding_debounce_key(model_id);
+        let key = self.folding_debounce_key(model_id, &editor.document());
         let delay = self.folding_providers.debounce.get(&key);
         self.folding_providers.generation += 1;
         let generation = self.folding_providers.generation;
@@ -151,14 +173,13 @@ impl Workbench {
 
     /// `updateDebounceInfo.update` with the time from the update's start until its regions were applied.
     fn folding_updated(&mut self, model_id: u32, elapsed: Duration) {
-        let key = self.folding_debounce_key(model_id);
+        let editor = self.editors.active().expect("the active editor is the one folding");
+        let key = self.folding_debounce_key(model_id, &editor.document());
         self.folding_providers.debounce.update(&key, elapsed);
     }
 
     /// `FeatureDebounceInformation._key`: the model with the folding range providers registered for it.
-    fn folding_debounce_key(&self, model_id: u32) -> String {
-        let editor = self.editors.active().expect("the active editor is the one folding");
-        let document = editor.document();
+    fn folding_debounce_key(&self, model_id: u32, document: &crate::editor::TextDocument) -> String {
         let handles = self.language_features.ordered("$registerFoldingRangeProvider", &Candidate { uri: &document.uri(), language: &document.language_id });
         format!("{model_id}{:?}", handles.iter().map(|registration| registration.handle).collect::<Vec<_>>())
     }
