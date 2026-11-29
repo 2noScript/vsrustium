@@ -652,7 +652,6 @@ impl Render for Workbench {
         self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
-        let editor = self.in_part(editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx));
         // The title and the status bar's editor items follow the main part's active editor (windowTitle.ts and
         // editorStatus.ts are scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
@@ -667,7 +666,7 @@ impl Render for Workbench {
             .flex_col()
             .child(self.with_group(main_group, |workbench| workbench.title_bar(f32::from(viewport.width), window, None, cx)))
             .children(self.banner_part(window, cx))
-            .child(self.middle_section(viewport, editor, window, cx))
+            .child(self.middle_section(viewport, window, cx))
             .children(status_bar);
         let modal_editor = self.modal_group_widget(window, cx);
         let profile_icon_picker = self.profile_icon_picker(window, cx);

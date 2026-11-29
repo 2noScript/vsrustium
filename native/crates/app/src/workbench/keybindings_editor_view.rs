@@ -900,10 +900,10 @@ impl Workbench {
             _ => (self.keybindings_editor.modal_focus.clone(), self.keybindings_editor_pane(width, height, window, cx).into_any_element()),
         };
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let measured = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 if size.replace(measured) != measured {
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
             },
             |_, _, _, _| (),

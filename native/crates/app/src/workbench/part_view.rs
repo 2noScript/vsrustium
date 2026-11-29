@@ -2,7 +2,7 @@
 //! the part's state stays in the Workbench, which the view draws; a notify of the Workbench redraws every part, a
 //! notify of the part view (a scroll in it) redraws that part and reuses the other cached parts.
 
-use gpui::{AnyElement, AnyView, AppContext, Context, EntityId, IntoElement, ParentElement, Render, StyleRefinement, Styled, Subscription, WeakEntity, Window, div};
+use gpui::{AnyElement, AnyView, App, AppContext, Context, EntityId, IntoElement, ParentElement, Render, StyleRefinement, Styled, Subscription, WeakEntity, Window, div};
 
 use super::Workbench;
 use super::layout::Part;
@@ -26,6 +26,13 @@ impl Render for PartView {
     }
 }
 
+/// For a size measured while drawing: `Window::refresh` is dropped during a draw, and a cached part would keep the
+/// old layout, so the view drawing it draws again after this frame.
+pub(super) fn redraw_after_frame(window: &Window, cx: &mut App) {
+    let view = window.current_view();
+    cx.defer(move |cx| cx.notify(view));
+}
+
 impl Workbench {
     /// The cached view of `part`, made on its first draw.
     pub(super) fn part_view(&mut self, part: Part, cx: &mut Context<Self>) -> AnyElement {
@@ -42,6 +49,14 @@ impl Workbench {
         self.hovers.forget_painted_targets(|view| !cached.contains(&view));
     }
 
+    /// A change inside the active editor (a scroll): its part view alone draws again when the main part shows it.
+    pub(super) fn notify_editor_view(&self, cx: &mut Context<Self>) {
+        match self.part_views.get(&Part::Editor).filter(|_| self.part_of_group(self.editors.id) == Some(super::editor_groups::MAIN_PART)) {
+            Some(view) => App::notify(cx, view.entity_id()),
+            None => cx.notify(),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn part_view_entity(&self, part: Part) -> Option<&gpui::Entity<PartView>> {
         self.part_views.get(&part)
@@ -55,6 +70,7 @@ impl Workbench {
                 self.prepare_moved_view_panes(window, cx);
                 self.side_bar(window, cx)
             }
+            Part::Editor => self.in_part(super::editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx)),
             _ => unreachable!("{part:?} is drawn by the workbench"),
         };
         // The labels drawn above asked for the decorations they lack.

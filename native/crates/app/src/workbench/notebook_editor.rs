@@ -1213,10 +1213,10 @@ impl Workbench {
             .overflow_hidden()
             .child(
                 canvas(
-                    move |bounds, window, _| {
+                    move |bounds, window, cx| {
                         // The rows in view follow the list's height (render_notebook_cell_lists): a new one draws again.
                         if bounds_cell.replace(bounds).size.height != bounds.size.height {
-                            window.refresh();
+                            super::part_view::redraw_after_frame(window, cx);
                         }
                         let Some((view, clip)) = &webview else { return };
                         if covered {
