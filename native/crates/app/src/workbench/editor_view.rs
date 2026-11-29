@@ -552,7 +552,11 @@ impl Workbench {
             // `MergeEditorInput` keeps `getTitle` of its result.
             (None, _) => match self.editors.merges.get(&editor.model_id) {
                 Some(merge) => crate::quick_input::path_label(&merge.result.path, None),
-                None => crate::quick_input::path_label(&editor.document().path, None),
+                // fileEditorInput.ts `getTitle`: a preferred name goes before the path.
+                None => match editor.text_model().preferred_name.clone() {
+                    Some(name) => format!("{name} ({})", crate::quick_input::path_label(&editor.document().path, None)),
+                    None => crate::quick_input::path_label(&editor.document().path, None),
+                },
             },
         };
         let content = if editor.preview { super::hover::HoverContent::Preview(title) } else { super::hover::HoverContent::Text(title) };

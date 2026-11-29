@@ -51,6 +51,8 @@ pub struct FileDiff {
     pub original: Option<Side>,
     pub modified: Option<Side>,
     pub go_to_file: Option<Value>,
+    /// `goToFileEditorTitle`: the name Open File gives the editor it opens.
+    pub go_to_file_title: Option<String>,
     pub collapsed: bool,
     pub diff: Option<ComputedDiff>,
     pub unchanged: Vec<UnchangedRegion>,
@@ -252,7 +254,7 @@ pub fn sticky_header_top(file_top: f32, file_height: f32, scroll_top: f32) -> f3
 
 impl FileDiff {
     pub fn new(original: Option<Side>, modified: Option<Side>, go_to_file: Option<Value>) -> Self {
-        FileDiff { original, modified, go_to_file, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.) }
+        FileDiff { original, modified, go_to_file, go_to_file_title: None, collapsed: false, diff: None, unchanged: Vec::new(), unchanged_key: None, unloadable: false, room: (0., 0.), original_editor: None, modified_editor: None, placed_zones: (Vec::new(), Vec::new()), synced_scroll: 0., find_space: (0., 0.) }
     }
 
     pub fn editor(&self, side: ZoneSide) -> Option<&OpenEditor> {

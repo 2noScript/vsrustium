@@ -165,6 +165,34 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// scmMultiDiffSourceResolver.ts `goToFileEditorTitle`: Open File names the editor of a history item's file
+/// "{name} ({display id})" (fileEditorInput.ts `preferredName`), and its title puts the name before the path.
+#[gpui::test]
+fn open_file_of_a_history_item_names_the_editor_after_the_item(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-history-title", cx);
+    let path = dir.join("b.txt").to_string_lossy().to_string();
+    let (original, modified) = (json!({ "scheme": "git", "path": path, "query": "def" }), json!({ "scheme": "git", "path": path, "query": "abc" }));
+    let query = json!({ "repositoryId": "scm3", "historyItemId": "abc", "historyItemParentId": "def", "historyItemDisplayId": "abc1" }).to_string();
+    let options = json!({ "title": "abc - subject", "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo", "query": query } });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let call = receiver.try_iter().find(|message| message.method == "$provideHistoryItemChanges").unwrap();
+    drop(call.reply.unwrap().send(Ok(json!([{ "uri": modified, "originalUri": original, "modifiedUri": modified }]))));
+    cx.run_until_parked();
+    for call in receiver.try_iter().filter(|message| message.method == "resolveTextContent") {
+        drop(call.reply.unwrap().send(Ok(json!("one"))));
+    }
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.goToFile", vec![modified.clone()], window, cx)));
+    cx.run_until_parked();
+    let (name, scheme) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (workbench.editor_name(editor), editor.document().scheme.clone())
+    });
+    assert_eq!((name.as_str(), scheme.as_str()), ("b.txt (abc1)", "git"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// actions.ts `FocusFileListAction` moves the keyboard focus into the list; its keys move the list's focus and Enter
 /// opens the focused file, which takes the focus (multiDiffEditorFileList.ts `_open`).
 #[gpui::test]
