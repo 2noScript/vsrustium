@@ -472,7 +472,7 @@ impl Workbench {
         let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable, lazy_button));
         if expandable {
             let (key, session, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
-            element = element.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.set_debug_hover_row_expanded(&key, &session, reference, !expanded, window, cx)));
+            element = element.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.toggle_debug_hover_row(&key, &session, reference, !expanded, event.modifiers().alt, window, cx)));
         }
         let focused = self.debug_hover.focused.as_ref() == Some(&row.key);
         let selected = self.debug_hover.selected.as_ref() == Some(&row.key);
@@ -481,6 +481,36 @@ impl Workbench {
             element = self.list_row_selection(element, selected, focused, tree_focused);
         }
         element.into_any_element()
+    }
+
+    /// abstractTree.ts `TreeMouseController.onViewPointer` on an expandable row: it takes the focus and toggles, with
+    /// Alt recursively.
+    #[allow(clippy::too_many_arguments, reason = "the row and the click")]
+    fn toggle_debug_hover_row(&mut self, key: &str, session: &str, reference: i64, expand: bool, recursive: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_hover.focused = Some(key.to_owned());
+        self.set_debug_hover_row_expanded(key, session, reference, expand, window, cx);
+        if recursive {
+            self.set_debug_hover_descendants_expanded(key, session, reference, expand);
+        }
+    }
+
+    /// indexTreeModel.ts `_setNodeCollapseState` with `recursive`: every descendant in the tree follows, and
+    /// asyncDataTree.ts `_onDidChangeCollapseState` collapses again a deep-expanded one whose children are not loaded.
+    fn set_debug_hover_descendants_expanded(&mut self, key: &str, session: &str, reference: i64, expand: bool) {
+        let mut parents = vec![(key.to_owned(), reference)];
+        while let Some((parent, reference)) = parents.pop() {
+            let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { continue };
+            for child in children.iter().filter(|child| child.has_children()) {
+                let child_key = format!("{parent}/{}", child.name);
+                let loaded = self.debug.children.contains_key(&(session.to_owned(), child.variables_reference));
+                if expand && loaded {
+                    self.debug_hover.expanded.insert(child_key.clone());
+                } else {
+                    self.debug_hover.expanded.remove(&child_key);
+                }
+                parents.push((child_key, child.variables_reference));
+            }
+        }
     }
 
     fn set_debug_hover_row_expanded(&mut self, key: &str, session: &str, reference: i64, expand: bool, window: &mut Window, cx: &mut Context<Self>) {
