@@ -98,6 +98,37 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()));
 }
 
+/// devCommands.ts `MergeEditorOpenContentsFromJSON`: the JSON in an input box with the clipboard's text, the result
+/// or initial result from a quick pick, the files named with the language's extension.
+#[gpui::test]
+fn open_contents_json_asks_for_the_json_and_the_result(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-contents-json", cx);
+    workbench.update(cx, |workbench, _| workbench.languages = Languages::new(&[scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/typescript-basics"), true).unwrap()]));
+    let data = json!({ "base": "a\n", "input1": "b\n", "input2": "c\n", "result": "a\n", "initialResult": "initial\n", "languageId": "typescript" });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(data.to_string()));
+    run(&workbench, cx, "merge.dev.openContentsJson", Vec::new());
+    let accept = |handle: Option<i64>, cx: &mut VisualTestContext| {
+        let shown = workbench.update_in(cx, |workbench, window, cx| {
+            let id = workbench.quick_inputs.current().expect("a quick input shows").id;
+            let input = workbench.quick_inputs.get_mut(id).unwrap();
+            let shown = (input.prompt.clone(), input.input_box.value.clone(), input.items().len());
+            if let Some(handle) = handle {
+                input.set_active_items(&[handle]);
+            }
+            input.accept_from_ui();
+            workbench.flush_quick_input_events(window, cx);
+            shown
+        });
+        cx.run_until_parked();
+        shown
+    };
+    assert_eq!(accept(None, cx), (Some("Enter JSON".to_string()), data.to_string(), 0));
+    assert_eq!(accept(Some(1), cx), (None, String::new(), 2));
+    let (name, result) = workbench.read_with(cx, |workbench, _| (workbench.editor_name(&workbench.editors.editors[0]), workbench.editors.active().unwrap().document().lines.join("\n")));
+    assert_eq!((name.as_str(), result.as_str()), ("Merging: result.ts", "initial\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The unhandled conflicts after the next frame's `update_merge_editor`.
 fn unhandled_after_frame(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> usize {
     workbench.update(cx, |workbench, cx| workbench.update_merge_editor(cx));
