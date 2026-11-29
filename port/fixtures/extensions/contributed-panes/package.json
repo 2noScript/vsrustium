@@ -1,0 +1,20 @@
+{
+	"name": "contributed-panes",
+	"publisher": "vsrustium",
+	"displayName": "Contributed Panes",
+	"version": "0.0.1",
+	"engines": { "vscode": "^1.90.0" },
+	"contributes": {
+		"viewsContainers": {
+			"activitybar": [{ "id": "portPanes", "title": "Port Panes", "icon": "$(package)" }]
+		},
+		"views": {
+			"portPanes": [
+				{ "id": "portPanes.first", "name": "First" },
+				{ "id": "portPanes.second", "name": "Second" },
+				{ "id": "portPanes.third", "name": "Third", "visibility": "collapsed" }
+			],
+			"test": [{ "id": "portPanes.testView", "name": "Test Sample" }]
+		}
+	}
+}

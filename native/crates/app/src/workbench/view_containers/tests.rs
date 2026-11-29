@@ -95,3 +95,98 @@ fn the_top_activity_bar_shows_contributed_containers(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.side_bar_view, crate::workbench::search_view::SideBarView::Contributed(containers_id)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// viewsExtensionPoint.ts registers an activity bar container's views in a `ViewPaneContainer`: each is a pane with a
+/// header, `"visibility": "collapsed"` starts it collapsed, its collapsed state goes to workspace storage, and a view
+/// moved into the container joins the panes.
+#[gpui::test]
+fn a_contributed_container_draws_its_views_as_panes(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
+    let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-contributed-panes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench
+    });
+    let containers_id = "workbench.view.extension.containersView";
+    let container = PaneContainer::Contributed(containers_id);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(containers_id, vec![], window, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.run_until_parked();
+    let networks = "vscode-containers.views.networks";
+    workbench.read_with(cx, |workbench, _| {
+        let ids = workbench.panes(container).view.as_ref().expect("laid out").ids().to_vec();
+        assert_eq!(ids, ["vscode-containers.views.containers", "vscode-containers.views.images", "vscode-containers.views.registries", networks, "vscode-containers.views.volumes", "vscode-containers.views.dockerContexts", "vscode-containers.views.help"]);
+        assert!(workbench.view_pane_expanded(container, "vscode-containers.views.images"));
+        assert!(!workbench.view_pane_expanded(container, networks), "\"visibility\": \"collapsed\"");
+    });
+
+    let header = cx.debug_bounds("pane-header-vscode-containers.views.networks").expect("each view has a pane header").center();
+    cx.simulate_click(header, gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.view_pane_expanded(container, networks), "a header click expands the pane");
+        let stored: serde_json::Value = serde_json::from_str(&workbench.workspace_storage.lock().unwrap().get("workbench.view.extension.containersView.state").expect("stored")).unwrap();
+        assert_eq!(stored[networks]["collapsed"], false);
+    });
+
+    workbench.update(cx, |workbench, cx| workbench.move_view_to_container(OUTLINE_VIEW, containers_id, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.panes(container).view.as_ref().unwrap().ids().contains(&OUTLINE_VIEW), "a moved view joins the container's panes"));
+    assert!(cx.debug_bounds("pane-header-outline").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// testing.contribution.ts: Testing is a `ViewPaneContainer` whose Test Explorer, shown once a controller registers,
+/// comes first (order -999), with the views extensions contribute to `test` as panes after it. A contributed view alone
+/// shows the container and merges into it, titled "Testing" as in the reference.
+#[gpui::test]
+fn testing_draws_contributed_views_as_panes_after_the_test_explorer(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-testing-panes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let extension_dir = dir.join("extension");
+    std::fs::create_dir_all(&extension_dir).unwrap();
+    let manifest = serde_json::json!({ "name": "test-views", "publisher": "port", "version": "0.0.1", "engines": { "vscode": "*" }, "contributes": { "views": { "test": [{ "id": "port.testView", "name": "Test Sample" }] } } });
+    std::fs::write(extension_dir.join("package.json"), manifest.to_string()).unwrap();
+    let extension = scan_extension(&extension_dir, false).unwrap();
+    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.view.testing", vec![], window, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.run_until_parked();
+    let container = PaneContainer::Contributed(crate::workbench::view_locations::TESTING_CONTAINER);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.panes(container).view.as_ref().expect("laid out").ids(), ["port.testView"]);
+        assert!(workbench.activity_bar_containers().contains(&("workbench.view.testing", "Testing")), "a contributed view shows Testing");
+    });
+    assert!(cx.debug_bounds("pane-header-port.testView").is_none(), "a single view merges into the container");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.testing.controllers.insert("port".into(), crate::workbench::testing_service::Controller { label: "Port".into(), capabilities: 0 });
+        cx.notify();
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| {
+        let ids = workbench.panes(container).view.as_ref().expect("laid out").ids().to_vec();
+        assert_eq!(ids, [crate::workbench::testing_view::TESTING_VIEW, "port.testView"]);
+    });
+    assert!(cx.debug_bounds("pane-header-workbench.view.testing").is_some(), "the Test Explorer has a pane header beside another view");
+    assert!(cx.debug_bounds("pane-header-port.testView").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}

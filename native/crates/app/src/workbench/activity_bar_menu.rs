@@ -23,7 +23,7 @@ impl Workbench {
     /// The containers the activity bar can show (`visibleItems`), pinned or not, in its order: id and title.
     pub(super) fn activity_bar_containers(&self) -> Vec<(&'static str, &'static str)> {
         let mut containers: Vec<_> = VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command)).map(|(_, _, title, command, _)| (command, title)).collect();
-        if !self.testing.controllers.is_empty() {
+        if self.testing_container_shown() {
             containers.push(("workbench.view.testing", "Testing"));
         }
         for container in &self.tree_views.containers {

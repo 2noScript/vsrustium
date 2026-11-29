@@ -148,6 +148,19 @@ fn a_markdown_message_draws_its_button_icons_and_a_string_one_stays_text(cx: &mu
     assert!(cx.debug_bounds("codicon-info").is_some(), "markdownRenderer.ts renders a paragraph's theme icons");
 }
 
+/// treeView.ts `updateMessage`: a view without a data provider shows `noDataProviderMessage`, an empty message none.
+#[gpui::test]
+fn a_view_without_a_provider_shows_the_no_data_provider_message(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver) = workbench_with("no-provider", cx);
+    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("tree-message-test.tree").is_some());
+    request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}]));
+    request(&workbench, cx, "$setMessage", json!([VIEW, ""]));
+    draw(cx);
+    assert!(cx.debug_bounds("tree-message-test.tree").is_none());
+}
+
 /// viewsExtensionPoint.ts `isValidViewsContainer`, `addViews` and `isValidViewDescriptors` collector messages.
 #[test]
 fn invalid_views_and_view_containers_are_extension_messages() {

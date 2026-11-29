@@ -1,0 +1,9 @@
+[
+	{ "wait": 5000 },
+	{ "click": [26, 321] },
+	{ "wait": 1500 },
+	{ "shot": "containers" },
+	{ "click": [26, 276] },
+	{ "wait": 1500 },
+	{ "shot": "testing" }
+]
