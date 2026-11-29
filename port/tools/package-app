@@ -175,6 +175,7 @@ for (const file of (await Bun.$`find ${contents} -type f ${['(', '-name', '*.nod
 	}
 }
 // The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
+let nodeGyp: string | undefined;
 for (const file of machO.filter(file => file.endsWith('.node'))) {
 	if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
 		await rebuildNativeModule(file);
@@ -345,10 +346,22 @@ async function rebuildNativeModule(file: string) {
 	}
 	const scratch = mkdtempSync(join(tmpdir(), 'vsrustium-native-'));
 	cpSync(packageDir, scratch, { recursive: true, filter: source => !['build', 'node_modules'].includes(relative(packageDir, source).split('/')[0]) });
-	await Bun.$`npx --yes node-gyp@12.4.0 rebuild --arch=${arch}`.cwd(scratch).env({ ...process.env, NODE_PATH: join(copiedEntries.get(entryId)!, 'node_modules') });
+	nodeGyp ??= await installNodeGyp();
+	await Bun.$`${nodeGyp} rebuild --arch=${arch}`.cwd(scratch).env({ ...process.env, NODE_PATH: join(copiedEntries.get(entryId)!, 'node_modules') });
 	cpSync(join(scratch, 'build/Release', basename(file)), file);
 	rmSync(scratch, { recursive: true, force: true });
 	console.log(`rebuilt ${relative(app, file)} for ${arch}`);
+}
+
+// node-gyp from port/tools/node-gyp's lockfile: `npm ci` checks every package's integrity.
+async function installNodeGyp() {
+	const dir = join(root, 'native/target/node-gyp');
+	mkdirSync(dir, { recursive: true });
+	for (const file of ['package.json', 'package-lock.json']) {
+		cpSync(join(root, 'port/tools/node-gyp', file), join(dir, file));
+	}
+	await Bun.$`npm ci --silent`.cwd(dir);
+	return join(dir, 'node_modules/.bin/node-gyp');
 }
 
 function shellQuote(value: string) {
