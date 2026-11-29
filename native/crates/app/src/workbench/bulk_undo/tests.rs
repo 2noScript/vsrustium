@@ -22,7 +22,7 @@ fn one_undo_takes_back_a_workspace_edit_in_every_file(cx: &mut TestAppContext) {
     std::fs::write(&b, "beta").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         workbench.open_file(b.clone(), true, window, cx);
         workbench.open_file(a.clone(), true, window, cx);
         window.focus(&workbench.editor_focus, cx);
@@ -74,7 +74,7 @@ fn undo_runs_the_file_edits_of_the_same_workspace_edit(cx: &mut TestAppContext) 
     std::fs::write(&a, "alpha").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         workbench.open_file(a.clone(), true, window, cx);
         window.focus(&workbench.editor_focus, cx);
         workbench
@@ -120,7 +120,7 @@ fn a_text_element_between_two_file_elements_of_one_group(cx: &mut TestAppContext
     std::fs::write(&a, "alpha").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         workbench.open_file(a.clone(), true, window, cx);
         window.focus(&workbench.editor_focus, cx);
         workbench
@@ -164,7 +164,7 @@ fn undo_across_files_loads_the_closed_files_model_again(cx: &mut TestAppContext)
     std::fs::write(&b, "beta").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         workbench.open_file(b.clone(), true, window, cx);
         workbench.open_file(a.clone(), true, window, cx);
         window.focus(&workbench.editor_focus, cx);

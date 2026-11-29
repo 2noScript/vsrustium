@@ -164,7 +164,7 @@ mod tests {
             cx.set_global(profiles);
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.set_user_data_profiles(profile, cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
             workbench
         });
         workbench.update_in(cx, |workbench, window, cx| workbench.pick_settings_import_contents(source, window, cx));

@@ -1,0 +1,54 @@
+name: Linux
+
+# Builds the Linux x64 package (port/tools/package-linux) as README.md "Build" does on macOS, and uploads it.
+# Run by hand only; publishing a release stays a manual step (port/notes.md "Update feed").
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: An Insiders build (quality insider, version <VERSION>-insider)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        # port/tools/linux/Dockerfile's list, with libkrb5-dev and libxkbfile-dev for VS Code's native modules.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config clang \
+            libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
+            libssl-dev libzstd-dev libdbus-1-dev libwebkit2gtk-4.1-dev libsecret-1-dev libkrb5-dev libxkbfile-dev file
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: VS Code 1.147.0
+        run: |
+          git clone --branch 1.147.0 --depth 1 https://github.com/microsoft/vscode upstream
+          cd upstream
+          VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install
+          npx -y pnpm@12.16.0 run compile
+      - run: bun port/tools/build-exthost
+      - run: cargo build --release -p app --locked
+        working-directory: native
+      - run: port/tools/package-linux
+        env:
+          PRERELEASE: ${{ inputs.prerelease && '1' || '' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: |
+            native/target/VSRustium-*-linux-x64.tar.gz
+            native/target/linux-x64*.json
+          if-no-files-found: error

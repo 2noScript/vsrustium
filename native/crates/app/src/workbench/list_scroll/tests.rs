@@ -34,7 +34,7 @@ fn explorer<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entit
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), settings.clone(), host, cx);
         workbench.skip_dialogs = true;
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), folder.join("keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), folder.join("keybindings.json"));
         let tree = workbench.folder.as_mut().unwrap();
         tree.set_expanded(&folder.join("deep"), true);
         tree.set_selection(&folder.join("deep/f001.txt"));

@@ -22,7 +22,7 @@ fn keybindings_json_opens_in_the_modal_group_and_escape_closes_it(cx: &mut TestA
     let keybindings = dir.join("keybindings.json");
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone(), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone());
         workbench.open_file(file.clone(), true, window, cx);
         workbench
     });
@@ -58,7 +58,7 @@ fn use_modal_off_opens_keybindings_json_in_the_active_group(cx: &mut TestAppCont
         std::fs::write(dir.join("settings.json"), r#"{ "workbench.editor.useModal": "off" }"#).unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone(), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone());
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openGlobalKeybindingsFile", vec![], window, cx)));
@@ -84,7 +84,7 @@ fn open_default_keybindings_opens_keybindings_json_beside_the_defaults(cx: &mut 
         std::fs::write(dir.join("settings.json"), r#"{ "workbench.settings.openDefaultKeybindings": true }"#).unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone(), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone());
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openGlobalKeybindingsFile", vec![], window, cx)));

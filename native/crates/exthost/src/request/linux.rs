@@ -8,6 +8,17 @@ use anyhow::{Context, bail};
 
 use super::{Request, Response, SessionProxy};
 
+/// proxy-agent asks only when neither `http.proxy` nor the proxy variables name a proxy, the sources of the session
+/// proxy and of Chromium's Linux system proxy outside GNOME and KDE.
+pub(super) fn resolve_proxy_with(_url: &str, _proxy: Option<&SessionProxy>) -> Option<String> {
+    Some("DIRECT".to_owned())
+}
+
+// shortcut: no GSS-API binding on Linux, so proxies that need Kerberos fail; link libgssapi_krb5 as macos.rs links GSS.
+pub(super) fn lookup_kerberos_authorization(_spn: &str) -> anyhow::Result<String> {
+    bail!("Kerberos is not available on Linux")
+}
+
 pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_authorization: Option<&str>) -> anyhow::Result<Response> {
     let mut curl = Command::new("curl");
     // NSURLSession's timeout is an idle timeout: give up when no byte arrived for that long.
