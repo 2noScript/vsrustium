@@ -2905,6 +2905,11 @@ impl Workbench {
                         super::quick_access::show_failure(command.to_owned(), outcome, window, cx);
                     }))
                 });
+            let item = match (compact, command.is_empty()) {
+                (true, _) => self.compact_status_hover(item, id, cx),
+                (false, false) => self.status_item_hover(item, (index < prominent_items).then_some("prominent")),
+                (false, true) => item,
+            };
             let name = super::status_entries::editor_status_entry_name(id);
             if index >= prominent_items {
                 return (id.to_owned(), name.to_owned(), item.into_any_element());

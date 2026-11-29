@@ -79,7 +79,7 @@ impl Workbench {
             .whitespace_nowrap()
             .text_color(color)
             .when_some(background, |item, background| item.bg(background))
-            .when(command.is_some(), |item| item.cursor_pointer())
+            .when(command.is_some(), |item| self.status_item_hover(item.cursor_pointer(), entry.kind))
             .child(label)
             .when_some(entry.tooltip.clone(), |item, tooltip| item.child(self.hover_target(format!("status-entry-hover-{}", entry.entry_id), HoverContent::Text(tooltip), HoverOptions::status_bar())))
             .on_click(cx.listener(move |workbench, _, window, cx| {
@@ -92,6 +92,17 @@ impl Workbench {
                 super::quick_access::show_failure(id, outcome, window, cx);
             }));
         item
+    }
+
+    /// statusbarpart.css `.statusbar-item a:hover:not(.disabled)`: the label of an entry with a command takes its kind's
+    /// hover colors, in modernUI statusBar.css's cornerRadius.small (4px).
+    pub(super) fn status_item_hover(&self, item: Stateful<Div>, kind: Option<&str>) -> Stateful<Div> {
+        let key = |part: &str| match kind {
+            Some(kind) => format!("statusBarItem.{kind}Hover{part}"),
+            None => format!("statusBarItem.hover{part}"),
+        };
+        let (background, foreground) = (self.color(&key("Background")), self.color(&key("Foreground")));
+        item.rounded(px(4.)).hover(move |item| item.bg(background).text_color(foreground))
     }
 
     pub(super) fn status_bar_extension_entry(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {

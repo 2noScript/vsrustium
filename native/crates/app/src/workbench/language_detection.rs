@@ -241,7 +241,7 @@ impl Workbench {
             .child(self.icon("lightbulb-autofix", 16., 16., foreground))
             .child(self.hover_target("language-detection-status", super::hover::HoverContent::Text(tooltip), super::hover::HoverOptions::status_bar()))
             .on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command(DETECT_COMMAND, Vec::new(), window, cx))));
-        Some(item.into_any_element())
+        Some(self.status_item_hover(item, None).into_any_element())
     }
 }
 
