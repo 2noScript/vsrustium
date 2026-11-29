@@ -639,6 +639,7 @@ impl Render for Workbench {
             .bg(self.shell_background(window.is_window_active()))
             .text_color(self.color("foreground"))
             .text_size(px(13.))
+            .capture_key_up(cx.listener(|workbench, _: &gpui::KeyUpEvent, _, cx| workbench.reset_keybinding_hold_mode(cx)))
             .child(grid)
             .children(self.debug_toolbar(window, cx))
             .when(self.debug_view.toolbar_drag.is_some(), |root| {
