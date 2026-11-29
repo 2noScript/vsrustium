@@ -3,7 +3,7 @@
 //! column selection (cursorColumnSelection.ts).
 
 use super::cursor::{self, Position, Selection};
-use super::{OpenEditor, logical_visible_column, word_at};
+use super::{OpenEditor, logical_visible_column};
 
 /// What a command scrolls into view: all cursors (`revealAllCursors`), one position
 /// (`revealTopMostCursor`, `revealBottomMostCursor`), or nothing (`setSelections`).
@@ -156,31 +156,7 @@ impl OpenEditor {
         self.set_selections(selections);
     }
 
-    /// `_lastCursorMoveToSelect` (Alt+drag): the cursor added last extends its selection to `position`.
-    pub fn last_cursor_select_to(&mut self, position: Position) {
-        let index = self.last_added();
-        self.set_last_cursor(index, self.selections[index].moved(position, true));
-    }
-
-    /// `_lastCursorWordSelect` (Alt+double click): the cursor added last selects the word at `position`,
-    /// the same word a double click selects.
-    pub fn last_cursor_select_word(&mut self, position: Position) {
-        let word = word_at(&self.document().lines[position.line], position.column).unwrap_or(position.column..position.column);
-        let index = self.last_added();
-        self.set_last_cursor(index, Selection { anchor: Position::new(position.line, word.start), head: Position::new(position.line, word.end) });
-    }
-
-    /// `_lastCursorLineSelect` (Alt+triple click): the cursor added last selects the line with its line break.
-    pub fn last_cursor_select_line(&mut self, line: usize) {
-        let end = match line + 1 < self.document().lines.len() {
-            true => Position::new(line + 1, 0),
-            false => cursor::line_end(&self.document().lines, Position::new(line, 0)),
-        };
-        let index = self.last_added();
-        self.set_last_cursor(index, Selection { anchor: Position::new(line, 0), head: end });
-    }
-
-    fn set_last_cursor(&mut self, index: usize, selection: Selection) {
+    pub(super) fn set_last_cursor(&mut self, index: usize, selection: Selection) {
         let mut selections = self.selections.clone();
         selections[index] = selection;
         let leftovers = (0..selections.len()).map(|other| if other == index { (0, 0) } else { self.leftover(other) }).collect();
@@ -298,6 +274,7 @@ impl OpenEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::word_operations::{DEFAULT_WORD_SEPARATORS, WordClassifier};
 
     fn editor(text: &str) -> OpenEditor {
         crate::editor::edit::tests::editor(text, "\n")
@@ -394,18 +371,18 @@ mod tests {
         lines.toggle_cursor(at(1, 1));
         lines.toggle_cursor(at(2, 1));
         assert_eq!(lines.selections.len(), 3);
-        lines.last_cursor_select_to(at(2, 3));
+        lines.last_cursor_move_to_select(at(2, 3));
         assert_eq!(lines.selections[2], range((2, 1), (2, 3)));
         // Clicking inside a cursor's selection removes that cursor; with one cursor left it adds instead.
         lines.toggle_cursor(at(2, 2));
         assert_eq!(lines.selections, [Selection::caret(at(0, 0)), Selection::caret(at(1, 1))]);
-        lines.last_cursor_select_word(at(1, 1));
+        lines.last_cursor_word_select(&WordClassifier::new(DEFAULT_WORD_SEPARATORS, &[]), at(1, 1));
         assert_eq!(lines.selections[1], range((1, 0), (1, 3)));
         lines.toggle_cursor(at(1, 2));
         assert_eq!(lines.selections, [Selection::caret(at(0, 0))]);
         lines.toggle_cursor(at(0, 0));
         assert_eq!(lines.selections, [Selection::caret(at(0, 0))]);
-        lines.last_cursor_select_line(1);
+        lines.last_cursor_line_select(at(1, 0), false);
         assert_eq!(lines.selections, [range((1, 0), (2, 0))]);
     }
 

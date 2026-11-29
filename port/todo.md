@@ -23,8 +23,8 @@ Class 3, the port already has what the comment waits for:
 - [ ] inline_progress.rs:2 room via injected text (editor/contrib/inlineProgress) M
 
 Class 3, behavior gaps:
-- [ ] editor_view.rs:2147 drag select outside the lines, by word and line (editor/browser) M
-- [ ] Mouse selection (mouseHandler.ts, editor/browser) M: four clicks select all; double click picks the word through WordOperations.word, not `word_at`; `editor.doubleClickSelectsBlock` (default true); Alt + double click drag selects the word under the pointer on each move. Plan in /tmp/audit-editor-handoff-pause.md.
+- [x] editor_view.rs:2147 drag select outside the lines, by word and line (editor/browser) M
+- [x] Mouse selection (mouseHandler.ts, editor/browser) M: four clicks select all; double click picks the word through WordOperations.word, not `word_at`; `editor.doubleClickSelectsBlock` (default true); Alt + double click drag selects the word under the pointer on each move.
 - [ ] clipboard.rs:298, word_wrap.rs:138 wide chars as two columns, full-width advance (editor/common, editor/browser) L
 - [ ] text_input.rs:194 IME candidate window placement and multi-line; :262 caret in marked text (editor/browser) M
 - [ ] injected_text.rs:4 cursor stops after injections L; :35 tab stops S (editor/contrib/inlayHints)

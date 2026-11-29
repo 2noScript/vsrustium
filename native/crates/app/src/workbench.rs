@@ -120,6 +120,7 @@ mod peek_view;
 mod references_peek;
 pub mod menubar;
 mod middle_scroll;
+mod drag_scrolling;
 mod minimap_view;
 pub mod logs_actions;
 pub mod interactive;
@@ -441,15 +442,14 @@ pub struct Workbench {
     pub(crate) input_carets_hidden: bool,
     /// The IME's marked text: a UTF-16 range of the cursor's line.
     marked_text: Option<Range<usize>>,
-    /// A left button press in the text is held, so moves extend the selection.
-    selecting_text: bool,
-    /// The line range a gutter press selected, which a drag extends (`selectionStart` of a line selection).
-    line_select_start: Option<(crate::editor::Position, crate::editor::Position)>,
+    /// A left or middle press in the text or the gutter is held, so moves extend the selection.
+    selecting_text: Option<editor_view::MouseDown>,
     text_drag: Option<editor_view::drag_and_drop::TextDrag>,
     /// editorOptions.ts `stopRenderingLineAfter` (10000) of the group's code editor; longLinesHelper.ts clears it.
     stop_rendering_line_after: Option<usize>,
     editor_zoom: crate::editor::zoom::EditorZoom,
     middle_scroll: Option<middle_scroll::MiddleScroll>,
+    drag_scrolling: Option<drag_scrolling::DragScrolling>,
     smooth_scrolling: Option<smooth_scrolling::SmoothScrolling>,
     pub quick_inputs: quick_input_view::QuickInputs,
     pub quick_access: quick_access::QuickAccess,
@@ -781,12 +781,12 @@ impl Workbench {
             editor_focus_listeners: Vec::new(),
             input_carets_hidden: false,
             marked_text: None,
-            selecting_text: false,
-            line_select_start: None,
+            selecting_text: None,
             text_drag: None,
             stop_rendering_line_after: Some(10_000),
             editor_zoom: Default::default(),
             middle_scroll: None,
+            drag_scrolling: None,
             smooth_scrolling: None,
             quick_inputs: quick_input_view::QuickInputs::new(cx),
             quick_access: quick_access::QuickAccess::default(),

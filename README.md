@@ -1,76 +1,80 @@
-# Visual Studio Code - Open Source ("Code - OSS")
-[![Feature Requests](https://img.shields.io/github/issues/microsoft/vscode/feature-request.svg)](https://github.com/microsoft/vscode/issues?q=is%3Aopen+is%3Aissue+label%3Afeature-request+sort%3Areactions-%2B1-desc)
-[![Bugs](https://img.shields.io/github/issues/microsoft/vscode/bug.svg)](https://github.com/microsoft/vscode/issues?utf8=✓&q=is%3Aissue+is%3Aopen+label%3Abug)
+# VSRustium
 
-## The Repository
+VS Code rebuilt as a native macOS app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. The target is 1:1 with VS Code 1.147.0: same look, keyboard, mouse, settings and extension API, checked row by row against the upstream source.
 
-This repository ("`Code - OSS`") is where we (Microsoft) develop the [Visual Studio Code](https://code.visualstudio.com) product together with the community. Not only do we work on code and issues here, but we also publish our [roadmap](https://github.com/microsoft/vscode/wiki/Roadmap), [monthly iteration plans](https://github.com/microsoft/vscode/wiki/Iteration-Plans), and our [endgame plans](https://github.com/microsoft/vscode/wiki/Running-the-Endgame). This source code is available to everyone under the standard [MIT license](https://github.com/microsoft/vscode/blob/main/LICENSE.txt).
+Not a fork of VS Code's TypeScript: this repository holds the port only. Upstream VS Code is a plain checkout of its release tag in `upstream/`, read by the build and never edited; the few edits the extension host needs are `port/patches/*.patch`, applied to a build copy.
 
-## Visual Studio Code
+## Coverage
 
-<p align="center">
-  <img alt="VS Code in action" src="https://github.com/user-attachments/assets/56af271c-949d-454c-a3ea-16188c063414">
-</p>
+<!-- coverage:start -->
+Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). Verified means 1:1 with a named check; ported means written, with gaps listed in [port/todo.md](port/todo.md).
 
-[Visual Studio Code](https://code.visualstudio.com) is a distribution of the `Code - OSS` repository with Microsoft-specific customizations released under a traditional [Microsoft product license](https://code.visualstudio.com/License/).
+```mermaid
+pie showData
+    "verified" : 354
+    "ported" : 85
+    "removed" : 126
+    "n/a" : 28
+```
 
-[Visual Studio Code](https://code.visualstudio.com) combines the simplicity of a code editor with what developers need for their core edit-build-debug cycle. It provides comprehensive code editing, navigation, and understanding support along with lightweight debugging, a rich extensibility model, and lightweight integration with existing tools.
+| area | verified | ported | removed | n/a | verified of in scope |
+|---|---:|---:|---:|---:|---|
+| workbench contribution | 38 | 34 | 30 | 3 | `███████████░░░░░░░░░ 53%` |
+| src/vs/platform | 60 | 9 | 30 | 13 | `█████████████████░░░ 87%` |
+| built-in extension | 89 | 0 | 6 | 0 | `████████████████████ 100%` |
+| MainThread* shape (Rust side) | 53 | 6 | 30 | 0 | `██████████████████░░ 90%` |
+| workbench service | 52 | 14 | 23 | 7 | `████████████████░░░░ 79%` |
+| src/vs/editor/contrib | 39 | 18 | 2 | 1 | `██████████████░░░░░░ 68%` |
+| workbench part | 11 | 1 | 2 | 0 | `██████████████████░░ 92%` |
+| extension host seam | 6 | 1 | 0 | 0 | `█████████████████░░░ 86%` |
+| cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
+| src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
+| src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
+| port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
+| **all** | **354** | **85** | **126** | **28** | `████████████████░░░░ 81%` |
+<!-- coverage:end -->
 
-Visual Studio Code is updated monthly with new features and bug fixes. You can download it for Windows, macOS, and Linux on the [Visual Studio Code website](https://code.visualstudio.com/Download). To get the latest releases every day, install the [Insiders build](https://code.visualstudio.com/insiders).
+`removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
 
-## Contributing
+## Download
 
-There are many ways in which you can participate in this project, for example:
+Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, for Apple silicon. The app updates itself from there:
 
-* [Submit bugs and feature requests](https://github.com/microsoft/vscode/issues), and help us verify them as they are checked in
-* Review [source code changes](https://github.com/microsoft/vscode/pulls)
-* Review the [documentation](https://github.com/microsoft/vscode-docs) and make pull requests for anything from typos to new content.
+| channel | builds | setting |
+|---|---|---|
+| latest | stable releases | `update.releaseChannel: latest` (default) |
+| pre-release | Insiders builds, `1.147.0-insider` | `update.releaseChannel: pre-release` |
 
-If you are interested in fixing issues and contributing directly to the codebase, please see the document [How to Contribute](https://github.com/microsoft/vscode/wiki/How-to-Contribute), which covers the following:
+Settings, keybindings, snippets and extensions can be imported from VS Code, Cursor and VSCodium on first start.
 
-* [How to build and run from source](https://github.com/microsoft/vscode/wiki/How-to-Contribute)
-* [The development workflow, including debugging and running tests](https://github.com/microsoft/vscode/wiki/How-to-Contribute#debugging)
-* [Coding guidelines](https://github.com/microsoft/vscode/wiki/Coding-Guidelines)
-* [Submitting pull requests](https://github.com/microsoft/vscode/wiki/How-to-Contribute#pull-requests)
-* [Finding an issue to work on](https://github.com/microsoft/vscode/wiki/How-to-Contribute#where-to-contribute)
-* [Contributing to translations](https://aka.ms/vscodeloc)
+## Build
 
-## Feedback
+Needs macOS on Apple silicon, Rust (stable), [Bun](https://bun.sh) and Node with npm.
 
-* Ask a question on [Stack Overflow](https://stackoverflow.com/questions/tagged/vscode)
-* [Request a new feature](CONTRIBUTING.md)
-* Upvote [popular feature requests](https://github.com/microsoft/vscode/issues?q=is%3Aopen+is%3Aissue+label%3Afeature-request+sort%3Areactions-%2B1-desc)
-* [File an issue](https://github.com/microsoft/vscode/issues)
-* Connect with the extension author community on [GitHub Discussions](https://github.com/microsoft/vscode-discussions/discussions) or [Slack](https://aka.ms/vscode-dev-community)
-* Follow [@code](https://x.com/code) and let us know what you think!
+```sh
+git clone https://github.com/rokartur/vsrustium && cd vsrustium
+git clone --branch 1.147.0 --depth 1 https://github.com/microsoft/vscode upstream
+(cd upstream && npm ci)                      # the extension host's and built-in extensions' packages
+port/tools/fetch-builtin-extensions          # js-debug and its companions from Open VSX
+bun port/tools/build-exthost                 # the extension host bundle, out-exthost/
+cd native && cargo run --release -p app -- <folder>
+```
 
-See our [wiki](https://github.com/microsoft/vscode/wiki/Feedback-Channels) for a description of each of these channels and information on some other available community-driven channels.
+`VSCODE_SRC` points the build and the tools at another VS Code checkout than `upstream/`. `port/tools/package-app` builds the signed `VSRustium.app`, its update zip and feed entry (header of the script for its options).
 
-## Related Projects
+## Repository
 
-Many of the core components and extensions to VS Code live in their own repositories on GitHub. For example, the [node debug adapter](https://github.com/microsoft/vscode-node-debug) and the [mono debug adapter](https://github.com/microsoft/vscode-mono-debug) repositories are separate from each other. For a complete list, please visit the [Related Projects](https://github.com/microsoft/vscode/wiki/Related-Projects) page on our [wiki](https://github.com/microsoft/vscode/wiki).
-
-## Bundled Extensions
-
-VS Code includes a set of built-in extensions located in the [extensions](extensions) folder, including grammars and snippets for many languages. Extensions that provide rich language support (inline suggestions, Go to Definition) for a language have the suffix `language-features`. For example, the `json` extension provides coloring for `JSON` and the `json-language-features` extension provides rich language support for `JSON`.
-
-## Development Container
-
-This repository includes a Visual Studio Code Dev Containers / GitHub Codespaces development container.
-
-* For [Dev Containers](https://aka.ms/vscode-remote/download/containers), use the **Dev Containers: Clone Repository in Container Volume...** command, which creates a Docker volume for better disk I/O on macOS and Windows.
-  * If you already have VS Code and Docker installed, you can also click [here](https://vscode.dev/redirect?url=vscode://ms-vscode-remote.remote-containers/cloneInVolume?url=https://github.com/microsoft/vscode) to get started. This will cause VS Code to automatically install the Dev Containers extension if needed, clone the source code into a container volume, and spin up a dev container for use.
-
-* For Codespaces, install the [GitHub Codespaces](https://marketplace.visualstudio.com/items?itemName=GitHub.codespaces) extension in VS Code, and use the **Codespaces: Create New Codespace** command.
-
-Docker / the Codespace should have at least **4 cores and 6 GB of RAM (8 GB recommended)** to run a full build. See the [development container README](.devcontainer/README.md) for more information.
-
-## Code of Conduct
-
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/). For more information, see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
+| path | what |
+|---|---|
+| `native/crates/app` | the app: workbench, editor, services, the main-thread side of the extension API |
+| `native/crates/exthost` | the extension host seam: framing, RPC and handshake with VS Code's host |
+| `native/crates/{config,diff,files,search,storage,textmate,pixeldiff}` | configuration, diff, file system, search, storage, TextMate grammars, pixel comparison |
+| `port/ledger.md` | one row per unit of VS Code 1.147.0 with its status and the check behind it |
+| `port/roadmap.md` | milestones and their done-when checks |
+| `port/todo.md` | the open work |
+| `port/notes.md` | design notes and accepted platform differences |
+| `port/tools` | build, packaging and the checks against the reference: api-tests, pixel-check, ui-pair, settings-check |
 
 ## License
 
-Copyright (c) Microsoft Corporation. All rights reserved.
-
-Licensed under the [MIT](LICENSE.txt) license.
+[MIT](LICENSE.txt), as VS Code. Third-party notices: [ThirdPartyNotices.txt](ThirdPartyNotices.txt).
