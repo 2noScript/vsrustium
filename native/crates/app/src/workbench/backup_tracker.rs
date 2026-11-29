@@ -13,6 +13,7 @@ use gpui::{Context, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::auto_save::AutoSaveMode;
 use super::custom_documents::CUSTOM_EDITOR_SCHEME;
 use super::lifecycle::ShutdownReason;
 use super::notebooks::NotebookInput;
@@ -378,6 +379,42 @@ impl Workbench {
             }
         }
         all
+    }
+
+    /// workingCopyBackupTracker.ts `getUnattendedRestartBlocker`: a modified working copy that a shutdown would ask
+    /// about, save, or lose.
+    #[expect(dead_code, reason = "the unattended restart scheduler, the next step of the lifecycle row's unattendedRestart gap, calls it")]
+    pub(super) fn working_copy_restart_blocker(&self) -> Option<&'static str> {
+        let models: Vec<&OpenEditor> = self.editors.editors.iter().chain(&self.editors.models).filter(|model| tracked(model) && model.is_dirty()).collect();
+        let custom = self.dirty_documents(DocumentKind::Custom);
+        let notebooks = self.dirty_documents(DocumentKind::Notebook);
+        if models.is_empty() && custom.is_empty() && notebooks.is_empty() {
+            return None;
+        }
+        if self.setting("files.hotExit") == "off" {
+            return Some("workingCopy.hotExitDisabled");
+        }
+        let backups = &self.lifecycle.backups;
+        for model in models {
+            let document = model.document();
+            if document.scheme != "untitled" && !matches!(self.auto_save_mode(Some(model), None), AutoSaveMode::Off(_)) {
+                return Some("workingCopy.autoSavePending");
+            }
+            if backups.backed_up.get(&(document.scheme.clone(), document.path.clone())) != Some(&model.alternative_version_id()) {
+                return Some("workingCopy.backupPending");
+            }
+        }
+        let documents = custom.into_iter().map(|document| (&backups.custom, document)).chain(notebooks.into_iter().map(|document| (&backups.notebooks, document)));
+        for (backed_up, (key, version)) in documents {
+            // shortcut: custom documents and notebooks read the window's auto save mode, not their resource's; upgrade with per-resource auto save for them.
+            if !matches!(self.auto_save_mode(None, None), AutoSaveMode::Off(_)) {
+                return Some("workingCopy.autoSavePending");
+            }
+            if backed_up.backed_up.get(&key) != Some(&version) {
+                return Some("workingCopy.backupPending");
+            }
+        }
+        None
     }
 
     /// `onBeforeShutdownWithoutModified` and `noVeto`: with nothing modified the window's backups all go.

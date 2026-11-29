@@ -81,7 +81,7 @@ pub struct TaskService {
     uuids: HashMap<(PathBuf, String), String>,
     /// Tasks the host referred to by id (`$executeTask` with a DTO), for `$getTaskExecution`.
     known: HashMap<String, Task>,
-    active: Vec<ActiveTask>,
+    pub(super) active: Vec<ActiveTask>,
     /// The last task a user ran, for `reRunTask`.
     pub(super) last: Option<Task>,
     /// `registerSupportedExecutions`: the `customExecutionSupported`, `shellExecutionSupported` and
@@ -140,7 +140,7 @@ impl TaskService {
     }
 }
 
-struct ActiveTask {
+pub(super) struct ActiveTask {
     task: Task,
     /// `getMapKey`: the id and the instance number, the count of runs of the task when it started.
     key: String,

@@ -247,6 +247,7 @@ mod text_input;
 mod timeline_view;
 mod title_bar_actions;
 mod type_navigation;
+mod unattended_restart;
 mod unicode_highlight;
 mod unusual_line_terminators;
 pub(crate) mod scm_actions;
@@ -334,6 +335,11 @@ pub struct Workbench {
     pub app_icon: Option<&'static [u8]>,
     /// `--wait` of command lines that opened files here, until their editors close.
     wait_files: Vec<command_line::WaitFiles>,
+    /// When the window finished restoring (`LifecyclePhase.Restored`).
+    pub restored_at: Option<std::time::Instant>,
+    /// The blockers `can_restart_unattended` logged last.
+    #[expect(dead_code, reason = "the unattended restart scheduler, the next step of the lifecycle row's unattendedRestart gap, calls it")]
+    unattended_restart_logged: String,
     /// The group and path of each editor `release_closed_wait_files` saw last, to tell a close from a move.
     wait_shown: Vec<(u32, PathBuf)>,
     /// `--wait` markers of command lines without files: deleted when this window closes.
@@ -737,6 +743,8 @@ impl Workbench {
             host_colors: themes::host_color_scheme(),
             app_icon: None,
             wait_files: Vec::new(),
+            restored_at: None,
+            unattended_restart_logged: String::new(),
             wait_shown: Vec::new(),
             wait_markers: Vec::new(),
             extension_development: false,

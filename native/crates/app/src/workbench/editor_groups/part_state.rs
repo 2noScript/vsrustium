@@ -83,28 +83,7 @@ impl Workbench {
         let mut editors = Vec::new();
         let mut serialized = Vec::new();
         for editor in self.editors.group_tabs(group).0 {
-            let document = editor.document();
-            let entry = if let Some(notebook) = self.notebook_editor_input(editor) {
-                notebook
-            } else {
-                match document.scheme.as_str() {
-                    scheme if crate::editor::on_disk(scheme) => json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() }),
-                    // `EditorWalkThroughInputSerializer.serialize` is ''.
-                    super::super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => json!({ "id": PLAYGROUND_INPUT, "value": "" }),
-                    TERMINAL_EDITOR_SCHEME => match self.serialized_terminal_editor(editor) {
-                        Some(terminal) => terminal,
-                        None => continue,
-                    },
-                    "untitled" if untitled => {
-                        let resource = json!({ "$mid": 1, "scheme": "untitled", "path": document.path.to_string_lossy() });
-                        json!({ "id": UNTITLED_EDITOR_INPUT, "value": json!({ "resourceJSON": resource, "modeId": document.language_id }).to_string() })
-                    }
-                    _ => match self.serialized_webview_editor(editor) {
-                        Some(webview) => json!({ "id": WEBVIEW_INPUT, "value": webview.to_string() }),
-                        None => continue,
-                    },
-                }
-            };
+            let Some(entry) = self.serialized_editor(editor, untitled) else { continue };
             editors.push(editor);
             serialized.push(entry);
         }
@@ -114,6 +93,25 @@ impl Workbench {
         let sticky = editors.iter().filter(|editor| editor.sticky).count().checked_sub(1);
         let locked = self.editors.locked.contains(&group).then_some(true);
         json!({ "id": group, "editors": serialized, "mru": mru, "preview": preview, "sticky": sticky, "locked": locked })
+    }
+
+    /// `IEditorSerializer.serialize` of one editor; `None` for one that is not restored.
+    pub(in crate::workbench) fn serialized_editor(&self, editor: &crate::editor::OpenEditor, untitled: bool) -> Option<Value> {
+        if let Some(notebook) = self.notebook_editor_input(editor) {
+            return Some(notebook);
+        }
+        let document = editor.document();
+        match document.scheme.as_str() {
+            scheme if crate::editor::on_disk(scheme) => Some(json!({ "id": FILE_EDITOR_INPUT, "value": json!({ "resourceJSON": document.uri() }).to_string() })),
+            // `EditorWalkThroughInputSerializer.serialize` is ''.
+            super::super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => Some(json!({ "id": PLAYGROUND_INPUT, "value": "" })),
+            TERMINAL_EDITOR_SCHEME => self.serialized_terminal_editor(editor),
+            "untitled" if untitled => {
+                let resource = json!({ "$mid": 1, "scheme": "untitled", "path": document.path.to_string_lossy() });
+                Some(json!({ "id": UNTITLED_EDITOR_INPUT, "value": json!({ "resourceJSON": resource, "modeId": document.language_id }).to_string() }))
+            }
+            _ => self.serialized_webview_editor(editor).map(|webview| json!({ "id": WEBVIEW_INPUT, "value": webview.to_string() })),
+        }
     }
 
     /// The stored grid and its groups' file editors, in place of the one empty group a window starts with.

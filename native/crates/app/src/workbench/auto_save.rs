@@ -139,7 +139,7 @@ impl Workbench {
         auto_save_configuration(&files, inside_workspace)
     }
 
-    fn auto_save_mode(&self, model: Option<&OpenEditor>, reason: Option<SaveReason>) -> AutoSaveMode {
+    pub(super) fn auto_save_mode(&self, model: Option<&OpenEditor>, reason: Option<SaveReason>) -> AutoSaveMode {
         let configuration = self.auto_save_configuration(model);
         let has_errors = || {
             let Some(model) = model else { return false };
