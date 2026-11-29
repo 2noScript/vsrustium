@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 use textmate::StandardTokenType;
 
+use super::auto_closing::{CharacterPairs, Options};
 use super::cursor::{self, Position};
 use super::folding::marker_regex;
 use super::edit::{ContentChanged, EditReason, command, end_of};
@@ -95,6 +96,7 @@ pub struct LanguageRules {
     auto_closing_open_ends: Vec<char>,
     /// `autoClosingPairs` (or the brackets) as (open, close).
     pub auto_closing_pairs: Vec<(String, String)>,
+    pub character_pairs: CharacterPairs,
     /// `wordPattern`: `getWordAtPosition` falls back to the default word pattern without one.
     pub word_pattern: Option<std::sync::Arc<onig::Regex>>,
 }
@@ -104,7 +106,7 @@ fn is_match(regex: &onig::Regex, text: &str) -> bool {
 }
 
 /// `_parseRegex`, with the warning upstream logs for an invalid pattern.
-fn parse_regex(language: &str, path: &str, value: &Value) -> Option<onig::Regex> {
+pub(super) fn parse_regex(language: &str, path: &str, value: &Value) -> Option<onig::Regex> {
     let Some((pattern, flags)) = marker_pattern(value) else {
         eprintln!("[{language}]: language configuration: expected `{path}` to be a string or an object.");
         return None;
@@ -123,13 +125,11 @@ impl LanguageRules {
             (pairs, rules.unwrap_or_default())
         });
         let electric = brackets.as_ref().filter(|pairs| !pairs.is_empty()).map(|pairs| electric_brackets(pairs));
-        let auto_closing_pairs: Vec<(String, String)> = match config["autoClosingPairs"].as_array() {
-            Some(pairs) => pairs.iter().filter_map(|pair| Some((pair[0].as_str().or(pair["open"].as_str())?.to_string(), pair[1].as_str().or(pair["close"].as_str())?.to_string()))).collect(),
-            None => brackets.unwrap_or_default(),
-        };
+        let character_pairs = CharacterPairs::new(language, config, brackets.as_deref());
+        let auto_closing_pairs: Vec<(String, String)> = character_pairs.pairs.iter().map(|pair| (pair.open.clone(), pair.close.clone())).collect();
         let auto_closing_open_ends = auto_closing_pairs.iter().filter_map(|(open, _)| open.chars().last()).collect();
         let word_pattern = (!config["wordPattern"].is_null()).then(|| parse_regex(language, "wordPattern", &config["wordPattern"])).flatten().map(std::sync::Arc::new);
-        LanguageRules { on_enter, indent, electric, auto_closing_open_ends, auto_closing_pairs, word_pattern }
+        LanguageRules { on_enter, indent, electric, auto_closing_open_ends, auto_closing_pairs, character_pairs, word_pattern }
     }
 
     /// `OnEnterSupport.onEnter`.
@@ -729,11 +729,13 @@ fn should(regex: &Option<onig::Regex>, text: &str) -> bool {
     regex.as_ref().is_some_and(|regex| is_match(regex, text))
 }
 
-/// What the cursor's type operations read from `CursorConfiguration`: the language configurations and `editor.autoIndent`.
+/// What the cursor's type operations read from `CursorConfiguration`: the language configurations, `editor.autoIndent`
+/// and the auto-closing options.
 #[derive(Clone, Copy)]
 pub struct AutoIndent<'a> {
     pub languages: &'a Languages,
     pub strategy: Strategy,
+    pub closing: Options<'a>,
 }
 
 impl<'a> AutoIndent<'a> {

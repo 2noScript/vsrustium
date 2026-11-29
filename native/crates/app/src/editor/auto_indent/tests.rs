@@ -66,12 +66,12 @@ impl Cursor {
 
     /// `viewModel.type(text, 'keyboard')`.
     fn type_text(&mut self, text: &str) {
-        self.editor.type_keyboard(text, AutoIndent { languages: &self.languages, strategy: self.strategy }, false);
+        self.editor.type_keyboard(text, AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default() }, false);
     }
 
     /// `CoreEditingCommands.Tab`.
     fn tab(&mut self) {
-        self.editor.tab(AutoIndent { languages: &self.languages, strategy: self.strategy });
+        self.editor.tab(AutoIndent { languages: &self.languages, strategy: self.strategy, closing: Default::default() });
     }
 
     /// `assertCursor`: the selection as (anchor line, anchor column, head line, head column).
@@ -558,7 +558,7 @@ mod typescript {
     fn shift(lines: &[&str], unshift: bool, selection: ((usize, usize), (usize, usize)), expected: &[&str], expected_selection: (usize, usize, usize, usize)) {
         let mut cursor = cursor(lines, Strategy::Full).tabs();
         cursor.select(selection.0, selection.1);
-        let auto = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy };
+        let auto = AutoIndent { languages: &cursor.languages, strategy: cursor.strategy, closing: Default::default() };
         match unshift {
             true => cursor.editor.outdent(auto),
             false => cursor.editor.indent_lines(auto),

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
+use crate::editor::auto_closing::{self, AutoClose};
 use crate::editor::auto_indent::{AutoIndent, Strategy};
 use crate::editor::word_operations::{self, AutoClosing, WordClassifier, WordDelete};
 use crate::editor::{CaseTransform, ContentChanged, LineCommentKind, OpenEditor, Pasted, Selection, clipboard, commands, smart_select};
@@ -553,16 +554,22 @@ impl Workbench {
         self.editor_command_ran(change, selections_before, cx)
     }
 
-    /// Runs an editor command that indents by the language's rules, with `editor.autoIndent` of the
-    /// editor's language; each model change it makes reaches the host in turn.
+    /// Runs an editor command that indents by the language's rules, with `editor.autoIndent` and the auto-closing
+    /// settings of the editor's language; each model change it makes reaches the host in turn.
     pub(super) fn run_indenting(&mut self, command: impl FnOnce(&mut OpenEditor, AutoIndent) -> Vec<ContentChanged>, cx: &mut Context<Self>) -> Outcome {
         let Some(editor) = self.editors.active_mut() else { return Outcome::done() };
         let document = editor.document();
         let overrides = Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) };
-        let strategy = Strategy::from_setting(self.settings.lock().unwrap().get_value(Some("editor.autoIndent"), &overrides).as_ref());
+        let settings = self.settings.lock().unwrap();
+        let setting = |key| settings.get_value(Some(key), &overrides);
+        let strategy = Strategy::from_setting(setting("editor.autoIndent").as_ref());
+        let word_separators = setting("editor.wordSeparators").and_then(|value| value.as_str().map(str::to_string)).unwrap_or(word_operations::DEFAULT_WORD_SEPARATORS.to_string());
+        let (brackets, quotes, comments) = (setting("editor.autoClosingBrackets"), setting("editor.autoClosingQuotes"), setting("editor.autoClosingComments"));
+        let closing = auto_closing::Options { brackets: AutoClose::from_setting(brackets.as_ref()), quotes: AutoClose::from_setting(quotes.as_ref()), comments: AutoClose::from_setting(comments.as_ref()), word_separators: &word_separators };
+        drop(settings);
         let selections_before = editor.selections.clone();
         drop(document);
-        let changes = command(editor, AutoIndent { languages: &self.languages, strategy });
+        let changes = command(editor, AutoIndent { languages: &self.languages, strategy, closing });
         self.editor_changes_ran(changes, selections_before, cx)
     }
 
