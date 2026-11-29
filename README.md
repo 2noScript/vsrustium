@@ -84,6 +84,3 @@ cd native && cargo run --release -p app -- <folder>
 ## License
 
 [MIT](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose notice it keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
-
-
-Unmerged paths: README.md. Read the resolving-merge-conflicts skill and follow it to the end.
