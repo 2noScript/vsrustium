@@ -57,6 +57,11 @@ impl Cursor {
         self
     }
 
+    fn overtype(mut self, overtype: &'static str) -> Self {
+        self.options.overtype = overtype;
+        self
+    }
+
     /// `setupAutoClosingLanguageTokenization`: strings, comments and `${}` in strings tokenized by grammar.json.
     fn tokenized(mut self) -> Self {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor/auto_closing");
@@ -411,4 +416,98 @@ fn issue_25658_do_not_auto_close_quotes_after_word_characters() {
         }
         assert_eq!(cursor.line(line + 1), expected);
     }
+}
+
+#[test]
+fn issue_37315_overtypes_only_those_characters_that_it_inserted() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["", "y=();"]);
+    cursor.type_text("x=(");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.type_text("asd");
+    assert_eq!(cursor.line(1), "x=(asd)");
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=(asd)", "overtype");
+    cursor.select(&[(2, 4)]);
+    cursor.type_text(")");
+    assert_eq!(cursor.line(2), "y=());", "do not overtype");
+}
+
+#[test]
+fn issue_37315_stops_overtyping_once_cursor_leaves_area() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["", "y=();"]);
+    cursor.type_text("x=(");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.select(&[(1, 5)]);
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=())");
+}
+
+#[test]
+fn issue_37315_it_overtypes_only_once() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["", "y=();"]);
+    cursor.type_text("x=(");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.select(&[(1, 4)]);
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=())");
+}
+
+#[test]
+fn issue_37315_it_can_remember_multiple_auto_closed_instances() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["", "y=();"]);
+    cursor.type_text("x=(");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.type_text("(");
+    assert_eq!(cursor.line(1), "x=(())");
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=(())");
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=(())");
+}
+
+#[test]
+fn issue_78833_add_config_to_use_old_brackets_quotes_overtyping() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["", "y=();"]).overtype("always");
+    cursor.type_text("x=(");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.select(&[(1, 4)]);
+    cursor.type_text(")");
+    assert_eq!(cursor.line(1), "x=()");
+    cursor.select(&[(2, 4)]);
+    cursor.type_text(")");
+    assert_eq!(cursor.line(2), "y=();");
+}
+
+#[test]
+fn issue_53357_over_typing_ignores_characters_after_backslash() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["console.log();"]);
+    cursor.select(&[(1, 13)]);
+    cursor.type_text("'");
+    assert_eq!(cursor.value(), "console.log('');");
+    cursor.type_text("it");
+    assert_eq!(cursor.value(), "console.log('it');");
+    cursor.type_text("\\");
+    assert_eq!(cursor.value(), "console.log('it\\');");
+    cursor.type_text("'");
+    assert_eq!(cursor.value(), "console.log('it\\'');");
+}
+
+#[test]
+fn issue_84998_overtyping_brackets_does_not_work_after_backslash() {
+    let mut cursor = Cursor::new(auto_closing_language(), &[""]);
+    cursor.select(&[(1, 1)]);
+    cursor.type_text("\\");
+    assert_eq!(cursor.value(), "\\");
+    cursor.type_text("(");
+    assert_eq!(cursor.value(), "\\()");
+    cursor.type_text("abc");
+    assert_eq!(cursor.value(), "\\(abc)");
+    cursor.type_text("\\");
+    assert_eq!(cursor.value(), "\\(abc\\)");
+    cursor.type_text(")");
+    assert_eq!(cursor.value(), "\\(abc\\)");
 }
