@@ -465,21 +465,25 @@ impl Session {
 
     /// Sends a request and serves host requests until its reply arrives.
     pub fn call(&mut self, proxy: &str, method: &str, args: Vec<Arg>, timeout: Duration) -> anyhow::Result<Reply> {
-        match self.request(proxy, method, args, timeout)? {
+        match self.request(proxy, method, args, Some(timeout))? {
             CallResult::Ok(reply) => Ok(reply),
             CallResult::Err(error) => anyhow::bail!("{proxy}.{method} failed: {}", error.unwrap_or(Value::Null)),
         }
     }
 
-    /// `call` that hands back the host's error object instead of failing with it.
-    pub fn request(&mut self, proxy: &str, method: &str, args: Vec<Arg>, timeout: Duration) -> anyhow::Result<CallResult> {
+    /// `call` that hands back the host's error object instead of failing with it; `None` waits as long as the host
+    /// is alive, as an upstream proxy call does.
+    pub fn request(&mut self, proxy: &str, method: &str, args: Vec<Arg>, timeout: Option<Duration>) -> anyhow::Result<CallResult> {
         let req = self.send_request(proxy, method, args);
-        let deadline = Instant::now() + timeout;
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
         loop {
             if let Some(result) = self.results.remove(&req) {
                 return Ok(result);
             }
-            let left = deadline.checked_duration_since(Instant::now()).ok_or_else(|| anyhow::anyhow!("{proxy}.{method} timed out"))?;
+            let left = match deadline {
+                Some(deadline) => deadline.checked_duration_since(Instant::now()).ok_or_else(|| anyhow::anyhow!("{proxy}.{method} timed out"))?,
+                None => Duration::from_secs(60),
+            };
             if !self.pump(left)? {
                 anyhow::bail!("extension host exited during {proxy}.{method}");
             }

@@ -91,6 +91,20 @@ fn resolve(options: &TerminalCompletionResourceOptions, prompt: &str, cursor: us
 }
 
 #[test]
+fn children_keep_the_readdir_order() {
+    let fixture = Fixture::new("readdir-order");
+    for name in ["zeta", "alpha", "Mid", "beta", "omega", "_under", "gamma", "delta"] {
+        fixture.file(&format!("/{name}"), false);
+    }
+    let readdir: Vec<String> = fs::read_dir(&fixture.root).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut sorted = readdir.clone();
+    sorted.sort();
+    assert_ne!(readdir, sorted, "this file system lists these names unsorted, so the check below can fail");
+    let children: Vec<String> = read_children(&fixture.path("")).unwrap().into_iter().map(|child| child.name).collect();
+    assert_eq!(children, readdir);
+}
+
+#[test]
 fn returns_none_if_neither_show_files_nor_show_directories() {
     let fx = Fixture::new("none");
     fx.dir("/test");

@@ -465,6 +465,8 @@ pub struct Workbench {
     /// breadcrumbsControl.ts `_updateEditorTypeControl` per group: computed when the group's active editor (or the
     /// two settings) changes, keyed by that state, never when extensions register editors afterwards.
     editor_type_controls: std::cell::RefCell<HashMap<u32, (String, Option<editor_type_picker::EditorTypes>)>>,
+    /// The previous session's custom editors (contributedCustomEditors.ts memento) until the extensions register theirs.
+    memento_custom_editors: Option<Vec<custom_editors::Contribution>>,
     pub scm: scm_view::ScmView,
     timeline: timeline_view::TimelineView,
     scm_graph: scm_graph_view::ScmGraph,
@@ -799,6 +801,7 @@ impl Workbench {
             webview_panels: Default::default(),
             notebook_views: notebook_editor::NotebookViews::new(cx),
             editor_type_controls: Default::default(),
+            memento_custom_editors: None,
             scm: scm_view::ScmView::new(cx),
             timeline: timeline_view::TimelineView::new(cx),
             scm_graph: Default::default(),
@@ -1691,8 +1694,7 @@ impl Workbench {
             };
             let file_icon = self.file_icons.as_ref().and_then(|icons| match is_dir {
                 true => {
-                    let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
-                    let folder = FolderIcon { name: &name, is_root: tree.is_root(&path), expanded: row.expanded };
+                    let folder = FolderIcon { path: &path, is_root: tree.is_root(&path), expanded: row.expanded };
                     icons.folder_icon(folder, self.theme.kind, 13., label_line, foreground)
                 }
                 false => icons.file_icon(&icon_path, self.languages.language_of(&icon_path, ""), self.theme.kind, 13., label_line, foreground),
