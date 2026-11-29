@@ -27,8 +27,6 @@ pub struct Snippet {
     pub name: String,
     pub prefix: String,
     pub description: String,
-    // shortcut: no `SnippetBodyInsights` (bogus-variable rewrite, isTrivial, needsClipboard): `body` is the code snippet;
-    // port them when the snippet parser exposes its marker tree.
     pub body: String,
     /// The label shown in the detail: the extension's name, "Workspace Snippet", "Global User Snippet" or "User Snippet".
     pub source: String,
@@ -39,6 +37,16 @@ pub struct Snippet {
 }
 
 impl Snippet {
+    /// `codeSnippet`: the body that is inserted, unknown variables without a default as placeholders.
+    pub fn code_snippet(&self) -> String {
+        crate::editor::snippet::code_snippet(&self.body).unwrap_or_else(|| self.body.clone())
+    }
+
+    /// `isBogous`: the body has a variable `codeSnippet` turns into a placeholder.
+    pub fn is_bogus(&self) -> bool {
+        crate::editor::snippet::code_snippet(&self.body).is_some()
+    }
+
     /// `usesSelectionVariable`: the body has `$SELECTION` or `$TM_SELECTED_TEXT`.
     pub fn uses_selection(&self) -> bool {
         crate::editor::snippet::variable_names(&self.body).iter().any(|name| name == "SELECTION" || name == "TM_SELECTED_TEXT")
@@ -415,7 +423,7 @@ pub fn snippet_completion(snippet: &Snippet, range: Value) -> Value {
         "b": KIND_SNIPPET,
         "c": format!("{} ({})", if snippet.description.is_empty() { &snippet.name } else { &snippet.description }, snippet.source),
         "e": format!("{}-{}", if snippet.snippet_source == SnippetSource::Extension { "z" } else { "a" }, snippet.prefix),
-        "h": snippet.body,
+        "h": snippet.code_snippet(),
         "i": INSERT_AS_SNIPPET,
         "j": range,
         "o": MARK_SNIPPET_AS_USED,
@@ -426,7 +434,7 @@ pub fn snippet_completion(snippet: &Snippet, range: Value) -> Value {
 /// `SnippetCompletion.resolve`: the documentation is a code block of the text the snippet inserts.
 pub fn resolve_snippet_completion(snippet: &Snippet) -> Value {
     let indentation = Indentation { tab_size: 4, indent_size: None, insert_spaces: true };
-    let text = expand_snippet(&snippet.body, "", false, indentation, |_| None).text;
+    let text = expand_snippet(&snippet.code_snippet(), "", false, indentation, |_| None).text;
     json!({ "d": { "value": format!("\n{}\n", escaped_code_block_fence(&text, "")) } })
 }
 

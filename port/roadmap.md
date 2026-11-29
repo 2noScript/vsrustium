@@ -18,10 +18,10 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 |---|---:|---|
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 19 | branch `port-audit-views` |
+| [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 30 | branch `port-audit-shell` |
-| [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
-| [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
+| [Gap audit: platform](#gap-audit-platform) | 7 | branch `port-audit-platform` |
+| [Linux](#linux) | 18 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
 
 ### Decisions waiting on Artur
@@ -91,10 +91,9 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | local_history_actions.rs:133 | extension FS provider resources | contrib/localHistory | 3 | M |
 | webview_views.rs:76, :204, workbench.rs:1545 | badge; other view containers and `when`; webview views in view_panes | contrib/webviewView | 3 | L |
 | Files m12, explorer.rs:664, files/operations.rs:111 | unreadable folder error in the tree, non-file workspace folders, Finder file paste, reorder folders by drag, revert dirty editors on move, screen reader compact check | contrib/files | 3 | M |
-| Files m12 | explorer errors as dialog, Add Folder error, readonly: likely class 1, prove | contrib/files | 1 | S |
 | sticky tab | shrink with badge | contrib/files | 3 | S |
 | backup_tracker.rs:168, :278 | orphaned backups (services/workingCopy); interactive window backup (contrib/interactive) | services/workingCopy, contrib/interactive | 3 | M |
-| output_actions.rs:296, output_view.rs:278 | open `output:` resource; "..." menu, S each | contrib/output | 3 | S |
+| output_actions.rs:296 | open `output:` resource (the panel model holds the filtered text, so the editor needs its own model or hidden areas) | contrib/output | 3 | M |
 | comment_thread_widget.rs:5, :29, comments_view.rs:4, comment_navigation.rs:3 | several forms; body line height; thread menus, filter highlights and history, markdown body; focus and whole-line ranges | contrib/comments | 3 | M |
 | scm_view.rs:80, :492 | headers as view_panes panes; labels.ts shorten | contrib/scm | 3 | M |
 | notebook_outline.rs:95, folding.rs:122, dnd.rs:89, m17d | sticky rows; levels above 1; multi-range drag; stale cell toolbar actions, restored status bar items, unfocused cell hovers, breadcrumbs `...` | contrib/notebook | 3 | M |
@@ -151,12 +150,9 @@ Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs
 | exthost/session.rs:755 | generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe | seam/rpc | 3 | L |
 | config/workspace.rs:101 | folders of non-file schemes, with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace | platform/workspace, MainThreadExtensionService | 3 | L |
 | config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
-| host_sync.rs:179 | notebook cells: only rendered ones | MainThreadTextEditors | 3 | M |
+| host_sync.rs:179 | notebook cells: only the ones a ListView template holds (rowCache.ts keeps a released template's model, listView.ts `render` order; markup cells only after edit mode) | MainThreadTextEditors | 3 | L |
 | nls.rs:29 | per-module messages: 353 English strings have more than one German translation; needs (module, key) per call from a build-time source map, no heuristic (manager), last | workbench/services/localization | 3 | L |
-| settings_editor.rs:935 | `@lang:` value | workbench/contrib/preferences | 3 | M |
-| webview.rs:398 | non-file resources | workbench/contrib/webview | 3 | M |
-| output.rs:265 | logger group and `when` | workbench/services/output | 3 | M |
-| snippets.rs:29 | SnippetBodyInsights | workbench/contrib/snippets | 3 | M |
+| webview.rs:398 | non-file resources: `localResourceRoots` as URIs, the scheme handler answers from the provider's `$readFile` | workbench/contrib/webview | 3 | L |
 | output/filter.rs:100 | hidden areas: last, after the editor audit lands hidden areas; report if it never does | workbench/contrib/output | 3 | M |
 
 ### Linux
@@ -165,6 +161,24 @@ Gaps of the Linux build (roadmap milestone 23): a macOS feature the Linux build 
 
 | where | gap | Linux shows now | size |
 |---|---|---|---|
+| app/src/webview/linux.rs:14 | webviews through WebKitGTK (wry): webview panels and views, editor insets, notebook outputs, extension details, release notes | no webview: `supported()` is false and each webview surface stays empty | L |
+| exthost/src/main_thread_secret_state.rs:46 | secrets in the Secret Service (libsecret) | secrets kept in memory, lost on quit | M |
+| app/src/clipboard.rs:97 | clipboard file lists, HTML and other custom formats, the find text | text only; the other formats read empty | M |
+| app/src/workbench/themes.rs:47 | host color scheme and high contrast from the xdg-desktop-portal Settings | always light, never high contrast | S |
+| app/src/dialog.rs:63 | native message box (GTK) | the custom workbench dialog | M |
+| app/src/system_wide_keybindings/linux.rs:20 | system-wide keybindings (xdg-desktop-portal GlobalShortcuts, X11 grabs) | registration fails | M |
+| app/src/power/linux.rs:8 | powerMonitor: idle time, lock state, battery, sleep and resume events, power save blockers (logind) | idle 0, never locked, on AC, no events, blockers return an id but hold nothing | M |
+| app/src/accessibility_signals.rs:119 | accessibility signal sounds | no sound, an error in the log | S |
+| app/src/metered_connection.rs:57 | metered connection (NetworkManager) | never metered | S |
+| app/src/keyboard_layout/linux.rs:8 | keyboard layout info and raw mapping (xkbcommon) | empty layout, US scan code fallback | M |
+| app/src/workbench/host.rs:330 | always on top | the commands do nothing, the context key stays false | S |
+| app/src/workbench/accessibility.rs:531 | screen reader and reduced motion detection (AT-SPI, portal) | never on | S |
+| app/src/file_dialog.rs:28 | dialog title, button label, filters and default folder in the portal file chooser | the portal chooser with its defaults | S |
+| exthost/src/request/linux.rs:24 | the `<local>` proxy bypass rule | left out of `--noproxy` | S |
+| app/src/workbench/shell_command.rs:65 | `code` CLI install to `~/.local/bin` | the macOS osascript install | S |
+| app/src/update/install.rs:51 | updates as a download link (no in-place install) | the macOS ditto and codesign install | M |
+| app/src/diagnostics.rs:308 | machine info from `/proc` (CPU model, memory, release) | sysctl fails, fields empty | S |
+| app/src/workbench/menubar.rs:173 | menu bar in the custom title bar | not checked yet (step 3 run) | M |
 
 ### Later
 

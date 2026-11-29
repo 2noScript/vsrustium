@@ -345,6 +345,65 @@ fn readonly_keys_follow_the_focused_item_and_its_parent(cx: &mut TestAppContext)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// fileActions.ts `onErrorWithRetry`: a failed create is an error notification with Retry, not a dialog.
+#[gpui::test]
+fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, workbench, cx) = explorer("explorer-create-error", cx);
+    let locked = |mode| std::fs::set_permissions(dir.join("sub"), std::fs::Permissions::from_mode(mode)).unwrap();
+    select(&workbench, &dir.join("sub"), cx);
+    locked(0o555);
+    run(&workbench, "explorer.newFile", cx);
+    cx.simulate_input("c.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let shown = workbench.read_with(cx, |workbench, _| {
+        let item = workbench.notifications.model.items.first()?;
+        Some((item.severity, item.primary.iter().map(|action| action.label.clone()).collect::<Vec<_>>(), item.key, workbench.dialogs.len()))
+    });
+    let (severity, actions, key, dialogs) = shown.expect("an error notification");
+    assert_eq!((severity, actions, dialogs), (crate::notifications::Severity::Error, vec!["Retry".to_owned()], 0));
+
+    locked(0o755);
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(key, 0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(names(&dir.join("sub")), ["c.txt"], "Retry creates the file");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerViewer.ts `handleExternalDrop`: a folder dropped on a workspace folder can be added to the workspace.
+#[gpui::test]
+fn a_folder_dropped_on_the_root_is_added_to_the_workspace(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-explorer-add-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "a", "dropped"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
+    let workspace = Workspace::open(file.clone());
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.skip_dialogs = true;
+        workbench
+    });
+    cx.run_until_parked();
+    let below_rows = point(px(120.), px(400.));
+    let paths = gpui::ExternalPaths(vec![dir.join("dropped")].into());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: below_rows, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: below_rows });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: below_rows });
+    cx.run_until_parked();
+    let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+    assert_eq!(folders, ["a", "dropped"]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.is_empty()), "no error");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `contributes.menus` `explorer/context` items show by the right-clicked row's resource keys.
 #[gpui::test]
 fn extension_items_follow_the_right_clicked_rows_resource(cx: &mut TestAppContext) {

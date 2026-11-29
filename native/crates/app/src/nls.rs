@@ -84,9 +84,21 @@ pub fn user_locale(locale_flag: Option<&str>, argv_file: &Path) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn os_locale() -> String {
     let languages = objc2_foundation::NSLocale::preferredLanguages();
     languages.firstObject().map_or_else(|| "en".to_owned(), |language| language.to_string())
+}
+
+/// Chromium's locale on Linux: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set, `C` and `POSIX` as en-US.
+#[cfg(target_os = "linux")]
+fn os_locale() -> String {
+    let variable = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
+    let locale = variable.as_deref().unwrap_or("C").split(['.', '@']).next().unwrap_or_default();
+    match locale {
+        "" | "C" | "POSIX" => "en-US".to_owned(),
+        locale => locale.replace('_', "-"),
+    }
 }
 
 pub fn process_zh_locale(locale: &str) -> String {

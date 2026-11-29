@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{A11ySubtreeBuilder, Context, Role, Task, Window, accesskit, div, prelude::*};
+#[cfg(target_os = "macos")]
 use objc2::ClassType;
 use serde_json::{Value, json};
 
@@ -130,7 +131,11 @@ impl Workbench {
         match self.setting("workbench.reduceMotion").as_str() {
             Some("on") => true,
             Some("off") => false,
+            #[cfg(target_os = "macos")]
             _ => objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            // Chromium on Linux follows GTK's gtk-enable-animations, not read yet.
+            #[cfg(target_os = "linux")]
+            _ => false,
         }
     }
 
@@ -516,17 +521,30 @@ impl Workbench {
 /// Electron's `app.isAccessibilitySupportEnabled` on macOS: on while VoiceOver runs (Chromium observes NSWorkspace
 /// `voiceOverEnabled`) or after an assistive app set `AXEnhancedUserInterface` or `AXManualAccessibility` on the
 /// application (electron_application.mm), as cua-driver does; reading the tree alone does not turn it on.
+#[cfg(target_os = "macos")]
 pub(crate) fn screen_reader_running() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().isVoiceOverEnabled() || ASSISTIVE_APP_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Chromium on Linux asks AT-SPI's `ScreenReaderEnabled`, not read yet.
+#[cfg(target_os = "linux")]
+pub(crate) fn screen_reader_running() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn watch_assistive_apps(_cx: &mut gpui::App) {}
+
+#[cfg(target_os = "macos")]
 static ASSISTIVE_APP_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Redraws the windows once an assistive app switched support, so `accessibility_frame` sees it (Electron's
 /// `accessibility-support-changed`).
+#[cfg(target_os = "macos")]
 static ASSISTIVE_APP_CHANGED: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<()>> = std::sync::OnceLock::new();
 
 /// electron_application.mm `accessibilitySetValue:forAttribute:` and `accessibilityAttributeValue:` on the
 /// application class (GPUI's `GPUIApplication`): the two attributes switch accessibility support. Run once at startup.
+#[cfg(target_os = "macos")]
 pub(crate) fn watch_assistive_apps(cx: &mut gpui::App) {
     use futures::StreamExt;
     use objc2::runtime::{AnyObject, Imp, Sel};
@@ -553,6 +571,7 @@ pub(crate) fn watch_assistive_apps(cx: &mut gpui::App) {
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C-unwind" fn set_accessibility_value(this: &objc2::runtime::AnyObject, _: objc2::runtime::Sel, value: *mut objc2::runtime::AnyObject, attribute: &objc2_foundation::NSString) {
     let attribute_name = attribute.to_string();
     let manual = attribute_name == "AXManualAccessibility";
@@ -571,6 +590,7 @@ unsafe extern "C-unwind" fn set_accessibility_value(this: &objc2::runtime::AnyOb
     unsafe { objc2::msg_send![super(this, objc2_app_kit::NSApplication::class()), accessibilitySetValue: value, forAttribute: attribute] }
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C-unwind" fn accessibility_attribute_value(this: &objc2::runtime::AnyObject, _: objc2::runtime::Sel, attribute: &objc2_foundation::NSString) -> *mut objc2::runtime::AnyObject {
     if attribute.to_string() == "AXManualAccessibility" {
         let enabled = objc2_foundation::NSNumber::new_bool(ASSISTIVE_APP_ENABLED.load(std::sync::atomic::Ordering::Relaxed));

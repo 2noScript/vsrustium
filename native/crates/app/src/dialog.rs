@@ -1,15 +1,22 @@
 //! `nativeHostService.showMessageBox` with a checkbox: Electron's macOS message box is an NSAlert sheet whose
 //! suppression button carries `checkboxLabel`. GPUI's `Window::prompt` has no suppression button.
 
+#[cfg(target_os = "macos")]
 use std::cell::Cell;
 
+#[cfg(target_os = "macos")]
 use block2::RcBlock;
 use futures::channel::oneshot;
 use gpui::{App, PromptLevel, Window};
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSAlert, NSAlertStyle, NSControlStateValueOn, NSModalResponse, NSView, NSWindow};
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
+#[cfg(target_os = "macos")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 
@@ -36,6 +43,7 @@ pub fn show_message_box(window: &Window, in_tests: InTests, level: PromptLevel, 
 #[allow(clippy::too_many_arguments)]
 pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     let (sender, receiver) = oneshot::channel();
+    #[cfg(target_os = "macos")]
     let ns_window = app_kit_window(window);
     let workbench = crate::workbench::auxiliary_windows::window_workbench(window, cx);
     let (message, detail, checkbox) = (message.to_owned(), detail.map(str::to_owned), checkbox.map(|(label, checked)| (label.to_owned(), checked)));
@@ -51,20 +59,24 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
             }
             return;
         }
-        if let (true, Some(workbench)) = (custom, workbench) {
+        // Linux has no native message box yet: the custom dialog stands in for Electron's GTK one.
+        if let (true, Some(workbench)) = (custom || cfg!(target_os = "linux"), workbench) {
             let answer = workbench.update(cx, |workbench, cx| workbench.show_custom_message_box(level, message, detail, buttons, checkbox, cx));
             if let Ok(answer) = answer.await {
                 let _ = sender.send(answer);
             }
             return;
         }
-        let Some(ns_window) = ns_window else { return };
-        begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox, sender);
+        #[cfg(target_os = "macos")]
+        if let Some(ns_window) = ns_window {
+            begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox, sender);
+        }
     })
     .detach();
     receiver
 }
 
+#[cfg(target_os = "macos")]
 fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[String], checkbox: Option<(String, bool)>, sender: oneshot::Sender<(usize, bool)>) {
     let sender = Cell::new(Some(sender));
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
@@ -107,11 +119,13 @@ fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, de
     alert.beginSheetModalForWindow_completionHandler(ns_window, Some(&handler));
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn ns_window(window: &Window) -> Retained<NSWindow> {
     app_kit_window(window).expect("macOS windows are AppKit windows")
 }
 
 /// The window's NSWindow; none on GPUI's test platform.
+#[cfg(target_os = "macos")]
 pub(crate) fn app_kit_window(window: &Window) -> Option<Retained<NSWindow>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };

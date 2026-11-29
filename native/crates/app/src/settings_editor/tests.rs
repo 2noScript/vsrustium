@@ -204,18 +204,38 @@ fn inspect_setting_reads_the_selected_scope_and_lists_the_others() {
     configuration.workspace = model(json!({ "editor.tabSize": 3, "[go]": { "editor.tabSize": 5 } }));
     configuration.folders = Vec::new();
     configuration.has_workspace = true;
-    let user = inspect_setting(&configuration, "editor.tabSize", Target::UserLocal, None);
+    let user = inspect_setting(&configuration, "editor.tabSize", Target::UserLocal, None, None);
     assert_eq!(user.value, json!(2));
     assert!(user.is_configured);
     assert_eq!(user.default_value, json!(4));
     assert_eq!(user.overridden_scopes, ["workspace:", "workspace:go"]);
     assert_eq!(user.overridden_default_languages, ["makefile"]);
-    let workspace = inspect_setting(&configuration, "editor.tabSize", Target::Workspace, None);
+    let workspace = inspect_setting(&configuration, "editor.tabSize", Target::Workspace, None, None);
     assert_eq!(workspace.value, json!(3));
     assert_eq!(workspace.overridden_scopes, ["user:", "workspace:go"]);
-    let unset = inspect_setting(&configuration, "editor.insertSpaces", Target::UserLocal, None);
+    let unset = inspect_setting(&configuration, "editor.insertSpaces", Target::UserLocal, None, None);
     assert!(!unset.is_configured);
     assert_eq!(unset.value, serde_json::Value::Null);
+}
+
+/// settingsTreeModels.ts `inspectSetting` and `update` with a language filter.
+#[test]
+fn the_lang_filter_shows_the_language_block_value() {
+    let mut configuration = config::configuration::Configuration::default();
+    configuration.defaults = model(json!({ "editor.tabSize": 4, "[makefile]": { "editor.tabSize": 8 } }));
+    configuration.local_user = model(json!({ "editor.tabSize": 2, "[go]": { "editor.tabSize": 6 } }));
+    configuration.workspace = model(json!({ "[go]": { "editor.tabSize": 5 } }));
+    configuration.has_workspace = true;
+    let go = inspect_setting(&configuration, "editor.tabSize", Target::UserLocal, None, Some("go"));
+    assert_eq!((go.value, go.is_configured, go.default_value), (json!(6), true, json!(4)));
+    assert_eq!(go.overridden_scopes, ["user:", "workspace:go"]);
+    assert_eq!(go.overridden_default_languages, ["makefile"]);
+    let makefile = inspect_setting(&configuration, "editor.tabSize", Target::UserLocal, None, Some("makefile"));
+    assert_eq!((makefile.value, makefile.is_configured, makefile.default_value), (json!(8), false, json!(8)));
+    assert_eq!(makefile.overridden_scopes, ["user:", "workspace:go", "user:go"]);
+    assert!(makefile.overridden_default_languages.is_empty());
+    let rust = inspect_setting(&configuration, "editor.tabSize", Target::UserLocal, None, Some("rust"));
+    assert_eq!((rust.value, rust.is_configured), (json!(4), false));
 }
 
 #[test]
@@ -224,11 +244,11 @@ fn a_policy_value_shows_instead_of_the_scope_value_and_is_not_configured() {
     configuration.defaults = model(json!({ "editor.tabSize": 4 }));
     configuration.local_user = model(json!({ "editor.tabSize": 2 }));
     configuration.policy = model(json!({ "editor.tabSize": 6 }));
-    let user = inspect_setting(&configuration, "editor.tabSize", Target::UserLocal, None);
+    let user = inspect_setting(&configuration, "editor.tabSize", Target::UserLocal, None, None);
     assert_eq!(user.value, json!(6));
     assert!(user.has_policy_value);
     assert!(!user.is_configured);
-    assert!(!inspect_setting(&configuration, "editor.insertSpaces", Target::UserLocal, None).has_policy_value);
+    assert!(!inspect_setting(&configuration, "editor.insertSpaces", Target::UserLocal, None, None).has_policy_value);
 }
 
 #[test]

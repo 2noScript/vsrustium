@@ -16,7 +16,8 @@ enum Marker {
     /// A choice's options: the first is inserted as is, never re-indented.
     Choice(Vec<String>),
     Placeholder { index: u32, children: Vec<Marker>, transform: Option<Transform> },
-    Variable { name: String, children: Vec<Marker>, transform: Option<Transform> },
+    /// `source`: the char range of the variable in the template.
+    Variable { name: String, children: Vec<Marker>, transform: Option<Transform>, source: Range<usize> },
 }
 
 /// What inserting a snippet writes, the char range in it the cursor selects, every placeholder's index and char
@@ -67,7 +68,10 @@ fn parse(chars: &[char], position: &mut usize, nested: bool) -> Vec<Marker> {
         }
         if c == '$' {
             let start = *position;
-            if let Some(marker) = parse_dollar(chars, position) {
+            if let Some(mut marker) = parse_dollar(chars, position) {
+                if let Marker::Variable { source, .. } = &mut marker {
+                    *source = start..*position;
+                }
                 if !text.is_empty() {
                     markers.push(Marker::Text(std::mem::take(&mut text)));
                 }
@@ -103,7 +107,7 @@ fn parse_dollar(chars: &[char], position: &mut usize) -> Option<Marker> {
     }
     let new_marker = |children, transform| match index.parse() {
         Ok(index) => Marker::Placeholder { index, children, transform },
-        Err(_) => Marker::Variable { name: name.clone(), children, transform },
+        Err(_) => Marker::Variable { name: name.clone(), children, transform, source: 0..0 },
     };
     if !braced {
         return Some(new_marker(Vec::new(), None));
@@ -221,6 +225,71 @@ pub fn variable_names(template: &str) -> Vec<String> {
     names
 }
 
+/// snippetVariables.ts `KnownSnippetVariableNames`.
+const KNOWN_VARIABLE_NAMES: [&str; 39] = [
+    "CURRENT_YEAR", "CURRENT_YEAR_SHORT", "CURRENT_MONTH", "CURRENT_DATE", "CURRENT_HOUR", "CURRENT_MINUTE", "CURRENT_SECOND",
+    "CURRENT_MILLISECOND", "CURRENT_DAY_NAME", "CURRENT_DAY_NAME_SHORT", "CURRENT_MONTH_NAME", "CURRENT_MONTH_NAME_SHORT",
+    "CURRENT_SECONDS_UNIX", "CURRENT_MILLISECONDS_UNIX", "CURRENT_TIMEZONE_OFFSET", "CURRENT_TIMEZONE_NAME", "SELECTION", "CLIPBOARD",
+    "TM_SELECTED_TEXT", "TM_CURRENT_LINE", "TM_CURRENT_WORD", "TM_LINE_INDEX", "TM_LINE_NUMBER", "TM_FILENAME", "TM_FILENAME_BASE",
+    "TM_DIRECTORY", "TM_DIRECTORY_BASE", "TM_FILEPATH", "CURSOR_INDEX", "CURSOR_NUMBER", "RELATIVE_FILEPATH", "BLOCK_COMMENT_START",
+    "BLOCK_COMMENT_END", "LINE_COMMENT", "WORKSPACE_NAME", "WORKSPACE_FOLDER", "RANDOM", "RANDOM_HEX", "UUID",
+];
+
+/// snippetsFile.ts `SnippetBodyInsights.codeSnippet`: a variable without a default that is no known variable becomes
+/// a placeholder with its name, `${foo}` as `${N:foo}`, N counting on from the highest index; `None` when there is none.
+/// Rewrites the variables in the template where upstream re-serializes the whole tree: both parse the same.
+pub fn code_snippet(template: &str) -> Option<String> {
+    let chars: Vec<char> = template.chars().collect();
+    let mut position = 0;
+    let markers = parse(&chars, &mut position, false);
+    let mut max_index = max_placeholder_index(&markers);
+    let mut indices: HashMap<&str, u32> = HashMap::new();
+    let mut replacements = Vec::new();
+    // Breadth first, as upstream's `stack.shift()`, so the indices come in the same order.
+    let mut queue: std::collections::VecDeque<&Marker> = markers.iter().collect();
+    while let Some(marker) = queue.pop_front() {
+        match marker {
+            Marker::Variable { name, children, source, .. } => {
+                if children.is_empty() && !KNOWN_VARIABLE_NAMES.contains(&name.as_str()) {
+                    let index = *indices.entry(name).or_insert_with(|| {
+                        max_index += 1;
+                        max_index
+                    });
+                    replacements.push((source.clone(), format!("${{{index}:{name}}}")));
+                }
+            }
+            Marker::Placeholder { children, .. } => queue.extend(children),
+            Marker::Text(_) | Marker::Choice(_) => {}
+        }
+    }
+    if replacements.is_empty() {
+        return None;
+    }
+    replacements.sort_by_key(|(source, _)| source.start);
+    let mut rewritten = String::new();
+    let mut copied = 0;
+    for (source, replacement) in replacements {
+        rewritten.extend(&chars[copied..source.start]);
+        rewritten.push_str(&replacement);
+        copied = source.end;
+    }
+    rewritten.extend(&chars[copied..]);
+    Some(rewritten)
+}
+
+/// `TextmateSnippet.placeholders`: every placeholder, variable defaults included.
+fn max_placeholder_index(markers: &[Marker]) -> u32 {
+    let mut max = 0;
+    for marker in markers {
+        match marker {
+            Marker::Placeholder { index, children, .. } => max = max.max(*index).max(max_placeholder_index(children)),
+            Marker::Variable { children, .. } => max = max.max(max_placeholder_index(children)),
+            Marker::Text(_) | Marker::Choice(_) => {}
+        }
+    }
+    max
+}
+
 fn has_placeholders(markers: &[Marker]) -> bool {
     markers.iter().any(|marker| match marker {
         Marker::Placeholder { .. } => true,
@@ -271,7 +340,7 @@ impl Output<'_> {
                     self.stops.push((*index, start..self.length));
                 }
                 // `Variable.resolve`: a transform also turns an unknown variable's empty value into text.
-                Marker::Variable { name, children, transform } => match (transform, (self.variable)(name)) {
+                Marker::Variable { name, children, transform, .. } => match (transform, (self.variable)(name)) {
                     (Some(transform), value) => self.push(&transform.resolve(&value.unwrap_or_default())),
                     (None, Some(value)) => self.push(&value),
                     (None, None) => self.write(children),
