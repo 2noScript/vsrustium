@@ -377,8 +377,8 @@ impl Workbench {
     }
 
     /// `group.replaceEditors`: a text model's editor stays and gains or loses its webview; a custom document's or a
-    /// saved notebook's editor closes first.
-    // shortcut: the replacement opens where the group opens editors, not in the closed one's place.
+    /// saved notebook's editor closes first and the replacement takes its place, pinned (editorGroupView.ts
+    /// `replaceEditors`).
     pub(super) fn reopen_with(&mut self, resource: &Value, current: &str, editor_id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         // binaryFileEditor.ts `openInternal`: the text editor picked for a binary file opens it as text.
         if editor_id == TEXT_EDITOR_ID
@@ -393,11 +393,22 @@ impl Workbench {
         }
         let notebook_dirty = self.active_notebook_editor().and_then(|editor| self.host.notebooks.model(&editor.notebook)).is_some_and(|model| model.dirty);
         let replaced = |scheme: &str| scheme == WEBVIEW_PANEL_SCHEME || (scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME && !notebook_dirty);
-        if let Some(index) = self.editors.active_index().filter(|&index| replaced(&self.editors.editors[index].document().scheme)) {
+        let group = self.editors.id;
+        let replaced_at = self.editors.active_index().filter(|&index| replaced(&self.editors.editors[index].document().scheme));
+        if let Some(index) = replaced_at {
             self.editors.close(index);
             self.editors_changed(cx);
         }
-        self.open_with_resolver(resource, Some(editor_id), json!({ "preserveFocus": preserve_focus }), window, cx)
+        let outcome = self.open_with_resolver(resource, Some(editor_id), json!({ "preserveFocus": preserve_focus }), window, cx);
+        if let Some(index) = replaced_at
+            && self.editors.id == group
+            && let Some(opened) = self.editors.active_index()
+        {
+            self.editors.move_editor(opened, index);
+            self.editors.pin(index.min(self.editors.editors.len() - 1));
+            self.editors_changed(cx);
+        }
+        outcome
     }
 
     /// editorResolverService.ts `getEditorMatches` (in a diff editor with `diff`): the editors that open the resource
