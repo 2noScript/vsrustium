@@ -7,7 +7,7 @@ use std::sync::{LazyLock, Mutex};
 use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::Shared;
-use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Task, Window, div, img, prelude::FluentBuilder, px};
+use gpui::{AnyElement, AppContext, ClickEvent, Context, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Task, Window, div, img, prelude::FluentBuilder, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -16,7 +16,7 @@ use super::markdown_view::MarkdownStyle;
 use super::opener::{OpenOptions, Target};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
-use crate::custom_tree::{Collapsible, CustomTree, TreeItem};
+use crate::custom_tree::{Collapsible, CustomTree, DragAndDrop, TreeItem};
 use crate::markdown::MarkdownString;
 use crate::menus::MenuId;
 use crate::notifications::{Node, Severity, parse_linked_text};
@@ -51,6 +51,51 @@ pub(super) struct TreeViews {
     pub focus: HashMap<String, FocusHandle>,
     /// The roots being fetched per view, which a reveal waits for (AsyncDataTree shares a node's refresh).
     root_fetches: HashMap<String, Shared<Task<()>>>,
+    /// treeViewsDndService: the host's data transfer of a drag (`$handleDrag`) by operation id, until its drop.
+    drag_transfers: HashMap<String, Shared<Task<Value>>>,
+    /// Each view's drag not dropped yet, released when its next drag starts (`cancelDragOperation`).
+    drag_operations: HashMap<&'static str, String>,
+    /// `DataTransferFileCache`'s request ids.
+    drop_requests: u64,
+}
+
+/// treeView.ts `CustomTreeViewDragAndDrop.onDragStart`: the items a drag on a view's row carries.
+#[derive(Clone)]
+pub(super) struct DraggedTreeItems {
+    view: &'static str,
+    handles: Vec<String>,
+    /// The source controller's `dragMimeTypes`, set empty on the drag (`addExtensionProvidedTransferTypes`).
+    drag_mime_types: Vec<String>,
+    uuid: String,
+    label: String,
+    colors: (gpui::Rgba, gpui::Rgba, Option<gpui::Rgba>),
+}
+
+impl gpui::Render for DraggedTreeItems {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        super::explorer_actions::drag_image(self.label.clone(), self.colors.0, self.colors.1, self.colors.2)
+    }
+}
+
+/// `CustomTreeViewDragAndDrop.treeMimeType`.
+fn tree_mime_type(view: &str) -> String {
+    format!("application/vnd.code.tree.{}", view.to_lowercase())
+}
+
+/// `onDragOver`: the view takes a drag that carries its own tree's type or one of its `dropMimeTypes`.
+fn accepts_drop(view: &str, controller: Option<&DragAndDrop>, dragged: &DraggedTreeItems) -> bool {
+    let Some(controller) = controller.filter(|controller| !controller.drop_mime_types.is_empty()) else { return false };
+    let own = tree_mime_type(view);
+    dragged.mime_types().iter().any(|mime| *mime == own || controller.drop_mime_types.contains(mime))
+}
+
+impl DraggedTreeItems {
+    /// The types on the drag: the source tree's, then its `dragMimeTypes`.
+    fn mime_types(&self) -> Vec<String> {
+        let mut types = vec![tree_mime_type(self.view)];
+        types.extend(self.drag_mime_types.iter().cloned());
+        types
+    }
 }
 
 /// Pane ids are `&'static str`; a contributed view's id is interned once, so a reinstall does not leak again.
@@ -229,6 +274,16 @@ impl Workbench {
                     });
                 }
                 tree.can_select_many = arg(1)["canSelectMany"] == true;
+                tree.manually_manage_checkboxes = arg(1)["manuallyManageCheckboxes"] == true;
+                let strings = |key: &str| arg(1)[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                tree.drag_and_drop = (arg(1)["hasHandleDrag"] == true || arg(1)["hasHandleDrop"] == true).then(|| DragAndDrop { drop_mime_types: strings("dropMimeTypes"), drag_mime_types: strings("dragMimeTypes"), has_handle_drag: arg(1)["hasHandleDrag"] == true });
+                let has_resolve = self.host.call("ExtHostTreeViews", "$hasResolve", vec![json!(id)]);
+                let view = id.clone();
+                cx.spawn(async move |workbench, cx| {
+                    let has_resolve = has_resolve.await == Ok(Ok(Value::Bool(true)));
+                    let _ = workbench.update(cx, |workbench, _| workbench.tree_views.trees.get_mut(&view).map(|tree| tree.has_resolve = has_resolve));
+                })
+                .detach();
                 let visible = self.tree_views.visible.contains(&id);
                 self.host.send("ExtHostTreeViews", "$setVisible", vec![json!(id), json!(visible)]);
                 cx.notify();
@@ -397,8 +452,12 @@ impl Workbench {
                     group.remove(0);
                     children[index] = group;
                 }
+                let mut checked = Vec::new();
                 for (key, items) in keys.iter().zip(children) {
-                    tree.set_children(key.as_deref(), items);
+                    checked.extend(tree.set_children(key.as_deref(), items));
+                }
+                if !checked.is_empty() {
+                    workbench.send_checkbox_states(&id, &checked);
                 }
                 cx.notify();
             });
@@ -479,6 +538,7 @@ impl Workbench {
         let no_provider = (!tree.has_provider).then(|| json!("There is no data provider registered that can provide view data."));
         let message = tree.message.as_ref().filter(|message| *message != "").or(no_provider.as_ref()).map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
+        let controller = tree.drag_and_drop.clone();
         let tree_rows = tree.rows();
         let depths: Vec<usize> = tree_rows.iter().map(|(_, depth)| depth + 1).collect();
         let active: Vec<usize> = tree_rows.iter().enumerate().filter(|(_, (item, _))| tree.selection.contains(&item.handle) || tree.focus.as_ref() == Some(&item.handle)).map(|(index, _)| index).collect();
@@ -496,6 +556,8 @@ impl Workbench {
             .overflow_y_scroll()
             .children(message)
             .children(rows)
+            .can_drop(move |dragged, _, _| dragged.downcast_ref::<DraggedTreeItems>().is_some_and(|dragged| accepts_drop(id, controller.as_ref(), dragged)))
+            .on_drop(cx.listener(move |workbench, dragged: &DraggedTreeItems, _, cx| workbench.drop_tree_items(id, None, dragged, cx)))
             .into_any_element();
         super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), draws_more: false, show_actions: focused, body }
     }
@@ -597,7 +659,8 @@ impl Workbench {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
         };
-        let tooltip = item.dto["tooltip"].as_str().or(item.dto["tooltip"]["value"].as_str()).map(str::to_owned);
+        let hover = self.tree_item_hover(id, tree, item);
+        let checkbox = item.checked().map(|checked| self.tree_item_checkbox(id, &handle, checked, selected, cx));
         let label = self.tree_item_label(item);
         // `description: true`: the resource's folder as the label service shows it, relative to the workspace.
         let description = match item.dto["description"] {
@@ -605,11 +668,30 @@ impl Workbench {
             _ => item.description(),
         };
         let clicked = handle.clone();
-        let command = item.dto["command"].clone();
         let context_menu = context.clone();
         let menu_args = args.clone();
+        let dragged = self.tree_items_drag(id, tree, item);
+        let workbench = cx.entity().downgrade();
+        let controller = tree.drag_and_drop.clone();
+        let can_drop = controller.clone();
+        let drop_background = self.color("list.dropBackground");
+        let dropped_on = handle.clone();
+        let selector = format!("tree-row-{handle}");
         div()
             .id(row_id.clone())
+            .debug_selector(move || selector)
+            .when_some(dragged, |row, dragged| {
+                row.on_drag(dragged, move |dragged, _, _, cx| {
+                    let _ = workbench.update(cx, |workbench, cx| workbench.start_tree_drag(dragged, cx));
+                    cx.new(|_| dragged.clone())
+                })
+            })
+            .can_drop(move |dragged, _, _| dragged.downcast_ref::<DraggedTreeItems>().is_some_and(|dragged| accepts_drop(id, can_drop.as_ref(), dragged)))
+            .drag_over::<DraggedTreeItems>(move |row, dragged, _, _| if accepts_drop(id, controller.as_ref(), dragged) { row.bg(drop_background) } else { row })
+            .on_drop(cx.listener(move |workbench, dragged: &DraggedTreeItems, _, cx| {
+                cx.stop_propagation();
+                workbench.drop_tree_items(id, Some(dropped_on.clone()), dragged, cx);
+            }))
             .group(row_id.clone())
             .relative()
             .h(px(22.))
@@ -624,14 +706,15 @@ impl Workbench {
             .hover(|row| row.bg(self.color("list.hoverBackground")))
             .when(selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
             .when_some(self.theme.color("list.focusOutline").filter(|_| is_focus), |row, color| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)))
-            .when_some(tooltip, |row, tooltip| row.child(self.hover_target(("tree-hover", index), HoverContent::Text(tooltip), HoverOptions::mouse())))
+            .when_some(hover, |row, hover| row.child(self.hover_target(("tree-hover", index), hover, HoverOptions::mouse())))
             .child(twistie)
+            .children(checkbox)
             .children(self.tree_item_icon(item, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
             .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
             .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
             .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, &command, window, cx)))
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 workbench.show_context_menu(MenuId::ViewItemContext, &context_menu, gpui::Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
             }))
@@ -672,9 +755,31 @@ impl Workbench {
         }
     }
 
-    /// treeView.ts: a click selects the item, then runs its command; an item without one toggles
-    /// (`expandOnlyOnTwistieClick` is `!!e.command`).
-    fn tree_item_clicked(&mut self, id: &'static str, handle: &str, command: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    /// treeView.ts: a click selects the item, then runs its command (`resolveCommand` asks the host first when the
+    /// item has none); an item without a command or a checkbox toggles (`expandOnlyOnTwistieClick`).
+    fn tree_item_clicked(&mut self, id: &'static str, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_clicked_tree_item(id, handle, window, cx);
+        let tree = &self.tree_views.trees[id];
+        let item = &tree.items[handle];
+        let has_command = !item.dto["command"].is_null();
+        let resolves = tree.has_resolve && !item.resolved;
+        if !has_command && item.checked().is_none() {
+            self.toggle_tree_item(id, handle, cx);
+        }
+        if has_command || !resolves {
+            self.run_tree_item_command(id, handle, window, cx);
+            return;
+        }
+        let resolve = self.resolve_tree_item(id, handle, cx);
+        let handle = handle.to_owned();
+        cx.spawn_in(window, async move |workbench, cx| {
+            resolve.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.run_tree_item_command(id, &handle, window, cx));
+        })
+        .detach();
+    }
+
+    fn select_clicked_tree_item(&mut self, id: &'static str, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(focus) = self.tree_views.focus.get(id).cloned() {
             window.focus(&focus, cx);
         }
@@ -682,14 +787,179 @@ impl Workbench {
         tree.selection = vec![handle.to_owned()];
         tree.focus = Some(handle.to_owned());
         self.host.send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!([handle]), json!(handle)]);
-        match command["id"].as_str() {
-            Some(command_id) => {
-                let args = command["arguments"].as_array().cloned().unwrap_or_default();
-                drop(self.execute_command(command_id, args, window, cx));
-            }
-            None => self.toggle_tree_item(id, handle, cx),
-        }
         cx.notify();
+    }
+
+    fn run_tree_item_command(&mut self, id: &'static str, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.tree_views.trees.get(id).and_then(|tree| tree.items.get(handle)) else { return };
+        let command = item.dto["command"].clone();
+        let Some(command_id) = command["id"].as_str() else { return };
+        let args = command["arguments"].as_array().cloned().unwrap_or_default();
+        drop(self.execute_command(command_id, args, window, cx));
+    }
+
+    /// views.ts `ResolvableTreeItem.resolve`: the host's tooltip and command fill in the ones the item lacks.
+    fn resolve_tree_item(&mut self, id: &'static str, handle: &str, cx: &mut Context<Self>) -> Task<()> {
+        let reply = self.host.call_cancellable("ExtHostTreeViews", "$resolve", vec![json!(id), json!(handle)]);
+        let handle = handle.to_owned();
+        cx.spawn(async move |workbench, cx| {
+            let Ok(Ok(resolved)) = reply.await else { return };
+            let _ = workbench.update(cx, |workbench, cx| {
+                let Some(item) = workbench.tree_views.trees.get_mut(id).and_then(|tree| tree.items.get_mut(&handle)) else { return };
+                for key in ["tooltip", "command"] {
+                    if item.dto[key].is_null() && !resolved[key].is_null() {
+                        item.dto[key] = resolved[key].clone();
+                    }
+                }
+                item.resolved = true;
+                cx.notify();
+            });
+        })
+    }
+
+    /// updatableHoverWidget.ts `update`: "Loading..." shows while the item resolves, then its hover replaces it.
+    pub(super) fn resolve_tree_item_hover(&mut self, id: &'static str, handle: String, target: gpui::ElementId, window: &mut Window, cx: &mut Context<Self>) {
+        let resolve = self.resolve_tree_item(id, &handle, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            resolve.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let Some(tree) = workbench.tree_views.trees.get(id) else { return };
+                let Some(item) = tree.items.get(&handle).filter(|item| item.resolved) else { return };
+                let content = workbench.tree_item_hover(id, tree, item);
+                workbench.replace_shown_hover(&target, content, window);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// treeView.ts `getHover`: the tooltip, else the label unless the item has a resource; an item the host
+    /// resolves and has not yet asks for its tooltip when the hover shows.
+    fn tree_item_hover(&self, id: &'static str, tree: &CustomTree, item: &TreeItem) -> Option<HoverContent> {
+        let tooltip = &item.dto["tooltip"];
+        if tree.has_resolve && !item.resolved && !tooltip.is_string() {
+            return Some(HoverContent::TreeItem { view: id, handle: item.handle.clone() });
+        }
+        match tooltip {
+            Value::Null if item.dto["resourceUri"].is_null() => Some(HoverContent::Text(item.label())),
+            Value::Null => None,
+            Value::String(text) if text.is_empty() => None,
+            Value::String(text) => Some(HoverContent::Text(text.clone())),
+            markdown => Some(HoverContent::Markdown(markdown.clone())),
+        }
+    }
+
+    /// checkbox.ts `TreeItemCheckbox`: a 15px toggle (`size: 15`) in views.css's checkbox box.
+    fn tree_item_checkbox(&self, id: &'static str, handle: &str, checked: bool, selected: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let (background, border) = match selected {
+            true => (self.color("checkbox.selectBackground"), self.color("checkbox.selectBorder")),
+            false => (self.color("checkbox.background"), self.color("checkbox.border")),
+        };
+        let selector = format!("tree-checkbox-{handle}");
+        let toggled = handle.to_owned();
+        div()
+            .id(gpui::SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .size(px(16.))
+            .flex_none()
+            .ml(px(3.))
+            .mt(px(3.))
+            .mb(px(3.))
+            .mr(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(border)
+            .bg(background)
+            .when(checked, |checkbox| checkbox.child(self.icon("check", 13., 13., self.color("checkbox.foreground"))))
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.tree_checkbox_clicked(id, &toggled, window, cx);
+            }))
+    }
+
+    /// checkbox.ts `setCheckbox` then mainThreadTreeViews.ts `$changeCheckboxState`; the list still selects the row,
+    /// while `onDidOpen` skips the command of a click on the checkbox.
+    fn tree_checkbox_clicked(&mut self, id: &'static str, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = self.tree_views.trees.get_mut(id).expect("a drawn checkbox's tree");
+        let checked = tree.items[handle].checked() != Some(true);
+        let changed = tree.set_checked(handle, checked);
+        self.send_checkbox_states(id, &changed);
+        self.select_clicked_tree_item(id, handle, window, cx);
+    }
+
+    fn send_checkbox_states(&self, id: &str, handles: &[String]) {
+        let tree = &self.tree_views.trees[id];
+        let updates: Vec<Value> = handles.iter().map(|handle| json!({ "treeItemHandle": handle, "newState": tree.items[handle].checked() == Some(true) })).collect();
+        self.host.send("ExtHostTreeViews", "$changeCheckboxState", vec![json!(id), json!(updates)]);
+    }
+
+    /// `onDragStart`: the selection when it holds the item, else the item, from a view whose extension handles drags
+    /// or drops (`getDragURI`); the drag image shows `getDragLabel`.
+    fn tree_items_drag(&self, id: &'static str, tree: &CustomTree, item: &TreeItem) -> Option<DraggedTreeItems> {
+        let controller = tree.drag_and_drop.as_ref()?;
+        let handles = match tree.selection.contains(&item.handle) {
+            true => tree.selection.clone(),
+            false => vec![item.handle.clone()],
+        };
+        let label = match handles.len() {
+            1 => item.label(),
+            count => count.to_string(),
+        };
+        let colors = (self.color("list.activeSelectionBackground"), self.foreground_or("list.activeSelectionForeground"), self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")));
+        Some(DraggedTreeItems { view: id, handles, drag_mime_types: controller.drag_mime_types.clone(), uuid: crate::debug::generate_uuid(), label, colors })
+    }
+
+    /// `addExtensionProvidedTransferTypes`: the view's previous drag is released, and an extension that handles
+    /// drags is asked for this one's data transfer (`$handleDrag`).
+    fn start_tree_drag(&mut self, dragged: &DraggedTreeItems, cx: &mut Context<Self>) {
+        if let Some(previous) = self.tree_views.drag_operations.insert(dragged.view, dragged.uuid.clone()) {
+            self.tree_views.drag_transfers.remove(&previous);
+            self.host.send("ExtHostTreeViews", "$releaseDragOperation", vec![json!(previous)]);
+        }
+        if !self.tree_views.trees.get(dragged.view).and_then(|tree| tree.drag_and_drop.as_ref()).is_some_and(|controller| controller.has_handle_drag) {
+            return;
+        }
+        let reply = self.host.call_cancellable("ExtHostTreeViews", "$handleDrag", vec![json!(dragged.view), json!(dragged.handles), json!(dragged.uuid)]);
+        let transfer = cx.background_executor().spawn(async move { reply.await.ok().and_then(Result::ok).unwrap_or_default() }).shared();
+        self.tree_views.drag_transfers.insert(dragged.uuid.clone(), transfer);
+    }
+
+    /// `CustomTreeViewDragAndDrop.drop`: the drag's types the view takes (its own tree's with the source items),
+    /// then the host's data transfer of the drag, go to `$handleDrop` with the target item, if any.
+    fn drop_tree_items(&mut self, id: &'static str, target: Option<String>, dragged: &DraggedTreeItems, cx: &mut Context<Self>) {
+        self.tree_views.drag_operations.remove(dragged.view);
+        let Some(controller) = self.tree_views.trees.get(id).and_then(|tree| tree.drag_and_drop.clone()) else { return };
+        let own = tree_mime_type(id);
+        let mut items = Vec::new();
+        let mut source = None;
+        for mime in dragged.mime_types() {
+            let value = if mime == own {
+                source = Some(dragged);
+                json!({ "id": dragged.view, "itemHandles": dragged.handles }).to_string()
+            } else if controller.drop_mime_types.contains(&mime) {
+                String::new()
+            } else {
+                continue;
+            };
+            items.push(json!([mime, { "id": crate::debug::generate_uuid(), "asString": value }]));
+        }
+        let request = self.tree_views.drop_requests;
+        self.tree_views.drop_requests += 1;
+        let transfer = self.tree_views.drag_transfers.remove(&dragged.uuid);
+        let (source_view, source_handles) = (source.map(|source| source.view), source.map(|source| source.handles.clone()));
+        let uuid = dragged.uuid.clone();
+        cx.spawn(async move |workbench, cx| {
+            if let Some(transfer) = transfer {
+                items.extend(transfer.await["items"].as_array().cloned().unwrap_or_default());
+            }
+            // The main thread passes `CancellationToken.None` mid-arguments, which reaches the host as plain data.
+            let args = vec![json!(id), json!(request), json!({ "items": items }), json!(target), json!({ "isCancellationRequested": false }), json!(uuid), json!(source_view), json!(source_handles)];
+            let _ = workbench.update(cx, |workbench, _| workbench.host.send("ExtHostTreeViews", "$handleDrop", args));
+        })
+        .detach();
     }
 
     fn toggle_tree_item(&mut self, id: &'static str, handle: &str, cx: &mut Context<Self>) {

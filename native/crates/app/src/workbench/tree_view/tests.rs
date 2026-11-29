@@ -46,14 +46,22 @@ fn request(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, meth
 
 /// The host messages sent since the last call, as `method(args)`; `$getChildren` is answered from `children`.
 fn sent(receiver: &Receiver<HostMessage>, cx: &mut VisualTestContext, children: &[(Value, Value)]) -> Vec<String> {
+    let answer = |method: &str, args: &[Value]| match method {
+        "$getChildren" => children.iter().find(|(parents, _)| args.get(1) == Some(parents)).map_or(Value::Null, |(_, answer)| answer.clone()),
+        _ => Value::Null,
+    };
+    sent_with(receiver, cx, answer).into_iter().map(|(method, args)| format!("{method}({})", Value::Array(args))).collect()
+}
+
+/// The host messages sent since the last call, each request answered by `answer`.
+fn sent_with(receiver: &Receiver<HostMessage>, cx: &mut VisualTestContext, answer: impl Fn(&str, &[Value]) -> Value) -> Vec<(&'static str, Vec<Value>)> {
     draw(cx);
     let mut sent = Vec::new();
     for message in receiver.try_iter() {
-        sent.push(format!("{}({})", message.method, Value::Array(message.args.clone())));
         if let Some(reply) = message.reply {
-            let answer = children.iter().find(|(parents, _)| message.args.get(1) == Some(parents)).map_or(Value::Null, |(_, answer)| answer.clone());
-            let _ = reply.send(Ok(answer));
+            let _ = reply.send(Ok(answer(message.method, &message.args)));
         }
+        sent.push((message.method, message.args));
     }
     draw(cx);
     sent
@@ -78,7 +86,7 @@ fn a_collapsed_view_fetches_nothing_until_its_pane_expands(cx: &mut TestAppConte
     let (workbench, cx, receiver) = workbench_with("collapsed", cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.shown_tree_views()), vec![VIEW]);
     request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, { "showCollapseAll": false }]));
-    assert_eq!(sent(&receiver, cx, &[]), vec![format!("$setVisible([\"{VIEW}\",false])")]);
+    assert_eq!(sent(&receiver, cx, &[]), vec![format!("$hasResolve([\"{VIEW}\"])"), format!("$setVisible([\"{VIEW}\",false])")]);
     request(&workbench, cx, "$refresh", json!([VIEW]));
     assert_eq!(sent(&receiver, cx, &[]), Vec::<String>::new(), "treeView.ts: no tree, no fetch");
 
@@ -123,6 +131,108 @@ fn reveal_opens_the_view_expands_the_parents_and_selects_the_item(cx: &mut TestA
     let Outcome::Pending(mut reply) = hidden else { panic!() };
     cx.run_until_parked();
     assert_eq!(reply.try_recv().unwrap(), Some(Ok(Value::Null)), "a view whose when is false has no tree to reveal in");
+}
+
+/// The tree view expanded, registered with `options`, its items fetched from `children` (by parents, as `sent`).
+fn shown_tree<'a>(name: &str, options: Value, children: &[(Value, Value)], has_resolve: bool, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
+    let (workbench, cx, receiver) = workbench_with(name, cx);
+    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
+    request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, options]));
+    let answer = |method: &str, args: &[Value]| match method {
+        "$hasResolve" => json!(has_resolve),
+        "$getChildren" => children.iter().find(|(parents, _)| args[1] == *parents).map_or(Value::Null, |(_, answer)| answer.clone()),
+        _ => Value::Null,
+    };
+    for _ in 0..3 {
+        sent_with(&receiver, cx, answer);
+    }
+    (workbench, cx, receiver)
+}
+
+fn checkbox_item(handle: &str, parent: Option<&str>, state: u64, checked: bool) -> Value {
+    let mut item = item(handle, parent, state);
+    item["checkbox"] = json!({ "isChecked": checked });
+    item
+}
+
+/// checkbox.ts `TreeItemCheckbox`: a click toggles the box, cascades to the parent (`setCascadingCheckboxUpdates`)
+/// and tells the host (`$changeCheckboxState`); the row is selected, but neither toggles nor runs its command.
+#[gpui::test]
+fn a_checkbox_click_sends_the_changed_states_and_selects_the_row(cx: &mut TestAppContext) {
+    let children = [(Value::Null, json!([[0, checkbox_item("a", None, 2, false)]])), (json!(["a"]), json!([[0, checkbox_item("a/1", Some("a"), 0, false), checkbox_item("a/2", Some("a"), 0, true)]]))];
+    let (workbench, cx, receiver) = shown_tree("checkbox", json!({}), &children, false, cx);
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0), ("a/1".into(), 1), ("a/2".into(), 1)]);
+
+    let checkbox = cx.debug_bounds("tree-checkbox-a/1").expect("a/1 draws its checkbox").center();
+    cx.simulate_click(checkbox, gpui::Modifiers::none());
+    assert_eq!(sent(&receiver, cx, &[]), vec![
+        format!("$changeCheckboxState([\"{VIEW}\",[{{\"treeItemHandle\":\"a/1\",\"newState\":true}},{{\"treeItemHandle\":\"a\",\"newState\":true}}]])"),
+        format!("$setSelectionAndFocus([\"{VIEW}\",[\"a/1\"],\"a/1\"])"),
+    ]);
+    let checked = workbench.read_with(cx, |workbench, _| ["a", "a/1", "a/2"].map(|handle| workbench.tree_views.trees[VIEW].items[handle].checked()));
+    assert_eq!(checked, [Some(true); 3]);
+
+    let parent = cx.debug_bounds("tree-row-a").unwrap().center();
+    cx.simulate_click(parent, gpui::Modifiers::none());
+    assert_eq!(sent(&receiver, cx, &[]), vec![format!("$setSelectionAndFocus([\"{VIEW}\",[\"a\"],\"a\"])")], "an item with a checkbox expands by its twistie only");
+}
+
+/// views.ts `ResolvableTreeItem`: the hover of an item without a tooltip shows "Loading..." while `$resolve` runs,
+/// then the resolved tooltip; a click on an item without a command resolves it and runs the resolved one.
+#[gpui::test]
+fn an_item_resolves_its_tooltip_on_hover_and_its_command_on_click(cx: &mut TestAppContext) {
+    let roots = [(Value::Null, json!([[0, item("a", None, 0), item("b", None, 0)]]))];
+    let (workbench, cx, receiver) = shown_tree("resolve", json!({}), &roots, true, cx);
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = ran.clone();
+    workbench.update(cx, |workbench, _| {
+        workbench.commands.register("test.resolved", move |_, _, _, _| {
+            flag.set(true);
+            Outcome::done()
+        })
+    });
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+
+    let (a, b) = (cx.debug_bounds("tree-row-a").unwrap().center(), cx.debug_bounds("tree-row-b").unwrap().center());
+    cx.simulate_mouse_move(a, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert_eq!(shown(cx).as_deref(), Some("Loading..."));
+    let resolved = sent_with(&receiver, cx, |method, _| if method == "$resolve" { json!({ "handle": "a", "tooltip": "Resolved A" }) } else { Value::Null });
+    assert_eq!(resolved, vec![("$resolve", vec![json!(VIEW), json!("a")])]);
+    assert_eq!(shown(cx).as_deref(), Some("Resolved A"));
+
+    cx.simulate_click(b, gpui::Modifiers::none());
+    let messages = sent_with(&receiver, cx, |method, _| if method == "$resolve" { json!({ "handle": "b", "command": { "id": "test.resolved" } }) } else { Value::Null });
+    assert!(messages.contains(&("$resolve", vec![json!(VIEW), json!("b")])), "{messages:?}");
+    assert!(ran.get(), "resolveCommand runs the command $resolve gave");
+}
+
+/// treeView.ts `CustomTreeViewDragAndDrop`: a row dragged onto another asks the host for the drag's data
+/// (`$handleDrag`), then drops the tree's own type with the source items and that data on the target (`$handleDrop`).
+#[gpui::test]
+fn a_row_dragged_onto_another_sends_handle_drag_then_handle_drop(cx: &mut TestAppContext) {
+    let roots = [(Value::Null, json!([[0, item("a", None, 0), item("b", None, 0)]]))];
+    let tree_mime = format!("application/vnd.code.tree.{VIEW}");
+    let options = json!({ "hasHandleDrag": true, "hasHandleDrop": true, "dropMimeTypes": [tree_mime], "dragMimeTypes": ["text/x-test"] });
+    let (_workbench, cx, receiver) = shown_tree("drag", options, &roots, false, cx);
+    let (a, b) = (cx.debug_bounds("tree-row-a").unwrap().center(), cx.debug_bounds("tree-row-b").unwrap().center());
+
+    cx.simulate_mouse_down(a, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(a + gpui::point(gpui::px(0.), gpui::px(5.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    let transfer = json!({ "items": [["text/x-test", { "id": "1", "asString": "payload" }]] });
+    let dragged = sent_with(&receiver, cx, |method, _| if method == "$handleDrag" { transfer.clone() } else { Value::Null });
+    let [("$handleDrag", args)] = dragged.as_slice() else { panic!("{dragged:?}") };
+    assert_eq!(args[..2], [json!(VIEW), json!(["a"])]);
+    let uuid = args[2].clone();
+
+    cx.simulate_mouse_move(b, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(b, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let dropped = sent_with(&receiver, cx, |_, _| Value::Null);
+    let [("$handleDrop", args)] = dropped.as_slice() else { panic!("{dropped:?}") };
+    let items: Vec<(&str, &str)> = args[2]["items"].as_array().unwrap().iter().map(|item| (item[0].as_str().unwrap(), item[1]["asString"].as_str().unwrap())).collect();
+    assert_eq!(items, [(tree_mime.as_str(), format!("{{\"id\":\"{VIEW}\",\"itemHandles\":[\"a\"]}}").as_str()), ("text/x-test", "payload")]);
+    assert_eq!([&args[0], &args[3], &args[5], &args[6], &args[7]], [&json!(VIEW), &json!("b"), &uuid, &json!(VIEW), &json!(["a"])]);
 }
 
 #[test]

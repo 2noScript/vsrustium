@@ -875,16 +875,20 @@ impl Render for DraggedItems {
             [path] => file_name(path),
             paths => paths.len().to_string(),
         };
-        div()
-            .px(px(7.))
-            .py(px(1.))
-            .rounded(px(10.))
-            .text_size(px(12.))
-            .bg(self.background)
-            .text_color(self.foreground)
-            .when_some(self.outline, |image, color| image.border_1().border_color(color))
-            .child(label)
+        drag_image(label, self.background, self.foreground, self.outline)
     }
+}
+
+pub(super) fn drag_image(label: String, background: Rgba, foreground: Rgba, outline: Option<Rgba>) -> gpui::Div {
+    div()
+        .px(px(7.))
+        .py(px(1.))
+        .rounded(px(10.))
+        .text_size(px(12.))
+        .bg(background)
+        .text_color(foreground)
+        .when_some(outline, |image, color| image.border_1().border_color(color))
+        .child(label)
 }
 
 impl Workbench {
