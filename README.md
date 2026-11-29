@@ -38,21 +38,7 @@ pie showData
 
 ## Download
 
-Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, one zip per Mac:
-
-| Mac | file |
-|---|---|
-| Apple silicon (arm64), M1 and later | `VSRustium-<version>-darwin-arm64.zip` |
-| Intel (x64) | `VSRustium-<version>-darwin-x64.zip` |
-
-The app updates itself from there, with the build for its Mac:
-
-| channel | builds | setting |
-|---|---|---|
-| latest | stable releases | `update.releaseChannel: latest` (default) |
-| pre-release | Insiders builds, `1.147.0-insider` | `update.releaseChannel: pre-release` |
-
-Settings, keybindings, snippets and extensions can be imported from VS Code, Cursor and VSCodium on first start.
+Download it from [Releases](https://github.com/rokartur/vsrustium/releases): [latest](https://github.com/rokartur/vsrustium/releases/latest) or [pre-release](https://github.com/rokartur/vsrustium/releases?q=prerelease%3Atrue).
 
 ## Build
 
