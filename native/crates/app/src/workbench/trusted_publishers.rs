@@ -64,7 +64,7 @@ impl Workbench {
         }
     }
 
-    /// `isPublisherUserTrusted` for each lower-case publisher; the port's product has no `trustedExtensionPublishers`.
+    /// `isPublisherUserTrusted` for each lower-case publisher.
     pub(super) fn user_trusted_publishers(&self) -> Vec<String> {
         self.trusted_publishers().keys().cloned().collect()
     }
@@ -90,7 +90,7 @@ impl Workbench {
     /// trusted, else the dialog's answer, true once "Trust Publisher & Install" trusted every publisher it names.
     /// While extension tests run, DialogService.prompt refuses the dialog and the install fails.
     pub(super) fn check_trusted_publishers(&mut self, extension: &GalleryExtension, others: Vec<Publisher>, cx: &mut Context<Self>) -> anyhow::Result<Option<oneshot::Receiver<bool>>> {
-        if extension.private || self.user_trusted_publishers().contains(&extension.publisher.to_lowercase()) {
+        if extension.private || is_publisher_trusted(extension, crate::product::get("trustedExtensionPublishers"), &self.user_trusted_publishers()) {
             return Ok(None);
         }
         let mut publishers = vec![Publisher::of(extension)];
@@ -158,7 +158,7 @@ pub(super) fn other_untrusted_publishers(gallery: &Gallery, extension: &GalleryE
     }
     let mut publishers: Vec<Publisher> = Vec::new();
     for extension in found {
-        if extension.private || trusted.contains(&extension.publisher.to_lowercase()) {
+        if extension.private || is_publisher_trusted(&extension, crate::product::get("trustedExtensionPublishers"), trusted) {
             continue;
         }
         match publishers.iter_mut().find(|publisher| publisher.display_name == extension.publisher_display_name) {
@@ -167,6 +167,15 @@ pub(super) fn other_untrusted_publishers(gallery: &Gallery, extension: &GalleryE
         }
     }
     publishers
+}
+
+/// `isPublisherTrusted` without allowed extensions: product.json `trustedExtensionPublishers` names the publisher or its
+/// display name, lower-case, or the user trusted it.
+fn is_publisher_trusted(extension: &GalleryExtension, product_trusted: &Value, user_trusted: &[String]) -> bool {
+    let product_trusted = product_trusted.as_array().map(Vec::as_slice).unwrap_or_default();
+    let publisher = extension.publisher.to_lowercase();
+    let display_name = extension.publisher_display_name.to_lowercase();
+    product_trusted.iter().any(|trusted| *trusted == publisher || *trusted == display_name) || user_trusted.contains(&publisher)
 }
 
 fn title(publishers: &[Publisher]) -> String {
@@ -332,6 +341,16 @@ mod tests {
         assert_eq!(details[1], "$(verified-filled)&nbsp;[Alpha](https://open-vsx.org/namespace/alpha) has verified ownership of [$(link-external) example\\.com](https://example.com).");
         assert_eq!(details[2], "$(unverified)&nbsp;[Beta](https://open-vsx.org/namespace/beta) and [Gamma Inc\\.](https://open-vsx.org/namespace/gamma) are [**not** verified](https://aka.ms/vscode-verify-publisher).");
         assert!(details[3].ends_with("Proceed only if you trust the publishers."));
+    }
+
+    #[test]
+    fn product_trusted_publishers_name_the_publisher_or_its_display_name() {
+        let product_trusted = json!(["redhat", "github inc."]);
+        assert!(is_publisher_trusted(&extension("RedHat", "Red Hat", None), &product_trusted, &[]));
+        assert!(is_publisher_trusted(&extension("github", "GitHub Inc.", None), &product_trusted, &[]));
+        assert!(!is_publisher_trusted(&extension("alpha", "Alpha", None), &product_trusted, &[]));
+        assert!(!is_publisher_trusted(&extension("alpha", "Alpha", None), &Value::Null, &[]));
+        assert!(is_publisher_trusted(&extension("Alpha", "Alpha", None), &Value::Null, &["alpha".into()]));
     }
 
     #[gpui::test]
