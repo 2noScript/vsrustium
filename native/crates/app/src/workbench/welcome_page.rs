@@ -213,9 +213,9 @@ impl Workbench {
                 self.welcome.settings[index].1 = value;
             }
         }
-        // shortcut: `onContext:` expressions read the `setContext` keys (where extensions set theirs, as git's `git.state`), not the workbench's own.
+        let context = if self.welcome.contexts.is_empty() { HashMap::new() } else { self.key_context(window) };
         for (expression, held) in &mut self.welcome.contexts {
-            let holds = walkthroughs::when_holds(Some(expression), &self.context_keys);
+            let holds = walkthroughs::when_holds(Some(expression), &context);
             if holds && !*held {
                 events.push(format!("onContext:{expression}"));
             }
@@ -1795,5 +1795,25 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.open_panel_view(super::super::problems_view::MARKERS_CONTAINER_ID, cx));
         cx.run_until_parked();
         assert!(workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#problems")));
+    }
+
+    /// gettingStartedService.ts `onContext:`: the expression reads the workbench's own context keys, as `panelVisible`.
+    #[gpui::test]
+    fn a_workbench_context_key_completes_its_on_context_step(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let step = json!({ "id": "panel", "title": "Panel", "description": "", "completionEvents": ["onContext:panelVisible"], "media": { "image": "x.png", "altText": "x" } });
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#panel")));
+        workbench.update(cx, |workbench, cx| workbench.open_panel_view(super::super::problems_view::MARKERS_CONTAINER_ID, cx));
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.walkthroughs().is_done("pub.ext#tour#panel")));
     }
 }
