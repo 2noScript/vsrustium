@@ -351,7 +351,8 @@ impl Workbench {
                 let px_columns = |px: f32| px / (layout.editor_font_size * EDITOR_CHAR_EM);
                 let columns = chars as f32 * layout.font_size / layout.editor_font_size + px_columns(self.inlay_hint_padding_px(&item.hint, &layout));
                 let whitespace = |side: &str| if item.hint[side] == json!(true) { px_columns((layout.font_size / 3.).floor()) } else { 0. };
-                let wrap = WrapWidth::Hint { left: whitespace("paddingLeft"), right: whitespace("paddingRight") };
+                let padding = if layout.padding { px_columns((layout.font_size / 4.).floor().max(1.)) } else { 0. };
+                let wrap = WrapWidth::Hint { left: whitespace("paddingLeft"), right: whitespace("paddingRight"), padding };
                 let content = parts.iter().map(|part| part.text.as_str()).collect();
                 injections.push(InjectedText { position: item.position, columns, content, wrap, owner: InjectionOwner::InlayHint, id, at_range_start: !item.after });
                 rendered.insert(id, parts);
