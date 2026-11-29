@@ -1598,32 +1598,42 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let activation = on_workbench(this, cx, |workbench, _, _| (workbench.host.activate_by_event("onDebugInitialConfigurations"), workbench.host.activate_by_event("onDebug")))?;
     let _ = activation.0.await;
     let _ = activation.1.await;
-    let candidates = on_workbench(this, cx, |workbench, window, _| {
+    let (candidates, contributed, by_language) = on_workbench(this, cx, |workbench, window, _| {
         let context = workbench.key_context(window);
+        let mut contributed = Vec::new();
+        for action in crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::DebugCreateConfiguration, &context) {
+            if let crate::menus::MenuAction::Command { id, title, .. } = action {
+                contributed.push((id, title));
+            }
+        }
         let holds = |when: Option<&str>| when.and_then(crate::contextkey::Expr::deserialize).is_none_or(|when| when.evaluate(&context));
         let enabled: Vec<&Debugger> = workbench.debug.debuggers.iter().filter(|debugger| holds(debugger.when()) && workbench.debug.adapter_types.contains(&debugger.debug_type)).collect();
         let interested: Vec<&Debugger> = enabled.iter().copied().filter(|debugger| language.as_deref().is_some_and(|language| debugger.interested_in_language(language))).collect();
         let mut candidates: Vec<(String, String)> = match interested.len() {
-            1 => return interested.iter().map(|debugger| (debugger.debug_type.clone(), debugger.label().to_owned())).collect(),
+            1 => return (vec![(interested[0].debug_type.clone(), interested[0].label().to_owned())], contributed, true),
             0 => enabled.iter().filter(|debugger| debugger.has_initial_configuration() || workbench.debug.providers.iter().any(|provider| provider.debug_type == debugger.debug_type)).map(|debugger| (debugger.debug_type.clone(), debugger.label().to_owned())).collect(),
             _ => interested.iter().map(|debugger| (debugger.debug_type.clone(), debugger.label().to_owned())).collect(),
         };
         candidates.retain(|(debug_type, _)| workbench.debug.debugger(debug_type).is_none_or(|debugger| !debugger.hidden_when().and_then(crate::contextkey::Expr::deserialize).is_some_and(|when| when.evaluate(&context))));
         candidates.sort_by(|first, second| first.1.cmp(&second.1));
-        candidates
+        (candidates, contributed, false)
     })?;
-    let debug_type = match candidates.len() {
-        0 => {
+    let debug_type = if by_language {
+        candidates[0].0.clone()
+    } else {
+        if candidates.is_empty() && contributed.is_empty() {
             on_workbench(this, cx, |workbench, _, _| workbench.notify_error("The active file can not be debugged. Make sure it is saved and that you have a debug extension installed for that file type."))?;
             return Ok(None);
         }
-        1 => candidates[0].0.clone(),
-        _ => {
-            let items = candidates.iter().map(|(_, label)| (label.clone(), None)).collect();
-            let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select debugger", items, window, cx))?;
-            let Some(index) = picked.await.ok().flatten().and_then(|index| index.parse::<usize>().ok()) else { return Ok(None) };
-            candidates[index].0.clone()
+        let items = candidates.iter().chain(&contributed).map(|(_, label)| (label.clone(), None)).collect();
+        let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select debugger", items, window, cx))?;
+        let Some(index) = picked.await.ok().flatten().and_then(|index| index.parse::<usize>().ok()) else { return Ok(None) };
+        // debugAdapterManager.ts: a `MenuId.DebugCreateConfiguration` item runs its command and starts nothing.
+        if let Some((command, _)) = index.checked_sub(candidates.len()).and_then(|index| contributed.get(index)) {
+            on_workbench(this, cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)))?;
+            return Ok(None);
         }
+        candidates[index].0.clone()
     };
     if let Some(resource) = resource {
         on_workbench(this, cx, |workbench, _, _| {

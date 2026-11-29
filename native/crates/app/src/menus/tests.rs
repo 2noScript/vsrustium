@@ -379,3 +379,27 @@ fn refactor_and_source_action_show_for_the_kinds_the_providers_offer() {
     assert_eq!(shown("quickfix refactor.extract source.organizeImports"), ["editor.action.refactor", "editor.action.sourceAction"]);
     assert_eq!(shown("refactoring"), Vec::<String>::new(), "`\\b` ends the kind");
 }
+
+/// debugToolBar.ts: the toolbar's own items in their order with their `when` and preconditions, and an
+/// extension's `debug/toolBar` item among them; `debug/createConfiguration` needs its API proposal.
+#[test]
+fn the_debug_toolbar_and_create_configuration_menus_take_contributed_items() {
+    let contributes = json!({
+        "commands": [{ "command": "x.hotReload", "title": "Hot Reload" }, { "command": "x.create", "title": "Create a Configuration" }],
+        "menus": { "debug/toolBar": [{ "command": "x.hotReload", "group": "navigation@65" }], "debug/createConfiguration": [{ "command": "x.create" }] }
+    });
+    let mut proposed = extension("debug-menus", contributes.clone());
+    proposed.description["enabledApiProposals"] = json!(["contribDebugCreateConfiguration"]);
+    let mut registry = workbench_menus();
+    registry.extend(extension_menus(&[proposed]));
+    let stopped = HashMap::from([("debugState".to_string(), json!("stopped")), ("terminateDebuggeeSupported".to_string(), json!(true))]);
+    let actions = menu_actions(&registry, MenuId::DebugToolBar, &stopped);
+    assert_eq!(
+        ids(&actions),
+        ["workbench.action.debug.continue", "workbench.action.debug.stepOver", "workbench.action.debug.stepInto", "workbench.action.debug.stepOut", "workbench.action.debug.restart", "x.hotReload", "workbench.action.debug.stop"]
+    );
+    assert!(matches!(&actions[3], MenuAction::Command { enabled: false, .. }), "one frame, no Step Out: {:?}", actions[3]);
+    assert!(matches!(&actions[6], MenuAction::Command { alt: Some((alt, _)), .. } if alt == "workbench.action.debug.disconnect"), "{:?}", actions[6]);
+    assert_eq!(ids(&menu_actions(&registry, MenuId::DebugCreateConfiguration, &no_context())), ["x.create"]);
+    assert!(extension_menus(&[extension("debug-menus-unproposed", contributes)]).iter().all(|item| item.menu != MenuId::DebugCreateConfiguration));
+}

@@ -133,6 +133,10 @@ pub enum MenuId {
     DebugWatchContext,
     /// `MenuId.DebugHoverContext`: a debug hover tree row's context menu.
     DebugHoverContext,
+    /// `MenuId.DebugToolBar`: the floating debug toolbar's actions.
+    DebugToolBar,
+    /// `MenuId.DebugCreateConfiguration`: items appended to the Select Debugger picker.
+    DebugCreateConfiguration,
     /// timeline.contribution.ts "Filter Timeline": a toggle per timeline source.
     TimelineFilterSubMenu,
     ViewTitle,
@@ -464,6 +468,17 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.restartFrame", "Restart Frame", "navigation", 10., Some("callStackItemType == 'stackFrame' && restartFrameSupported"), Some("stackFrameSupportsRestart")),
     (MenuId::DebugCallStackContext, None, "debug.copyStackTrace", "Copy Call Stack", "3_modification", 20., Some("callStackItemType == 'stackFrame'"), None),
     (MenuId::DebugCallStackContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "z_commands", 50., Some("inDebugMode && debugState == 'stopped' && callStackItemType == 'stackFrame' && disassembleRequestSupported"), Some("focusedStackFrameHasInstructionReference")),
+    // debugToolBar.ts `registerDebugToolBarItem`; Stop and Disconnect get their alts in `workbench_menus`.
+    (MenuId::DebugToolBar, None, "workbench.action.debug.continue", "Continue", "navigation", 10., Some("debugState == 'stopped'"), None),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.pause", "Pause", "navigation", 10., Some("debugState != 'stopped'"), Some("debugState == 'running' && !focusedSessionIsNoDebug")),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.stop", "Stop", "navigation", 70., Some("!focusedSessionIsAttach"), None),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.disconnect", "Disconnect", "navigation", 70., Some("focusedSessionIsAttach"), None),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.stepOver", "Step Over", "navigation", 20., None, Some("debugState == 'stopped'")),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.stepInto", "Step Into", "navigation", 30., None, Some("debugState == 'stopped'")),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.stepOut", "Step Out", "navigation", 40., None, Some("debugState == 'stopped' && threadHasMultipleStackFrames")),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.restart", "Restart", "navigation", 60., None, None),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.stepBack", "Step Back", "navigation", 50., Some("stepBackSupported"), Some("debugState == 'stopped'")),
+    (MenuId::DebugToolBar, None, "workbench.action.debug.reverseContinue", "Reverse", "navigation", 55., Some("stepBackSupported"), Some("debugState == 'stopped'")),
     // debugViewlet.ts: the Run and Debug container's title. shortcut: the docked toolbar's items (debugToolBar.ts) wait for `debug.toolBarLocation` docked (ledger debug row).
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.start", "Start Debugging", "navigation", 10., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked') && (!config.debug.hideLauncherWhileDebugging || !inDebugMode)"), Some("debugState != 'initializing'")),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.configure", "Open 'launch.json'", "navigation", 20., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked')"), Some("debugUx != 'simple'")),
@@ -764,7 +779,12 @@ pub fn workbench_menus() -> Vec<MenuItem> {
             Some(submenu) => Entry::Submenu { submenu, toggled: None },
             None => {
                 // The Delete item runs Delete Permanently with Alt held.
-                let alt = (id == "moveFileToTrash").then(|| Alt { id: "deleteFile".into(), title: "Delete Permanently".into(), precondition: None });
+                let alt = match (menu, id) {
+                    (_, "moveFileToTrash") => Some(Alt { id: "deleteFile".into(), title: "Delete Permanently".into(), precondition: None }),
+                    (MenuId::DebugToolBar, "workbench.action.debug.stop") => Some(Alt { id: "workbench.action.debug.disconnect".into(), title: "Disconnect".into(), precondition: Expr::deserialize("!focusedSessionIsAttach && terminateDebuggeeSupported") }),
+                    (MenuId::DebugToolBar, "workbench.action.debug.disconnect") => Some(Alt { id: "workbench.action.debug.stop".into(), title: "Stop".into(), precondition: Expr::deserialize("focusedSessionIsAttach && terminateDebuggeeSupported") }),
+                    _ => None,
+                };
                 Entry::Command { id: id.to_string(), precondition: precondition.and_then(Expr::deserialize), toggled: None, alt }
             }
         };
@@ -909,7 +929,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 49] = [
+const API_MENUS: [(&str, MenuId); 51] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -942,6 +962,8 @@ const API_MENUS: [(&str, MenuId); 49] = [
     ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),
+    ("debug/toolBar", MenuId::DebugToolBar),
+    ("debug/createConfiguration", MenuId::DebugCreateConfiguration),
     ("view/title", MenuId::ViewTitle),
     ("viewContainer/title", MenuId::ViewContainerTitle),
     ("view/item/context", MenuId::ViewItemContext),
@@ -1058,6 +1080,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
             // menusExtensionPoint.ts: the `proposed` menus need their API proposal.
             let proposal = match key.as_str() {
                 "editor/content" => Some("contribEditorContentMenu"),
+                "debug/createConfiguration" => Some("contribDebugCreateConfiguration"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
