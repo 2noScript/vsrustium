@@ -874,7 +874,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 42] = [
+const API_MENUS: [(&str, MenuId); 44] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -917,6 +917,8 @@ const API_MENUS: [(&str, MenuId); 42] = [
     ("comments/comment/title", MenuId::CommentTitle),
     ("comments/comment/context", MenuId::CommentActions),
     ("commentsView/commentThread/context", MenuId::CommentsViewThreadActions),
+    ("terminal/context", MenuId::TerminalInstanceContext),
+    ("terminal/title/context", MenuId::TerminalTabContext),
 ];
 
 /// The `icon` of each `contributes.commands` entry with one: a `$(codicon)` name, or the light and dark image paths.
