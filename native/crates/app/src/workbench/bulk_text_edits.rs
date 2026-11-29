@@ -178,7 +178,7 @@ impl Workbench {
                     let bytes = serde_json::from_value::<Vec<u8>>(pair["bytes"].clone()).ok();
                     for path in self.model_paths_under(scheme, target) {
                         match bytes.as_deref().filter(|_| path == *target) {
-                            Some(bytes) => changed |= self.revert_model(scheme, &path, bytes),
+                            Some(bytes) => changed |= self.revert_model(scheme, &path, bytes, cx),
                             None => self.soft_revert_model(scheme, &path),
                         }
                     }
