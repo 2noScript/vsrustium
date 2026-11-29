@@ -2,9 +2,12 @@
 //! (mainThreadTestCollection.ts, testTypes.ts `TestsDiffOp`), the run profiles (testProfileService.ts) and the
 //! results of the runs (testResult.ts `LiveTestResult`, testingStates.ts, getComputedState.ts).
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
+
+use crate::filters::compare_file_names;
 
 #[cfg(test)]
 mod tests;
@@ -127,9 +130,21 @@ impl TestItem {
         self.item["range"]["startLineNumber"].as_u64().map(|line| line as u32)
     }
 
-    fn sort_key(&self) -> String {
-        self.item["sortText"].as_str().unwrap_or(self.label()).to_owned()
+}
+
+/// testingExplorerView.ts `TreeSorter` by location: tests in one file with ranges by start line, then by sortText or
+/// label, except that two of them at one location without sortText keep the extension's order (#163449).
+fn compare_tests(a: &TestItem, b: &TestItem) -> Ordering {
+    let (uri_a, uri_b) = (&a.item["uri"], &b.item["uri"]);
+    let in_same_location = !uri_a.is_null() && uri_a == uri_b && !a.item["range"].is_null() && !b.item["range"].is_null();
+    if in_same_location && a.start_line() != b.start_line() {
+        return a.start_line().cmp(&b.start_line());
     }
+    let (sort_a, sort_b) = (a.item["sortText"].as_str().filter(|text| !text.is_empty()), b.item["sortText"].as_str().filter(|text| !text.is_empty()));
+    if in_same_location && sort_a.is_none() && sort_b.is_none() {
+        return Ordering::Equal;
+    }
+    compare_file_names(sort_a.unwrap_or(a.label()), sort_b.unwrap_or(b.label()))
 }
 
 /// The items every controller published, by id, with each one's children (mainThreadTestCollection.ts).
@@ -183,8 +198,9 @@ impl TestCollection {
                 _ => {}
             }
         }
-        for children in self.children.values_mut() {
-            children.sort_by_key(|id| self.items.get(id).map(TestItem::sort_key).unwrap_or_default());
+        let items = &self.items;
+        for children in self.children.values_mut().chain([&mut self.roots]) {
+            children.sort_by(|a, b| compare_tests(&items[a], &items[b]));
         }
         expandable_roots
     }

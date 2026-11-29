@@ -236,7 +236,7 @@ impl Workbench {
 
     /// `runResolvedTests`: a live result, the workspace trust request, then `$runControllerTests` for each
     /// controller; the result completes when every controller answers, or at once without trust.
-    fn run_resolved_tests(&mut self, request: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
+    pub(super) fn run_resolved_tests(&mut self, request: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
         let run = self.testing.create_result(None, request.clone());
         self.show_test_results_on_start(&run, cx);
         let trust = match self.request_workspace_trust(&json!({ "message": "Running tests may execute code in your workspace." }), window, cx) {
