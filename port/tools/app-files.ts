@@ -1,5 +1,5 @@
-// The app folder of a packaged VSRustium, the same on every OS (port/tools/package-linux; port/tools/package-app has
-// its own copy until it moves here): package.json, the extension host bundle, the upstream media the workbench reads,
+// The app folder of a packaged VSRustium, the same on every OS (port/tools/package-linux, port/tools/package-app):
+// package.json, the extension host bundle, the upstream media the workbench reads,
 // the shipped built-in extensions (port/tools/shipped-files.ts, with port/patches/extensions-*.patch applied) with the
 // packages they and the host resolve, the licenses; and the update feed entries of port/notes.md "Update feed".
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -53,7 +53,9 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 			copiedEntries.set(entryId, source);
 			// build/lib/copilot.ts: ripgrep-universal ships the target's binary only.
 			const otherPlatform = new RegExp(`/@vscode/ripgrep-universal/bin/(?!${platform}-${arch}(/|$))`);
-			cpSync(source, join(app, 'node_modules/.pnpm', entryId), { recursive: true, verbatimSymlinks: true, filter: source => !otherPlatform.test(source) });
+			// build/.moduleignore: of a native module's build only build/Release/*.node ships, not node-gyp's object files.
+			const gypIntermediates = /\/build\/Release\/(obj\.target|\.deps)(\/|$)/;
+			cpSync(source, join(app, 'node_modules/.pnpm', entryId), { recursive: true, verbatimSymlinks: true, filter: source => !otherPlatform.test(source) && !gypIntermediates.test(source) });
 		}
 		return join(app, 'node_modules/.pnpm', realPath.slice(at + marker.length));
 	};

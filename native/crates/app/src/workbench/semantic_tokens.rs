@@ -194,8 +194,40 @@ impl Workbench {
         styles
     }
 
+    /// inspectEditorTokens.ts `_computeSemanticTokens`: the first document provider's full tokens, else the first
+    /// range provider's for line `line`, each with its legend; none while semantic coloring is off for the model.
+    pub(super) fn inspector_semantic_tokens(&self, editor: &OpenEditor, line: usize) -> impl Future<Output = Result<Option<(Vec<u32>, SemanticTokensLegend)>, Value>> + use<> {
+        let enabled = self.semantic_coloring_enabled(editor);
+        let uri = editor.document().uri();
+        let language = editor.document().language_id.clone();
+        let candidate = Candidate { uri: &uri, language: &language };
+        let first = |method| self.language_features.ordered(method, &candidate).first().map(|registration| (registration.handle, legend(&registration.args[2])));
+        let (document, range) = (first(DOCUMENT_REGISTER), first(RANGE_REGISTER));
+        let end_column = editor.document().lines[line].encode_utf16().count() + 1;
+        let line_range = json!({ "startLineNumber": line + 1, "startColumn": 1, "endLineNumber": line + 1, "endColumn": end_column });
+        let call = self.host.caller();
+        async move {
+            if !enabled {
+                return Ok(None);
+            }
+            if let Some((handle, legend)) = document {
+                let reply = call("ExtHostLanguageFeatures", "$provideDocumentSemanticTokens", vec![json!(handle), uri.clone(), json!(0)]).await;
+                if let Some(SemanticTokensDto::Full { data, .. }) = decode_reply(&reply.unwrap_or(Ok(Value::Null))?) {
+                    return Ok(Some((data, legend)));
+                }
+            }
+            if let Some((handle, legend)) = range {
+                let reply = call("ExtHostLanguageFeatures", "$provideDocumentRangeSemanticTokens", vec![json!(handle), uri, line_range]).await;
+                if let Some(SemanticTokensDto::Full { data, .. }) = decode_reply(&reply.unwrap_or(Ok(Value::Null))?) {
+                    return Ok(Some((data, legend)));
+                }
+            }
+            Ok(None)
+        }
+    }
+
     /// `isSemanticColoringEnabled` for the model.
-    fn semantic_coloring_enabled(&self, editor: &OpenEditor) -> bool {
+    pub(super) fn semantic_coloring_enabled(&self, editor: &OpenEditor) -> bool {
         is_semantic_coloring_enabled(&self.suggest_setting(editor, "editor.semanticHighlighting.enabled"), self.theme.semantic_highlighting)
     }
 

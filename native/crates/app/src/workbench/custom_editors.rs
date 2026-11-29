@@ -62,6 +62,8 @@ struct Provider {
     text: bool,
     supports_move: bool,
     supports_navigation: bool,
+    /// `supportsMultipleEditorsPerDocument`: else an editor of the resource is a singleton the open moves.
+    supports_multiple_editors: bool,
 }
 
 struct PendingOpen {
@@ -122,7 +124,9 @@ impl Workbench {
                     return Outcome::Ready(Err(serialized_error(&format!("Provider for {view_type} already registered"))));
                 }
                 let capabilities = arg(3);
-                let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: capabilities["supportsMove"] == true, supports_navigation: capabilities["supportsNavigation"] == true };
+                let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: capabilities["supportsMove"] == true, supports_navigation: capabilities["supportsNavigation"] == true,
+                    supports_multiple_editors: method == "$registerTextEditorProvider" || arg(4) == true,
+                };
                 self.webview_panels.custom_editors.providers.insert(view_type, provider);
                 self.open_pending_custom_editors(window, cx);
             }
@@ -410,8 +414,8 @@ impl Workbench {
     }
 
     /// `group.replaceEditors`: a text model's editor stays and gains or loses its webview; a custom document's or a
-    /// saved notebook's editor closes first.
-    // shortcut: the replacement opens where the group opens editors, not in the closed one's place.
+    /// saved notebook's editor closes first and the replacement takes its place, pinned (editorGroupView.ts
+    /// `replaceEditors`).
     pub(super) fn reopen_with(&mut self, resource: &Value, current: &str, editor_id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         // binaryFileEditor.ts `openInternal`: the text editor picked for a binary file opens it as text.
         if editor_id == TEXT_EDITOR_ID
@@ -426,11 +430,22 @@ impl Workbench {
         }
         let notebook_dirty = self.active_notebook_editor().and_then(|editor| self.host.notebooks.model(&editor.notebook)).is_some_and(|model| model.dirty);
         let replaced = |scheme: &str| scheme == WEBVIEW_PANEL_SCHEME || (scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME && !notebook_dirty);
-        if let Some(index) = self.editors.active_index().filter(|&index| replaced(&self.editors.editors[index].document().scheme)) {
+        let group = self.editors.id;
+        let replaced_at = self.editors.active_index().filter(|&index| replaced(&self.editors.editors[index].document().scheme));
+        if let Some(index) = replaced_at {
             self.editors.close(index);
             self.editors_changed(cx);
         }
-        self.open_with_resolver(resource, Some(editor_id), json!({ "preserveFocus": preserve_focus }), window, cx)
+        let outcome = self.open_with_resolver(resource, Some(editor_id), json!({ "preserveFocus": preserve_focus }), window, cx);
+        if let Some(index) = replaced_at
+            && self.editors.id == group
+            && let Some(opened) = self.editors.active_index()
+        {
+            self.editors.move_editor(opened, index);
+            self.editors.pin(index.min(self.editors.editors.len() - 1));
+            self.editors_changed(cx);
+        }
+        outcome
     }
 
     /// editorResolverService.ts `getEditorMatches` (in a diff editor with `diff`): the editors that open the resource
@@ -588,16 +603,25 @@ impl Workbench {
     }
 
     /// `workbench.editorAssociations` as glob and editor id, the longest glob first.
-    // shortcut: reads the merged value where upstream reads the user's; workspace associations come with settings scopes.
     fn editor_associations(&self) -> Vec<(String, String)> {
         self.associations(ASSOCIATIONS_SETTING)
     }
 
+    /// editorResolverService.ts `getAllUserAssociationsForSetting`: the workspace's globs, then the default's and
+    /// the user's for the globs the workspace leaves out; the longest glob first, equal lengths in that order.
     fn associations(&self, setting: &str) -> Vec<(String, String)> {
-        let mut associations: Vec<(String, String)> = match self.setting(setting) {
-            Value::Object(object) => object.into_iter().filter_map(|(pattern, view_type)| Some((pattern, view_type.as_str()?.to_owned()))).collect(),
-            _ => Vec::new(),
+        let inspected = self.settings.lock().unwrap().configuration.inspect(setting, &config::configuration::Overrides::default());
+        let object = |value: Option<Value>| match value {
+            Some(Value::Object(object)) => object,
+            _ => serde_json::Map::new(),
         };
+        let mut raw = object(inspected.workspace.value);
+        let mut default_and_user = object(inspected.default_value);
+        default_and_user.extend(object(inspected.user_local.value));
+        for (pattern, view_type) in default_and_user {
+            raw.entry(pattern).or_insert(view_type);
+        }
+        let mut associations: Vec<(String, String)> = raw.into_iter().filter_map(|(pattern, view_type)| Some((pattern, view_type.as_str()?.to_owned()))).collect();
         associations.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.len()));
         associations
     }
@@ -640,10 +664,16 @@ impl Workbench {
         let provider = &self.webview_panels.custom_editors.providers[view_type];
         let (text, extension, retain) = (provider.text, provider.extension.clone(), provider.options["retainContextWhenHidden"] == true);
         let find_enabled = provider.options["enableFindWidget"] == true;
+        let multiple = provider.supports_multiple_editors;
         let title = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let backup_id = options["backupId"].as_str().map(str::to_owned);
         let custom = Some(CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None });
         let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
+        let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
+        // A custom document with several editors gets one more in the active group.
+        // shortcut: a custom text editor's panel is keyed by the text model, so its editors in two groups share one
+        // webview; upstream gives each its own (supportsMultipleEditorsPerDocument). Key panels by editor to fix.
+        let shows = |panel: &WebviewPanel| shows(panel) && (text || !multiple || in_active_group(panel));
         let handle = match self.webview_panels.panels.iter().find(|panel| shows(panel)) {
             Some(panel) => panel.handle.clone(),
             None if text => {
@@ -658,12 +688,19 @@ impl Workbench {
             panel.find_enabled = find_enabled;
         }
         if text {
-            self.try_show_text_document(resource, options, window, cx)?;
+            // The selection goes to the panel (`$revealCustomTextEditorRange`), not to the text model under it.
+            let mut options = options.clone();
+            options["selection"] = Value::Null;
+            self.try_show_text_document(resource, &options, window, cx)?;
         } else {
-            // shortcut: one panel per resource, so a custom editor open in another group shows there; upstream opens a
-            // second editor of the resource in the active group.
+            // editorResolverService.ts `moveExistingEditorForResource`: a singleton editor in another group moves here.
             let (group, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
-            self.activate_group(group);
+            if group != self.editors.id {
+                let editor = self.with_group(group, |workbench| workbench.editors.take_editor(index));
+                self.insert_moved_editor(editor);
+                self.close_group_if_empty(group);
+            }
+            let (_, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
             self.editors.activate(index);
             if options["pinned"] == true {
                 self.editors.pin(index);

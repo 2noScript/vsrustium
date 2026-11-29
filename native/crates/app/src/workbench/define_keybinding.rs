@@ -1,21 +1,18 @@
 //! keybindingsEditorContribution.ts and the Define Keybinding action of preferences.contribution.ts: in the user
 //! keybindings.json, Define Keybinding (Cmd+K Cmd+K, the floating button) records keys over the editor and inserts a
 //! rule where `SmartSnippetInserter` finds room; keys the layout cannot type, or types under another name, are marked.
-//! The marks' hover messages wait for the editor hover (editor/contrib/hover).
 
 use std::ops::Range;
 use std::time::Duration;
 
 use config::json::{self, NodeType, ParseOptions};
-use gpui::{
-    AnyElement, Context, Div, IntoElement, ParentElement, Rgba, Styled, Task, Window, div, px, rgb, rgba,
-};
+use gpui::{AnyElement, Context, Div, IntoElement, Rgba, Styled, Task, Window, div, px, rgb, rgba};
 use serde_json::Value;
 
 use super::Workbench;
-use super::hover::{HoverContent, HoverOptions};
+use super::content_hover::{Anchor, Part, PartContent, Participant};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, VerticalReveal};
+use crate::editor::{OpenEditor, Position, VerticalReveal};
 use crate::keybindings;
 use crate::keyboard_mapper;
 use crate::smart_snippet_inserter::{insert_snippet, offset_to_position};
@@ -56,8 +53,7 @@ pub fn key_mark(key: &str, raw_mapping: &Value) -> Option<(bool, String)> {
         }
         None => (Some(keybindings::label(&chords)), Some(keybindings::user_settings_label(&chords)), true),
     };
-    // `**{0}** for your current keyboard layout.`, plain text until the editor hover renders markdown.
-    let info = Some((false, format!("{} for your current keyboard layout.", label.clone().unwrap_or_default())));
+    let info = Some((false, format!("**{}** for your current keyboard layout.", label.clone().unwrap_or_default())));
     if !wysiwyg {
         // Coincidentally WYSIWYG: the key string is the label.
         if label.is_some_and(|label| label.to_lowercase() == key.to_lowercase()) {
@@ -178,19 +174,13 @@ impl Workbench {
     }
 
     /// keybindings.css `.keybindingInfo` and `.keybindingError` on line `index`: a 1px #B9B9B9 inset outline over
-    /// a blue or red tint, with its hover message; `x` maps a char column to its left edge.
-    /// shortcut: the message shows in the workbench hover until editor/contrib/hover is ported (milestone 11).
+    /// a blue or red tint; `x` maps a char column to its left edge.
     pub(super) fn keybinding_mark_boxes(&self, editor: &OpenEditor, index: usize, x: impl Fn(usize) -> f32) -> Vec<Div> {
         let marks = self.marks_of(editor).iter().filter(|mark| mark.line == index);
         marks
             .map(|mark| {
                 let background = if mark.error { rgba(0xFA646433) } else { rgba(0x6464FA33) };
                 let (left, right) = (x(mark.columns.start), x(mark.columns.end));
-                let hover = self.hover_target(
-                    format!("keybinding-mark-{index}"),
-                    HoverContent::Text(mark.message.clone()),
-                    HoverOptions::instant(),
-                );
                 div()
                     .absolute()
                     .top_0()
@@ -200,7 +190,20 @@ impl Workbench {
                     .bg(background)
                     .border_1()
                     .border_color(rgb(0xB9B9B9))
-                    .child(hover)
+            })
+            .collect()
+    }
+
+    /// markdownHoverParticipant.ts `computeSync`: the `hoverMessage` of each mark around `anchor`.
+    pub(super) fn keybinding_mark_hover_parts(&self, editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
+        let marks = self.marks_of(editor).iter().filter(|mark| mark.line == anchor.line);
+        let marks = marks.filter(|mark| mark.columns.start <= anchor.start && anchor.end <= mark.columns.end);
+        marks
+            .enumerate()
+            .map(|(index, mark)| {
+                let (start, end) = (Position::new(mark.line, mark.columns.start), Position::new(mark.line, mark.columns.end));
+                let content = PartContent::Markdown(vec![serde_json::json!({ "value": mark.message })]);
+                Part { participant: Participant::Markdown, ordinal: 1000 + index, start, end, content, source: None }
             })
             .collect()
     }
