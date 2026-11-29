@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use files::watcher::{Change, Watcher};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{Context, Keystroke, Subscription, Task, Window};
+use gpui::{Context, KeyDownEvent, Keystroke, Subscription, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -295,16 +295,24 @@ impl Workbench {
                 self.leave_chord_mode(cx);
                 cx.stop_propagation();
             }
-            _ if keystroke.key == "tab" && !(keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt) && self.move_tab_focus(keystroke.modifiers.shift, window, cx) => {
-                cx.stop_propagation();
-                if !self.hovers.is_sticky() {
-                    self.dismiss_hover(cx);
-                }
-            }
             // hoverService.ts `_keyDown` with hideOnKeyDown, which every workbench hover delegate sets; a sticky hover
             // registers no key listener; QuickInputHoverDelegate turns hideOnKeyDown off.
             _ if self.hovers.stays_on_key_down() => {}
             _ => self.hide_hover_on_key_down(window, cx),
+        }
+    }
+
+    /// The browser's default action for Tab, after every element's keydown listener let it through.
+    pub(super) fn tab_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.key != "tab" || keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt {
+            return;
+        }
+        if self.move_tab_focus(keystroke.modifiers.shift, window, cx) {
+            cx.stop_propagation();
+            if !self.hovers.is_sticky() {
+                self.dismiss_hover(cx);
+            }
         }
     }
 

@@ -55,7 +55,7 @@ pub(super) enum Status {
 
 impl OutlinePane {
     pub(super) fn new(cx: &mut Context<Workbench>) -> Self {
-        OutlinePane { focus: cx.focus_handle(), key: None, status: Status::NoProvider, toggled: HashSet::new(), selected: Vec::new(), focused: None, find: super::outline_find::OutlineFind::new(cx), view_state: Default::default(), followed: None, scroll: gpui::ScrollHandle::new(), _request: None, _loading: None }
+        OutlinePane { focus: cx.focus_handle().tab_stop(true), key: None, status: Status::NoProvider, toggled: HashSet::new(), selected: Vec::new(), focused: None, find: super::outline_find::OutlineFind::new(cx), view_state: Default::default(), followed: None, scroll: gpui::ScrollHandle::new(), _request: None, _loading: None }
     }
 }
 

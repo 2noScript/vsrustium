@@ -77,10 +77,10 @@ impl TimelineView {
             selected: Vec::new(),
             focused: None,
             anchor: None,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             typed: None,
-            toolbar_focus: cx.focus_handle(),
+            toolbar_focus: cx.focus_handle().tab_stop(true),
             toolbar_index: 0,
             toolbar_bounds: Rc::default(),
         }
@@ -591,10 +591,6 @@ impl Workbench {
             "home" => 0,
             "end" => last,
             // A browser fires `contextmenu` at the focused row on Shift+F10; the menu anchors at the row.
-            "tab" if modifiers.shift => {
-                cx.stop_propagation();
-                return self.focus_timeline_toolbar(window, cx);
-            }
             "f10" if modifiers.shift => {
                 let Some(current) = current else { return };
                 cx.stop_propagation();
@@ -778,10 +774,12 @@ impl Workbench {
         self.timeline.focus.is_focused(window) || self.timeline.toolbar_focus.is_focused(window)
     }
 
-    /// Shift+Tab from the tree: the toolbar's tab stop, its first item focused with its hover shown.
-    pub(super) fn focus_timeline_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tab into the toolbar: its first item focused with its hover shown.
+    pub(super) fn timeline_toolbar_tabbed_into(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.timeline.toolbar_focus.is_focused(window) {
+            return;
+        }
         self.timeline.toolbar_index = 0;
-        window.focus(&self.timeline.toolbar_focus.clone(), cx);
         self.show_timeline_toolbar_hover(window, cx);
     }
 
@@ -798,21 +796,10 @@ impl Workbench {
         if items.is_empty() {
             return;
         }
-        let modifiers = event.keystroke.modifiers;
         let index = self.timeline.toolbar_index.min(items.len() - 1);
         match event.keystroke.key.as_str() {
             "right" => self.timeline.toolbar_index = (index + 1) % items.len(),
             "left" => self.timeline.toolbar_index = (index + items.len() - 1) % items.len(),
-            "tab" if modifiers.shift => {
-                cx.stop_propagation();
-                self.dismiss_hover(cx);
-                return self.focus_pane_header(super::view_panes::TIMELINE_VIEW, window, cx);
-            }
-            "tab" => {
-                cx.stop_propagation();
-                self.dismiss_hover(cx);
-                return window.focus(&self.timeline.focus.clone(), cx);
-            }
             "enter" | "space" => {
                 cx.stop_propagation();
                 self.dismiss_hover(cx);
