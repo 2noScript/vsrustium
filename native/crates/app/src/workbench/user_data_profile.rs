@@ -65,7 +65,6 @@ impl Workbench {
     /// and commands.
     pub fn set_user_data_profiles(&mut self, state: ProfileState, cx: &mut Context<Self>) {
         let window = cx.entity_id();
-        let profile_id = state.current.id.clone();
         cx.update_global(|service: &mut UserDataProfilesService, _| service.set_window_profile(window, Some(&state.current)));
         // userDataProfilesHandler.ts `unsetProfileForWorkspace` on close: a transient profile no other window runs goes.
         cx.on_release(move |workbench, cx| {
@@ -82,7 +81,6 @@ impl Workbench {
         self.user_data_profiles.state = Some(state);
         self.user_data_profiles.editor.name_focus = Some(cx.focus_handle());
         self.profiles_changed(cx);
-        self.install_template_extensions(&profile_id, cx);
     }
 
     /// A change of the app's profiles, then `onDidChangeProfiles` in every window.
@@ -343,18 +341,30 @@ impl Workbench {
         if restart {
             self.restart_extension_host(window, cx);
         }
-        self.install_template_extensions(&profile.id, cx);
+        self.install_template_extensions(window, cx);
     }
 
-    /// `ExtensionsResource.apply`: the template's extensions the profile does not have yet.
-    fn install_template_extensions(&mut self, profile_id: &str, cx: &mut Context<Self>) {
-        let pending = cx.update_global(|service: &mut UserDataProfilesService, _| service.pending_installs.remove(profile_id)).unwrap_or_default();
+    /// `ExtensionsResource.apply`: the current profile's template extensions it does not have yet, with one trust
+    /// dialog and an error naming the ones that did not install.
+    pub(crate) fn install_template_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile_id) = self.user_data_profiles.state.as_ref().map(|state| state.current.id.clone()) else { return };
+        let pending = cx.update_global(|service: &mut UserDataProfilesService, _| service.pending_installs.remove(&profile_id)).unwrap_or_default();
         let installed: Vec<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
-        for id in pending {
-            if !installed.contains(&id) {
-                drop(self.install_from_gallery(id, None, false, cx));
-            }
+        let missing: Vec<String> = pending.into_iter().map(|id| id.to_lowercase()).filter(|id| !installed.contains(id)).collect();
+        if missing.is_empty() {
+            return;
         }
+        let failed = self.install_gallery_extensions(missing, window, cx);
+        cx.spawn(async move |workbench, cx| {
+            let failed = failed.await;
+            if failed.is_empty() {
+                return;
+            }
+            let lines: Vec<String> = failed.iter().map(|(id, reason)| format!("{id}: {reason}")).collect();
+            let message = format!("Extensions of the profile that were not installed:\n{}", lines.join("\n"));
+            let _ = workbench.update(cx, |workbench, _| workbench.notify_error(message));
+        })
+        .detach();
     }
 }
 
