@@ -8,7 +8,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 
 use super::cursor::{Position, Selection};
-use super::{OpenEditor, word_at};
+use super::OpenEditor;
+use super::in_place_replace::DEFAULT_WORD_REGEXP;
 use crate::brackets::PairBracket;
 use crate::languages::Languages;
 
@@ -163,10 +164,7 @@ fn word_ranges(lines: &[String], word_pattern: Option<&onig::Regex>, position: P
     let mut ranges = Vec::new();
     let line = &lines[position.line];
     let at = |column: usize| Position::new(position.line, column + 1);
-    let word = match word_pattern {
-        Some(pattern) => pattern_word_at(pattern, line, position.column - 1),
-        None => word_at(line, position.column - 1),
-    };
+    let word = pattern_word_at(word_pattern.unwrap_or(&DEFAULT_WORD_REGEXP), line, position.column - 1);
     if let Some(word) = word {
         let chars: Vec<char> = line.chars().collect();
         if select_subwords

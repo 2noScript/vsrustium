@@ -13,8 +13,9 @@ if (!to) {
 const from = process.argv[3] ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version;
 
 const ledger = new Map<string, string>();
-// Evidence may hold `|` (MOCHA_GREP alternations), so only the first three cells are read.
-for (const match of readFileSync('port/ledger.md', 'utf8').matchAll(/^\| (\S+) \| [^|]+ \| (\S+) \|/gm)) {
+// Evidence may hold `|` (MOCHA_GREP alternations), so only the first four cells of the Units table are read.
+const units = readFileSync('port/ledger.md', 'utf8').split('\n## Units')[1];
+for (const match of units.matchAll(/^\| (\S+) \| [^|]+ \| [^|]* \| (\S+) \|/gm)) {
 	ledger.set(match[1], match[2]);
 }
 

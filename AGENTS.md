@@ -4,9 +4,8 @@ VSRustium is a Rust/GPUI port of VS Code 1.147.0 (README.md). Upstream VS Code i
 
 Read before working:
 
-- `port/roadmap.md`: the open work (one table per area; an item's row goes in the commit that closes it), then milestones, decisions (Artur) and what each milestone's "done when" checks.
+- `port/ledger.md`: the one source of truth for the port's state. Work: decisions, milestones with their "done when" checks, each with its status. Units: one row per upstream unit with its milestone, status, open gaps and the narrowest check that proves it. A gap leaves its cell and an item turns `done` in the commit that closes it; `bun port/tools/ledger-check.ts` checks the two tables agree.
 - `port/notes.md`: decisions, traps and findings per milestone; the ledger rows point here.
-- `port/ledger.md`: one row per upstream unit with its status and the narrowest check that proves it.
 
 Rules:
 

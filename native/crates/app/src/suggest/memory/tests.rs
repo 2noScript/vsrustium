@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::editor::Position;
+use crate::editor::{Position, TextDocument};
+use crate::languages::Languages;
 
 const LANGUAGE: &str = "plaintext";
 
@@ -18,12 +19,16 @@ fn items(labels: &[&str]) -> Vec<CompletionItem> {
 /// suggestMemory.test.ts's buffer; `select`/`memorize` take upstream's 1-based line and column.
 const BUFFER: [&str; 3] = ["This is some text.", "this.", "foo: ,"];
 
+fn document(lines: &[&str]) -> TextDocument {
+    TextDocument::untitled(std::path::Path::new("Untitled-1"), &lines.join("\n"), Some(LANGUAGE), &Languages::new(&[]), &crate::default_settings().lock().unwrap())
+}
+
 fn select(memory: &Memory, lines: &[&str], (line, column): (usize, usize), items: &[CompletionItem]) -> usize {
-    memory.select(LANGUAGE, lines[line - 1], column - 1, items)
+    memory.select(&document(lines), &Languages::new(&[]), Position::new(line - 1, column - 1), items)
 }
 
 fn memorize(memory: &mut Memory, lines: &[&str], (line, column): (usize, usize), item: &CompletionItem) {
-    memory.memorize(LANGUAGE, lines[line - 1], column - 1, item);
+    memory.memorize(&document(lines), &Languages::new(&[]), Position::new(line - 1, column - 1), item);
 }
 
 #[test]

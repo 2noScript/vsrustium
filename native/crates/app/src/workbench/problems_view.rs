@@ -2,7 +2,6 @@
 //! tree, a resource row with its file icon, folder and count over its markers, each with its severity icon, message,
 //! source, code and position, its related information below. A click opens the marker's location. The filter box
 //! and its menu (markersViewActions.ts, markersFilterOptions.ts) pick what shows.
-// shortcut: no indent guides, multi-selection, or focus apart from selection.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -770,11 +769,12 @@ impl Workbench {
             return div().flex_1().min_h_0().flex().flex_col().child(self.problems_table(&items, list, cx));
         }
         let selected = |row: Row| self.problems.selection.contains(&row);
+        let is_focus = |row: &Row| self.problems.selected.as_ref() == Some(row);
         let mut rows = Vec::new();
         for resource in &shown {
             let collapsed = self.problems.collapsed.contains(&resource.resource.resource);
             let row = Row::Resource(resource.resource.resource.clone());
-            rows.push((self.list_row_selection(self.problems_resource_row(resource, collapsed, cx), selected(row.clone()), focused).into_any_element(), 1, selected(row)));
+            rows.push((self.list_row_selection(self.problems_resource_row(resource, collapsed, cx), selected(row.clone()), is_focus(&row), focused).into_any_element(), 1, selected(row)));
             if collapsed {
                 continue;
             }
@@ -782,11 +782,11 @@ impl Workbench {
                 let key = (marker.marker.resource.clone(), marker.index);
                 let related_collapsed = self.problems.collapsed_markers.contains(&key);
                 let row = Row::Marker(key.0.clone(), key.1);
-                rows.push((self.list_row_selection(self.problems_marker_row(marker, related_collapsed, focused, cx), selected(row.clone()), focused).into_any_element(), 2, selected(row)));
+                rows.push((self.list_row_selection(self.problems_marker_row(marker, related_collapsed, focused, cx), selected(row.clone()), is_focus(&row), focused).into_any_element(), 2, selected(row)));
                 if !related_collapsed {
                     for (index, (related, highlights)) in marker.related.iter().enumerate() {
                         let row = Row::Related(key.0.clone(), key.1, index);
-                        rows.push((self.list_row_selection(self.problems_related_row(&key, index, related, highlights, cx), selected(row.clone()), focused).into_any_element(), 3, selected(row)));
+                        rows.push((self.list_row_selection(self.problems_related_row(&key, index, related, highlights, cx), selected(row.clone()), is_focus(&row), focused).into_any_element(), 3, selected(row)));
                     }
                 }
             }
@@ -1163,6 +1163,30 @@ mod tests {
             assert_eq!(workbench.groups_in_grid_order().len(), 2, "Open to the Side splits the editor area");
             assert_eq!(workbench.editors.active().unwrap().selection().head, crate::editor::Position::new(2, 0));
         });
+    }
+
+    /// listWidget.ts `style`: the focused tree outlines its focused row, not the selected ones; abstractTree.ts draws
+    /// the indent guides.
+    #[gpui::test]
+    fn the_focus_outline_follows_the_focused_row_apart_from_the_selection(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        let (workbench, cx, _, _) = open(cx, "problems-focus", "one\ntwo\n");
+        let resource = workbench.update(cx, |workbench, cx| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let marker = |line: usize| json!({ "severity": ERROR, "message": format!("bad {line}"), "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
+            workbench.diagnostics.service.change_one("test", &resource, &[marker(1), marker(2)], false);
+            cx.notify();
+            resource
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        cx.simulate_keystrokes("shift-down");
+        workbench.update(cx, |workbench, cx| assert!(workbench.problems_selection_click(&Row::Marker(resource.clone(), 0), gpui::Modifiers::command(), cx)));
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.problems.selection.clone()), [Row::Marker(resource.clone(), 1)]);
+        let resource_row = cx.debug_bounds("problems-resource-row").unwrap();
+        let outline = cx.debug_bounds("list-focus-outline").expect("the focused row's outline");
+        assert_eq!(f32::from(outline.origin.y - resource_row.origin.y), 22., "the unselected first marker has the focus");
+        assert!(cx.debug_bounds("tree-guide").is_some());
     }
 
     /// The resource row's name after the twistie (tree.css: 8px indent, 16px wide, 6px after, moved 3px right),

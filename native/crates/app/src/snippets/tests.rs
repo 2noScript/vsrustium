@@ -32,7 +32,9 @@ fn provide(snippets: &[Snippet], line: &str, column: usize, trigger_character: O
 
 fn provide_with_pairs(snippets: &[Snippet], line: &str, column: usize, trigger_character: Option<&str>, pairs: &[(String, String)]) -> Vec<Value> {
     let snippets: Vec<&Snippet> = snippets.iter().collect();
-    snippet_completions(line, 0, column - 1, trigger_character, pairs, &snippets)["b"].as_array().unwrap().clone()
+    let languages = Languages::new(&[]);
+    let document = TextDocument::untitled(Path::new("Untitled-1"), line, Some("plaintext"), &languages, &crate::default_settings().lock().unwrap());
+    snippet_completions(&document, &languages, 0, column - 1, trigger_character, pairs, &snippets)["b"].as_array().unwrap().clone()
 }
 
 fn label(item: &Value) -> &str {

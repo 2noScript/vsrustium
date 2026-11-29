@@ -1,6 +1,6 @@
 # Multi-instance code editor
 
-Roadmap task: port/roadmap.md "Task: a multi-instance code editor". Upstream every diff side, multi diff file side,
+Ledger task: the "M20 multi-instance code editor" row of port/ledger.md's Work table. Upstream every diff side, multi diff file side,
 notebook cell and walkthrough snippet is its own `CodeEditorWidget`; commands run in
 `ICodeEditorService.getFocusedCodeEditor() || getActiveCodeEditor()` (codeEditorService.ts: a diff editor's modified
 editor, a composite editor's `activeCodeEditor`).
