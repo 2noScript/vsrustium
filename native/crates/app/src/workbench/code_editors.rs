@@ -69,7 +69,7 @@ impl Workbench {
         self.code_editor_focus_moved();
         self.find_editor_changed();
         // mainThreadDocumentsAndEditors.ts: the editor with the text focus is the host's active one.
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.send_host_changes();
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }

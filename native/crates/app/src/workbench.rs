@@ -245,6 +245,7 @@ mod unicode_highlight;
 mod unusual_line_terminators;
 pub(crate) mod scm_actions;
 pub mod scm_graph_view;
+mod scm_repositories_view;
 mod scm_tree;
 mod scm_view;
 mod tree_view;
@@ -910,6 +911,7 @@ impl Workbench {
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
         workbench.register_scm_commands();
+        workbench.register_scm_repositories_commands();
         workbench.register_scm_actions();
         workbench.register_text_file_commands();
         workbench.register_save_conflict_commands();
@@ -1194,7 +1196,7 @@ impl Workbench {
         self.close_auxiliary_windows_of_closed_parts(cx);
         self.show_editor_if_hidden(cx);
         self.send_notebook_changes();
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.send_host_changes();
         self.problems_quick_fix_model_opened(cx);
         self.track_locked_scroll_panes();
         cx.notify();

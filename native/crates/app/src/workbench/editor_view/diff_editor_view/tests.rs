@@ -438,3 +438,51 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt", "the wheel leaves the focus"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// textModelResolverService.ts keys models by the whole URI: git's index and HEAD of one file are two models.
+#[gpui::test]
+fn two_refs_of_one_file_diff_as_two_models(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("diff-git-refs", cx);
+    let git = |reference: &str| json!({ "scheme": "git", "path": "/repo/a.txt", "query": format!("{{\"ref\":\"{reference}\"}}") });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![git("HEAD"), git("~")], window, cx)));
+    for text in ["one\ntwo", "one\nTWO"] {
+        let asked = receiver.try_iter().find(|message| message.method == "resolveTextContent").expect("asked the host");
+        let _ = asked.reply.expect("a call").send(Ok(json!(text.as_bytes().to_vec())));
+    }
+    cx.run_until_parked();
+    let changes = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap().diff.as_ref().unwrap();
+        diff.diff.changes.iter().map(|change| format!("{}->{}", change.original, change.modified)).collect::<Vec<_>>()
+    });
+    assert_eq!(changes, ["[2,3)->[2,3)"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// diffEditorViewZones.ts fills are `suppressMouseDown` zones: mouseHandler.ts focuses the editor and presses the
+/// position mouseTarget.ts `_getZoneAtCoord` picks, the end of the line above in the upper half, else the line below.
+#[gpui::test]
+fn a_press_on_a_fill_zone_places_the_cursor_around_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-fill-press", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (original, line_height) = workbench.read_with(cx, |workbench, _| (workbench.editors.active_diff().unwrap().original_editor.as_ref().unwrap().model_id, workbench.editors.viewport.line_height));
+    let area = cx.debug_bounds(format!("text-area-{original}").leak()).expect("the original side draws as a code editor");
+    let mut press = |y: f32| {
+        // The fill for the inserted line 4 sits below the original's line 3.
+        let position = point(area.left() + px(200.), area.top() + px(line_height * y));
+        cx.simulate_mouse_down(position, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(position, gpui::MouseButton::Left, Modifiers::none());
+        workbench.update_in(cx, |workbench, window, _| {
+            let active = workbench.editors.active().unwrap();
+            (active.document().name(), active.selections[0].end(), workbench.editor_focus.is_focused(window))
+        })
+    };
+    assert_eq!(press(3.25), ("a.txt".to_string(), crate::editor::Position::new(2, 5), true));
+    assert_eq!(press(3.75), ("a.txt".to_string(), crate::editor::Position::new(3, 0), true));
+    std::fs::remove_dir_all(dir).unwrap();
+}

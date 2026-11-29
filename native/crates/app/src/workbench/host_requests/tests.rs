@@ -117,6 +117,14 @@ fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) 
     // An unchanged configuration sends nothing.
     set(json!({ "cursorStyle": 2, "lineNumbers": 2 }), cx).unwrap();
     assert_eq!(messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").count(), 0);
+
+    // `zenMode.hideLineNumbers` turns the drawn line numbers off, and the host hears it.
+    let zen_line_numbers = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.toggle_zen_mode(false, window, cx));
+        messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").map(|message| message.args[1]["options"]["lineNumbers"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(zen_line_numbers(cx), [json!(0)]);
+    assert_eq!(zen_line_numbers(cx), [json!(2)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
