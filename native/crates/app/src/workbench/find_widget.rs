@@ -448,6 +448,10 @@ impl Workbench {
             self.show_problems_filter_history_value(previous, window, cx);
             return Outcome::done();
         }
+        if id == InputId::DebugConsoleFilter {
+            self.show_debug_console_filter_history_value(previous, window, cx);
+            return Outcome::done();
+        }
         if !matches!(id, InputId::Find | InputId::Replace) {
             return Outcome::done();
         }

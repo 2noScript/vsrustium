@@ -1,7 +1,7 @@
 //! Text search: `TextSearchManager` (search/common/textSearchManager.ts) over `RipgrepTextSearchEngine`
 //! (search/node/ripgrepTextSearchEngine.ts), with the result shapes of search/common/search.ts.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use files::glob::{self, ExcludeExpression, Glob, Options};
@@ -39,13 +39,14 @@ pub struct SearchRange {
 }
 
 /// `TextSearchManager.search`: reports each file's results as an `IFileMatch` (`resource` is left to the caller, which
-/// gets the file's absolute path). Returns whether the result limit was hit.
-pub fn search(query: &Query, rg: &Path, cancellation: &Cancellation, on_file_match: &mut dyn FnMut(&Path, Vec<Value>)) -> Result<bool, String> {
+/// gets the file's absolute path).
+pub fn search(query: &Query, rg: &Path, cancellation: &Cancellation, on_file_match: &mut dyn FnMut(&Path, Vec<Value>)) -> Result<Complete, String> {
     let pattern = query.content_pattern.clone().unwrap_or_default();
     let max_results = query.max_results.unwrap_or(DEFAULT_MAX_SEARCH_RESULTS);
     let mut result_count = 0;
     let mut is_limit_hit = false;
     let mut limit_hit = false;
+    let mut messages = Vec::new();
     let mut collector = Collector::default();
     for folder_query in &query.folder_queries {
         if cancellation.is_cancelled() || is_limit_hit {
@@ -78,10 +79,19 @@ pub fn search(query: &Query, rg: &Path, cancellation: &Cancellation, on_file_mat
             collector.add(folder, result, on_file_match);
             !is_limit_hit
         };
-        limit_hit |= search_folder(&pattern, &options, query, rg, cancellation, &mut on_result)?;
+        let complete = search_folder(&pattern, &options, query, rg, cancellation, &mut on_result)?;
+        limit_hit |= complete.limit_hit;
+        messages.extend(complete.messages);
     }
     collector.flush(on_file_match);
-    Ok(is_limit_hit || limit_hit)
+    Ok(Complete { limit_hit: is_limit_hit || limit_hit, messages })
+}
+
+/// `ITextSearchComplete`: whether the result limit was hit, and the warnings to show with the results.
+#[derive(Debug, Default, PartialEq)]
+pub struct Complete {
+    pub limit_hit: bool,
+    pub messages: Vec<String>,
 }
 
 /// `provideTextSearchResultsWithRgOptions`: ripgrep does not descend into excluded folders, so a second run searches
@@ -93,17 +103,17 @@ fn search_folder(
     rg: &Path,
     cancellation: &Cancellation,
     on_result: &mut dyn FnMut(TextSearchResult) -> bool,
-) -> Result<bool, String> {
+) -> Result<Complete, String> {
     if options.exclude_exceptions.is_empty() {
         return search_with_ripgrep(pattern, options, query, rg, cancellation, None, on_result);
     }
     let mut reported_paths = HashSet::new();
-    let limit_hit = search_with_ripgrep(pattern, options, query, rg, cancellation, None, &mut |result| {
+    let first = search_with_ripgrep(pattern, options, query, rg, cancellation, None, &mut |result| {
         reported_paths.insert(result_path(&result).to_string());
         on_result(result)
     })?;
-    if limit_hit || cancellation.is_cancelled() {
-        return Ok(limit_hit);
+    if first.limit_hit || cancellation.is_cancelled() {
+        return Ok(first);
     }
     let exceptions: Expression = options.exclude_exceptions.iter().map(|exception| (format!("!{exception}"), Value::Bool(true))).collect();
     let exceptions = glob::parse_exclude_expression(&exceptions, Options { ignore_case: options.ignore_glob_case, ..Options::default() });
@@ -111,13 +121,14 @@ fn search_folder(
         exceptions.is_excepted(path, None) && !options.nested_folders.iter().any(|folder| path == folder || path.starts_with(&format!("{folder}/")))
     };
     let unlimited = Query { max_results: Some(usize::MAX), ..query.clone() };
-    search_with_ripgrep(pattern, options, &unlimited, rg, cancellation, Some(&options.exclude_exceptions), &mut |result| {
+    let second = search_with_ripgrep(pattern, options, &unlimited, rg, cancellation, Some(&options.exclude_exceptions), &mut |result| {
         let path = result_path(&result);
         if reported_paths.contains(path) || !is_reincluded(path) {
             return true;
         }
         on_result(result)
-    })
+    })?;
+    Ok(Complete { limit_hit: second.limit_hit, messages: [first.messages, second.messages].concat() })
 }
 
 fn result_path(result: &TextSearchResult) -> &str {
@@ -126,8 +137,8 @@ fn result_path(result: &TextSearchResult) -> &str {
     }
 }
 
-// shortcut: no second run without --follow when ripgrep reports symbolic link loops (RipgrepSymlinkLoopDetector);
-// port it once a workspace with looping links needs it.
+/// `searchWithRipgrep`. When ripgrep reports too many symbolic link loops, the folder is searched again without
+/// following symbolic links, skipping as many results of each file as the first run reported.
 fn search_with_ripgrep(
     pattern: &PatternInfo,
     options: &FolderOptions,
@@ -136,17 +147,21 @@ fn search_with_ripgrep(
     cancellation: &Cancellation,
     exclude_exceptions: Option<&[String]>,
     on_result: &mut dyn FnMut(TextSearchResult) -> bool,
-) -> Result<bool, String> {
+) -> Result<Complete, String> {
     if pattern.pattern.is_empty() {
-        return Ok(false);
+        return Ok(Complete::default());
     }
     let args = rg_args(pattern, options, query.max_file_size, query.surrounding_context, exclude_exceptions);
     let preview = query.preview_options.unwrap_or(DEFAULT_PREVIEW_OPTIONS);
     let mut parser = RipgrepParser::new(query.max_results.unwrap_or(DEFAULT_MAX_SEARCH_RESULTS), preview);
     let mut stopped = false;
-    let finished = ripgrep::run(rg, &args, &options.folder, cancellation, &mut |line| {
+    let mut reported_results: HashMap<String, usize> = HashMap::new();
+    let finished = ripgrep::run(rg, &args, &options.folder, cancellation, options.follow_symlinks, &mut |line| {
         let results = parser.handle_line(line);
         for result in results {
+            if options.follow_symlinks {
+                *reported_results.entry(result_path(&result).to_string()).or_default() += 1;
+            }
             if !on_result(result) {
                 stopped = true;
                 return false;
@@ -155,13 +170,32 @@ fn search_with_ripgrep(
         !parser.hit_limit
     })
     .map_err(|error| error.to_string())?;
+    if finished.too_many_symlink_loops && !stopped && !parser.hit_limit && !cancellation.is_cancelled() {
+        let options = FolderOptions { follow_symlinks: false, ..options.clone() };
+        let mut complete = search_with_ripgrep(pattern, &options, query, rg, cancellation, exclude_exceptions, &mut |result| {
+            if let Some(to_skip) = reported_results.get_mut(result_path(&result))
+                && *to_skip > 0
+            {
+                *to_skip -= 1;
+                return true;
+            }
+            on_result(result)
+        })?;
+        complete.messages.push(format!(
+            "Symbolic links in '{}' were not followed because they form too many loops, so results may be incomplete. Exclude the folders that contain the loops or turn off the '{}' setting to avoid this.",
+            options.folder.display(),
+            "search.followSymlinks"
+        ));
+        return Ok(complete);
+    }
     if !stopped && !finished.got_data && !finished.stderr.is_empty() && let Some(message) = rg_error_message_for_display(&finished.stderr) {
         return Err(message);
     }
-    Ok(parser.hit_limit)
+    Ok(Complete { limit_hit: parser.hit_limit, messages: Vec::new() })
 }
 
 /// `TextSearchProviderFolderOptionsRipgrep` from `getSearchOptionsForFolder`.
+#[derive(Clone)]
 struct FolderOptions {
     folder: std::path::PathBuf,
     includes: Vec<String>,
@@ -930,6 +964,31 @@ mod tests {
         assert_eq!(
             parse(&[rg_match("file1.js", "foo\nbar\nbaz\nquux", 4, &[(0, 5), (8, 13)])]),
             [found("file1.js", "foo\nbar\nbaz\nquux", &[(range(0, 0, 1, 1), range(3, 0, 4, 1)), (range(2, 0, 3, 1), range(5, 0, 6, 1))])]
+        );
+    }
+
+    #[test]
+    fn too_many_symlink_loops_search_the_folder_again_without_following_them() {
+        let first = [rg_match("a.txt", "foo", 1, &[(0, 3)])];
+        let second = [rg_match("a.txt", "foo", 1, &[(0, 3)]), rg_match("a.txt", "foo", 2, &[(0, 3)]), rg_match("b.txt", "foo", 1, &[(0, 3)])];
+        let folder = ripgrep::rg_with_symlink_loops("text-search-loops", &first, &second);
+        let query = Query {
+            folder_queries: vec![crate::query::FolderQuery { folder: folder.clone(), ..Default::default() }],
+            content_pattern: Some(PatternInfo { pattern: "foo".into(), ..PatternInfo::default() }),
+            ..Query::default()
+        };
+        let mut found = Vec::new();
+        let complete = search(&query, &folder.join("rg"), &Cancellation::default(), &mut |path, results| {
+            found.extend(results.iter().map(|_| path.file_name().unwrap().to_string_lossy().into_owned()));
+        })
+        .unwrap();
+        assert_eq!(found, ["a.txt", "a.txt", "b.txt"]);
+        assert_eq!(
+            complete.messages,
+            [format!(
+                "Symbolic links in '{}' were not followed because they form too many loops, so results may be incomplete. Exclude the folders that contain the loops or turn off the 'search.followSymlinks' setting to avoid this.",
+                folder.display()
+            )]
         );
     }
 

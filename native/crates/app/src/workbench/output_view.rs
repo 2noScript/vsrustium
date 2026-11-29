@@ -303,7 +303,7 @@ impl Workbench {
                 more_filters_checked: self.output.filters.more_filters(self.output.active.as_deref()),
                 badge: None,
                 menu_bounds: self.output_view.filter_menu_bounds.clone(),
-                show_menu: Workbench::show_output_filter_menu,
+                show_menu: Some(Workbench::show_output_filter_menu),
             },
             cx,
         )

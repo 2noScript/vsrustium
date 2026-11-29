@@ -11,19 +11,19 @@ Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). V
 
 ```mermaid
 pie showData
-    "verified" : 354
-    "ported" : 85
+    "verified" : 359
+    "ported" : 80
     "removed" : 126
     "n/a" : 28
 ```
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| workbench contribution | 38 | 34 | 30 | 3 | `███████████░░░░░░░░░ 53%` |
-| src/vs/platform | 60 | 9 | 30 | 13 | `█████████████████░░░ 87%` |
+| workbench contribution | 40 | 32 | 30 | 3 | `███████████░░░░░░░░░ 56%` |
+| src/vs/platform | 61 | 8 | 30 | 13 | `██████████████████░░ 88%` |
 | built-in extension | 89 | 0 | 6 | 0 | `████████████████████ 100%` |
-| MainThread* shape (Rust side) | 53 | 6 | 30 | 0 | `██████████████████░░ 90%` |
-| workbench service | 52 | 14 | 23 | 7 | `████████████████░░░░ 79%` |
+| MainThread* shape (Rust side) | 54 | 5 | 30 | 0 | `██████████████████░░ 92%` |
+| workbench service | 53 | 13 | 23 | 7 | `████████████████░░░░ 80%` |
 | src/vs/editor/contrib | 39 | 18 | 2 | 1 | `██████████████░░░░░░ 68%` |
 | workbench part | 11 | 1 | 2 | 0 | `██████████████████░░ 92%` |
 | extension host seam | 6 | 1 | 0 | 0 | `█████████████████░░░ 86%` |
@@ -31,7 +31,7 @@ pie showData
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **354** | **85** | **126** | **28** | `████████████████░░░░ 81%` |
+| **all** | **359** | **80** | **126** | **28** | `████████████████░░░░ 82%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
@@ -49,18 +49,19 @@ Settings, keybindings, snippets and extensions can be imported from VS Code, Cur
 
 ## Build
 
-Needs macOS on Apple silicon, Rust (stable), [Bun](https://bun.sh) and Node with npm.
+Needs macOS on Apple silicon, Rust (stable), [Bun](https://bun.sh) and Node.
 
 ```sh
 git clone https://github.com/rokartur/vsrustium && cd vsrustium
 git clone --branch 1.147.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npm ci)                      # the extension host's and built-in extensions' packages
+(cd upstream && VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install)   # the extension host's and built-in extensions' packages
+(cd upstream && npx -y pnpm@12.16.0 run compile)   # the built-in extensions' out/, which the app runs
 port/tools/fetch-builtin-extensions          # js-debug and its companions from Open VSX
 bun port/tools/build-exthost                 # the extension host bundle, out-exthost/
 cd native && cargo run --release -p app -- <folder>
 ```
 
-`VSCODE_SRC` points the build and the tools at another VS Code checkout than `upstream/`. `port/tools/package-app` builds the signed `VSRustium.app`, its update zip and feed entry (header of the script for its options).
+`VSCODE_SRC` points the build and the tools at another VS Code checkout than `upstream/`; `VSCODE_GPUI_EXTENSIONS` at another compiled copy of the built-in extensions. The checks and `port/tools/package-app` (the signed `VSRustium.app`, its update zip and feed entry; header of the script for its options) take the built-in extensions, the test extensions and the Info.plist document types from a compiled reference checkout of the same tag, `REF` (default `~/Developer/vscode-ref`, with `pnpm run compile` and `pnpm run electron` run in it).
 
 ## Repository
 
@@ -77,4 +78,4 @@ cd native && cargo run --release -p app -- <folder>
 
 ## License
 
-[MIT](LICENSE.txt), as VS Code. Third-party notices: [ThirdPartyNotices.txt](ThirdPartyNotices.txt).
+[MIT](LICENSE.txt), as VS Code. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.

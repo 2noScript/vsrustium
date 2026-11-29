@@ -6,7 +6,7 @@ Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Cod
 
 Mouse cursors are part of the look (Artur): every element gets the cursor the reference CSS gives it (`rg 'cursor:' src/vs --glob '*.css'`): `pointer` on clickable items (activity bar, tabs, list rows, status bar items with a command, buttons, links), `text` over editor text and input fields, the resize cursors on sashes, `default` elsewhere. GPUI: `.cursor_pointer()`, `.cursor_text()`, `.cursor_ew_resize()` and the like on the element, never a window-wide cursor.
 
-Ledger today: 354 verified, 85 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
+Ledger today: 355 verified, 84 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
 
 ## Done
 
@@ -201,13 +201,31 @@ Target:
 
 Steps: 1) route every upstream path through one setting (`VSCODE_SRC`, default `upstream/`, the repo root while the tree is not split) in build.rs, the tools and the app's dev paths, in today's tree, with the full check green; 2) turn the 11 edits into patches applied at build time, full check green; 3) create the new `main` (decision below), check out `upstream/` at 1.147.0, rebuild the Studio mirrors and `vscode-ref`; 4) a clean clone builds, tests, packages and passes the full check.
 
-Decision (Artur): the new `main` starts from one commit with today's port tree, without `git filter-repo`; the port's history stays readable on the old branch.
+Decision (Artur): the new `main` keeps its history: a fast-forward of `main` (aee21790069) by the port's branch plus one commit that removes the VS Code tree. No orphan commit, no `git filter-repo`, no force-push.
 
 Done: steps 1 and 2 (branch `port-m22-split`). `VSCODE_SRC` is resolved by `native/vscode_src.rs` (build scripts of app, diff, files; `env!("VSCODE_SRC")`), `port/tools/vscode-src.sh` and `port/tools/vscode-src.ts`; the dev app root is `VSCODE_SRC` (runtime env over the build's value), the host bundle stays in the checkout's `out-exthost/`. The edits are `port/patches/src-*.patch` (build-exthost, on a copy in `out-exthost/build`, product and package inlined) and `extensions-*.patch` (package-app), `port/product.json` is the overlay; the VS Code files in the tree equal the 1.147.0 tag except `.gitignore` (the port's two lines, gone with step 3).
 
-Port version after the split: the followed VS Code version is `package.json`'s `version` in `VSCODE_SRC` (upstream's, at the checked-out tag), which `uplift-diff.ts` reads as its default `from`; no port-side version file.
+Done: step 3 (branch `port-release`). One commit `git rm`s the VS Code tree (21458 files); the root keeps `native/`, `port/`, `.agents/skills/vscode-uplift`, the port's README (a0f82180e34, its Build section corrected to the clean clone's steps: pnpm, not `npm ci`, and the compiled reference package-app reads), an AGENTS.md for the port, `LICENSE.txt` and a `.gitignore` for the port (`ThirdPartyNotices.txt` and `LICENSE.txt` ship from `VSCODE_SRC`, package-app). `VSCODE_SRC` defaults to `upstream/` with no repo-root fallback. Three step 1 leftovers read the repo root and now read `VSCODE_SRC`: `exthost`'s `proposed_api.rs` `include_str!` (exthost gained the shared build script), `run-app-check`'s extensions default (now the reference's, as pixel-check) and the dev host's AMD modules (iconv-lite-umd, jschardet: `nodeModulesPath` is the folder beside `out-exthost`, so `build-exthost` links `node_modules` there to `VSCODE_SRC`'s; the clean clone's api-tests failed the 4 workspace `encoding:` tests without it). `native/Cargo.lock` gains exthost's missing `objc2` entry, which every unlocked build had been adding. A Studio mirror of a tree without `src/` links `upstream` to `~/Developer/vscode-ref` (`port/tools/studio`), so the mirrors move with their branch and need no rebuild; `vscode-ref` stays the 1.147.0 checkout. The vscode-uplift skill reads the versions and the diff from `upstream/`.
+
+Port version after the split: the followed VS Code version is `package.json`'s `version` in `VSCODE_SRC` (upstream's, at the checked-out tag), which `uplift-diff.ts` reads as its default `from` and package-app as its default `VERSION`; `VERSION` in main.rs (the API version extensions see) repeats it.
 
 Done when: `main` holds no upstream file; checking out `upstream/` at the tag plus the documented build gives the same app, unit tests, api-tests and pixel-check as before the split.
+
+## 23. Linux build
+
+Artur: a Linux build now, Windows after it (milestone 24). The app is macOS-only today: 24 files of `native/crates` call AppKit, Foundation, WebKit, Security or Core Foundation directly (objc2, core-foundation, security-framework), with one `cfg(target_os)` in the port's own code; GPUI (`native/vendor/wu`) already has its Linux platform (Wayland and X11).
+
+Scope: every macOS call goes behind `cfg(target_os = "macos")` with the Linux counterpart VS Code uses there, in the same function where the two are a few lines, in a `platform/linux.rs` beside a `platform/macos.rs` where they are not: webview (WebKitGTK through wry, as VS Code's Electron webview on Linux), file dialogs (xdg-desktop-portal, rfd), the application menu (VS Code on Linux draws the menu bar in the window: `window.titleBarStyle`, `window.menuBarVisibility`), clipboard and the find pasteboard (GPUI's), proxy (`http.proxy` and the system proxy via reqwest instead of NSURLSession), secrets (Secret Service, keyring), `code` CLI install (`~/.local/bin`), file watching (inotify, notify), the updater (Linux has no in-app install upstream: a download link, as `update.mode` on a tar.gz), and the settings import paths (`~/.config/Code`, `~/.config/Cursor`, `~/.config/VSCodium`). Packaging: `port/tools/package-app` gains a Linux target writing `VSRustium-linux-<arch>.tar.gz` (and the `linux-<arch>` feed entry); deb and AppImage after it.
+
+Where it builds: a Linux container on the Studio (`docker`, linux/arm64) for the build and the unit tests; linux-x64 on a GitHub Actions `ubuntu` runner once the arm64 build is green.
+
+Done when: `cargo build --release -p app` and the area tests pass on Linux arm64 and x64; the app opens a folder, edits, saves, runs an extension (the exthost handshake, emmet and git activate) and shows a webview under Xvfb or Wayland in the container; `v1.147.0-insider` carries `VSRustium-linux-arm64.tar.gz` and `VSRustium-linux-x64.tar.gz`; the macOS build is unchanged (its area tests and api-tests as before).
+
+## 24. Windows build
+
+After milestone 23, on the same seams: WebView2 (wry), the Win32 file dialogs, the in-window menu bar and custom title bar (VS Code's default on Windows), Credential Manager (keyring), the user-setup install path and `code` on PATH, `%APPDATA%\Code` settings import, ConPTY for the terminal (alacritty_terminal has it), an x64 and arm64 zip and a user installer, Authenticode signing (needs a certificate: Artur's decision). Builds on a GitHub Actions `windows` runner.
+
+Done when: as milestone 23, for win32-x64 and win32-arm64.
 
 ## Decisions (Artur)
 

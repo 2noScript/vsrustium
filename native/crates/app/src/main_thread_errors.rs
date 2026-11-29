@@ -87,14 +87,23 @@ impl Workbench {
         }
     }
 
-    /// `_handleMissingInstalledDependency`. The port has no virtual workspaces and no trust requirement enablement
-    /// states, so their two messages have no counterpart.
+    /// `_handleMissingInstalledDependency`. The port has no virtual workspaces, so `notSupportedInWorkspace` has no
+    /// counterpart.
     fn missing_installed_dependency(&mut self, name: &str, dependency: &Extension) {
         let local = dependency.local.as_ref().expect("an installed extension");
         let dependency_name = display_name(&local.description);
-        let notification = if dependency.enablement.is_enabled() {
+        // `DisabledByTrustRequirement` is computed for a user-enabled extension only (`_computeEnablementState`).
+        let user_enabled = !matches!(dependency.enablement, EnablementState::DisabledByEnvironment | EnablementState::DisabledByInvalidExtension | EnablementState::DisabledGlobally | EnablementState::DisabledWorkspace);
+        let disabled_by_trust = user_enabled && !self.workspace_trust.is_trusted() && {
+            let configured = self.settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &config::configuration::Overrides::default()).unwrap_or_default();
+            crate::workspace_trust::disabled_when_untrusted(local, self.workspace(), &configured)
+        };
+        let notification = if dependency.enablement.is_enabled() && !disabled_by_trust {
             let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension, which is not loaded. Would you like to reload the window to load the extension?");
             with_action(message, "reload", "Reload Window", Run::Command(RELOAD_WINDOW.into(), Vec::new()))
+        } else if disabled_by_trust {
+            let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is not supported in Restricted Mode");
+            with_action(message, "manageWorkspaceTrust", "Manage Workspace Trust", Run::Command("workbench.trust.manage".into(), Vec::new()))
         } else if self.can_change_enablement(&local.id) {
             let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is disabled. Would you like to enable the extension and reload the window?");
             let workspace = dependency.enablement != EnablementState::DisabledGlobally;

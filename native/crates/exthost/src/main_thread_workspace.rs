@@ -102,7 +102,7 @@ impl MainThreadWorkspace {
                 let file_match = json!({ "resource": file_uri(path), "results": results });
                 let _ = sender.send((req, Outgoing::TextSearchResult(vec![file_match, request_id.clone()])));
             });
-            let _ = sender.send((req, Outgoing::Reply(reply(req, &cancellation, result.map(|limit_hit| json!({ "limitHit": limit_hit }))))));
+            let _ = sender.send((req, Outgoing::Reply(reply(req, &cancellation, result.map(|complete| json!({ "limitHit": complete.limit_hit }))))));
         });
     }
 
