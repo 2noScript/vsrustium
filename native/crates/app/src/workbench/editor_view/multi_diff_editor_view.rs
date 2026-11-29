@@ -91,9 +91,8 @@ impl Workbench {
         }
         self.commands.register("multiDiffEditor.goToFile", |workbench, args, window, cx| workbench.go_to_multi_diff_file(args, window, cx));
         // actions.ts `ToggleFileListAction` (`toggleMultiDiffEditorFileList`) and `FocusFileListAction`, which shows a hidden list.
-        // shortcut: Focus File List shows the list without moving keyboard focus into it; until the list takes keyboard navigation.
         for (id, toggle) in [("multiDiffEditor.toggleFileList", true), ("multiDiffEditor.focusFileList", false)] {
-            self.commands.register(id, move |workbench, _, _, cx| {
+            self.commands.register(id, move |workbench, _, window, cx| {
                 if workbench.editors.active_multi_diff().is_none() || !workbench.multi_diff_file_list_enabled() {
                     return Outcome::done();
                 }
@@ -105,6 +104,9 @@ impl Workbench {
                     (false, false) => {}
                 }
                 drop(storage);
+                if !toggle {
+                    window.focus(&workbench.multi_diff_file_list_focus, cx);
+                }
                 cx.notify();
                 Outcome::done()
             });
@@ -401,7 +403,7 @@ impl Workbench {
     }
 
     /// The context keys of an active multi diff editor: `activeEditor` and `multiDiffEditorAllCollapsed`.
-    pub(in crate::workbench) fn insert_multi_diff_editor_context(&self, context: &mut HashMap<String, Value>) {
+    pub(in crate::workbench) fn insert_multi_diff_editor_context(&self, context: &mut HashMap<String, Value>, window: &Window) {
         let Some(input) = self.editors.active_multi_diff() else { return };
         context.insert("activeEditor".into(), json!(MULTI_DIFF_EDITOR_ID));
         context.insert("multiDiffEditorAllCollapsed".into(), json!(input.all_collapsed()));
@@ -410,6 +412,40 @@ impl Workbench {
         context.insert("multiDiffEditorFileListAvailable".into(), json!(enabled));
         context.insert("multiDiffEditorFileListEnabled".into(), json!(self.multi_diff_file_list_visible()));
         context.insert("multiDiffEditorFileListVisible".into(), json!(self.multi_diff_file_list_visible()));
+        if self.multi_diff_file_list_focus.is_focused(window) {
+            context.insert("listFocus".into(), json!(true));
+            context.insert("multiDiffEditorFileListFocus".into(), json!(true));
+        }
+    }
+
+    /// The file list's list keys while it has the focus; `list.select` opens the focused file
+    /// (multiDiffEditorFileList.ts `_open` without `preserveFocus`): expanded, revealed and focused.
+    pub(in crate::workbench) fn multi_diff_file_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.multi_diff_file_list_focus.is_focused(window) {
+            return false;
+        }
+        let Some(input) = self.active_multi_diff_mut() else { return false };
+        let last = input.files.len().saturating_sub(1);
+        let focus = input.file_list_focus.or(input.cursor.map(|cursor| cursor.0));
+        let target = match id {
+            "list.focusDown" | "list.focusAnyDown" => focus.map_or(0, |row| (row + 1).min(last)),
+            "list.focusUp" | "list.focusAnyUp" => focus.map_or(0, |row| row.saturating_sub(1)),
+            "list.focusFirst" | "list.focusAnyFirst" => 0,
+            "list.focusLast" | "list.focusAnyLast" => last,
+            "list.select" => {
+                if let Some(row) = focus.filter(|&row| row <= last) {
+                    input.reveal(row, None);
+                    self.scroll_multi_diff_to(row, None);
+                    window.focus(&self.editor_focus, cx);
+                }
+                cx.notify();
+                return true;
+            }
+            _ => return false,
+        };
+        input.file_list_focus = Some(target);
+        cx.notify();
+        true
     }
 
     fn active_multi_diff_mut(&mut self) -> Option<&mut MultiDiffInput> {
@@ -608,7 +644,7 @@ impl Workbench {
         let list = self.multi_diff_list(window, cx);
         let body = div().flex_1().min_h_0().flex().child(list);
         match self.multi_diff_file_list_visible() {
-            true => body.child(self.multi_diff_file_list(cx)),
+            true => body.child(self.multi_diff_file_list(window, cx)),
             false => body,
         }
     }
@@ -616,10 +652,14 @@ impl Workbench {
     /// multiDiffEditorFileList.ts in its default place right of the diffs: one row per file, its label and status
     /// letter; a click reveals the file.
     // shortcut: a flat list at the default width, without the tree view mode, the left position or a sash; until requested.
-    fn multi_diff_file_list(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn multi_diff_file_list(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let input = self.editors.active_multi_diff().expect("drawn for the active multi diff editor");
         let (foreground, description) = (self.color("foreground"), self.color("descriptionForeground"));
         let active = input.cursor.map(|cursor| cursor.0);
+        let list_focused = self.multi_diff_file_list_focus.is_focused(window);
+        let focused_row = input.file_list_focus.or(active).filter(|_| list_focused);
+        let selection = if list_focused { "list.activeSelectionBackground" } else { "list.inactiveSelectionBackground" };
+        let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder"));
         let rows = input.files.iter().enumerate().map(|(index, file)| {
             let (letter, color) = match file.status() {
                 Some("A") => ("A", "gitDecoration.addedResourceForeground"),
@@ -634,11 +674,14 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .when(active == Some(index), |row| row.bg(self.color("list.inactiveSelectionBackground")))
+                .when(active == Some(index), |row| row.bg(self.color(selection)))
+                .when(focused_row == Some(index), |row| row.when_some(focus_outline, |row, color| row.border_1().border_color(color)))
                 .hover(|row| row.bg(self.color("list.hoverBackground")))
                 .child(div().flex_1().min_w_0().overflow_hidden().children(file.label_side().map(|side| self.multi_diff_label(side, file.modified.is_none(), foreground, description))))
                 .child(div().flex_none().ml(px(8.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.color(color)).child(letter))
-                .on_click(cx.listener(move |workbench, _, _, cx| {
+                // A click opens with `preserveFocus` (listService.ts `ResourceNavigator`), in the list it focused.
+                .on_click(cx.listener(move |workbench, _, window, cx| {
+                    window.focus(&workbench.multi_diff_file_list_focus, cx);
                     let Some(input) = workbench.active_multi_diff_mut() else { return };
                     if index < input.files.len() {
                         input.reveal(index, None);
@@ -649,6 +692,7 @@ impl Workbench {
         });
         div()
             .id("multi-diff-file-list")
+            .track_focus(&self.multi_diff_file_list_focus)
             .w(px(FILE_LIST_WIDTH))
             .flex_none()
             .h_full()

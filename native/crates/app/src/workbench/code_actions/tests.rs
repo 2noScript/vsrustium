@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
@@ -82,12 +82,18 @@ fn indent_levels_and_keybindings_of_kinds() {
     assert_eq!(keybinding_for_action(&bindings, &json!({ "kind": "quickfix" })), None);
 }
 
+/// The test's own folder: tests run in parallel threads named after them, and share no files.
+fn test_dir() -> PathBuf {
+    let test = std::thread::current().name().unwrap_or("main").replace("::", "-");
+    std::env::temp_dir().join(format!("code-gpui-code-actions-{}-{test}", std::process::id()))
+}
+
 /// A folder with `a.ts` holding `text`, open with the cursor at its start, with one code action provider.
 fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id()));
+    let dir = test_dir();
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.ts"), text).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
@@ -117,7 +123,7 @@ fn answer(receiver: &Receiver<HostMessage>, actions: Value, cx: &mut VisualTestC
 }
 
 fn edit_action(title: &str, text: &str) -> Value {
-    let path = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("a.ts");
+    let path = test_dir().join("a.ts");
     let resource = json!({ "scheme": "file", "path": path.to_string_lossy() });
     json!({ "title": title, "kind": "quickfix", "edit": { "edits": [{ "resource": resource, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } }] } })
 }
@@ -209,7 +215,7 @@ fn preview_selected_code_action_waits_in_the_refactor_preview(cx: &mut TestAppCo
 fn a_code_action_applies_its_file_edits(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);
     answer(&receiver, json!([]), cx);
-    let created = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("created.ts");
+    let created = test_dir().join("created.ts");
     let _ = std::fs::remove_file(&created);
     let mut action = edit_action("Add a and create a file", "a");
     action["edit"]["edits"].as_array_mut().unwrap().push(json!({ "newResource": { "scheme": "file", "path": created.to_string_lossy() } }));
@@ -232,7 +238,7 @@ fn a_code_action_applies_its_file_edits(cx: &mut TestAppContext) {
 fn the_marker_hover_asks_for_the_markers_quick_fixes(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);
     answer(&receiver, json!([]), cx);
-    let path = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("a.ts");
+    let path = test_dir().join("a.ts");
     let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
     let marker = json!({ "severity": 8, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
     workbench.update_in(cx, |workbench, window, cx| {
@@ -256,7 +262,7 @@ fn the_marker_hover_asks_for_the_markers_quick_fixes(cx: &mut TestAppContext) {
 fn a_problems_marker_gets_its_quick_fixes_once_its_file_opens(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);
     answer(&receiver, json!([]), cx);
-    let path = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("b.ts");
+    let path = test_dir().join("b.ts");
     std::fs::write(&path, "let y\n").unwrap();
     let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
     let marker = json!({ "severity": 8, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
@@ -282,7 +288,7 @@ fn a_problems_marker_gets_its_quick_fixes_once_its_file_opens(cx: &mut TestAppCo
 fn each_problems_marker_keeps_its_quick_fixes(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x = y\n", cx);
     answer(&receiver, json!([]), cx);
-    let path = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("a.ts");
+    let path = test_dir().join("a.ts");
     let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
     let first = json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 });
     let second = json!({ "severity": 8, "message": "bad y", "startLineNumber": 1, "startColumn": 9, "endLineNumber": 1, "endColumn": 10 });
@@ -346,7 +352,6 @@ fn an_explicit_save_applies_the_code_actions_on_save(cx: &mut TestAppContext) {
     action["kind"] = json!("source.organizeImports");
     let contexts = answer(&receiver, json!([action]), cx);
     assert_eq!(contexts, [json!({ "only": "source.organizeImports", "trigger": AUTO })]);
-    // The other tests write the same a.ts, so the saved state stands for the file.
     workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
         assert_eq!((editor.document().lines[0].as_str(), editor.is_dirty()), ("import a;ylet x", false));
@@ -377,7 +382,7 @@ fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppCo
     let contexts = answer(&receiver, json!([action]), cx);
     assert_eq!(contexts, [json!({ "only": "source.organizeImports", "trigger": AUTO })]);
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "import a;let x"));
-    let other = std::env::temp_dir().join(format!("code-gpui-code-actions-{}", std::process::id())).join("b.ts");
+    let other = test_dir().join("b.ts");
     std::fs::write(&other, "").unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(other, true, window, cx));
     cx.run_until_parked();

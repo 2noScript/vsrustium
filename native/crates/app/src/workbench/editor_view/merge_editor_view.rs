@@ -117,12 +117,9 @@ impl Workbench {
             workbench.profile_storage.lock().unwrap().delete(CLOSE_WITH_CONFLICTS_KEY);
             Outcome::done()
         });
-        // shortcut: the inputs take no keyboard focus, the toggle only marks the input pane; give the panes focus handles to port it.
-        self.commands.register("mergeEditor.toggleBetweenInputs", |workbench, _, _, cx| {
-            if let Some(merge) = workbench.editors.active_merge_mut() {
-                merge.focused_input = Some(if merge.focused_input == Some(Input::One) { Input::Two } else { Input::One });
-                cx.notify();
-            }
+        self.commands.register("mergeEditor.toggleBetweenInputs", |workbench, _, window, cx| {
+            let [input1, input2] = &workbench.merge_input_focus;
+            window.focus(if input1.is_focused(window) { input2 } else { input1 }, cx);
             Outcome::done()
         });
         self.register_merge_dev_commands();
@@ -607,12 +604,13 @@ impl Workbench {
     }
 
     /// The context keys of an active merge editor (mergeEditor.ts `_ctx*`, common/mergeEditor.ts).
-    pub(in crate::workbench) fn insert_merge_editor_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(in crate::workbench) fn insert_merge_editor_context(&self, context: &mut std::collections::HashMap<String, Value>, window: &Window) {
         let Some(merge) = self.editors.active_merge() else { return };
         let layout = self.merge_layout();
         context.insert("activeEditor".into(), json!("mergeEditor"));
         context.insert("isMergeEditor".into(), json!(true));
-        context.insert("isMergeResultEditor".into(), json!(true));
+        // resultCodeEditorView.ts binds it in the result editor's scoped context keys.
+        context.insert("isMergeResultEditor".into(), json!(self.editor_focus.is_focused(window)));
         context.insert("mergeEditorLayout".into(), json!(if layout.columns { "columns" } else { "mixed" }));
         context.insert("mergeEditorShowBase".into(), json!(layout.show_base));
         context.insert("mergeEditorShowBaseAtTop".into(), json!(layout.show_base_at_top));
@@ -920,8 +918,18 @@ impl Workbench {
             }
             Pane::Base => (&merge.base, self.merge_title("Base", None, None)),
         };
-        let focused = matches!(pane, Pane::Input(input) if merge.focused_input == Some(input));
-        let container = div().flex().flex_col().child(title).when(focused, |pane| pane.border_1().border_color(self.color("focusBorder")));
+        let focus = match pane {
+            Pane::Input(Input::One) => Some(self.merge_input_focus[0].clone()),
+            Pane::Input(Input::Two) => Some(self.merge_input_focus[1].clone()),
+            Pane::Base => None,
+        };
+        // shortcut: a focused input shows a focus border, not a cursor: the panes draw no cursor or selection, so the active
+        // range follows only the result's cursor (viewModel.ts `lastFocusedEditor`); until the inputs are code editors.
+        let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        let mut container = div().flex().flex_col().child(title).when(focused, |pane| pane.border_1().border_color(self.color("focusBorder")));
+        if let Some(focus) = focus {
+            container = container.track_focus(&focus).on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| window.focus(&focus, cx));
+        }
         let (Some(editor), Some(model)) = (self.editors.model(&side.scheme, &side.path), merge.model.as_ref()) else { return container };
         container.child(self.merge_pane_lines(merge, model, pane, editor, zones, scroll_top, window, cx))
     }
