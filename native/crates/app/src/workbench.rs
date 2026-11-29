@@ -673,6 +673,7 @@ impl Render for Workbench {
             .capture_key_up(cx.listener(|workbench, _: &gpui::KeyUpEvent, _, cx| workbench.reset_keybinding_hold_mode(cx)))
             .child(grid)
             .children(self.debug_toolbar(window, cx))
+            .children(self.breadcrumbs_picker_widget(window, cx))
             .when(self.debug_view.toolbar_drag.is_some(), |root| {
                 root.on_mouse_move(cx.listener(|workbench, event, window, cx| workbench.drag_debug_toolbar(event, window, cx)))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|workbench, _, _, _| workbench.end_debug_toolbar_drag()))

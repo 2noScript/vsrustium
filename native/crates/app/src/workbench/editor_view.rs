@@ -309,7 +309,7 @@ impl Workbench {
             true => self.foreground_or("tab.activeForeground"),
             false => self.foreground_or("tab.unfocusedActiveForeground"),
         };
-        let breadcrumbs = (breadcrumbs && active_group).then(|| self.inline_breadcrumbs(editor));
+        let breadcrumbs = (breadcrumbs && active_group).then(|| self.inline_breadcrumbs(editor, cx));
         let description = breadcrumbs.is_none().then(|| self.single_tab_description(tab)).flatten();
         let icon = match matches!(tab.document().scheme.as_str(), crate::notebook::NOTEBOOK_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) {
             true => self.document_icon(tab, SINGLE_TAB_TITLE_HEIGHT, foreground),
@@ -822,15 +822,15 @@ impl Workbench {
             .flex()
             .bg(self.color("breadcrumb.background"))
             .text_color(foreground)
-            .child(self.breadcrumbs_widget(editor, false))
+            .child(self.breadcrumbs_widget(editor, false, cx))
             .children(self.editor_type_picker(cx))
             .when_some(title_border, |crumbs, color| crumbs.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
     }
 
     /// singleeditortabscontrol.css `.title.breadcrumbs`: the breadcrumbs after the single tab's label, .45em after it,
     /// `/` between the items in place of the chevrons, ` • ` after a workspace folder, and no file icon.
-    fn inline_breadcrumbs(&self, editor: &OpenEditor) -> Div {
-        self.breadcrumbs_widget(editor, true).ml(px(13. * 0.45)).h_full().text_color(self.color("breadcrumb.foreground")).when(editor.preview, |crumbs| crumbs.italic())
+    fn inline_breadcrumbs(&self, editor: &OpenEditor, cx: &mut Context<Self>) -> Div {
+        self.breadcrumbs_widget(editor, true, cx).ml(px(13. * 0.45)).h_full().text_color(self.color("breadcrumb.foreground")).when(editor.preview, |crumbs| crumbs.italic())
     }
 
     /// A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
@@ -867,7 +867,7 @@ impl Workbench {
         (segments, is_relative, has_root_folder)
     }
 
-    fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool) -> Div {
+    fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("breadcrumb.foreground");
         let line_height = if inline { SINGLE_TAB_TITLE_HEIGHT } else { BREADCRUMBS_HEIGHT };
         let (notebook_path, notebook_items) = self.notebook_breadcrumbs_of(editor, foreground, line_height).unzip();
@@ -902,22 +902,60 @@ impl Workbench {
         // breadcrumbsWidget.css: an item is its icon, its label and the 16px separator codicon, without gaps; the
         // first one starts 16px in, measured against the reference with ui-pair.
         let focused = self.breadcrumbs_focused();
-        // breadcrumbsWidget.ts `_style`: the focused item and a hovered other one in `breadcrumb.focusForeground`.
+        let selected = self.breadcrumbs_selected();
+        // breadcrumbsWidget.ts `_style`: the focused item and a hovered other one in `breadcrumb.focusForeground`, the
+        // focused and selected one in `breadcrumb.activeSelectionForeground`; the separator inherits the item's color.
         let focus_foreground = self.color("breadcrumb.focusForeground");
+        let selection_foreground = self.color("breadcrumb.activeSelectionForeground");
+        let group = self.editors.id;
+        let item_bounds = self.breadcrumbs.item_bounds.clone();
         let items = file_items.chain(symbol_items).enumerate().map(|(index, (icon, segment))| {
             let root_folder = has_root_folder && index == 0;
             let slash = !root_folder && !(index == 0 && is_relative) && !(index == 1 && has_root_folder);
             let is_focused = focused == Some(index);
-            // breadcrumbscontrol.css: the focused item's label is underlined.
-            let segment = div().when(is_focused, |label| label.underline()).child(segment);
-            let foreground = if is_focused { focus_foreground } else { foreground };
+            let is_selected = selected == Some(index);
+            // breadcrumbscontrol.css: the focused or selected item's label is underlined.
+            let segment = div().when(is_focused || is_selected, |label| label.underline()).child(segment);
+            let foreground = match (is_focused, is_selected) {
+                (true, true) => selection_foreground,
+                (true, false) => focus_foreground,
+                (false, _) => foreground,
+            };
+            let hoverable = !is_focused && !is_selected;
+            let item_bounds = item_bounds.clone();
+            // breadcrumbsWidget.ts `_focus` gives the item DOM focus: workbench.css's 1px `focusBorder` outline.
+            let outline = self.theme.color("focusBorder").filter(|_| is_focused);
+            let widget_focus = self.breadcrumbs.focus.clone();
             div()
+                .id(("breadcrumb-item", index))
                 .debug_selector(move || format!("breadcrumb-item-{index}"))
+                .relative()
+                .group("breadcrumb-item")
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            item_bounds.borrow_mut().insert((group, index), bounds);
+                        },
+                        move |bounds, _, window, _| {
+                            if let Some(outline) = outline.filter(|_| widget_focus.is_focused(window)) {
+                                window.paint_quad(gpui::outline(bounds, outline, gpui::BorderStyle::Solid));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                    if workbench.editors.id != group {
+                        workbench.focus_group(group, window, cx);
+                    }
+                    workbench.breadcrumb_clicked(index, f32::from(event.position().x), window, cx);
+                }))
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
                 .text_color(foreground)
-                .when(!is_focused, |item| item.hover(|item| item.text_color(focus_foreground)))
+                .when(hoverable, |item| item.hover(|item| item.text_color(focus_foreground)))
                 .map(|item| match inline {
                     true => item.when(slash, |item| item.child(div().text_size(px(13. * 0.9)).child("/"))),
                     false => item.when(index == 0, |item| item.pl(px(16.))),
@@ -926,7 +964,7 @@ impl Workbench {
                 .child(segment)
                 .map(|item| match inline {
                     true => item.when(root_folder, |item| item.child(div().text_size(px(13. * 0.9)).child("\u{a0}\u{2022}\u{a0}"))).when(index == last, |item| item.pr(px(4.))),
-                    false => item.when(index < last, |item| item.child(self.icon("chevron-right", 16., 16., foreground))),
+                    false => item.when(index < last, |item| item.child(self.breadcrumb_separator(foreground, hoverable.then_some(focus_foreground)))),
                 })
         });
         div()
@@ -942,6 +980,17 @@ impl Workbench {
             // wide as the widget, so a short one starts at the left.
             .justify_end()
             .child(div().flex_none().min_w_full().flex().children(items))
+    }
+
+    /// The chevron after an item, in the item's color, and in `hover_color` while the item is hovered: the svg's
+    /// color is its own, so the hovered one is a second chevron shown over it.
+    fn breadcrumb_separator(&self, color: Rgba, hover_color: Option<Rgba>) -> Div {
+        let chevron = self.icon("chevron-right", 16., 16., color);
+        let Some(hover_color) = hover_color else { return chevron };
+        div()
+            .relative()
+            .child(chevron.group_hover("breadcrumb-item", |chevron| chevron.invisible()))
+            .child(div().absolute().inset_0().invisible().group_hover("breadcrumb-item", |chevron| chevron.visible()).child(self.icon("chevron-right", 16., 16., hover_color)))
     }
 
     pub(super) fn editor_metrics(&self, editor: &OpenEditor, window: &mut Window) -> EditorMetrics {
