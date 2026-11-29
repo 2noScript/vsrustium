@@ -57,7 +57,8 @@ impl Workbench {
         let (edits, selections, texts) = snippet_edits(editor, &self.languages, insert.snippets, insert.clipboard);
         let trivial = texts.iter().all(|text| text.stops.iter().all(|(index, _)| *index == 0));
         let merging = editor.snippet_session.is_some();
-        let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown(insert.reason));
+        let pairs = self.languages.rules(&editor.document().language_id).map(|rules| rules.auto_closing_pairs.as_slice()).unwrap_or_default();
+        let change = editor.execute_edits_tracking_pairs(edits, Some(selections), EditReason::Unknown(insert.reason), pairs);
         let replaced: Vec<(Position, Position, &str)> = insert.snippets.iter().zip(&texts).map(|(snippet, text)| (snippet.0, snippet.1, text.text.as_str())).collect();
         let starts = starts_after_edits(&replaced);
         let inserted: Vec<Inserted> = texts
@@ -91,7 +92,10 @@ impl Workbench {
         let transforms = session.transform_edits(&editor.document().lines, editor.document().indentation);
         let change = match transforms.is_empty() {
             true => None,
-            false => editor.execute_edits(transforms.into_iter().map(|(start, end, text)| (start, end, text, false)).collect(), None, EditReason::Unknown("snippet")),
+            false => {
+                let pairs = self.languages.rules(&editor.document().language_id).map(|rules| rules.auto_closing_pairs.as_slice()).unwrap_or_default();
+                editor.execute_edits_tracking_pairs(transforms.into_iter().map(|(start, end, text)| (start, end, text, false)).collect(), None, EditReason::Unknown("snippet"), pairs)
+            }
         };
         let session = editor.snippet_session.as_mut().expect("checked above");
         let selections = session.move_to(forward);
