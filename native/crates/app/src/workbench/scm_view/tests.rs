@@ -241,6 +241,68 @@ fn escape_and_toggle_selection_leave_the_shown_repositories(cx: &mut TestAppCont
     });
 }
 
+/// scmRepositoriesViewPane.ts: turning explorer mode on expands a lone repository, so does `didFinishLoadingRepositories`
+/// without a stored view state, and `scm.repositoriesViewState` brings back the expanded rows with their children.
+#[gpui::test]
+fn explorer_mode_expands_a_lone_repository_and_restores_expanded_rows(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-repositories-view-state", cx);
+    let groups = json!([{ "id": "branches", "name": "Branches" }]);
+    let set = |workbench: &mut Workbench, key: &str, value: Value, cx: &mut gpui::Context<Workbench>| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        set(workbench, "scm.repositories.selectionMode", json!("single"), cx);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+        set(workbench, "scm.repositories.explorer", json!(true), cx);
+    });
+    answer(&receiver, [("$provideArtifactGroups", groups.clone())]);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, cx| {
+        assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +"]);
+        workbench.toggle_scm_artifact_row(0, Some("branches".into()), "artifactGroup:0/branches".into(), cx);
+    });
+    answer(&receiver, [("$provideArtifacts", json!([{ "id": "main", "name": "main" }]))]);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.store_scm_repositories_view_state();
+        drop(workbench.handle_scm_request("$unregisterSourceControl", &[json!(0)], window, cx));
+        workbench.scm.repositories = crate::workbench::scm_repositories_view::RepositoriesView::new(cx);
+        workbench.restore_scm_repositories_view_state();
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+    });
+    answer(&receiver, [("$provideArtifactGroups", groups.clone())]);
+    cx.run_until_parked();
+    answer(&receiver, [("$provideArtifacts", json!([{ "id": "main", "name": "main" }]))]);
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main"]));
+}
+
+/// scmViewService.ts `eventuallyFinishLoading`: 5 s after the last repository came, the autorun expands a lone one.
+#[gpui::test]
+fn a_lone_repository_expands_once_repositories_finish_loading(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-repositories-finish-loading", cx);
+    let groups = json!([{ "id": "branches", "name": "Branches" }]);
+    let set = |workbench: &mut Workbench, key: &str, value: Value, cx: &mut gpui::Context<Workbench>| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        set(workbench, "scm.repositories.selectionMode", json!("single"), cx);
+        set(workbench, "scm.repositories.explorer", json!(true), cx);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    assert!(receiver.try_iter().all(|message| message.method != "$provideArtifactGroups"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    answer(&receiver, [("$provideArtifactGroups", groups)]);
+}
+
 /// scmRepositoriesViewPane.ts `RepositoryTreeDataSource` in explorer mode: a repository expands into its artifact groups
 /// and a group with folders into a `ResourceTree` of its artifacts, single-child folders compressed; MainThreadSCM
 /// `$onDidChangeArtifacts` asks the expanded repository and groups again.

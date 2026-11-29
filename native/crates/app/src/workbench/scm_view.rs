@@ -55,6 +55,9 @@ pub struct ScmView {
     pub(super) visible: Vec<u64>,
     /// `toggleSortKey`: the Repositories view's sort key once picked, else `scm.repositories.sortOrder`'s.
     pub(super) sort_key: Option<&'static str>,
+    /// `didFinishLoadingRepositories`, and the debounced `eventuallyFinishLoading` that sets it.
+    pub(super) finished_loading: bool,
+    finish_loading: Option<gpui::Task<()>>,
     pub(super) repositories: super::scm_repositories_view::RepositoriesView,
     pub(super) input_histories: super::scm_actions::InputHistories,
 }
@@ -78,6 +81,8 @@ impl ScmView {
             collapsed_repositories: HashSet::new(),
             visible: Vec::new(),
             sort_key: None,
+            finished_loading: false,
+            finish_loading: None,
             repositories: super::scm_repositories_view::RepositoriesView::new(cx),
             input_histories: Default::default(),
         }
@@ -151,6 +156,12 @@ impl Workbench {
         {
             self.refresh_scm_artifacts(handle, cx);
         }
+        // `artifactProvider` read by the view's repository autorun.
+        if method == "$updateSourceControl"
+            && let Some(handle) = args.first().and_then(Value::as_u64)
+        {
+            self.load_expanded_scm_artifacts(handle, cx);
+        }
         if !method.starts_with("$setInput") && !method.starts_with("$showValidation") {
             self.quick_diffs.generation += 1;
         }
@@ -183,6 +194,7 @@ impl Workbench {
         // scmViewService.ts `onDidRemoveRepository`: with none left shown the first repository shows, and the first
         // shown repository takes the removed one's focus.
         if method == "$unregisterSourceControl" {
+            self.eventually_finish_scm_loading(cx);
             self.scm.visible.retain(|visible| Some(*visible) != handle);
             if self.visible_scm_providers().is_empty() {
                 self.scm.visible.extend(self.scm_repositories().first().map(|provider| provider.handle));
@@ -204,6 +216,7 @@ impl Workbench {
     /// `$registerSourceControl`: the input box's text model (`createModelReference` of `inputBoxDocumentUri`, which
     /// the host then sees as a document) and the selection the host hears of for the first repository.
     fn scm_registered(&mut self, handle: u64, input_uri: Value, cx: &mut Context<Self>) {
+        self.eventually_finish_scm_loading(cx);
         if let Ok((scheme, path)) = uri_parts(&input_uri) {
             let document = TextDocument::from_text(scheme, &path, "", "utf8".into(), Some("scminput"), &self.languages, &self.settings.lock().unwrap());
             self.editors.open_model(document);
@@ -223,6 +236,25 @@ impl Workbench {
             self.focus_scm_repository(Some(handle));
         }
         self.restore_scm_input(handle, cx);
+        self.load_expanded_scm_artifacts(handle, cx);
+    }
+
+    /// scmViewService.ts `eventuallyFinishLoading` (`@debounce(5000)`): `didFinishLoadingRepositories` turns true 5 s
+    /// after the last repository came or went, and the Repositories view then expands a lone repository.
+    fn eventually_finish_scm_loading(&mut self, cx: &mut Context<Self>) {
+        if self.scm.finished_loading {
+            return;
+        }
+        self.scm.finish_loading = Some(cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.scm.finished_loading = true;
+                if !workbench.scm.repositories.has_view_state {
+                    workbench.expand_lone_scm_repository(cx);
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// scmViewService.ts `repositories`: every repository but hidden ones, in the sort key's order.

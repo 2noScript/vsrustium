@@ -22,6 +22,10 @@ pub struct RepositoriesView {
     /// The same in explorer mode, by `RepositoryTreeIdentityProvider` id: repositories and artifact groups start
     /// collapsed, artifact folders per `collapseByDefault`.
     explorer_toggled: HashSet<String>,
+    /// `scm.repositoriesViewState`'s expanded rows by tree id, which start expanded (`asTreeElement`), and whether it
+    /// was stored at all.
+    restored: HashSet<String>,
+    pub(super) has_view_state: bool,
     /// The last answers of `provideArtifactGroups` per repository and `provideArtifacts` per repository and group.
     artifact_groups: HashMap<u64, Vec<ArtifactGroup>>,
     artifacts: HashMap<(u64, String), Vec<Artifact>>,
@@ -43,6 +47,8 @@ impl RepositoriesView {
             focus: cx.focus_handle(),
             toggled: HashSet::new(),
             explorer_toggled: HashSet::new(),
+            restored: HashSet::new(),
+            has_view_state: false,
             artifact_groups: HashMap::new(),
             artifacts: HashMap::new(),
             requests: HashMap::new(),
@@ -107,6 +113,7 @@ fn range_selection(selection: &[usize], anchor: usize, clicked: usize) -> Vec<us
 }
 
 const NO_ROW: &str = "";
+const VIEW_STATE_KEY: &str = "scm.repositoriesViewState";
 
 fn repository_id(handle: u64) -> String {
     format!("repo:{handle}")
@@ -176,6 +183,7 @@ impl Workbench {
             self.commands.register(format!("workbench.scm.action.repositories.setSelectionMode.{mode}"), move |workbench, _, _, cx| {
                 workbench.update_setting("scm.repositories.selectionMode", json!(mode));
                 workbench.scm_selection_mode_changed();
+                workbench.scm_explorer_changed(cx);
                 cx.notify();
                 Outcome::done()
             });
@@ -293,8 +301,6 @@ impl Workbench {
     }
 
     /// A repository in explorer mode, its artifact groups once loaded and expanded, and their artifacts.
-    // shortcut: a lone repository does not expand on the setting change and expanded rows are not restored from
-    // `scm.repositoriesViewState`; port them with a workspace storage key for the tree's view state.
     fn push_explorer_rows<'a>(&'a self, provider: &'a Provider, rows: &mut Vec<RepositoryRow<'a>>) {
         let view = &self.scm.repositories;
         let groups = view.artifact_groups.get(&provider.handle);
@@ -367,7 +373,9 @@ impl Workbench {
             let label = if std::ptr::eq(last, node) { node.name.to_string() } else { path.clone() };
             // `collapseByDefault`: a folder whose one child is a folder without an artifact starts expanded.
             let folder_child = matches!(last.children.as_slice(), [child] if child.artifact.is_none());
-            let expanded = folder_child != self.scm.repositories.explorer_toggled.contains(&folder_id(provider.handle, &group.id, &path));
+            let id = folder_id(provider.handle, &group.id, &path);
+            let view = &self.scm.repositories;
+            let expanded = (folder_child || view.restored.contains(&id)) != view.explorer_toggled.contains(&id);
             rows.push(RepositoryRow::ArtifactFolder { provider, group, path: path.clone(), label, depth, expanded });
             if expanded {
                 self.push_artifact_nodes(tree, &last.children, &format!("{path}/"), depth + 1, false, rows);
@@ -378,7 +386,7 @@ impl Workbench {
     fn scm_repository_expanded(&self, handle: u64, depth: usize) -> bool {
         match self.scm_explorer_enabled() {
             true => self.scm.repositories.explorer_toggled.contains(&repository_id(handle)),
-            false => (depth == 0) != self.scm.repositories.toggled.contains(&handle),
+            false => (depth == 0 || self.scm.repositories.restored.contains(&repository_id(handle))) != self.scm.repositories.toggled.contains(&handle),
         }
     }
 
@@ -639,7 +647,10 @@ impl Workbench {
                 let list = answer.as_array().into_iter().flatten();
                 match group {
                     Some(group) => drop(view.artifacts.insert((handle, group), list.filter_map(Artifact::from_dto).collect())),
-                    None => drop(view.artifact_groups.insert(handle, list.filter_map(ArtifactGroup::from_dto).collect())),
+                    None => {
+                        view.artifact_groups.insert(handle, list.filter_map(ArtifactGroup::from_dto).collect());
+                        workbench.load_expanded_scm_artifacts(handle, cx);
+                    }
                 }
                 workbench.limit_scm_repositories_pane();
                 cx.notify();
@@ -666,6 +677,83 @@ impl Workbench {
         self.load_scm_artifacts(handle, None, cx);
         for group in groups {
             self.load_scm_artifacts(handle, Some(group), cx);
+        }
+    }
+
+    /// `refreshNode` of an expanded repository and its expanded groups in explorer mode: their children load once.
+    pub(super) fn load_expanded_scm_artifacts(&mut self, handle: u64, cx: &mut Context<Self>) {
+        let view = &self.scm.repositories;
+        let has_provider = self.scm.model.provider(handle).is_some_and(|provider| provider.has_artifact_provider);
+        if !has_provider || !self.scm_explorer_enabled() || !view.explorer_toggled.contains(&repository_id(handle)) {
+            return;
+        }
+        let Some(groups) = view.artifact_groups.get(&handle) else {
+            if !view.requests.contains_key(&repository_id(handle)) {
+                self.load_scm_artifacts(handle, None, cx);
+            }
+            return;
+        };
+        let unloaded: Vec<String> = groups
+            .iter()
+            .map(|group| group.id.clone())
+            .filter(|group| {
+                let id = group_id(handle, group);
+                view.explorer_toggled.contains(&id) && !view.requests.contains_key(&id) && !view.artifacts.contains_key(&(handle, group.clone()))
+            })
+            .collect();
+        for group in unloaded {
+            self.load_scm_artifacts(handle, Some(group), cx);
+        }
+    }
+
+    /// The `scm.repositories.explorer` handler's and the `didFinishLoadingRepositories` autorun's `tree.expand` of a
+    /// lone repository in explorer mode.
+    pub(super) fn expand_lone_scm_repository(&mut self, cx: &mut Context<Self>) {
+        let repositories = self.scm_repositories();
+        if !self.scm_explorer_enabled() || repositories.len() != 1 {
+            return;
+        }
+        let handle = repositories[0].handle;
+        if !self.scm.repositories.explorer_toggled.contains(&repository_id(handle)) {
+            self.toggle_scm_artifact_row(handle, None, repository_id(handle), cx);
+        }
+    }
+
+    /// `runOnChange(explorerEnabledConfig)`: the tree's rows load again and a lone repository expands.
+    pub(super) fn scm_explorer_changed(&mut self, cx: &mut Context<Self>) {
+        let handles: Vec<u64> = self.scm_repositories().iter().map(|provider| provider.handle).collect();
+        for handle in handles {
+            self.load_expanded_scm_artifacts(handle, cx);
+        }
+        self.expand_lone_scm_repository(cx);
+    }
+
+    /// `storeTreeViewState` on `onWillSaveState`: the expanded rows, and in explorer mode the expanded repositories and
+    /// groups under collapsed rows.
+    pub(super) fn store_scm_repositories_view_state(&self) {
+        let mut expanded: Vec<String> = self.scm_tree_keys().into_iter().filter(|key| key.expanded == Some(true)).map(|key| key.id).collect();
+        if self.scm_explorer_enabled() {
+            for id in &self.scm.repositories.explorer_toggled {
+                if !id.starts_with("artifactFolder:") && !expanded.contains(id) {
+                    expanded.push(id.clone());
+                }
+            }
+        }
+        self.workspace_storage.lock().unwrap().set(VIEW_STATE_KEY, json!({ "expanded": expanded }).to_string());
+    }
+
+    /// `loadTreeViewState`: a stored expanded row starts expanded, a repository or artifact group in explorer mode
+    /// through `collapseByDefault`.
+    pub(super) fn restore_scm_repositories_view_state(&mut self) {
+        let stored = self.workspace_storage.lock().unwrap().get(VIEW_STATE_KEY).and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let view = &mut self.scm.repositories;
+        view.has_view_state = stored.is_some();
+        let Some(stored) = stored else { return };
+        view.restored = stored["expanded"].as_array().into_iter().flatten().filter_map(|id| id.as_str()).map(String::from).collect();
+        for id in &view.restored {
+            if id.starts_with("repo:") || id.starts_with("artifactGroup:") {
+                view.explorer_toggled.insert(id.clone());
+            }
         }
     }
 

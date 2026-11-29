@@ -57,6 +57,7 @@ impl Workbench {
         self.restore_find_state();
         self.restore_search_history();
         self.restore_explorer_view_state();
+        self.restore_scm_repositories_view_state();
         self.restore_editor_view_states();
         self.restore_editor_part_state();
         // explorerView.ts: the view shown at startup runs `selectActiveFile(true)` for the restored editor.
