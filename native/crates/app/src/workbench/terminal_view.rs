@@ -104,6 +104,8 @@ pub struct TerminalView {
     pub(super) quick_fixes: super::terminal_quick_fix::TerminalQuickFixes,
     /// The link under the pointer and whether the link modifier is down.
     pub(super) hovered_link: Option<super::terminal_links::HoveredLink>,
+    /// The link whose hover shows: a click on the hover's link activates it (terminalLinkManager.ts `_showHover`).
+    pub(super) link_in_hover: Option<super::terminal_links::TerminalLink>,
     pub(super) link_modifier: bool,
     pub(super) extension_links: super::terminal_links::ExtensionLinks,
     /// The instances whose initial hint a key or a click dismissed for good.
@@ -121,6 +123,8 @@ pub(super) struct HostTerminals {
     pub command_events: bool,
     pub environment_collections: EnvironmentCollections,
     pub reported: HashMap<u32, super::terminal_host::Reported>,
+    /// `$registerProfileProvider`: the extension and profile id of each provider.
+    pub profile_providers: Vec<(String, String)>,
 }
 
 pub(super) struct Group {
@@ -134,12 +138,39 @@ pub(super) enum TerminalLocation {
     Editor,
 }
 
+/// A row of the profile picker.
+#[derive(Clone)]
+pub enum ProfilePick {
+    Shell(Profile),
+    Contributed(ContributedProfile),
+}
+
+impl ProfilePick {
+    /// `profileName`: what `terminal.integrated.defaultProfile.osx` names the profile by.
+    fn name(&self) -> &str {
+        match self {
+            ProfilePick::Shell(profile) => &profile.name,
+            ProfilePick::Contributed(profile) => &profile.title,
+        }
+    }
+}
+
+/// `IExtensionTerminalProfile`: an entry of an extension's `contributes.terminal.profiles`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContributedProfile {
+    pub extension_id: String,
+    pub id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+}
+
 /// What a terminal quick input does when it is accepted.
 #[derive(Clone)]
 pub enum TerminalInput {
     /// `TerminalProfileQuickpick`: create a terminal with the picked profile, in the editor area with `in_editor`, or
     /// make it the default.
-    Profiles { profiles: Vec<Profile>, set_default: bool, in_editor: bool },
+    Profiles { profiles: Vec<ProfilePick>, set_default: bool, in_editor: bool },
     /// `renameWithQuickPick` for an instance id.
     Rename(u32),
     /// `changeColor`'s picker: the standard color keys by handle, then Reset to default.
@@ -193,6 +224,7 @@ impl TerminalView {
             resize_overlay: None,
             quick_fixes: Default::default(),
             hovered_link: None,
+            link_in_hover: None,
             link_modifier: false,
             extension_links: Default::default(),
             initial_hint_dismissed: Default::default(),
@@ -536,6 +568,13 @@ impl Workbench {
     }
 
     fn create_terminal_with_cwd(&mut self, profile: Option<Profile>, split: bool, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if profile.is_none()
+            && let Some(contributed) = self.contributed_default_profile()
+        {
+            // TerminalLocation.Panel
+            let location = if split && self.terminal_view.active_instance_id().is_some() { json!({ "splitActiveTerminal": true }) } else { json!(1) };
+            return self.create_contributed_terminal(contributed, location, cwd, window, cx);
+        }
         let profile = profile.unwrap_or_else(|| self.default_terminal_profile());
         let parent = self.terminal_view.active_instance_id().filter(|_| split);
         let parent_cwd = match parent {
@@ -633,6 +672,76 @@ impl Workbench {
     fn terminal_profiles(&self) -> Vec<Profile> {
         let shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
         profiles::detect(&self.setting("terminal.integrated.profiles.osx"), &shells, std::env::var("PATH").ok().as_deref())
+    }
+
+    /// terminalProfileService.ts `contributedProfiles`: `contributes.terminal.profiles` with a string icon or none
+    /// (`hasValidTerminalIcon`), without the titles `terminal.integrated.profiles.osx` sets to null or a profile of
+    /// the user's takes.
+    pub(super) fn contributed_terminal_profiles(&self) -> Vec<ContributedProfile> {
+        let configured = self.setting("terminal.integrated.profiles.osx");
+        let available = self.terminal_profiles();
+        let mut contributed = Vec::new();
+        for extension in &self.extensions {
+            for profile in extension.description["contributes"]["terminal"]["profiles"].as_array().into_iter().flatten() {
+                let (Some(id), Some(title)) = (profile["id"].as_str(), profile["title"].as_str()) else { continue };
+                if !(profile["icon"].is_null() || profile["icon"].is_string()) || configured.get(title) == Some(&Value::Null) || available.iter().any(|profile| profile.name == title) {
+                    continue;
+                }
+                contributed.push(ContributedProfile {
+                    extension_id: extension.id.clone(),
+                    id: id.to_owned(),
+                    title: title.to_owned(),
+                    icon: profile["icon"].as_str().map(str::to_owned),
+                    color: profile["color"].as_str().map(str::to_owned),
+                });
+            }
+        }
+        contributed
+    }
+
+    /// `getContributedDefaultProfile`: the contributed profile `terminal.integrated.defaultProfile.osx` names.
+    fn contributed_default_profile(&self) -> Option<ContributedProfile> {
+        let default_name = self.setting("terminal.integrated.defaultProfile.osx");
+        self.contributed_terminal_profiles().into_iter().find(|profile| default_name == profile.title.as_str())
+    }
+
+    /// terminalService.ts `createContributedTerminalProfile`: the extension activates on `onTerminalProfile:<id>`,
+    /// then its provider creates the terminal through `$createContributedProfileTerminal`; the last panel terminal
+    /// becomes active after.
+    pub(super) fn create_contributed_terminal(&mut self, profile: ContributedProfile, location: Value, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let activation = self.host.activate_by_event(&format!("onTerminalProfile:{}", profile.id));
+        // An undefined option is no key over the RPC.
+        let mut options = json!({ "location": location });
+        for (key, value) in [("icon", profile.icon.clone()), ("color", profile.color.clone()), ("cwd", cwd.map(|cwd| cwd.to_string_lossy().into_owned()))] {
+            if let Some(value) = value {
+                options[key] = json!(value);
+            }
+        }
+        cx.spawn_in(window, async move |workbench, cx| {
+            let _ = activation.await;
+            let Ok(Some(answer)) = workbench.update(cx, |workbench, _| {
+                let registered = workbench.terminal_view.host.profile_providers.iter().any(|(extension, id)| extension.eq_ignore_ascii_case(&profile.extension_id) && *id == profile.id);
+                if !registered {
+                    workbench.notify_error(format!("No terminal profile provider registered for id \"{}\"", profile.id));
+                    return None;
+                }
+                Some(workbench.host.call("ExtHostTerminalService", "$createContributedProfileTerminal", vec![json!(profile.id), options]))
+            }) else {
+                return;
+            };
+            let answer = answer.await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                if let Ok(Err(error)) = answer {
+                    workbench.notify_error(error["message"].as_str().unwrap_or_default());
+                    return;
+                }
+                if let Some(&last) = workbench.terminal_view.group_instances().concat().last() {
+                    workbench.terminal_view.set_active(last);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// `getCwd`: `terminal.integrated.cwd` with its variables resolved, against the workspace folder, else the
@@ -887,33 +996,43 @@ impl Workbench {
         .detach();
     }
 
-    /// `TerminalProfileQuickpick.showAndGetResult`: configured profiles, then the detected ones, each list with the
-    /// profile `terminal.integrated.defaultProfile.osx` names first (`getDefaultProfileName`), then by name.
-    // shortcut: contributed profiles (`contributes.terminal.profiles`) are not listed; no built-in of the port has one.
+    /// `TerminalProfileQuickpick.showAndGetResult`: configured profiles, then the contributed ones, then the detected
+    /// ones, each list with the profile `terminal.integrated.defaultProfile.osx` names first (`getDefaultProfileName`),
+    /// then by name.
     fn show_terminal_profiles(&mut self, set_default: bool, in_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
         let default_name = self.setting("terminal.integrated.defaultProfile.osx").as_str().unwrap_or_default().to_owned();
         let (detected, configured): (Vec<Profile>, Vec<Profile>) = self.terminal_profiles().into_iter().partition(|profile| profile.auto_detected);
-        let sort = |mut profiles: Vec<Profile>| {
-            profiles.sort_by(|a, b| (b.name == default_name).cmp(&(a.name == default_name)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-            profiles
+        let sort = |mut picks: Vec<ProfilePick>| {
+            picks.sort_by(|a, b| (b.name() == default_name).cmp(&(a.name() == default_name)).then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase())));
+            picks
         };
+        let shell = |profiles: Vec<Profile>| sort(profiles.into_iter().map(ProfilePick::Shell).collect());
+        let contributed = sort(self.contributed_terminal_profiles().into_iter().map(ProfilePick::Contributed).collect());
         let mut entries = Vec::new();
         let mut picks = Vec::new();
-        for (separator, profiles) in [("profiles", sort(configured)), ("detected", sort(detected))] {
-            if profiles.is_empty() {
+        for (separator, section) in [("profiles", shell(configured)), ("contributed", contributed), ("detected", shell(detected))] {
+            if section.is_empty() && separator != "contributed" {
                 continue;
             }
             entries.push(Entry::Separator(Some(separator.into())));
-            for profile in profiles {
-                let configure = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Configure Terminal Profile".into()), ..Button::default() };
-                entries.push(Entry::Item(Item {
-                    handle: picks.len() as i64,
-                    label: format!("$({}) {}", profile.icon.as_deref().unwrap_or("terminal"), profile.name),
-                    description: Some(profile_description(&profile)),
-                    buttons: vec![configure],
-                    ..Item::default()
+            for pick in section {
+                let handle = picks.len() as i64;
+                entries.push(Entry::Item(match &pick {
+                    ProfilePick::Shell(profile) => Item {
+                        handle,
+                        label: format!("$({}) {}", profile.icon.as_deref().unwrap_or("terminal"), profile.name),
+                        description: Some(profile_description(profile)),
+                        buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Configure Terminal Profile".into()), ..Button::default() }],
+                        ..Item::default()
+                    },
+                    // `ThemeIcon.fromString` for `$(id)`, else `fromId`; an id with no icon falls back to `terminal`.
+                    ProfilePick::Contributed(profile) => {
+                        let icon = profile.icon.as_deref().map(|icon| icon.strip_prefix("$(").and_then(|icon| icon.strip_suffix(')')).unwrap_or(icon));
+                        let icon = icon.filter(|icon| crate::codicons::svg_path(&self.app_root, icon).exists()).unwrap_or("terminal");
+                        Item { handle, label: format!("$({icon}) {}", profile.title), ..Item::default() }
+                    }
                 }));
-                picks.push(profile);
+                picks.push(pick);
             }
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -980,14 +1099,16 @@ impl Workbench {
                 let picked = selected.map(|handle| profiles[handle as usize].clone());
                 self.hide_quick_input_by_id(id, window, cx);
                 match (picked, set_default) {
-                    (Some(profile), true) => self.update_setting("terminal.integrated.defaultProfile.osx", json!(profile.name)),
-                    (Some(profile), false) if in_editor => self.create_terminal_editor(Some(profile), super::terminal_editor::EditorTarget::Active, window, cx),
-                    (Some(profile), false) => self.create_terminal(Some(profile), false, window, cx),
+                    (Some(pick), true) => self.update_setting("terminal.integrated.defaultProfile.osx", json!(pick.name())),
+                    (Some(ProfilePick::Shell(profile)), false) if in_editor => self.create_terminal_editor(Some(profile), super::terminal_editor::EditorTarget::Active, window, cx),
+                    (Some(ProfilePick::Shell(profile)), false) => self.create_terminal(Some(profile), false, window, cx),
+                    // TerminalLocation.Editor or .Panel
+                    (Some(ProfilePick::Contributed(profile)), false) => self.create_contributed_terminal(profile, json!(if in_editor { 2 } else { 1 }), None, window, cx),
                     (None, _) => {}
                 }
             }
             (Event::TriggerItemButton(handle, _, _), TerminalInput::Profiles { profiles, .. }) => {
-                let profile = profiles[handle as usize].clone();
+                let ProfilePick::Shell(profile) = profiles[handle as usize].clone() else { return };
                 self.hide_quick_input_by_id(id, window, cx);
                 self.show_terminal_profile_name(profile, window, cx);
             }

@@ -321,3 +321,51 @@ fn a_terminal_editor_revives_with_its_history_after_a_restart(cx: &mut TestAppCo
         assert!(workbench.workspace_storage.lock().unwrap().get("terminal.integrated.bufferState").is_none(), "the buffers are revived once");
     });
 }
+
+/// terminalProfileQuickpick.ts's contributed section and terminalService.ts `createContributedTerminalProfile`: the
+/// pick activates the extension, asks its registered provider, and the terminal it creates opens where it was asked.
+#[gpui::test]
+fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    let is_profile_picker = |owner: &Owner| matches!(owner, Owner::Terminal(TerminalInput::Profiles { .. }));
+    let profiles = serde_json::json!([
+        { "id": "ext.shell", "title": "Ext Shell", "icon": "rocket" },
+        { "id": "ext.themed", "title": "Themed", "icon": { "light": "l.svg", "dark": "d.svg" } },
+    ]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let description = serde_json::json!({ "contributes": { "terminal": { "profiles": profiles } } });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "Pub.ext".into(), location: app_root.clone(), description });
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$registerProfileProvider".into(), args: vec![serde_json::json!("ext.shell"), serde_json::json!("Pub.ext")] };
+        drop(workbench.handle_terminal_request(register, window, cx));
+        workbench.execute_command("workbench.action.terminal.newWithProfile", Vec::new(), window, cx);
+        let picker = workbench.quick_inputs.find_id(is_profile_picker).expect("the profile picker shows");
+        let items = workbench.quick_inputs.get(picker).unwrap().items().to_vec();
+        let contributed = items.iter().position(|entry| matches!(entry, Entry::Separator(Some(label)) if label == "contributed")).expect("a contributed section");
+        // An icon of `{ light, dark }` strings is no URI, so `hasValidTerminalIcon` drops that profile.
+        let Entry::Item(item) = &items[contributed + 1] else { panic!("the contributed profile follows its separator") };
+        assert_eq!(item.label, "$(rocket) Ext Shell");
+        assert!(!items.iter().any(|entry| matches!(entry, Entry::Item(item) if item.label.contains("Themed"))));
+        workbench.quick_inputs.get_mut(picker).unwrap().set_selected_items(&[item.handle]);
+        workbench.terminal_input_event(picker, Event::Accept(false), window, cx);
+    });
+    cx.run_until_parked();
+    let activation = messages.try_iter().find(|message| message.method == "$activateByEvent" && message.args[0] == "onTerminalProfile:ext.shell").expect("the extension activates");
+    let _ = activation.reply.expect("a call").send(Ok(serde_json::Value::Null));
+    cx.run_until_parked();
+    let create = messages.try_iter().find(|message| message.method == "$createContributedProfileTerminal").expect("the provider is asked");
+    assert_eq!(create.args, [serde_json::json!("ext.shell"), serde_json::json!({ "icon": "rocket", "location": 1 })]);
+
+    // extHostTerminalService.ts `createTerminalFromOptions` answers with `$createTerminal`, here in the editor area.
+    workbench.update_in(cx, |workbench, window, cx| {
+        let config = serde_json::json!({ "name": "Ext Shell", "isExtensionCustomPtyTerminal": true, "location": 2 });
+        let request = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!("ext-1"), config] };
+        drop(workbench.handle_terminal_request(request, window, cx));
+        let id = workbench.active_terminal_editor().expect("TerminalLocation.Editor opens a terminal editor");
+        assert!(workbench.terminal_view.groups.is_empty());
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.ext_host_terminal_id.as_deref(), Some("ext-1"));
+    });
+}

@@ -1,6 +1,7 @@
 //! The proxy requests of MainThreadWorkspace: `$loadCertificates` (requestService.ts `loadCertificates`, the macOS
-//! keychain certificates proxyResolver.ts adds to the host's TLS connections) and `$lookupAuthorization`
-//! (auth.ts `ProxyAuthService`: credentials for a proxy that answered 407).
+//! keychain certificates proxyResolver.ts adds to the host's TLS connections), `$resolveProxy` and
+//! `$lookupKerberosAuthorization` (exthost::request), and `$lookupAuthorization` (auth.ts `ProxyAuthService`:
+//! credentials for a proxy that answered 407).
 
 use std::collections::HashMap;
 
@@ -30,6 +31,32 @@ impl Workbench {
         cx.background_executor()
             .spawn(async move {
                 let _ = sender.send(Ok(json!(read_mac_ca_certificates())));
+            })
+            .detach();
+        Outcome::Pending(receiver)
+    }
+
+    /// `$resolveProxy(url)`: off the UI thread, as the system settings may name a PAC script to fetch and run.
+    pub(crate) fn resolve_proxy(&self, url: &Value, cx: &mut gpui::Context<Self>) -> Outcome {
+        let url = url.as_str().unwrap_or_default().to_owned();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = sender.send(Ok(json!(exthost::request::resolve_proxy(&url))));
+            })
+            .detach();
+        Outcome::Pending(receiver)
+    }
+
+    /// `$lookupKerberosAuthorization(url)`, with requestService.ts `getConfigValue`'s user or default principal.
+    pub(crate) fn lookup_kerberos_authorization(&self, url: &Value, cx: &mut gpui::Context<Self>) -> Outcome {
+        let url = url.as_str().unwrap_or_default().to_owned();
+        let inspected = self.settings.lock().unwrap().configuration.inspect("http.proxyKerberosServicePrincipal", &Default::default());
+        let spn = inspected.user_local.value.or(inspected.default_value).and_then(|spn| spn.as_str().map(str::to_owned));
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = sender.send(Ok(json!(exthost::request::kerberos_authorization(&url, spn.as_deref()))));
             })
             .detach();
         Outcome::Pending(receiver)
