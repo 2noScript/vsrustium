@@ -548,6 +548,8 @@ pub struct Workbench {
     problems_quick_fixes: problems_quick_fix::ProblemsQuickFixes,
     /// scrollLocking.ts `paneInitialScrollTop`: each visible code editor's model id and its scroll position when tracked.
     locked_scroll_panes: Vec<(u32, crate::editor::Scroll)>,
+    /// quickPickPin.ts pins by storage key as this session last stored them, with the `id` storage drops.
+    session_pins: HashMap<String, Vec<Value>>,
     comments: comments::Comments,
     problems_focus: FocusHandle,
     refactor_preview: refactor_preview::RefactorPreview,
@@ -869,6 +871,7 @@ impl Workbench {
             problems: problems_view::ProblemsView::new(cx),
             problems_quick_fixes: Default::default(),
             locked_scroll_panes: Vec::new(),
+            session_pins: HashMap::new(),
             comments: comments::Comments::new(cx),
             problems_focus: cx.focus_handle(),
             refactor_preview: Default::default(),
