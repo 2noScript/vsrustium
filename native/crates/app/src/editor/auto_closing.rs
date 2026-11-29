@@ -376,6 +376,11 @@ impl OpenEditor {
         Some(close.clone())
     }
 
+    /// `getAutoClosedCharacters`: where each auto-closed char starts.
+    pub(super) fn auto_closed_characters(&self) -> Vec<Position> {
+        self.auto_closed.iter().flat_map(|action| action.characters.iter().map(|&(start, _)| start)).collect()
+    }
+
     /// `_validateAutoClosedActions`, after every cursor change.
     pub(super) fn validate_auto_closed(&mut self) {
         let mut selections: Vec<_> = self.selections.iter().map(|selection| (selection.start(), selection.end())).collect();

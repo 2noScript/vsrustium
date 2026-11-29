@@ -19,7 +19,7 @@ use crate::editor::{CaseTransform, ContentChanged, LineCommentKind, OpenEditor, 
 type EditorCommand = fn(&mut OpenEditor) -> Option<ContentChanged>;
 
 /// Cursor and edit commands: `EditorCommand`s, which run on the focused editor or else the active one.
-const EDITOR_COMMANDS: [(&str, EditorCommand); 34] = [
+const EDITOR_COMMANDS: [(&str, EditorCommand); 33] = [
     ("cursorLeft", |editor| { editor.move_horizontally(false, false); None }),
     ("cursorLeftSelect", |editor| { editor.move_horizontally(false, true); None }),
     ("cursorRight", |editor| { editor.move_horizontally(true, false); None }),
@@ -37,7 +37,6 @@ const EDITOR_COMMANDS: [(&str, EditorCommand); 34] = [
     ("cursorBottom", |editor| { editor.move_to_document_edge(true, false); None }),
     ("cursorBottomSelect", |editor| { editor.move_to_document_edge(true, true); None }),
     ("expandLineSelection", |editor| { editor.expand_line_selection(); None }),
-    ("deleteLeft", OpenEditor::delete_left),
     ("deleteRight", OpenEditor::delete_right),
     ("deleteAllLeft", OpenEditor::delete_all_left),
     ("deleteAllRight", OpenEditor::delete_all_right),
@@ -85,7 +84,7 @@ impl Workbench {
     pub(super) fn register_editor_commands(&mut self) {
         for (id, command) in EDITOR_COMMANDS {
             let edit = !id.starts_with("cursor") && id != "expandLineSelection";
-            let cursor_edit = matches!(id, "deleteLeft" | "deleteRight");
+            let cursor_edit = id == "deleteRight";
             self.commands.register(id, move |workbench, _, _, cx| {
                 if edit && workbench.edit_blocked(cursor_edit, cx) {
                     return Outcome::done();
@@ -93,6 +92,12 @@ impl Workbench {
                 workbench.run_on_active_editor(command, cx)
             });
         }
+        self.commands.register("deleteLeft", |workbench, _, _, cx| {
+            if workbench.edit_blocked(true, cx) {
+                return Outcome::done();
+            }
+            workbench.run_with_auto_closing(OpenEditor::delete_left, cx)
+        });
         self.register_word_commands();
         for (id, command) in INDENTING_EDITOR_COMMANDS {
             self.commands.register(id, move |workbench, _, _, cx| {
@@ -529,11 +534,15 @@ impl Workbench {
         Some((separators.to_string(), locales))
     }
 
-    /// `DeleteWordCommand.runEditorCommand` with the auto-closing settings and pairs of the editor's language.
-    /// The port does not auto-close typed brackets, so no cursor has auto-closed characters.
+    /// `DeleteWordCommand.runEditorCommand`.
     fn run_word_delete(&mut self, word_delete: WordDelete, id: &'static str, cx: &mut Context<Self>) -> Outcome {
         let Some(classifier) = self.word_classifier(false) else { return Outcome::done() };
-        let editor = self.editors.active().expect("word_classifier found it");
+        self.run_with_auto_closing(|editor, auto_closing| editor.delete_word(&classifier, auto_closing, word_delete, id), cx)
+    }
+
+    /// Runs `command` on the active editor with the auto-closing settings and pairs of its language.
+    fn run_with_auto_closing(&mut self, command: impl FnOnce(&mut OpenEditor, &AutoClosing) -> Option<ContentChanged>, cx: &mut Context<Self>) -> Outcome {
+        let Some(editor) = self.editors.active() else { return Outcome::done() };
         let (resource, language) = (editor.document().path.clone(), editor.document().language_id.clone());
         let overrides = Overrides { resource: Some(&resource), override_identifier: Some(&language) };
         let settings = self.settings.lock().unwrap();
@@ -542,8 +551,8 @@ impl Workbench {
         drop(settings);
         let language = editor.document().language_id.clone();
         let pairs = self.languages.rules(&language).map(|rules| rules.auto_closing_pairs.clone()).unwrap_or_default();
-        let auto_closing = AutoClosing { delete: &delete, brackets: &brackets, quotes: &quotes, pairs: &pairs, auto_closed: &[] };
-        self.run_on_active_editor(|editor| editor.delete_word(&classifier, &auto_closing, word_delete, id), cx)
+        let auto_closing = AutoClosing { delete: &delete, brackets: &brackets, quotes: &quotes, pairs: &pairs };
+        self.run_on_active_editor(|editor| command(editor, &auto_closing), cx)
     }
 
     /// Runs an editor command, then tells the host and scrolls the cursor into view as a key press does.
