@@ -155,6 +155,7 @@ impl Workbench {
         let trusted = self.user_trusted_publishers();
         let gallery = self.gallery();
         let download_gallery = self.gallery();
+        let installed_extensions = self.extensions.clone();
         let lookup = cx.background_executor().spawn(async move {
             if builtin {
                 anyhow::bail!("The extension '{id}' cannot be installed because it was not found.");
@@ -175,13 +176,24 @@ impl Workbench {
                     anyhow::bail!(super::trusted_publishers::CANCELED);
                 }
                 let gallery = download_gallery;
-                cx.background_executor().spawn(async move { gallery.download(&extension, operation, &downloads, verify_signature).map(|vsix| (vsix, extension)) }).await
+                cx.background_executor()
+                    .spawn(async move {
+                        // `installExtensions`: the dependencies and pack members install before the extension.
+                        let mut jobs = Vec::new();
+                        for other in gallery.dependencies_and_packs(&extension.id, &extension.dependencies, &extension.extension_pack, &installed_extensions, pre_release)? {
+                            jobs.push(Job::InstallGallery(gallery.download(&other, Operation::Install, &downloads, verify_signature)?, Box::new(other)));
+                        }
+                        let publisher = (extension.publisher.clone(), extension.publisher_display_name.clone());
+                        jobs.push(Job::InstallGallery(gallery.download(&extension, operation, &downloads, verify_signature)?, Box::new(extension)));
+                        Ok((jobs, publisher))
+                    })
+                    .await
             };
             let installed = match download.await {
-                Ok((vsix, extension)) => workbench.update(cx, |workbench, cx| {
+                Ok((jobs, publisher)) => workbench.update(cx, |workbench, cx| {
                     // `onProfileAwareDidInstallExtensions`: a gallery install trusts its publisher.
-                    workbench.trust_publishers(&[(extension.publisher.clone(), extension.publisher_display_name.clone())]);
-                    workbench.run_extension_jobs(vec![Job::InstallGallery(vsix, Box::new(extension))], None, cx, |error| error)
+                    workbench.trust_publishers(&[publisher]);
+                    workbench.run_extension_jobs(jobs, None, cx, |error| error)
                 }),
                 Err(error) => workbench.update(cx, |workbench, cx| {
                     let error = format!("{error:#}");

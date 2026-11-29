@@ -181,3 +181,65 @@ fn verification_failures_refuse_the_install() {
     assert_eq!(check_verification(Some(VerificationCode::NotSigned), false).unwrap_err().to_string(), "Signature verification failed with 'NotSigned' error.");
     assert!(check_verification(Some(VerificationCode::EntryIsTampered), false).is_err());
 }
+
+/// vscode-yaml republished as `id` with these `extensionDependencies` and `extensionPack` in every version.
+fn gallery_entry(id: &str, dependencies: &[&str], pack: &[&str]) -> Value {
+    let mut raw: Value = serde_json::from_str(VSCODE_YAML).unwrap();
+    let (publisher, name) = id.split_once('.').unwrap();
+    raw["publisher"]["publisherName"] = publisher.into();
+    raw["extensionName"] = name.into();
+    raw["extensionId"] = format!("uuid-{id}").into();
+    for version in raw["versions"].as_array_mut().unwrap() {
+        let properties = version["properties"].as_array_mut().unwrap();
+        properties.retain(|property| !property["key"].as_str().unwrap().starts_with("Microsoft.VisualStudio.Code.Extension"));
+        properties.push(json!({ "key": "Microsoft.VisualStudio.Code.ExtensionDependencies", "value": dependencies.join(",") }));
+        properties.push(json!({ "key": "Microsoft.VisualStudio.Code.ExtensionPack", "value": pack.join(",") }));
+    }
+    raw
+}
+
+/// A gallery on localhost that answers each query with the `entries` whose id the query names, by name or by uuid.
+fn serve_gallery(entries: Vec<(String, Value)>) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let query = String::from_utf8_lossy(&body).to_lowercase();
+            let named: Vec<&Value> = entries.iter().filter(|(id, _)| query.contains(id.as_str())).map(|(_, entry)| entry).collect();
+            let body = json!({ "results": [{ "extensions": named, "resultMetadata": [{ "metadataType": "ResultCount", "metadataItems": [{ "name": "TotalCount", "count": named.len() }] }] }] }).to_string();
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            reader.into_inner().write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    url
+}
+
+/// abstractExtensionManagementService.ts `getAllDepsAndPackExtensions`: dependencies and pack members, recursively,
+/// in query order, without the installed ones.
+#[test]
+fn dependencies_and_packs_come_along_recursively() {
+    let entries = [("a.dep", vec!["a.leaf"], vec![]), ("a.member", vec![], vec!["a.dep"]), ("a.installed", vec![], vec![]), ("a.leaf", vec![], vec![])];
+    let entries = entries.into_iter().map(|(id, dependencies, pack)| (id.to_owned(), gallery_entry(id, &dependencies, &pack))).collect();
+    let gallery = Gallery { service_url: serve_gallery(entries), product_version: "1.147.0".into() };
+    let installed = [ScannedExtension { id: "a.installed".into(), location: PathBuf::new(), description: json!({}) }];
+    let found = gallery.dependencies_and_packs("a.root", &["a.dep".into()], &["a.member".into(), "a.installed".into()], &installed, false).unwrap();
+    let ids: Vec<&str> = found.iter().map(|extension| extension.id.as_str()).collect();
+    assert_eq!(ids, ["a.dep", "a.leaf", "a.member"]);
+}

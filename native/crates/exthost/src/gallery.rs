@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::extension_validator::{is_engine_valid, semver_version};
 use crate::request::{Request, Response, request};
+use crate::scan::ScannedExtension;
 use crate::sign::{VerificationCode, verify};
 use crate::zip::Archive;
 
@@ -338,6 +339,65 @@ impl Gallery {
                 None => bail!("The extension '{id}' cannot be installed because it was not found."),
             }
         };
+        self.checked_compatible(extension, version.is_some(), pre_release)
+    }
+
+    /// `getAllDepsAndPackExtensions`: the gallery extensions an install of `id` brings along, its dependencies and
+    /// its pack members that are new, recursively, without the `installed` ones (built-ins included). A dependency that
+    /// cannot be installed fails the install; a pack member that cannot is skipped.
+    pub fn dependencies_and_packs(&self, id: &str, dependencies: &[String], pack: &[String], installed: &[ScannedExtension], pre_release: bool) -> anyhow::Result<Vec<GalleryExtension>> {
+        let mut known = Vec::new();
+        let mut found = Vec::new();
+        self.collect_dependencies_and_packs(id, dependencies, pack, installed, pre_release, &mut known, &mut found)?;
+        let mut distinct: Vec<GalleryExtension> = Vec::new();
+        for extension in found {
+            let is_installed = installed.iter().any(|other| other.id.eq_ignore_ascii_case(&extension.id));
+            if !is_installed && !distinct.iter().any(|other| other.id.eq_ignore_ascii_case(&extension.id)) {
+                distinct.push(extension);
+            }
+        }
+        Ok(distinct)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_dependencies_and_packs(&self, id: &str, dependencies: &[String], pack: &[String], installed: &[ScannedExtension], pre_release: bool, known: &mut Vec<String>, found: &mut Vec<GalleryExtension>) -> anyhow::Result<()> {
+        known.push(id.to_lowercase());
+        let dependencies: Vec<&String> = dependencies.iter().filter(|dependency| !installed.iter().any(|other| other.id.eq_ignore_ascii_case(dependency))).collect();
+        let existing = installed.iter().find(|other| other.id.eq_ignore_ascii_case(id));
+        let existing_pack: Vec<&str> = existing.and_then(|existing| existing.description["extensionPack"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect();
+        let mut ids: Vec<String> = dependencies.iter().map(|dependency| dependency.to_string()).collect();
+        for member in pack {
+            if !existing_pack.iter().any(|old| old.eq_ignore_ascii_case(member)) && !ids.iter().any(|other| other.eq_ignore_ascii_case(member)) {
+                ids.push(member.clone());
+            }
+        }
+        ids.retain(|id| !known.contains(&id.to_lowercase()));
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let infos: Vec<ExtensionInfo> = ids.into_iter().map(|id| ExtensionInfo { id, pre_release, ..ExtensionInfo::default() }).collect();
+        for extension in self.get_extensions(&infos, false)? {
+            if known.contains(&extension.id.to_lowercase()) {
+                continue;
+            }
+            let is_dependency = dependencies.iter().any(|dependency| dependency.eq_ignore_ascii_case(&extension.id));
+            let compatible = match self.checked_compatible(extension, false, pre_release) {
+                Ok(compatible) => compatible,
+                Err(error) if !is_dependency => {
+                    eprintln!("[extensions] Skipping the packed extension as it cannot be installed: {error:#}");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let (id, dependencies, pack) = (compatible.id.clone(), compatible.dependencies.clone(), compatible.extension_pack.clone());
+            found.push(compatible);
+            self.collect_dependencies_and_packs(&id, &dependencies, &pack, installed, pre_release, known, found)?;
+        }
+        Ok(())
+    }
+
+    /// `checkAndGetCompatibleVersion`: `extension` or its latest version this product can install.
+    fn checked_compatible(&self, extension: GalleryExtension, same_version: bool, pre_release: bool) -> anyhow::Result<GalleryExtension> {
         if extension.blocked {
             bail!("{BLOCKED_MESSAGE}");
         }
@@ -345,7 +405,7 @@ impl Gallery {
         if !all.iter().any(|platform| is_target_platform_compatible(platform, all, CURRENT_TARGET_PLATFORM)) {
             bail!("The '{}' extension is not available in {} for the {} platform.", extension.id, crate::product_name(), target_platform_label(CURRENT_TARGET_PLATFORM));
         }
-        let compatible = self.compatible_version(&extension, version.is_some(), pre_release)?;
+        let compatible = self.compatible_version(&extension, same_version, pre_release)?;
         let Some(compatible) = compatible else {
             if !pre_release && extension.has_pre_release_version && extension.is_pre_release_version {
                 bail!("Can't install release version of '{}' extension because it has no release version.", extension.display_name_or_id());
