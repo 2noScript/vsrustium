@@ -1050,7 +1050,8 @@ fn custom_editor_contributions(extensions: &[exthost::scan::ScannedExtension]) -
     contributions
 }
 
-/// notebookServiceImpl.ts `_registerContributionPoint`: each notebook type is an editor, `default` unless it says otherwise.
+/// notebookServiceImpl.ts `_registerContributionPoint`: each notebook type is an editor, `default` unless it says otherwise;
+/// the first contribution of a type wins.
 fn notebook_contributions(extensions: &[exthost::scan::ScannedExtension]) -> Vec<Contribution> {
     let mut contributions = Vec::new();
     for extension in extensions {
@@ -1059,7 +1060,11 @@ fn notebook_contributions(extensions: &[exthost::scan::ScannedExtension]) -> Vec
             false => extension.description["displayName"].as_str().map_or(extension.id.clone(), str::to_owned),
         };
         for contribution in extension.description["contributes"]["notebooks"].as_array().into_iter().flatten() {
-            contributions.extend(notebook_contribution(contribution["type"].as_str(), contribution, &contribution["selector"], &provider));
+            let view_type = contribution["type"].as_str();
+            if contributions.iter().any(|known: &Contribution| Some(known.view_type.as_str()) == view_type) {
+                continue;
+            }
+            contributions.extend(notebook_contribution(view_type, contribution, &contribution["selector"], &provider));
         }
     }
     contributions
@@ -1100,6 +1105,14 @@ mod tests {
         assert_eq!(ranks(true), [RANK_DEFAULT, 1, RANK_BUILTIN, 0]);
         let contributions = custom_editor_contributions(&[extension(false, editors)]);
         assert_eq!((contributions[1].provider.as_str(), contributions[1].patterns.len()), ("Hex", 2));
+    }
+
+    /// notebookServiceImpl.ts `_setupHandler`: a notebook type already contributed is not registered again.
+    #[test]
+    fn the_first_notebook_contribution_of_a_type_wins() {
+        let notebooks = |name: &str| ScannedExtension { id: name.into(), location: PathBuf::new(), description: json!({ "displayName": name, "contributes": { "notebooks": [{ "type": "nb", "displayName": name }] } }) };
+        let contributions = notebook_contributions(&[notebooks("First"), notebooks("Second")]);
+        assert_eq!(contributions.iter().map(|contribution| contribution.provider.as_str()).collect::<Vec<_>>(), ["First"]);
     }
 
     #[test]

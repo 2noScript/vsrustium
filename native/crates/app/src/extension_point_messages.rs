@@ -18,6 +18,46 @@ pub fn report(extensions: &[ScannedExtension]) {
     semantic_token_types_and_modifiers(extensions, "semanticTokenTypes", "semanticTokenType");
     semantic_token_types_and_modifiers(extensions, "semanticTokenModifiers", "semanticTokenModifier");
     semantic_token_scopes(extensions);
+    notebooks(extensions);
+}
+
+/// notebookServiceImpl.ts: the `notebooks` handler of `_setupHandler` (the first contribution of a type wins), and
+/// the `notebookRenderer` and `notebookPreload` handlers, the latter only with the `contribNotebookStaticPreloads` proposal.
+fn notebooks(extensions: &[ScannedExtension]) {
+    let mut types = Vec::new();
+    for extension in extensions {
+        let report = |message: String| crate::perf::extension_point_message(&extension.id, Severity::Error, message);
+        let contributes = &extension.description["contributes"];
+        for notebook in contributes["notebooks"].as_array().into_iter().flatten() {
+            if !truthy(notebook.get("type")) {
+                report("Notebook does not specify type-property".into());
+                continue;
+            }
+            let view_type = crate::contextkey::js_string(notebook.get("type"));
+            if types.contains(&view_type) {
+                report(format!("Notebook type '{view_type}' already used"));
+                continue;
+            }
+            types.push(view_type);
+        }
+        for renderer in contributes["notebookRenderer"].as_array().into_iter().flatten() {
+            if !truthy(renderer.get("entrypoint")) {
+                report("Notebook renderer does not specify entry point".into());
+            } else if !truthy(renderer.get("id")) {
+                report("Notebook renderer does not specify id-property".into());
+            }
+        }
+        if !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|proposal| proposal == "contribNotebookStaticPreloads")) {
+            continue;
+        }
+        for preload in contributes["notebookPreload"].as_array().into_iter().flatten() {
+            if !truthy(preload.get("entrypoint")) {
+                report("Notebook preload does not specify entry point".into());
+            } else if !truthy(preload.get("type")) {
+                report("Notebook preload does not specify type-property".into());
+            }
+        }
+    }
 }
 
 /// tokenClassificationExtensionPoint.ts `tokenTypeExtPoint` and `tokenModifierExtPoint` handlers with `validateTypeOrModifier`.
@@ -350,5 +390,29 @@ mod tests {
             "'configuration.semanticTokenModifier' must be an array",
             "'configuration.semanticTokenScopes' must be an array",
         ]);
+    }
+
+    #[test]
+    fn invalid_notebook_contributions_are_extension_messages() {
+        let mut preloads = extension("test.notebook-preloads", json!({ "notebookPreload": [{ "type": "a" }, { "entrypoint": "p.js" }, { "entrypoint": "p.js", "type": "a" }] }));
+        preloads.description["enabledApiProposals"] = json!(["contribNotebookStaticPreloads"]);
+        report(&[
+            extension("test.notebooks-first", json!({ "notebooks": [{ "type": "nb" }] })),
+            extension("test.notebooks", json!({
+                "notebooks": [{ "displayName": "x" }, { "type": "" }, { "type": "nb" }, { "type": "other" }],
+                "notebookRenderer": [{ "id": "r" }, { "entrypoint": "r.js" }, { "entrypoint": { "path": "r.js" }, "id": "r" }],
+                "notebookPreload": [{ "type": "a" }],
+            })),
+            preloads,
+        ]);
+        let messages = |id: &str| crate::perf::messages(id).into_iter().map(|(_, message)| message).collect::<Vec<_>>();
+        assert_eq!(messages("test.notebooks-first"), Vec::<String>::new());
+        assert_eq!(messages("test.notebooks"), [
+            "Notebook does not specify type-property",
+            "Notebook type 'nb' already used",
+            "Notebook renderer does not specify entry point",
+            "Notebook renderer does not specify id-property",
+        ]);
+        assert_eq!(messages("test.notebook-preloads"), ["Notebook preload does not specify entry point", "Notebook preload does not specify type-property"]);
     }
 }

@@ -312,6 +312,9 @@ impl Workbench {
         for extension in &self.extensions {
             for contribution in extension.description["contributes"]["notebooks"].as_array().into_iter().flatten() {
                 let Some(view_type) = contribution["type"].as_str() else { continue };
+                if types.iter().any(|kind: &NotebookType| kind.view_type == view_type) {
+                    continue;
+                }
                 let selectors = contribution["selector"].as_array().cloned().unwrap_or_default();
                 types.push(NotebookType {
                     view_type: view_type.to_owned(),
