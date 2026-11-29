@@ -2254,6 +2254,7 @@ mod tests {
 
         cx.simulate_keystrokes("right cmd-k cmd-b");
         assert_eq!(state(cx).0, Some(Position::new(0, 1)), "editor.action.setSelectionAnchor");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.accessibility.alert.clone().unwrap().0), "Anchor set at 1:2");
         cx.simulate_input("ab");
         assert_eq!(state(cx).0, Some(Position::new(0, 3)), "typing at the anchor pushes it");
         cx.simulate_keystrokes("escape");

@@ -196,10 +196,11 @@ impl Workbench {
                 false => workbench.run_in_place_replace(up, cx),
             });
         }
-        // shortcut: GPUI has no screen reader announcements, so "Anchor set at {0}:{1}" is not read out; add one with them.
         self.commands.register("editor.action.setSelectionAnchor", |workbench, _, _, cx| {
             if let Some(editor) = workbench.editors.active_mut() {
                 editor.set_selection_anchor();
+                let position = editor.selection().head;
+                workbench.aria_alert(&format!("Anchor set at {}:{}", position.line + 1, position.column + 1));
                 cx.notify();
             }
             Outcome::done()
