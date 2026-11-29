@@ -145,8 +145,8 @@ impl Workbench {
         match decision {
             Some(StartupEditor::WelcomePage) => self.open_welcome_page(true, window, cx),
             Some(StartupEditor::Readme) => self.open_readme(window, cx),
-            // shortcut: the port has no terminal editors (`workbench.action.createTerminalEditor`); port with them.
-            Some(StartupEditor::Terminal) | None => {}
+            Some(StartupEditor::Terminal) => drop(self.execute_command("workbench.action.createTerminalEditor", Vec::new(), window, cx)),
+            None => {}
         }
     }
 
@@ -1674,5 +1674,23 @@ mod tests {
         assert_eq!(run(1200., cx), (2, false), "wide: a group beside the page");
         let page_group = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order()[0]);
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.group_active_tab(page_group).unwrap().document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH))));
+    }
+
+    /// startupPage.ts `run`: `workbench.startupEditor` `terminal` opens a terminal editor.
+    #[gpui::test]
+    fn the_terminal_startup_editor_opens_a_terminal_editor(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let user = std::env::temp_dir().join(format!("code-gpui-startup-terminal-{}", std::process::id())).join("User");
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None);
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.settings.lock().unwrap().update_value_derived("workbench.startupEditor", Some(&json!("terminal"))).unwrap();
+            workbench.run_startup_page(false, window, cx);
+        });
+        cx.run_until_parked();
+        let scheme = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().scheme.clone()));
+        assert_eq!(scheme.as_deref(), Some(super::super::terminal_editor::TERMINAL_EDITOR_SCHEME));
     }
 }
