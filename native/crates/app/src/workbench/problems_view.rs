@@ -694,7 +694,7 @@ impl Workbench {
                 more_filters_checked: self.problems.more_filters(),
                 badge: (total != shown && total != 0).then(|| format!("Showing {shown} of {total}")),
                 menu_bounds: self.problems.menu_bounds.clone(),
-                show_menu: Workbench::show_problems_filter_menu,
+                show_menu: Some(Workbench::show_problems_filter_menu),
             },
             cx,
         )

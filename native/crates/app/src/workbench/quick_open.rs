@@ -63,6 +63,7 @@ impl Workbench {
         self.reveal_active_file();
         self.restore_debug_state();
         self.restore_problems_state();
+        self.restore_debug_console_state();
         self.restore_outline_state();
     }
 

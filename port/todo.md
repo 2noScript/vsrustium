@@ -70,12 +70,11 @@ Ledger wording:
 
 ## Gap audit: views
 
-- [ ] debug_console.rs:35 filter box and session picker (contrib/debug) M
-- [ ] Debug console history across windows (contrib/debug) S
+- [ ] Restart (`workbench.action.debug.restart`, a `terminated` event with `restart`) starts a new session; debugService.ts `restartSession` relaunches the same session object, so its Debug Console output stays in the same console (contrib/debug) M
 - [ ] Disassembly view (contrib/debug) L
 - [ ] extensionHost launch type (contrib/debug) L
-- [ ] processExplorer: Debug entry (`debug.startFromConfig`) (contrib/processExplorer) S
-- [ ] Debug notes: configurationResolver "not merged", hover/inline values "wait m13", Testing badge "waits m11": likely class 1, prove
+- [ ] Debug hover and inline values: debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) are not ported (contrib/debug) L
+- [ ] Testing view count badge: testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) is not ported (contrib/testing) M
 - [ ] testing_service.rs:235 workspace trust prompt (contrib/testing) S
 - [ ] task_service.rs:394 Tasks output channel; :601 `${selectedText}` (contrib/tasks, configurationResolver) S
 - [ ] timeline_view.rs:354 pageSize from view height (contrib/timeline) S
@@ -108,10 +107,8 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 - [ ] workbench/services/workspaces: workspace_editing.rs:243 window reopens in place L; :379 S
 - [ ] workbench/contrib/url: opener.rs:268 fromWorkspace S
 - [ ] workbench/services/preferences: side-by-side editor type for custom editors and media, copied/reopened opens as primary, host sees primary only M
-- [ ] Callers landed, port now: welcome_page.rs:1426 (`onView:` for panel and auxiliary bar views) S
-- [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; walkthrough_part.rs:324; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; language_status.rs:525; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; welcome_page.rs:207, :1469; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
+- [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; walkthrough_part.rs:324; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; language_status.rs:525; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
 - [ ] Large: modal_editor_group.rs:25 and keybindings_editor_view.rs:1009 editor pane registry; references_peek.rs:67 embedded editor preview; terminal_editor.rs:249 panel terminal persistence; extension_editor.rs:485 feature tables; proxy_auth.rs:48 proxy login dialog
-- [ ] Need hover.rs (after the item-focus session): hover.rs:720; language_status.rs:243, :294
 Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs:928, search_editor_view.rs:436 (dotted borders); context_menu.rs:406, quick_input_view.rs:420 (transforms); middle_scroll.rs:77 (all-scroll cursor); dialog_view.rs:285; settings_editor_view.rs:1451; search_editor_view.rs:487 (screen reader alert); localization.rs:260.
 Class 4: editor_group_watermark.rs:69 (chat); workspace_trust_view.rs:53 (branding); release_notes.rs:5 (GitHub release feed).
 
