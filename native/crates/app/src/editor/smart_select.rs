@@ -98,7 +98,7 @@ impl OpenEditor {
             None => self.document().tokens.pairs(languages, lines, &self.document().language_id).brackets,
         };
         let brackets = char_brackets(lines, &brackets);
-        let word_pattern = languages.rules(&self.document().language_id).and_then(|rules| rules.word_pattern.as_ref());
+        let word_pattern = languages.rules(&self.document().language_id).and_then(|rules| rules.word_pattern.as_deref());
         let mut all = Vec::new();
         for (index, &position) in positions.iter().enumerate() {
             let raw = match provided {

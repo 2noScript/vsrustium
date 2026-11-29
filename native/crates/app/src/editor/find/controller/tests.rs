@@ -105,6 +105,19 @@ fn search_string_with_multiline_selection() {
     }
 }
 
+/// The seed keeps the model's "\r\n" while the search runs on LF text, so the reference finds no match
+/// (Cmd+E over two lines of a CRLF file shows "No results").
+#[test]
+fn a_multiline_seed_takes_the_model_eol() {
+    let mut editor = editor("ab\ncd\nab\ncd", "\r\n");
+    select(&mut editor, [3, 1, 4, 3]);
+    assert_eq!(selection_search_string(&editor, &classifier(), Seed::Multiple, false).as_deref(), Some("ab\r\ncd"));
+    let mut controller = new_controller(QueryOptions::default());
+    controller.start_find_with_selection(&mut editor, VIEWPORT);
+    assert_eq!(controller.state.search_string, "ab\r\ncd");
+    assert_eq!(controller.state.matches_count, 0);
+}
+
 fn global_find_clipboard_controller() -> FindController {
     FindController::new(FindOptions { global_find_clipboard: true, ..Default::default() }, QueryOptions::default())
 }

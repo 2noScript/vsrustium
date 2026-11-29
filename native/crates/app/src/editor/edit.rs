@@ -345,8 +345,8 @@ impl OpenEditor {
         let (start, end) = (selection.start(), selection.end());
         let document = self.document();
         let text = &document.lines[start.line];
-        // shortcut: DEFAULT_WORD_REGEXP, not the language's wordPattern; OpenEditor has no Languages to read it from.
-        let word = super::smart_select::pattern_word_at(&super::in_place_replace::DEFAULT_WORD_REGEXP, text, start.column).filter(|word| start.line == end.line && word.start <= start.column && end.column <= word.end);
+        let word_pattern = document.word_pattern.as_deref().unwrap_or(&super::in_place_replace::DEFAULT_WORD_REGEXP);
+        let word = super::smart_select::pattern_word_at(word_pattern, text, start.column).filter(|word| start.line == end.line && word.start <= start.column && end.column <= word.end);
         let highlights = match word {
             Some(range) => super::word_occurrences(&document.lines, &text.chars().skip(range.start).take(range.len()).collect::<String>()),
             None => Vec::new(),
@@ -1473,6 +1473,7 @@ pub(super) mod tests {
             indentation: Indentation { tab_size: 4, indent_size: None, insert_spaces: true },
             off_side: false,
             folding_markers: None,
+            word_pattern: None,
             block_comment: None,
             tokens: Default::default(),
             too_large_for_tokenization: false,
