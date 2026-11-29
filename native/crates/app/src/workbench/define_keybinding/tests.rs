@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
@@ -40,7 +40,7 @@ fn keys_the_layout_cannot_type_are_errors_and_odd_spellings_info() {
     // German: no key types `;` on its own, the semicolon is Shift+Comma.
     let german = json!({ "Comma": { "value": ",", "withShift": ";", "withAltGr": "", "withShiftAltGr": "" } });
     // `;` is Shift+Comma there, so the key string is not what the layout shows (`isWYSIWYG` false).
-    assert_eq!(key_mark("cmd+;", &german), Some((false, "⇧⌘, for your current keyboard layout.".into())));
+    assert_eq!(key_mark("cmd+;", &german), Some((false, "**⇧⌘,** for your current keyboard layout.".into())));
     assert_eq!(key_mark("cmd+[", &german).map(|(error, _)| error), Some(true));
     assert_eq!(key_mark("cmd+oem_1", &us).map(|(error, _)| error), Some(false), "abnt_ and oem_ names are always info");
 }
@@ -61,17 +61,16 @@ fn each_key_string_of_the_array_is_marked_where_it_stands() {
     assert_eq!(found, vec![(1, 10..21, true), (3, 26..37, false)]);
 }
 
-#[gpui::test]
-fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut TestAppContext) {
+/// A workbench over `User/keybindings.json` holding `text` in a temp dir named after `name`.
+fn keybindings_workbench<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, PathBuf, PathBuf) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-define-keybinding-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("User/keybindings.json");
-    std::fs::write(&file, "[\n]").unwrap();
-    std::fs::write(dir.join("other.json"), "[\n]").unwrap();
+    std::fs::write(&file, text).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(
@@ -87,6 +86,37 @@ fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut Test
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.clone());
         workbench
     });
+    (workbench, cx, dir, file)
+}
+
+/// keybindingsEditorContribution.ts `_createDecoration`: the mark's `hoverMessage` shows in the editor hover.
+#[gpui::test]
+fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, file) = keybindings_workbench(cx, "keybinding-mark-hover", "[{ \"key\": \"cmd+nokey\" }]");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
+    cx.executor().advance_clock(super::MARKS_DELAY);
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(0, 12))]);
+        workbench.show_content_hover_at_cursor(false, cx);
+    });
+    cx.run_until_parked();
+    let values = workbench.read_with(cx, |workbench, _| {
+        let shown = workbench.content_hover.shown.as_ref().expect("the hover shows");
+        let contents = shown.parts.iter().map(|part| match &part.content {
+            crate::workbench::content_hover::PartContent::Markdown(contents) => contents[0]["value"].clone(),
+            _ => Value::Null,
+        });
+        contents.collect::<Vec<_>>()
+    });
+    assert_eq!(values, vec![json!("You won't be able to produce this key combination under your current keyboard layout.")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, file) = keybindings_workbench(cx, "define-keybinding", "[\n]");
+    std::fs::write(dir.join("other.json"), "[\n]").unwrap();
     let resource = crate::editor::uri_string(files::user_data::SCHEME, &file);
     workbench.read_with(cx, |workbench, _| {
         let default = workbench.keybindings.defaults.iter().find(|item| item.command == DEFINE_KEYBINDING_COMMAND).unwrap();

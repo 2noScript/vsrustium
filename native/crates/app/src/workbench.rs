@@ -559,6 +559,7 @@ impl Render for Workbench {
         self.hovers.forget_painted_targets();
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
+        self.follow_inspect_tokens_cursor(cx);
         self.follow_marker_navigation_cursor();
         self.follow_references_peek_editor();
         self.follow_hierarchy_peek_editor(window, cx);

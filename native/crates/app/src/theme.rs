@@ -79,7 +79,7 @@ impl ColorThemeEntry {
         let (mut colors, mut token_colors) = (HashMap::new(), Vec::new());
         let (mut semantic_rules, mut file_semantic_highlighting) = (Vec::new(), false);
         read_colors(&self.path, &mut colors, &mut token_colors, &mut semantic_rules, &mut file_semantic_highlighting)?;
-        let semantic = SemanticTheme::new(TokenClassificationRegistry::new(), self.kind, semantic_rules.clone(), &[]);
+        let semantic = SemanticTheme::new(TokenClassificationRegistry::new(), self.kind, semantic_rules.clone(), Vec::new(), &[]);
         let mut theme = Theme {
             kind: self.kind,
             settings_id: self.settings_id.clone(),
@@ -314,13 +314,13 @@ impl Theme {
     /// `setCustomSemanticTokenColors`: `editor.semanticTokenColorCustomizations` after the theme's rules, over the
     /// customized token colors; call after `set_customizations`.
     pub fn set_semantic_customizations(&mut self, token_colors: &Value, semantic_colors: &Value) {
-        let mut rules = self.semantic_rules.clone();
+        let mut custom_rules = Vec::new();
         let theme_specific = self.theme_specific(semantic_colors);
-        let enabled = read_semantic_token_customizations(semantic_colors, theme_specific.as_ref(), &mut rules);
+        let enabled = read_semantic_token_customizations(semantic_colors, theme_specific.as_ref(), &mut custom_rules);
         let theme_specific_deprecated = self.theme_specific(token_colors).and_then(|colors| colors["semanticHighlighting"].as_bool());
         let deprecated = theme_specific_deprecated.or(token_colors["semanticHighlighting"].as_bool());
         self.semantic_highlighting = semantic_highlighting(enabled, deprecated, self.file_semantic_highlighting);
-        self.semantic = SemanticTheme::new(TokenClassificationRegistry::new(), self.kind, rules, self.tokens.rules());
+        self.semantic = SemanticTheme::new(TokenClassificationRegistry::new(), self.kind, self.semantic_rules.clone(), custom_rules, self.tokens.rules());
     }
 
     /// `getThemeSpecificColors`: the merged values of the `[id]` keys (`[a][b]`, `*` wildcards at either end) matching

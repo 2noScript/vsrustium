@@ -346,6 +346,7 @@ pub fn is_semantic_coloring_enabled(setting: &Value, theme_semantic_highlighting
 
 /// A TextMate theme rule as `resolveScopes` reads it, its selector compiled by `getScopeMatcher`.
 struct ScopeRule {
+    rule: Value,
     matchers: Vec<ScopeMatcher>,
     foreground: Option<String>,
     font_style: Option<String>,
@@ -363,7 +364,7 @@ impl ScopeRule {
             }
         }
         let foreground = settings["foreground"].as_str().filter(|color| !color.is_empty()).map(str::to_owned);
-        ScopeRule { matchers, foreground, font_style: settings["fontStyle"].as_str().map(str::to_owned) }
+        ScopeRule { rule: rule.clone(), matchers, foreground, font_style: settings["fontStyle"].as_str().map(str::to_owned) }
     }
 
     fn score(&self, scope: &[String]) -> i64 {
@@ -375,35 +376,47 @@ impl ScopeRule {
 pub struct SemanticTheme {
     registry: TokenClassificationRegistry,
     kind: ThemeKind,
-    /// `semanticTokenRules` then `customSemanticTokenRules`.
+    /// `semanticTokenRules`
     rules: Vec<SemanticTokenRule>,
+    /// `customSemanticTokenRules`
+    custom_rules: Vec<SemanticTokenRule>,
     /// `themeTokenColors` then `customTokenColors`.
     scope_rules: Vec<ScopeRule>,
 }
 
 impl SemanticTheme {
-    /// `rules` are the theme's semantic rules followed by the custom ones; `textmate_rules` the theme's `tokenColors`
+    /// `rules` are the theme's semantic rules, `custom_rules` the settings'; `textmate_rules` the theme's `tokenColors`
     /// followed by the customizations' (e.g. `theme.tokens.rules()`).
-    pub fn new(registry: TokenClassificationRegistry, kind: ThemeKind, rules: Vec<SemanticTokenRule>, textmate_rules: &[Value]) -> Self {
-        SemanticTheme { registry, kind, rules, scope_rules: textmate_rules.iter().map(ScopeRule::new).collect() }
+    pub fn new(registry: TokenClassificationRegistry, kind: ThemeKind, rules: Vec<SemanticTokenRule>, custom_rules: Vec<SemanticTokenRule>, textmate_rules: &[Value]) -> Self {
+        SemanticTheme { registry, kind, rules, custom_rules, scope_rules: textmate_rules.iter().map(ScopeRule::new).collect() }
     }
 
     /// `ColorThemeData.getTokenStyleMetadata` with the color as a string where upstream returns its color index.
     pub fn get_token_style_metadata(&self, type_with_language: &str, modifiers: &[&str], default_language: &str) -> TokenStyle {
+        self.get_token_style_metadata_with_definitions(type_with_language, modifiers, default_language, &mut Default::default())
+    }
+
+    /// `getTokenStyleMetadata` with its `definitions` argument: where each property's value came from.
+    pub fn get_token_style_metadata_with_definitions<'a>(&'a self, type_with_language: &str, modifiers: &[&str], default_language: &str, definitions: &mut TokenStyleDefinitions<'a>) -> TokenStyle {
         let classifier = parse_classifier_string(type_with_language, Some(default_language));
-        self.get_token_style(&classifier.token_type, modifiers, classifier.language.as_deref().unwrap_or(default_language), true)
+        self.token_style(&classifier.token_type, modifiers, classifier.language.as_deref().unwrap_or(default_language), true, definitions)
     }
 
     /// `ColorThemeData.getTokenStyle`: per property the best scoring semantic rule (a later rule wins a tie), the
     /// properties no rule sets from the matching default rules: their probed TextMate scopes, else their value for
     /// the theme kind.
     pub fn get_token_style(&self, token_type: &str, modifiers: &[&str], language: &str, use_default: bool) -> TokenStyle {
+        self.token_style(token_type, modifiers, language, use_default, &mut Default::default())
+    }
+
+    fn token_style<'a>(&'a self, token_type: &str, modifiers: &[&str], language: &str, use_default: bool, definitions: &mut TokenStyleDefinitions<'a>) -> TokenStyle {
         let mut result = TokenStyle::default();
         let mut scores = [-1; 5];
-        for rule in &self.rules {
+        let rules = self.rules.iter().map(|rule| (rule, RuleScope::Theme)).chain(self.custom_rules.iter().map(|rule| (rule, RuleScope::Setting)));
+        for (rule, scope) in rules {
             let score = rule.selector.score(&self.registry, token_type, modifiers, language);
             if score >= 0 {
-                process_style(&mut result, &mut scores, score, &rule.style);
+                process_style(&mut result, &mut scores, definitions, score, &rule.style, TokenStyleDefinition::Rule(rule, scope));
             }
         }
         for score in &mut scores {
@@ -416,12 +429,14 @@ impl SemanticTheme {
             if score < 0 {
                 continue;
             }
-            let mut style = rule.defaults.scopes_to_probe.as_ref().and_then(|scopes| self.resolve_scopes(scopes));
-            if style.is_none() && use_default {
-                style = self.default_for_kind(&rule.defaults).map(|value| self.resolve_token_style_value(value));
+            if let Some(scopes) = &rule.defaults.scopes_to_probe
+                && let Some(style) = self.resolve_scopes(scopes)
+            {
+                process_style(&mut result, &mut scores, definitions, score, &style, TokenStyleDefinition::Scopes(scopes));
+                continue;
             }
-            if let Some(style) = style {
-                process_style(&mut result, &mut scores, score, &style);
+            if use_default && let Some(value) = self.default_for_kind(&rule.defaults) {
+                process_style(&mut result, &mut scores, definitions, score, &self.resolve_token_style_value(value), TokenStyleDefinition::Value(value));
             }
         }
         result
@@ -452,6 +467,20 @@ impl SemanticTheme {
     /// `ColorThemeData.resolveScopes`: the first probe scope some TextMate rule matches, styled by the best scoring
     /// rule with a foreground and the best with a `fontStyle` (a later rule wins a tie).
     pub fn resolve_scopes(&self, scopes: &[Vec<String>]) -> Option<TokenStyle> {
+        let resolved = self.resolve_scope_rules(scopes)?;
+        let foreground = resolved.foreground.and_then(|rule| rule.foreground.as_deref());
+        let font_style = resolved.font_style.and_then(|rule| rule.font_style.as_deref());
+        Some(TokenStyle::from_settings(foreground, font_style, None, None, None, None))
+    }
+
+    /// `resolveScopes` with its `definitions` argument: the probe scope that matched, and the TextMate rules
+    /// (`scope` and `settings`) of its foreground and of its font style.
+    pub fn resolve_scope_definitions<'a>(&'a self, scopes: &'a [Vec<String>]) -> Option<(&'a [String], Option<&'a Value>, Option<&'a Value>)> {
+        let resolved = self.resolve_scope_rules(scopes)?;
+        Some((resolved.scope, resolved.foreground.map(|rule| &rule.rule), resolved.font_style.map(|rule| &rule.rule)))
+    }
+
+    fn resolve_scope_rules<'a>(&'a self, scopes: &'a [Vec<String>]) -> Option<ResolvedScope<'a>> {
         for scope in scopes {
             let (mut foreground, mut foreground_score) = (None, -1);
             let (mut font_style, mut font_style_score) = (None, -1);
@@ -461,31 +490,58 @@ impl SemanticTheme {
                     continue;
                 }
                 if score >= foreground_score && rule.foreground.is_some() {
-                    (foreground, foreground_score) = (rule.foreground.as_deref(), score);
+                    (foreground, foreground_score) = (Some(rule), score);
                 }
                 if score >= font_style_score && rule.font_style.is_some() {
-                    (font_style, font_style_score) = (rule.font_style.as_deref(), score);
+                    (font_style, font_style_score) = (Some(rule), score);
                 }
             }
             if foreground.is_some() || font_style.is_some() {
-                return Some(TokenStyle::from_settings(foreground, font_style, None, None, None, None));
+                return Some(ResolvedScope { scope, foreground, font_style });
             }
         }
         None
     }
 }
 
-/// `_processStyle` of `getTokenStyle`: each property the style sets replaces the result's when it scores at least as high.
-fn process_style(result: &mut TokenStyle, scores: &mut [i32; 5], score: i32, style: &TokenStyle) {
+struct ResolvedScope<'a> {
+    scope: &'a [String],
+    foreground: Option<&'a ScopeRule>,
+    font_style: Option<&'a ScopeRule>,
+}
+
+/// `getTokenStylingRuleScope`: a rule of the color theme or of `editor.semanticTokenColorCustomizations`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RuleScope {
+    Theme,
+    Setting,
+}
+
+/// `TokenStyleDefinition`: a semantic rule, the TextMate scopes a default rule probed, or a default rule's value.
+#[derive(Clone, Copy, Debug)]
+pub enum TokenStyleDefinition<'a> {
+    Rule(&'a SemanticTokenRule, RuleScope),
+    Scopes(&'a [Vec<String>]),
+    Value(&'a TokenStyleValue),
+}
+
+/// `TokenStyleDefinitions` of foreground, bold, underline, strikethrough and italic.
+pub type TokenStyleDefinitions<'a> = [Option<TokenStyleDefinition<'a>>; 5];
+
+/// `_processStyle` of `getTokenStyle`: each property the style sets replaces the result's when it scores at least as
+/// high, and takes `definition` as its definition.
+fn process_style<'a>(result: &mut TokenStyle, scores: &mut [i32; 5], definitions: &mut TokenStyleDefinitions<'a>, score: i32, style: &TokenStyle, definition: TokenStyleDefinition<'a>) {
     if style.foreground.is_some() && scores[0] <= score {
         scores[0] = score;
         result.foreground = style.foreground.clone();
+        definitions[0] = Some(definition);
     }
     let flags = [(1, style.bold, &mut result.bold), (2, style.underline, &mut result.underline), (3, style.strikethrough, &mut result.strikethrough), (4, style.italic, &mut result.italic)];
     for (index, value, target) in flags {
         if value.is_some() && scores[index] <= score {
             scores[index] = score;
             *target = value;
+            definitions[index] = Some(definition);
         }
     }
 }
