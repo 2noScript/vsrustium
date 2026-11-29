@@ -793,8 +793,10 @@ impl Workbench {
             });
             let create = (!provider.text && !document_open).then(|| vec![custom.resource.clone(), json!(panel.view_type), json!(custom.backup_id), Value::Null]);
             let init = json!({ "title": panel.title, "contentOptions": {}, "options": provider.options, "active": active == Some(index) });
-            // EditorGroupColumn 0, the one group.
-            let resolve = vec![custom.resource.clone(), json!(panel.handle), json!(panel.view_type), init, json!(0)];
+            // `editorGroupToColumn`: the index in grid order of the group that shows the editor.
+            let group = self.webview_editor_group(&panel.handle).map(|(group, _)| group);
+            let column = group.and_then(|group| self.groups_in_grid_order().iter().position(|id| *id == group)).unwrap_or(0);
+            let resolve = vec![custom.resource.clone(), json!(panel.handle), json!(panel.view_type), init, json!(column)];
             let navigate = (provider.text && provider.supports_navigation).then(|| custom.resource.clone());
             resolves.push((panel.handle.clone(), panel.view_type.clone(), create, resolve, navigate));
             self.webview_panels.panels[index].custom.as_mut().expect("checked above").resolved = true;
