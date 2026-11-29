@@ -16,7 +16,7 @@ use crate::command_palette::locale_compare;
 use crate::contextkey::{Context, Expr};
 use crate::notifications::Severity;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(clippy::enum_variant_names, reason = "upstream MenuId names")]
 pub enum MenuId {
     MenubarMainMenu,
@@ -937,21 +937,31 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
         };
         for command in commands {
             let Some(id) = command["command"].as_str() else { continue };
-            let icon = match &command["icon"] {
-                Value::String(icon) => match icon.strip_prefix("$(").and_then(|icon| icon.strip_suffix(')')) {
-                    Some(codicon) => CommandIcon::Codicon(codicon.to_string()),
-                    None => CommandIcon::Image(extension.location.join(icon), extension.location.join(icon)),
-                },
-                Value::Object(paths) => {
-                    let path = |key: &str| extension.location.join(paths.get(key).and_then(Value::as_str).unwrap_or_default());
-                    CommandIcon::Image(path("light"), path("dark"))
-                }
-                _ => continue,
-            };
+            let Some(icon) = contributed_icon(extension, &command["icon"]) else { continue };
             icons.insert(id.to_string(), icon);
         }
     }
     icons
+}
+
+/// menusExtensionPoint.ts: a contributed submenu's `icon`, which its menu items show in toolbars.
+pub fn submenu_icons(extensions: &[ScannedExtension]) -> std::collections::HashMap<MenuId, CommandIcon> {
+    contributed_submenus(extensions).into_iter().filter_map(|(_, submenu, _, icon)| Some((submenu, icon?))).collect()
+}
+
+/// A contributed command's or submenu's `icon`: `$(codicon)`, a path for both themes, or `{ light, dark }` paths.
+fn contributed_icon(extension: &ScannedExtension, icon: &Value) -> Option<CommandIcon> {
+    match icon {
+        Value::String(icon) => match icon.strip_prefix("$(").and_then(|icon| icon.strip_suffix(')')) {
+            Some(codicon) => Some(CommandIcon::Codicon(codicon.to_string())),
+            None => Some(CommandIcon::Image(extension.location.join(icon), extension.location.join(icon))),
+        },
+        Value::Object(paths) => {
+            let path = |key: &str| extension.location.join(paths.get(key).and_then(Value::as_str).unwrap_or_default());
+            Some(CommandIcon::Image(path("light"), path("dark")))
+        }
+        _ => None,
+    }
 }
 
 /// A command's icon in a toolbar (`ICommandAction.icon`).
@@ -994,7 +1004,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 message(Severity::Error, format!("{key} is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"{proposal}\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api {}", extension.id));
                 continue;
             }
-            let Some(menu) = api_menu.or_else(|| submenus.iter().find(|(id, ..)| id == key).map(|(_, menu, _)| *menu)) else { continue };
+            let Some(menu) = api_menu.or_else(|| submenus.iter().find(|(id, ..)| id == key).map(|(_, menu, ..)| *menu)) else { continue };
             for entry in entries {
                 let (entry_value, title) = match entry["command"].as_str() {
                     Some(id) => {
@@ -1011,7 +1021,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                             continue;
                         }
                         let submenu_id = entry["submenu"].as_str().expect("checked by menu_item_reject");
-                        let Some((_, submenu, label)) = submenus.iter().find(|(id, ..)| id == submenu_id) else {
+                        let Some((_, submenu, label, _)) = submenus.iter().find(|(id, ..)| id == submenu_id) else {
                             message(Severity::Error, format!("Menu item references a submenu `{submenu_id}` which is not defined in the 'submenus' section."));
                             continue;
                         };
@@ -1032,10 +1042,9 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     items
 }
 
-/// `contributes.submenus`: id, menu id and label; the first registration of an id wins. Icons are not kept: they
-/// show in toolbars (`editor/title`, view titles), which the port has no menus for yet.
-fn contributed_submenus(extensions: &[ScannedExtension]) -> Vec<(String, MenuId, String)> {
-    let mut submenus: Vec<(String, MenuId, String)> = Vec::new();
+/// `contributes.submenus`: id, menu id, label and icon; the first registration of an id wins.
+fn contributed_submenus(extensions: &[ScannedExtension]) -> Vec<(String, MenuId, String, Option<CommandIcon>)> {
+    let mut submenus: Vec<(String, MenuId, String, Option<CommandIcon>)> = Vec::new();
     for extension in extensions {
         let message = |severity, text: String| crate::perf::extension_point_message(&extension.id, severity, text);
         for submenu in extension.description["contributes"]["submenus"].as_array().into_iter().flatten() {
@@ -1063,7 +1072,7 @@ fn contributed_submenus(extensions: &[ScannedExtension]) -> Vec<(String, MenuId,
                 message(Severity::Warning, "`` is not a valid submenu label".into());
                 continue;
             }
-            submenus.push((id.to_string(), MenuId::Api(submenus.len()), label.to_string()));
+            submenus.push((id.to_string(), MenuId::Api(submenus.len()), label.to_string(), contributed_icon(extension, &submenu["icon"])));
         }
     }
     submenus

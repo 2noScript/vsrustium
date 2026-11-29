@@ -488,6 +488,7 @@ pub struct Workbench {
     pub(crate) github_clients: crate::main_thread_github::GitHubClients,
     /// `contributes.commands` icons, for the view toolbars.
     pub command_icons: HashMap<String, crate::menus::CommandIcon>,
+    pub submenu_icons: HashMap<crate::menus::MenuId, crate::menus::CommandIcon>,
     webview_views: webview_views::WebviewViews,
     pub extensions_viewlet: extensions_view::ExtensionsViewlet,
     pub extension_editors: Vec<extension_editor::ExtensionEditor>,
@@ -841,6 +842,7 @@ impl Workbench {
             quick_diffs: Default::default(),
             github_clients: Default::default(),
             command_icons: HashMap::new(),
+            submenu_icons: HashMap::new(),
             webview_views: Default::default(),
             extensions_viewlet: extensions_view::ExtensionsViewlet::new(cx),
             extension_editors: Vec::new(),

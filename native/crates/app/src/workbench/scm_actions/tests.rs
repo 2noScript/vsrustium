@@ -208,6 +208,34 @@ fn a_merged_changes_view_shows_the_views_submenu_in_its_more_actions(cx: &mut Te
     assert!(matches!(&menu[2], MenuAction::Command { id, .. } if id == "workbench.scm.action.setListViewMode"), "{menu:?}");
 }
 
+/// menuEntryActionViewItem.ts `SubmenuEntryActionViewItem`: a submenu in an inline group draws its icon, which opens
+/// the submenu with the toolbar's arguments (git's `git.repositories.stash`, `$(plus)`).
+#[gpui::test]
+fn an_inline_submenu_opens_with_the_toolbar_arguments(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-inline-submenu", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let submenu = MenuId::Api(0);
+        let item = |menu, entry, title: &str, group: &str| MenuItem { menu, entry, title: title.into(), group: group.into(), order: 0., when: None };
+        workbench.menus.push(item(MenuId::ScmTitle, Entry::Submenu { submenu, toggled: None }, "Stash", "navigation"));
+        workbench.menus.push(item(submenu, Entry::Command { id: "git.stash".into(), precondition: None, toggled: None, alt: None }, "Stash", ""));
+        workbench.submenu_icons.insert(submenu, crate::menus::CommandIcon::Codicon("plus".into()));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let button = cx.debug_bounds("submenu-button-Api(0)").expect("the submenu draws in the title").center();
+    cx.simulate_click(button, gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the submenu opens");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { id, .. }] if id == "git.stash"), "{:?}", menu.levels[0].actions);
+        assert_eq!(menu.args, [json!({ "$mid": 5, "handle": 0 })]);
+    });
+}
+
 #[gpui::test]
 fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-graph-ref-changes", cx);
