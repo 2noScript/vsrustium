@@ -38,6 +38,8 @@ pub struct Span {
     pub code: bool,
     /// The link target, kept only where `isLinkAllowed` lets it through.
     pub link: Option<String>,
+    /// Which `<a>` of the markdown the span belongs to, counted from 1; 0 outside links.
+    pub link_index: usize,
     /// The link has the keyboard focus (`a:focus`); the workbench hover sets it, parsing never does.
     pub focused: bool,
 }
@@ -106,7 +108,7 @@ pub fn parse(markdown: &MarkdownString) -> Vec<Block> {
         Some((end, _)) => format!("{}…", &markdown.value[..end]),
         None => markdown.value.to_owned(),
     };
-    let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new() };
+    let mut builder = Builder { markdown, stack: vec![Container::Root(Vec::new())], styles: Vec::new(), links: 0 };
     for event in Parser::new_ext(&value, Options::ENABLE_STRIKETHROUGH) {
         builder.event(event);
     }
@@ -131,13 +133,14 @@ enum Style {
     Bold,
     Italic,
     Strike,
-    Link(Option<String>),
+    Link(Option<String>, usize),
 }
 
 struct Builder<'a, 'b> {
     markdown: &'a MarkdownString<'b>,
     stack: Vec<Container>,
     styles: Vec<Style>,
+    links: usize,
 }
 
 impl Builder<'_, '_> {
@@ -172,7 +175,10 @@ impl Builder<'_, '_> {
             Tag::Strong => return self.styles.push(Style::Bold),
             Tag::Emphasis => return self.styles.push(Style::Italic),
             Tag::Strikethrough => return self.styles.push(Style::Strike),
-            Tag::Link { dest_url, .. } => return self.styles.push(Style::Link(self.allowed_link(&dest_url))),
+            Tag::Link { dest_url, .. } => {
+                self.links += 1;
+                return self.styles.push(Style::Link(self.allowed_link(&dest_url), self.links));
+            }
             _ => return,
         };
         self.stack.push(container);
@@ -251,7 +257,7 @@ impl Builder<'_, '_> {
                 Style::Bold => span.bold = true,
                 Style::Italic => span.italic = true,
                 Style::Strike => span.strike = true,
-                Style::Link(link) => span.link = link.clone(),
+                Style::Link(link, index) => (span.link, span.link_index) = (link.clone(), *index),
             }
         }
         let support_icons = self.markdown.support_theme_icons && !code;
