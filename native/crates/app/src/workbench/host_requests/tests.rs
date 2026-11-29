@@ -169,12 +169,21 @@ fn workbench_open_reads_a_provider_resource_through_the_host(cx: &mut TestAppCon
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![uri.clone()], window, cx));
     let crate::commands::Outcome::Pending(mut opened) = outcome else { panic!("the open waits for the provider") };
     let asked = messages.try_iter().find(|message| message.method == "resolveTextContent").expect("asked the host");
-    assert_eq!(asked.args, [uri]);
+    assert_eq!(asked.args, [uri.clone()]);
     let _ = asked.reply.expect("a call").send(Ok(json!(b"from the provider".to_vec())));
     cx.run_until_parked();
     assert_eq!(opened.try_recv().unwrap(), Some(Ok(Value::Null)));
     let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().lines.join("\n")));
     assert_eq!(text.as_deref(), Some("from the provider"));
+
+    // mainThreadDocumentContentProviders.ts `$onVirtualDocumentChange`: computeMoreMinimalEdits keeps "from the " untouched.
+    _ = messages.try_iter().count();
+    workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocumentContentProviders", "$onVirtualDocumentChange", &[uri.clone(), json!("from the server")], window, cx)).unwrap();
+    let changed = messages.try_iter().find(|message| message.method == "$acceptModelChanged").expect("the host hears the change");
+    let offsets: Vec<u64> = changed.args[1]["changes"].as_array().unwrap().iter().map(|change| change["rangeOffset"].as_u64().unwrap()).collect();
+    assert!(!offsets.is_empty() && offsets.iter().all(|&offset| offset >= 9), "changes at {offsets:?}");
+    let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().lines.join("\n")));
+    assert_eq!(text.as_deref(), Some("from the server"));
 }
 
 #[gpui::test]

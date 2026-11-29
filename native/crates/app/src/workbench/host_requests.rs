@@ -397,22 +397,29 @@ impl Workbench {
         Ok(uri)
     }
 
-    /// `$onVirtualDocumentChange`: a content provider's new text replaces the model's.
+    /// `$onVirtualDocumentChange`: a content provider's new text replaces the model's through `computeMoreMinimalEdits`,
+    /// so the change events carry only the changed chars.
     fn virtual_document_change(&mut self, uri: &Value, value: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
-        if self.editors.model(scheme, path).is_some() {
-            self.replace_model_text(scheme, path, value.as_str().unwrap_or_default().to_string(), true, cx);
-        }
+        let Some(model) = self.editors.model(scheme, path) else { return Ok(Value::Null) };
+        let document = model.document();
+        let whole = vec![(Position::new(0, 0), document_end(&document.lines), value.as_str().unwrap_or_default().to_string())];
+        let edits = super::format::more_minimal_edits(&document.lines, whole).into_iter().map(|(start, end, text)| (start, end, text, false)).collect();
+        drop(document);
+        self.apply_model_edits(scheme, path, edits, true, cx);
         Ok(Value::Null)
     }
 
     /// New text for a model in one edit, after which the model is clean with `clean`: a content provider's model is
     /// no text file model, and a file read again matches the disk.
-    // shortcut: one edit over the whole model where upstream applies computeMoreMinimalEdits; port the diff worker when an extension needs the smaller events.
     pub(super) fn replace_model_text(&mut self, scheme: &str, path: &Path, text: String, clean: bool, cx: &mut Context<Self>) {
+        let end = document_end(&self.editors.model(scheme, path).expect("the caller found the model").document().lines);
+        self.apply_model_edits(scheme, path, vec![(Position::new(0, 0), end, text, false)], clean, cx);
+    }
+
+    fn apply_model_edits(&mut self, scheme: &str, path: &Path, edits: Vec<(Position, Position, String, bool)>, clean: bool, cx: &mut Context<Self>) {
         let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
-        let end = document_end(&model.document().lines);
-        let change = model.execute_edits(vec![(Position::new(0, 0), end, text, false)], None, EditReason::ApplyEdits);
+        let change = model.execute_edits(edits, None, EditReason::ApplyEdits);
         if clean {
             model.mark_saved();
         }
