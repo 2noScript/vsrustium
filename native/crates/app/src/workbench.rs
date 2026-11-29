@@ -596,6 +596,7 @@ impl Render for Workbench {
         self.update_diff_editor();
         self.update_merge_editor(cx);
         self.update_diff_symbols(cx);
+        self.update_multi_diff_symbols(cx);
         self.update_quick_diff(cx);
         self.follow_active_editor_repository();
         self.update_timeline(cx);

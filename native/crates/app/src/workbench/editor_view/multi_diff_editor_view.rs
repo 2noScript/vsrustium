@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
 use super::diff_gutter::{GutterItem, HunkAction, hunk_context};
-use super::unchanged_regions_view::{BAR_BOX, PLACEHOLDER_HEIGHT};
+use super::unchanged_regions_view::{BAR_BOX, PLACEHOLDER_HEIGHT, bar_cursor};
+use crate::diff_editor::unchanged_regions::{RevealPreference, UnchangedDrag};
 use super::{EDITOR_FONT, EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
@@ -1555,8 +1556,8 @@ impl Workbench {
 
     /// hideUnchangedRegionsFeature.ts `diff-hidden-lines`, as unchanged_regions_view.rs `unchanged_placeholder` draws
     /// it: the unfold icon and "{n} hidden lines" (double click) show the whole region, the bars above and below
-    /// show `revealLineCount` more lines on their side; style.css `multiDiffEditor-compact` rounds it, without a shadow.
-    // shortcut: the bars click but do not drag, and no outline breadcrumbs; until requested.
+    /// show `revealLineCount` more lines on their side or follow a drag, the breadcrumbs of the hidden range reveal
+    /// their symbol; style.css `multiDiffEditor-compact` rounds it, without a shadow.
     fn multi_diff_hidden(&self, id: u32, index: usize, file: &FileDiff, region: usize, metrics: EditorMetrics, cx: &mut Context<Self>) -> Div {
         let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + metrics.decorations_width;
         let hidden_count = file.unchanged[region].hidden_modified().len();
@@ -1569,24 +1570,41 @@ impl Workbench {
             }
         };
         let focus = self.color("focusBorder");
+        let dragged = self.editors.multi_diffs.get(&id).and_then(|input| input.unchanged_drag).filter(|(file, drag)| *file == index && drag.region == region).map(|(_, drag)| drag);
+        let unchanged = file.unchanged[region];
         let bar = |top: bool| {
             let title = if top { "Click or drag to show more above" } else { "Click or drag to show more below" };
             let group = format!("multi-diff-bar-{index}-{region}-{top}");
+            let fill = div().absolute().left_0().right_0().top(px(4.)).h(px(4.));
+            let fill = match dragged {
+                Some(drag) if drag.top == top => fill.bg(focus),
+                Some(_) => fill,
+                None => fill.group_hover(group.clone(), |fill| fill.bg(focus)),
+            };
             div()
                 .id(element_id(if top { "top" } else { "bottom" }))
-                .group(group.clone())
+                .debug_selector(move || format!("multi-diff-hidden-{index}-{region}-{}", if top { "top" } else { "bottom" }))
+                .group(group)
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(px(if top { -6. } else { PLACEHOLDER_HEIGHT - 6. }))
                 .h(px(BAR_BOX))
-                .cursor_pointer()
-                .child(div().absolute().left_0().right_0().top(px(4.)).h(px(4.)).group_hover(group, |fill| fill.bg(focus)))
+                .cursor(bar_cursor(unchanged, top))
+                .child(fill)
                 .child(self.hover_target(element_id(if top { "top-hover" } else { "bottom-hover" }), HoverContent::Text(title.into()), HoverOptions::mouse()))
-                .on_click(cx.listener(move |workbench, _, _, cx| {
-                    change(workbench, cx, &|region, reveal| if top { region.show_more_above(reveal) } else { region.show_more_below(reveal) });
-                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |workbench, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
+                        let start_count = if top { unchanged.visible_top } else { unchanged.visible_bottom };
+                        input.unchanged_drag = Some((index, UnchangedDrag { region, top, start_y: f32::from(event.position.y), start_count, moved: false }));
+                        cx.notify();
+                    }),
+                )
         };
+        let (top_bar, bottom_bar) = (bar(true), bar(false));
         let unfold = div()
             .id(element_id("unfold"))
             .cursor_pointer()
@@ -1615,8 +1633,88 @@ impl Workbench {
             .text_color(self.color("diffEditor.unchangedRegionForeground"))
             .rounded(px(6.))
             .child(div().w(px(content_left)).flex_none().flex().items_center().pl(px(6.)).child(unfold))
-            .child(div().flex_1().min_w_0().flex().justify_center().items_center().whitespace_nowrap().child(label));
-        div().relative().child(center).child(bar(true)).child(bar(false))
+            .child(div().flex_1().min_w_0().flex().justify_center().items_center().whitespace_nowrap().child(label).children(self.unchanged_breadcrumbs(&file.symbols, unchanged, &format!("multi-diff-breadcrumb-{index}-{region}"), move |workbench, line, cx| change(workbench, cx, &|region, _| region.show_modified_line(line, RevealPreference::FromBottom)), cx)));
+        div().relative().child(center).child(top_bar).child(bottom_bar).when(dragged.is_some(), |zone| zone.child(self.unchanged_drag_listener(Self::drag_multi_diff_bar, Self::release_multi_diff_bar, cx)))
+    }
+
+    /// The drag of a bar the pointer pressed: each line height of movement shows or hides one line on its side.
+    fn drag_multi_diff_bar(&mut self, y: f32, cx: &mut Context<Self>) {
+        let line_height = self.multi_diff_line_height();
+        let Some(input) = self.active_multi_diff_mut() else { return };
+        let Some((file, drag)) = input.unchanged_drag else { return };
+        let delta = y - drag.start_y;
+        input.unchanged_drag = Some((file, UnchangedDrag { moved: drag.moved || delta.abs() > 2., ..drag }));
+        let line_delta = (delta / line_height).round() as isize;
+        let region = &mut input.files[file].unchanged[drag.region];
+        if drag.top {
+            region.visible_top = drag.start_count.saturating_add_signed(line_delta).min(region.line_count - region.visible_bottom);
+        } else {
+            let count = drag.start_count.saturating_add_signed(-line_delta).min(region.line_count - region.visible_top);
+            self.set_multi_diff_visible_bottom(file, drag.region, count);
+        }
+        cx.notify();
+    }
+
+    /// A release without movement shows `revealLineCount` more lines on the bar's side.
+    fn release_multi_diff_bar(&mut self, cx: &mut Context<Self>) {
+        let reveal = self.reveal_line_count();
+        let Some(input) = self.active_multi_diff_mut() else { return };
+        let Some((file, drag)) = input.unchanged_drag.take() else { return };
+        cx.notify();
+        if drag.moved {
+            return;
+        }
+        let mut region = input.files[file].unchanged[drag.region];
+        if drag.top {
+            input.files[file].unchanged[drag.region].show_more_above(reveal);
+            return;
+        }
+        region.show_more_below(reveal);
+        self.set_multi_diff_visible_bottom(file, drag.region, region.visible_bottom);
+    }
+
+    /// `_runWithLowerScrollAnchor` through diffEditorItemTemplate.ts `runWithModifiedEditorScrollAnchor`: lines shown
+    /// above the bottom of a hidden range keep the line below it in place in the list.
+    fn set_multi_diff_visible_bottom(&mut self, file: usize, region: usize, count: usize) {
+        let side_by_side = self.diff_side_by_side();
+        let line_height = self.multi_diff_line_height();
+        let input = self.active_multi_diff_mut().expect("called on the active multi diff editor");
+        let region = &mut input.files[file].unchanged[region];
+        let added = count as f32 - region.visible_bottom as f32;
+        region.visible_bottom = count;
+        let input = self.editors.active_multi_diff().expect("checked above");
+        let total: f32 = input.files.iter().map(|file| self.multi_diff_file_height(file, side_by_side, line_height)).sum();
+        let max = (total - input.view_height.get()).max(0.);
+        let input = self.active_multi_diff_mut().expect("checked above");
+        input.scroll_top = (input.scroll_top + added * line_height).clamp(0., max);
+    }
+
+    /// Asks for the outline of each file's modified model while the file hides unchanged regions (the
+    /// diffEditorBreadcrumbs source of each file's diff editor), again once the model changed.
+    pub(in crate::workbench) fn update_multi_diff_symbols(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.editors.active_tab().map(|tab| tab.model_id) else { return };
+        let Some(input) = self.editors.multi_diffs.get(&id) else { return };
+        let mut requests = Vec::new();
+        for (index, file) in input.files.iter().enumerate().filter(|(_, file)| !file.unchanged.is_empty()) {
+            let Some(model) = file.modified.as_ref().and_then(|side| self.editors.model(&side.scheme, &side.path)) else { continue };
+            let version = model.text_model().version_id;
+            if file.symbols_version != Some(version) {
+                requests.push((index, version, self.outline_symbols(model)));
+            }
+        }
+        for (index, version, outline) in requests {
+            self.editors.multi_diffs.get_mut(&id).expect("found above").files[index].symbols_version = Some(version);
+            cx.spawn(async move |workbench, cx| {
+                let symbols = outline.await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if let Some(file) = workbench.editors.multi_diffs.get_mut(&id).and_then(|input| input.files.get_mut(index)).filter(|file| file.symbols_version == Some(version)) {
+                        file.symbols = symbols;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 }
 
