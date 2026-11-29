@@ -1935,7 +1935,7 @@ impl Workbench {
         // listView.ts renders only the rows in the viewport, which the window's height bounds; padding stands for the rest.
         let first = ((-f32::from(self.explorer.scroll.offset().y) / 22.) as usize).min(tree_rows.len());
         let last = (first + (f32::from(window.viewport_size().height) / 22.) as usize + 2).min(tree_rows.len());
-        let (above, below) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.));
+        let (above, below, height) = (px(first as f32 * 22.), px((tree_rows.len() - last) as f32 * 22.), px(tree_rows.len() as f32 * 22.));
         let rows: Vec<_> = tree_rows.into_iter().enumerate().skip(first).take(last - first).map(|row| render_row(row, false)).collect();
         let sticky_elements = sticky_rows.into_iter().map(|row| render_row(row, true).into_any_element()).collect();
         let sticky_container = self.tree_sticky_container(list_scroll::ListId::Explorer, &sticky, sticky_elements, cx);
@@ -1961,7 +1961,12 @@ impl Workbench {
                     // abstractTree.ts `AbstractFindController.open`: `paddingTop: 30` while the find widget shows.
                     .when(self.explorer.find.is_open(), |tree| tree.pt(px(30.)))
                     // `horizontalScrolling`: unwrapped rows as wide as the widest rendered one, at least the view.
-                    .child(div().flex_none().flex().flex_col().pt(above).pb(below).when(horizontal, |rows| rows.self_start().min_w_full().whitespace_nowrap()).children(rows))
+                    // listView.ts: rows are absolutely placed 22px boxes, so the tree's layout never measures them; with
+                    // `horizontalScrolling` they stay in flow, the list as wide as the widest rendered row.
+                    .child(match horizontal {
+                        true => div().flex_none().flex().flex_col().pt(above).pb(below).self_start().min_w_full().whitespace_nowrap().children(rows),
+                        false => div().flex_none().relative().h(height).children(rows.into_iter().zip(first..).map(|(row, index)| div().absolute().top(px(index as f32 * 22.)).left_0().right_0().h(px(22.)).flex().flex_col().child(row))),
+                    })
                     .child(self.explorer_empty_area(cx)),
                 ).child(self.list_scroll_layer(list_scroll::ListId::Explorer, cx)).children(sticky_container).children(self.high_contrast_list_outline(tree_focused, tree.focused.is_some())).children(self.explorer_find_widget(window, cx)).into_any_element() }
     }
