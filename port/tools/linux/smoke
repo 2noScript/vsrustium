@@ -4,11 +4,15 @@
 # activate, an edit saves to disk). APP overrides the binary.
 set -uo pipefail
 REF=$(cd upstream && pwd -P)
-APP=${APP:-$CARGO_TARGET_DIR/release/vsrustium}
+# A packaged app (APP=<folder>/vsrustium) runs its own resources/app/extensions; the dev build the reference's.
+if [[ -z ${APP:-} ]]; then
+  APP=$CARGO_TARGET_DIR/release/vsrustium
+  export VSCODE_GPUI_EXTENSIONS=${VSCODE_GPUI_EXTENSIONS:-$REF/extensions}
+fi
 dir=$(mktemp -d)
 trap 'kill %1; rm -rf "$dir"' EXIT
 Xvfb :99 -screen 0 1600x1000x24 >/dev/null 2>&1 &
-export DISPLAY=:99 VSCODE_GPUI_EXTENSIONS=${VSCODE_GPUI_EXTENSIONS:-$REF/extensions}
+export DISPLAY=:99
 
 cp -R port/fixtures/workspace "$dir/workspace"
 git -C "$dir/workspace" init -q && git -C "$dir/workspace" add -A && git -C "$dir/workspace" -c user.name=smoke -c user.email=smoke@localhost commit -qm fixture

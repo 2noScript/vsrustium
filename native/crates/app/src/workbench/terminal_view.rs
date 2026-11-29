@@ -894,10 +894,9 @@ impl Workbench {
         let Some(instance) = self.terminal_view.instance(id) else { return };
         // node-pty reports exit code 0 for a process a signal ended.
         let message = instance.exit_message(code.unwrap_or(0));
-        let failed_during_launch = instance.failed_during_launch();
+        let alert = instance.shows_exit_alert(self.setting("terminal.integrated.showExitAlert") == true);
         if let Some(message) = message {
-            // shortcut: the Ctrl+D exception (`lastInputEvent !== '\x04'`) is not tracked; xterm's last input is not kept.
-            if failed_during_launch || self.setting("terminal.integrated.showExitAlert") == true {
+            if alert {
                 self.notify_error(message);
             } else {
                 eprintln!("[terminal] {message}");

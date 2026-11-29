@@ -155,6 +155,8 @@ pub struct TerminalInstance {
     pub process_input: Option<Box<dyn FnMut(&str)>>,
     /// `onDidInputData`: typed, pasted or sent text reached the process.
     pub on_input: Option<Box<dyn FnMut()>>,
+    /// xtermTerminal.ts `lastInputEvent`: the last data typed, pasted or reported into the terminal.
+    last_input_event: Option<String>,
     /// terminalProcess.ts `shellType`, from the foreground process name.
     pub shell_type: Option<&'static str>,
     /// Record Terminal Session: the events since recording started, and when the last one came.
@@ -262,6 +264,7 @@ impl TerminalInstance {
             process_input: None,
             started: Instant::now(),
             on_input: None,
+            last_input_event: None,
             shell_type: None,
             prompt_input: prompt_input::PromptInputModel::default(),
             commands: Vec::new(),
@@ -568,6 +571,7 @@ impl TerminalInstance {
         self.cursor_initialized = true;
         self.current_mark = marks::CurrentMark::Bottom;
         self.record(json!({ "type": "input", "data": data }));
+        self.last_input_event = Some(data.to_owned());
         self.write_input(data);
     }
 
@@ -667,6 +671,12 @@ impl TerminalInstance {
             true => format!("The terminal process \"{command_line}\" failed to launch (exit code: {code})."),
             false => format!("The terminal process \"{command_line}\" terminated with exit code: {code}."),
         })
+    }
+
+    /// terminalInstance.ts `_onProcessExit`: a non-zero exit notifies when the launch failed, or with
+    /// `terminal.integrated.showExitAlert` unless Ctrl+D was the last input.
+    pub fn shows_exit_alert(&self, show_exit_alert: bool) -> bool {
+        self.failed_during_launch() || (show_exit_alert && self.last_input_event.as_deref() != Some("\x04"))
     }
 
     /// `ProcessState.KilledDuringLaunch`.
