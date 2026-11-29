@@ -26,6 +26,10 @@ use crate::menus::{Entry, MenuId};
 use crate::multi_diff_editor::{CONTENT_BOTTOM_PADDING, EMPTY_MODEL, FileDiff, HEADER_HEIGHT, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, sticky_header_top};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::host_requests::uri_parts;
+use crate::workbench::scm_tree::{TreeRow, tree_rows};
+use crate::workbench::scm_view::{INDENT, TWISTIE};
+use crate::file_icons::FolderIcon;
+use crate::search_model::compare_paths;
 
 /// multiDiffEditor.ts `MultiDiffEditor.ID`.
 const MULTI_DIFF_EDITOR_ID: &str = "multiDiffEditor";
@@ -35,6 +39,8 @@ const BINARY_PLACEHOLDER_HEIGHT: f32 = 100.;
 const FILE_LIST_SETTING: &str = "multiDiffEditor.experimental.fileList";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListHiddenStorageKey` (StorageScope.PROFILE).
 const FILE_LIST_HIDDEN_KEY: &str = "multiDiffEditor.fileListHidden";
+/// common/multiDiffEditor.ts `multiDiffEditorFileListViewModeStorageKey` (StorageScope.PROFILE): `tree`, else a list.
+const FILE_LIST_VIEW_MODE_KEY: &str = "multiDiffEditor.fileListViewMode";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListPositionStorageKey` (StorageScope.PROFILE): `left`, else right.
 const FILE_LIST_POSITION_KEY: &str = "multiDiffEditor.fileListPosition";
 /// multiDiffEditorWithFileListWidget.ts `DEFAULT_FILE_LIST_WIDTH`, `MIN_FILE_LIST_WIDTH`, `MIN_DIFF_EDITOR_WIDTH` and
@@ -132,6 +138,25 @@ impl Workbench {
                 if !toggle {
                     window.focus(&workbench.multi_diff_file_list_focus, cx);
                 }
+                cx.notify();
+                Outcome::done()
+            });
+        }
+        // actions.ts `SetFileListViewModeAction` (`setMultiDiffEditorFileListViewMode`): the open editors reorder.
+        for (id, tree) in [("multiDiffEditor.viewFileListAsTree", true), ("multiDiffEditor.viewFileListAsList", false)] {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                if workbench.editors.active_multi_diff().is_none() || !workbench.multi_diff_file_list_enabled() {
+                    return Outcome::done();
+                }
+                match tree {
+                    true => workbench.profile_storage.lock().unwrap().set(FILE_LIST_VIEW_MODE_KEY, "tree".into()),
+                    false => workbench.profile_storage.lock().unwrap().delete(FILE_LIST_VIEW_MODE_KEY),
+                }
+                let orders: Vec<_> = workbench.editors.multi_diffs.iter().filter_map(|(id, input)| Some((*id, workbench.multi_diff_file_order(&input.files)?))).collect();
+                for (id, order) in orders {
+                    workbench.editors.multi_diffs.get_mut(&id).expect("listed above").reorder(&order);
+                }
+                workbench.update_multi_diff_editor();
                 cx.notify();
                 Outcome::done()
             });
@@ -346,7 +371,11 @@ impl Workbench {
         for (original, modified, go_to_file) in resources {
             files.push(FileDiff::new(side_of(&original)?, side_of(&modified)?, (!go_to_file.is_null()).then_some(go_to_file)));
         }
-        Ok(MultiDiffInput::new(side_of(source)?, title.as_str().map(str::to_string), files))
+        let mut input = MultiDiffInput::new(side_of(source)?, title.as_str().map(str::to_string), files);
+        if let Some(order) = self.multi_diff_file_order(&input.files) {
+            input.reorder(&order);
+        }
+        Ok(input)
     }
 
     /// Opens every side's model, a missing one from its content or file system provider, then shows the editor.
@@ -550,6 +579,7 @@ impl Workbench {
         context.insert("multiDiffEditorFileListEnabled".into(), json!(self.multi_diff_file_list_visible()));
         let shown = self.editors.active_multi_diff().is_some_and(|input| self.multi_diff_file_list_shown(input));
         context.insert("multiDiffEditorFileListVisible".into(), json!(shown));
+        context.insert("multiDiffEditorFileListViewMode".into(), json!(if self.multi_diff_tree_mode() { "tree" } else { "list" }));
         context.insert("multiDiffEditorFileListPosition".into(), json!(if self.multi_diff_file_list_on_left() { "left" } else { "right" }));
         if self.multi_diff_file_list_focus.is_focused(window) {
             context.insert("listFocus".into(), json!(true));
@@ -921,8 +951,8 @@ impl Workbench {
         cx.notify();
     }
 
-    /// multiDiffEditorFileList.ts: one row per file, its label and status letter; a click reveals the file.
-    // shortcut: a flat list in input order, without the tree view mode; until requested.
+    /// multiDiffEditorFileList.ts: one row per file, its label and status letter, a click reveals the file; as a tree
+    /// (View as Tree) the files sit under their compressed folders, which a click collapses, and show no path.
     fn multi_diff_file_list(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let input = self.editors.active_multi_diff().expect("drawn for the active multi diff editor");
         let (foreground, description) = (self.color("foreground"), self.color("descriptionForeground"));
@@ -931,7 +961,17 @@ impl Workbench {
         let focused_row = input.file_list_focus.or(active).filter(|_| list_focused);
         let selection = if list_focused { "list.activeSelectionBackground" } else { "list.inactiveSelectionBackground" };
         let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder"));
-        let rows = input.files.iter().enumerate().map(|(index, file)| {
+        let tree = self.multi_diff_tree_mode();
+        let rows = match tree {
+            true => tree_rows(&self.multi_diff_tree_root(&input.files), &file_paths(&input.files), true, &|folder| input.collapsed_folders.contains(folder)),
+            false => (0..input.files.len()).map(|index| TreeRow::Resource { index, depth: 0 }).collect(),
+        };
+        let rows = rows.into_iter().map(|row| {
+            let (index, depth) = match row {
+                TreeRow::Folder { path, label, depth } => return self.multi_diff_folder_row(input, path, label, depth, cx),
+                TreeRow::Resource { index, depth } => (index, depth),
+            };
+            let file = &input.files[index];
             let (letter, color) = match file.status() {
                 Some("A") => ("A", "gitDecoration.addedResourceForeground"),
                 Some("D") => ("D", "gitDecoration.deletedResourceForeground"),
@@ -942,13 +982,14 @@ impl Workbench {
                 .id(("multi-diff-file-list-item", index))
                 .h(px(22.))
                 .px(px(8.))
+                .when(tree, |row| row.pl(px(8. + TWISTIE + INDENT * depth as f32)))
                 .flex()
                 .items_center()
                 .cursor_pointer()
                 .when(active == Some(index), |row| row.bg(self.color(selection)))
                 .when(focused_row == Some(index), |row| row.when_some(focus_outline, |row, color| row.border_1().border_color(color)))
                 .hover(|row| row.bg(self.color("list.hoverBackground")))
-                .child(div().flex_1().min_w_0().overflow_hidden().children(file.label_side().map(|side| self.multi_diff_label(side, file.modified.is_none(), foreground, description))))
+                .child(div().flex_1().min_w_0().overflow_hidden().children(file.label_side().map(|side| self.multi_diff_label(side, file.modified.is_none(), !tree, foreground, description))))
                 .child(div().flex_none().ml(px(8.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.color(color)).child(letter))
                 // A click opens with `preserveFocus` (listService.ts `ResourceNavigator`), in the list it focused.
                 .on_click(cx.listener(move |workbench, _, window, cx| {
@@ -974,6 +1015,71 @@ impl Workbench {
             .text_color(foreground)
             .bg(self.color("multiDiffEditor.background"))
             .children(rows)
+    }
+
+    /// `MultiDiffEditorFolderRenderer`: twistie, folder icon and the compressed folders' names; a click collapses it.
+    fn multi_diff_folder_row(&self, input: &MultiDiffInput, path: PathBuf, label: String, depth: usize, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let foreground = self.color("foreground");
+        let expanded = !input.collapsed_folders.contains(&path);
+        let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(&label), is_root: false, expanded }, self.theme.kind, 13., 22., foreground)).unwrap_or_else(|| div().w(px(16.)));
+        div()
+            .id(gpui::SharedString::from(format!("multi-diff-file-list-folder-{}", path.display())))
+            .debug_selector({
+                let selector = format!("multi-diff-file-list-folder-{}", path.display());
+                move || selector
+            })
+            .h(px(22.))
+            .pl(px(INDENT * depth as f32))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|row| row.bg(self.color("list.hoverBackground")))
+            .on_click(cx.listener(move |workbench, _, _, cx| {
+                let Some(input) = workbench.active_multi_diff_mut() else { return };
+                if !input.collapsed_folders.remove(&path) {
+                    input.collapsed_folders.insert(path.clone());
+                }
+                cx.notify();
+            }))
+            .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground))
+            .child(icon.mr(px(6.)))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(label))
+    }
+
+    /// `observableMultiDiffEditorFileListViewMode`.
+    fn multi_diff_tree_mode(&self) -> bool {
+        self.profile_storage.lock().unwrap().get(FILE_LIST_VIEW_MODE_KEY) == Some("tree")
+    }
+
+    /// `getFileListElements`' root: the workspace folder of the files' common folder, else that folder.
+    fn multi_diff_tree_root(&self, files: &[FileDiff]) -> PathBuf {
+        let paths = file_paths(files);
+        let mut common: Vec<_> = paths.first().and_then(|path| path.parent()).map(|parent| parent.components().collect()).unwrap_or_default();
+        for path in &paths {
+            let parent: Vec<_> = path.parent().map(|parent| parent.components().collect()).unwrap_or_default();
+            let shared = common.iter().zip(&parent).take_while(|(one, other)| one == other).count();
+            common.truncate(shared);
+        }
+        let common: PathBuf = common.into_iter().collect();
+        self.workspace_folders().into_iter().find(|folder| common.starts_with(folder)).unwrap_or(common)
+    }
+
+    /// `sortMultiDiffEditorFileListItems`, which orders the diffs as the file list shows them while the list is
+    /// enabled: by path as a list, folders first as a tree.
+    fn multi_diff_file_order(&self, files: &[FileDiff]) -> Option<Vec<usize>> {
+        if !self.multi_diff_file_list_enabled() {
+            return None;
+        }
+        let paths = file_paths(files);
+        if !self.multi_diff_tree_mode() {
+            let mut order: Vec<usize> = (0..paths.len()).collect();
+            order.sort_by(|&one, &other| compare_paths(&paths[one].to_string_lossy(), &paths[other].to_string_lossy()));
+            return Some(order);
+        }
+        let rows = tree_rows(Path::new("/"), &paths, true, &|_| false);
+        Some(rows.into_iter().filter_map(|row| if let TreeRow::Resource { index, .. } = row { Some(index) } else { None }).collect())
     }
 
     /// The diffs: the files' visible rows and placeholders, the unchanged regions' placeholders over them (their bars
@@ -1163,8 +1269,8 @@ impl Workbench {
                 cx.stop_propagation();
                 toggle(workbench, cx);
             }));
-        let label = file.label_side().map(|side| self.multi_diff_label(side, file.modified.is_none(), foreground, description));
-        let renamed = file.original.as_ref().filter(|_| file.status() == Some("R")).map(|original| self.multi_diff_label(original, true, foreground, description));
+        let label = file.label_side().map(|side| self.multi_diff_label(side, file.modified.is_none(), true, foreground, description));
+        let renamed = file.original.as_ref().filter(|_| file.status() == Some("R")).map(|original| self.multi_diff_label(original, true, true, foreground, description));
         let status = file.status().map(|status| {
             let color = match status {
                 "A" => "gitDecoration.addedResourceForeground",
@@ -1222,7 +1328,7 @@ impl Workbench {
     }
 
     /// A `ResourceLabel` of a side: file icon, name (14px) and the folder as its description.
-    fn multi_diff_label(&self, side: &Side, strikethrough: bool, foreground: gpui::Rgba, description: gpui::Rgba) -> Div {
+    fn multi_diff_label(&self, side: &Side, strikethrough: bool, show_folder: bool, foreground: gpui::Rgba, description: gpui::Rgba) -> Div {
         let path = split_query(&side.scheme, &side.path).0;
         let language = self.editors.model(&side.scheme, &side.path).map(|model| model.document().language_id.clone()).unwrap_or_default();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(path, &language, self.theme.kind, 13., 22., foreground));
@@ -1236,7 +1342,7 @@ impl Workbench {
             .whitespace_nowrap()
             .children(icon.map(|icon| icon.mr(px(6.))))
             .child(div().when(strikethrough, |name| name.line_through()).child(name))
-            .when(!folder.is_empty(), |label| label.child(div().ml(px(6.)).text_size(px(12.)).text_color(description).opacity(0.7).child(folder)))
+            .when(show_folder && !folder.is_empty(), |label| label.child(div().ml(px(6.)).text_size(px(12.)).text_color(description).opacity(0.7).child(folder)))
     }
 
     /// diffEditorItemTemplate.ts `binary-file-placeholder`: "Binary file changed" and, with both sides, Open Diff,
@@ -1544,4 +1650,9 @@ fn json_patch(previous: &Value, next: &Value, path: &str) -> Vec<Value> {
         }
         _ => vec![json!({ "op": "replace", "path": path, "value": next })],
     }
+}
+
+/// `getItemUri`'s path of each file: its modified side's, else its original's.
+fn file_paths(files: &[FileDiff]) -> Vec<PathBuf> {
+    files.iter().map(|file| file.label_side().map(|side| split_query(&side.scheme, &side.path).0.to_path_buf()).unwrap_or_default()).collect()
 }

@@ -627,3 +627,42 @@ fn the_find_widget_space_of_a_file_side_moves_its_rows_down(cx: &mut TestAppCont
     assert_eq!(find_space, (0., 33.));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-tree", cx);
+    for path in ["src/deep/d.txt", "lib/e.txt"] {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), "x").unwrap();
+    }
+    workbench.update(cx, |workbench, _| workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true)));
+    let resources: Vec<Value> = ["c.txt", "src/deep/d.txt", "a.txt", "lib/e.txt"].iter().map(|path| json!({ "modifiedUri": file_uri(&dir.join(path)) })).collect();
+    let options = json!({ "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/tree" }, "title": "Changes", "resources": resources });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let order = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.editors.active_multi_diff().unwrap();
+            input.files.iter().map(|file| file.label_side().unwrap().path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+        })
+    };
+    // sortMultiDiffEditorFileListItems: by path as a list, a shallower path first.
+    assert_eq!(order(cx), ["a.txt", "c.txt", "e.txt", "d.txt"]);
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.viewFileListAsTree", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(order(cx), ["e.txt", "d.txt", "a.txt", "c.txt"]);
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListViewMode"].clone()), json!("tree"));
+    // The rows: lib, e.txt, src/deep (compressed), d.txt, a.txt, c.txt; collapsing lib hides e.txt.
+    let deep_top = |cx: &mut VisualTestContext| cx.debug_bounds("multi-diff-file-list-folder-src/deep").expect("the compressed folder draws").top();
+    let lib = cx.debug_bounds("multi-diff-file-list-folder-lib").expect("the folder draws");
+    assert_eq!(deep_top(cx) - lib.top(), px(44.));
+    cx.simulate_click(lib.center(), gpui::Modifiers::none());
+    assert_eq!(deep_top(cx), lib.top() + px(22.));
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.viewFileListAsList", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(order(cx), ["a.txt", "c.txt", "e.txt", "d.txt"]);
+    assert!(cx.debug_bounds("multi-diff-file-list-folder-lib").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
