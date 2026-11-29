@@ -35,6 +35,8 @@ struct Pane {
     /// `$setWebviewViewTitle`, shown in place of the contributed name.
     title: Option<String>,
     description: Option<String>,
+    /// `$setWebviewViewBadge` (`{ value, tooltip }`), shown on the Explorer's activity bar item.
+    badge: Option<Value>,
     /// Set once `$resolveWebviewView` is sent; the webview is the panel entry with this handle.
     handle: Option<String>,
     /// The body visibility the extension host last heard.
@@ -73,7 +75,13 @@ impl Workbench {
                 cx.notify();
             }
             "$show" => self.show_webview_view(arg(0).as_str().unwrap_or_default(), arg(1) == true, window, cx),
-            // shortcut: the badge belongs on the Explorer's activity bar item, which draws no badges yet (milestone 11).
+            // webviewViewPane.ts `updateBadge`: `showViewActivity` puts the badge on the view's container.
+            "$setWebviewViewBadge" => {
+                let handle = arg(0);
+                let Some(pane) = self.webview_views.panes.values_mut().find(|pane| pane.handle.as_deref() == handle.as_str()) else { return Outcome::done() };
+                pane.badge = Some(arg(1)).filter(|badge| !badge.is_null());
+                cx.notify();
+            }
             _ => {}
         }
         Outcome::done()
@@ -155,6 +163,11 @@ impl Workbench {
 
     pub(super) fn webview_view_accessibility_help_content(&self, view: &str) -> Option<String> {
         webview_view_contributions(&self.extensions).into_iter().find(|contribution| contribution.id == view)?.accessibility_help_content
+    }
+
+    /// The `$setWebviewViewBadge` values of the webview views, all in the Explorer.
+    pub(super) fn webview_view_badges(&self) -> impl Iterator<Item = u64> + '_ {
+        self.webview_views.panes.values().filter_map(|pane| pane.badge.as_ref()?["value"].as_u64())
     }
 
     /// The view ids whose pane body shows, as the paths of their webview panel entries.
