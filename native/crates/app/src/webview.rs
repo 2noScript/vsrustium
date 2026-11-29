@@ -33,6 +33,21 @@ pub struct WebviewEvent {
     pub id: String,
     pub channel: String,
     pub data: Value,
+    /// `load-resource` of a resource the disk does not hold: the workbench reads it through the file service.
+    pub read: Option<ResourceRead>,
+}
+
+/// webviewElement.ts `loadResource` of an extension file system provider's resource: `respond` gets its bytes, or
+/// `None` when the read failed.
+pub struct ResourceRead {
+    pub resource: files::Resource,
+    pub respond: Box<dyn FnOnce(Option<Vec<u8>>)>,
+}
+
+impl std::fmt::Debug for ResourceRead {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.debug_struct("ResourceRead").field("resource", &self.resource).finish_non_exhaustive()
+    }
 }
 
 /// base/browser/iframe.ts `parentOriginHash`: SHA-256 of `{"parentOrigin":…,"salt":…}` in base 32, 52 digits.
@@ -66,24 +81,53 @@ fn query_escape(value: &str) -> String {
     out
 }
 
-/// The local file an `asWebviewUri` URL names: `https://file+.vscode-resource.vscode-cdn.net/<path>`.
-/// shortcut: only the `file` scheme loads; resources of extension file system providers answer 404, port with MainThreadFileSystem reads.
-pub fn resource_path(host: &str, decoded_path: &str) -> Option<PathBuf> {
+/// The resource an `asWebviewUri` URL names, `https://{scheme}+{authority}.vscode-resource.vscode-cdn.net{path}`,
+/// with the authority as webview.ts `decodeAuthority` restores it.
+pub fn resource_uri(host: &str, decoded_path: &str, decoded_query: &str) -> Option<files::Resource> {
     let authority = host.strip_suffix(RESOURCE_AUTHORITY)?.strip_suffix('.')?;
     let (scheme, encoded_authority) = authority.split_once('+')?;
-    if scheme != "file" || !encoded_authority.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(decoded_path))
+    Some(files::Resource { scheme: scheme.to_owned(), authority: decode_authority(encoded_authority), path: decoded_path.to_owned(), query: decoded_query.to_owned() })
 }
 
-/// resourceLoading.ts containment: the path, without `..` escapes, under a root both as written and resolved.
-pub fn is_contained(path: &Path, roots: &[PathBuf]) -> bool {
-    if path.components().any(|component| component == Component::ParentDir) {
+/// webview.ts `decodeAuthority`: each `-` and four hex digits is the character of that code.
+fn decode_authority(encoded: &str) -> String {
+    let mut decoded = String::new();
+    let mut rest = encoded;
+    while let Some(index) = rest.find('-') {
+        decoded.push_str(&rest[..index]);
+        let digits = rest.get(index + 1..index + 5).filter(|digits| digits.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+        match digits.and_then(|digits| char::from_u32(u32::from_str_radix(digits, 16).ok()?)) {
+            Some(character) => {
+                decoded.push(character);
+                rest = &rest[index + 5..];
+            }
+            None => {
+                decoded.push('-');
+                rest = &rest[index + 1..];
+            }
+        }
+    }
+    decoded + rest
+}
+
+/// Local resource roots of folders on the disk.
+pub fn file_roots(paths: &[PathBuf]) -> Vec<files::Resource> {
+    paths.iter().map(|path| files::Resource::file(path.to_string_lossy())).collect()
+}
+
+/// resourceLoading.ts containment: the resource, without its query and `..` escapes, under a root of its scheme and
+/// authority; a `file` resource also as resolved. Extension file system providers have no realpath, so theirs is the
+/// lexical check only, and `vscode-remote` is denied without a remote connection.
+pub fn is_contained(resource: &files::Resource, roots: &[files::Resource]) -> bool {
+    let path = Path::new(&resource.path);
+    if resource.scheme == "vscode-remote" || path.components().any(|component| component == Component::ParentDir) {
         return false;
     }
-    let Some(root) = roots.iter().find(|root| path.starts_with(root)) else { return false };
-    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
+    let Some(root) = roots.iter().find(|root| root.scheme == resource.scheme && root.authority.eq_ignore_ascii_case(&resource.authority) && path.starts_with(&root.path)) else { return false };
+    if resource.scheme != "file" {
+        return true;
+    }
+    match (std::fs::canonicalize(path), std::fs::canonicalize(&root.path)) {
         (Ok(real), Ok(real_root)) => real.starts_with(real_root),
         _ => true,
     }
@@ -488,15 +532,21 @@ mod tests {
     }
 
     #[test]
-    fn maps_resource_urls_to_files_inside_the_roots() {
-        let host = "file+.vscode-resource.vscode-cdn.net";
-        assert_eq!(resource_path(host, "/w/a b.png"), Some(PathBuf::from("/w/a b.png")));
-        assert_eq!(resource_path("vscode-remote+wsl-002bx.vscode-resource.vscode-cdn.net", "/a"), None);
-        assert_eq!(resource_path("example.com", "/a"), None);
-        let roots = [PathBuf::from("/nonexistent-root/media")];
-        assert!(is_contained(Path::new("/nonexistent-root/media/a.png"), &roots));
-        assert!(!is_contained(Path::new("/nonexistent-root/mediaX/a.png"), &roots));
-        assert!(!is_contained(Path::new("/nonexistent-root/media/../secret"), &roots));
+    fn maps_resource_urls_to_resources_inside_the_roots() {
+        let resource = |scheme: &str, authority: &str, path: &str| files::Resource { scheme: scheme.into(), authority: authority.into(), path: path.into(), query: String::new() };
+        assert_eq!(resource_uri("file+.vscode-resource.vscode-cdn.net", "/w/a b.png", ""), Some(resource("file", "", "/w/a b.png")));
+        // webview.ts `encodeAuthority` of `wsl+x` and of `my-host`.
+        assert_eq!(resource_uri("vscode-remote+wsl-002bx.vscode-resource.vscode-cdn.net", "/a", ""), Some(resource("vscode-remote", "wsl+x", "/a")));
+        assert_eq!(resource_uri("memfs+my-002dhost.vscode-resource.vscode-cdn.net", "/a.png", "v=1").map(|uri| (uri.authority, uri.query)), Some(("my-host".into(), "v=1".into())));
+        assert_eq!(resource_uri("example.com", "/a", ""), None);
+        let roots = [resource("file", "", "/nonexistent-root/media"), resource("memfs", "", "/media")];
+        assert!(is_contained(&resource("file", "", "/nonexistent-root/media/a.png"), &roots));
+        assert!(!is_contained(&resource("file", "", "/nonexistent-root/mediaX/a.png"), &roots));
+        assert!(!is_contained(&resource("file", "", "/nonexistent-root/media/../secret"), &roots));
+        assert!(is_contained(&resource("memfs", "", "/media/a.png"), &roots));
+        assert!(!is_contained(&resource("memfs", "", "/nonexistent-root/media/a.png"), &roots), "a root holds only its own scheme");
+        assert!(!is_contained(&resource("memfs", "other", "/media/a.png"), &roots), "nor another authority");
+        assert!(!is_contained(&resource("vscode-remote", "wsl+x", "/media/a.png"), &[resource("vscode-remote", "wsl+x", "/media")]));
     }
 
     #[test]

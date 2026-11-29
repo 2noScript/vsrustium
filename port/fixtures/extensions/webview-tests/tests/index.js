@@ -166,6 +166,28 @@ const checks = {
 		assert.ok(response.array1.buffer === response.array2.buffer);
 		response.array1.forEach((value, i) => assert.strictEqual(value, i % 2 === 0 ? Math.floor(i / 2) + 1 : 0));
 	},
+	async 'webviews should load resources of extension file system providers inside their roots'() {
+		const files = { '/media/a.txt': 'inside', '/secret.txt': 'outside' };
+		const file = path => files[path] === undefined ? Promise.reject(vscode.FileSystemError.FileNotFound(path)) : files[path];
+		register(vscode.workspace.registerFileSystemProvider('webview-test-fs', {
+			onDidChangeFile: new vscode.EventEmitter().event,
+			watch: () => ({ dispose() { } }),
+			stat: async uri => (await file(uri.path), { type: vscode.FileType.File, ctime: 0, mtime: 0, size: files[uri.path].length }),
+			readFile: async uri => new TextEncoder().encode(await file(uri.path)),
+			readDirectory: () => [], createDirectory() { }, writeFile() { }, delete() { }, rename() { },
+		}));
+		const root = vscode.Uri.from({ scheme: 'webview-test-fs', authority: 'my-host', path: '/media' });
+		const webview = createPanel({ enableScripts: true, localResourceRoots: [root] });
+		const response = getMessage(webview);
+		const url = path => webview.webview.asWebviewUri(root.with({ path })).toString();
+		webview.webview.html = html(`
+			<script>
+				const vscode = acquireVsCodeApi();
+				const load = url => fetch(url).then(response => response.ok ? response.text() : 'denied', () => 'denied');
+				Promise.all([load('${url('/media/a.txt')}'), load('${url('/secret.txt')}')]).then(([inside, outside]) => vscode.postMessage({ inside, outside }));
+			</script>`);
+		assert.deepStrictEqual(await response, { inside: 'inside', outside: 'denied' });
+	},
 };
 
 exports.run = async () => {

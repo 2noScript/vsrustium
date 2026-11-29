@@ -264,7 +264,7 @@ impl Workbench {
         roots.extend(self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())));
         roots.extend(base.clone());
         let id = format!("{WEBVIEW_ID_PREFIX}{tab}");
-        let mut webview = Webview::new(window, &id, &format!("notebook-{}", model.view_type), "", pre, roots.clone(), events);
+        let mut webview = Webview::new(window, &id, &format!("notebook-{}", model.view_type), "", pre, crate::webview::file_roots(&roots), events);
         let styles = self.notebook_webview_styles();
         webview.send("styles", styles);
         let html = self.back_layer_html(&renderers, &preloads, base.as_deref());
@@ -303,7 +303,7 @@ impl Workbench {
         let Some(kernel) = kernel else { return true };
         let mut roots = back_layer.resource_roots.clone();
         roots.extend(uri_parts(&kernel.extension_location).ok().map(|(_, path)| path));
-        back_layer.webview.set_local_resource_roots(roots);
+        back_layer.webview.set_local_resource_roots(crate::webview::file_roots(&roots));
         let mut resources = Vec::new();
         for preload in &kernel.preloads {
             let Ok((scheme, path)) = uri_parts(preload) else { continue };

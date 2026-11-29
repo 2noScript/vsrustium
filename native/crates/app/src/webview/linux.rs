@@ -25,7 +25,7 @@ pub struct View {
 }
 
 impl Webview {
-    pub fn new(_window: &Window, _id: &str, _origin: &str, _extension_id: &str, _pre_dir: PathBuf, _roots: Vec<PathBuf>, _events: UnboundedSender<WebviewEvent>) -> Self {
+    pub fn new(_window: &Window, _id: &str, _origin: &str, _extension_id: &str, _pre_dir: PathBuf, _roots: Vec<files::Resource>, _events: UnboundedSender<WebviewEvent>) -> Self {
         unreachable!("no webviews on Linux: callers check `supported`")
     }
 
@@ -37,7 +37,7 @@ impl Webview {
         match self.never {}
     }
 
-    pub fn set_local_resource_roots(&self, _roots: Vec<PathBuf>) {
+    pub fn set_local_resource_roots(&self, _roots: Vec<files::Resource>) {
         match self.never {}
     }
 
