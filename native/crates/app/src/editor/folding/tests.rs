@@ -685,3 +685,12 @@ fn syntax_ranges_skip_same_start_and_keep_kinds() {
     let kept: Vec<(usize, usize, Option<&str>)> = regions.ranges().iter().map(|range| (range.start, range.end, range.kind.as_deref())).collect();
     assert_eq!(kept, [(1, 10, Some("imports")), (5, 7, None), (9, 12, None), (11, 14, Some("comment"))], "the lower rank wins a shared start");
 }
+
+/// css `wordPattern` (extensions/css/language-configuration.json): `[\w-?]` is \w, `-` and `?` as in JavaScript.
+#[test]
+fn a_hyphen_next_to_a_class_escape_is_literal() {
+    let css = r"(#?-?\d*\.\d\w*%?)|(::?[\w-]*(?=[^,{;]*[,{]))|(([@#.!])?[\w-?]+%?|[@#!.])";
+    let pattern = marker_regex(css, "").unwrap();
+    assert_eq!(pattern.find("  background-color: red;"), Some((2, 18)));
+    assert_eq!(marker_regex(r"[a\d-z]", "").unwrap().find("-"), Some((0, 1)));
+}
