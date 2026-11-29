@@ -5,6 +5,7 @@ use super::filter::{LOG_ENTRY, parse_log_entries};
 use super::{Content, Output, OutputChannel};
 
 /// One source of a compound channel: its file, read as a channel of its own, and the name its entries get.
+#[derive(Clone)]
 pub struct Source {
     pub reader: OutputChannel,
     pub name: String,

@@ -33,7 +33,7 @@ impl Workbench {
     /// the ones that changed.
     pub fn watch_policies(&self, cx: &mut Context<Self>) {
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
-        crate::policy::watch_policy_changes(crate::policy::MANAGED_PREFERENCES, move || {
+        crate::policy::watch_policy_changes(crate::policy::WATCHED_PATH, move || {
             let _ = sender.unbounded_send(());
         });
         cx.spawn(async move |workbench, cx| {

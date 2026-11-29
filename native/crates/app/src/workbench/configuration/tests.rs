@@ -65,6 +65,7 @@ fn an_edit_of_settings_json_on_disk_reaches_the_host_the_theme_and_the_models(cx
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_app_icon_setting_swaps_the_dock_icon_and_follows_the_appearance(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = [scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()];

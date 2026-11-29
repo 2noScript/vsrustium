@@ -33,11 +33,19 @@ pub struct HostColorScheme {
 }
 
 /// Electron's `nativeTheme.shouldUseDarkColors` and `shouldUseHighContrastColors` on macOS.
+#[cfg(target_os = "macos")]
 pub fn host_color_scheme() -> HostColorScheme {
     let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
     let style = defaults.stringForKey(&objc2_foundation::NSString::from_str("AppleInterfaceStyle"));
     let high_contrast = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast();
     HostColorScheme { dark: style.is_some_and(|style| style.to_string() == "Dark"), high_contrast }
+}
+
+/// shortcut: light without high contrast, the scheme Electron reports when it finds no GTK or portal preference;
+/// reading the portal's `color-scheme` is a port/todo.md Linux gap.
+#[cfg(target_os = "linux")]
+pub fn host_color_scheme() -> HostColorScheme {
+    HostColorScheme::default()
 }
 
 /// themeConfiguration.ts `getColorThemeSettingId`: the setting that names the color theme for this host scheme.

@@ -197,14 +197,10 @@ impl Workbench {
                 document
             }
             ("vscode", _) => {
-                let text = match self.preferences_content(path) {
-                    Some(text) => text,
-                    None => {
-                        let bytes = settings_file_system::read_file(&self.settings.lock().unwrap(), &resource(uri))
-                            .map_err(|error| serialized_error(&format!("cannot open {}. Detail: {error}", uri_string(scheme, path))))?;
-                        String::from_utf8(bytes).expect("schemas are JSON text")
-                    }
-                };
+                let default_settings = self.preferences_content(path);
+                let bytes = settings_file_system::read_file(&self.settings.lock().unwrap(), &resource(uri), default_settings)
+                    .map_err(|error| serialized_error(&format!("cannot open {}. Detail: {error}", uri_string(scheme, path))))?;
+                let text = String::from_utf8(bytes).expect("schemas and default settings are JSON text");
                 TextDocument::from_text(scheme, path, &text, encoding::UTF8.into(), None, &self.languages, &self.settings.lock().unwrap())
             }
             // textModelResolverService.ts `ensureResolvedTextModelContent`: an inmemory resource resolves only to a model it has.
@@ -260,6 +256,12 @@ impl Workbench {
             self.replace_model_text(scheme, path, encoding::decode(&bytes, &resolved), true, cx);
         }
         Ok(())
+    }
+
+    /// `PreferencesService.getDefaultSettingsContent` for the extension host's `vscode://defaultsettings` reads; null
+    /// for any other resource.
+    pub(crate) fn default_settings_content(&self, uri: &Value) -> Value {
+        uri_parts(uri).ok().and_then(|(_, path)| self.preferences_content(&path)).map_or(Value::Null, Value::String)
     }
 
     /// textFileService.ts `resolveDecoding`, `validateDetectedEncoding` and `resolveEncoding`, which the extension host

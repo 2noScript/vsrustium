@@ -316,8 +316,8 @@ pub fn machine() -> Machine {
         release: sysctl("kern.osrelease"),
         cpu_model: sysctl("machdep.cpu.brand_string"),
         cpu_count: sysctl("hw.ncpu").parse().unwrap_or_default(),
-        // libuv reads hw.cpufrequency, which Apple silicon does not have; 0 is what Node reports there too.
-        cpu_speed: sysctl("hw.cpufrequency").parse::<u64>().map(|hz| hz / 1_000_000).unwrap_or_default(),
+        // libuv darwin.c `uv_cpu_info`: hw.cpufrequency, which Apple silicon lacks, else a hard-coded 2.4 GHz.
+        cpu_speed: sysctl("hw.cpufrequency").parse::<u64>().map_or(2400, |hz| hz / 1_000_000),
         total_memory: sysctl("hw.memsize").parse().unwrap_or_default(),
         free_memory: crate::workbench::perf_view::free_memory(),
         load_average,
@@ -357,6 +357,14 @@ fn network_interfaces() -> Vec<(String, bool)> {
             }
             let name = std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy().into_owned();
             match (*entry.ifa_addr).sa_family as i32 {
+                #[cfg(target_os = "linux")]
+                libc::AF_PACKET => {
+                    let link = &*(entry.ifa_addr as *const libc::sockaddr_ll);
+                    if link.sll_halen == 6 {
+                        macs.insert(name, link.sll_addr[..6].iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(":"));
+                    }
+                }
+                #[cfg(target_os = "macos")]
                 libc::AF_LINK => {
                     let link = &*(entry.ifa_addr as *const libc::sockaddr_dl);
                     let start = link.sdl_nlen as usize;

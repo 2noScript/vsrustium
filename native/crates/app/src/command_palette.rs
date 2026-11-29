@@ -223,6 +223,11 @@ pub fn reference_label(id: &str) -> Option<&'static str> {
     REFERENCE["labels"][id].as_str()
 }
 
+/// Whether the reference registers `id` with `metadata.args` (`ICommandMetadata`).
+pub fn has_args_metadata(id: &str) -> bool {
+    REFERENCE["commandsWithArgs"].as_array().expect("an array").iter().any(|with_args| with_args == id)
+}
+
 /// `MenuRegistry.getMenuItems(MenuId.CommandPalette)`: the workbench's items, the extensions'
 /// `contributes.menus.commandPalette` entries, then every other contributed command (`_appendImplicitItems`).
 /// The workbench's items are the reference's; `enabled_commands` leaves out those the port does not register.

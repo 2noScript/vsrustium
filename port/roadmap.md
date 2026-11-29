@@ -6,7 +6,7 @@ Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Cod
 
 Mouse cursors are part of the look (Artur): every element gets the cursor the reference CSS gives it (`rg 'cursor:' src/vs --glob '*.css'`): `pointer` on clickable items (activity bar, tabs, list rows, status bar items with a command, buttons, links), `text` over editor text and input fields, the resize cursors on sashes, `default` elsewhere. GPUI: `.cursor_pointer()`, `.cursor_text()`, `.cursor_ew_resize()` and the like on the element, never a window-wide cursor.
 
-Ledger today: 364 verified, 75 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
+Ledger today: 368 verified, 71 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
 
 ## Open work
 
@@ -16,18 +16,19 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 
 | section | open | owner |
 |---|---:|---|
-| [Decisions waiting on Artur](#decisions-waiting-on-artur) | 1 | Artur |
-| [Gap audit: editor](#gap-audit-editor) | 39 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 21 | branch `port-audit-views` |
+| [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
+| [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
+| [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 28 | branch `port-audit-shell` |
-| [Gap audit: platform](#gap-audit-platform) | 13 | branch `port-audit-platform` |
-| [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
+| [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
+| [Linux](#linux) | 18 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
 
 ### Decisions waiting on Artur
 
 | item | note |
 |---|---|
+| Windows signing | Authenticode certificate for milestone 24 |
 | Merge gate additions | `/skill:retro` and a window-open check (count of app windows, not only "process alive") |
 
 ### Gap audit: editor
@@ -48,7 +49,7 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | linked_editing.rs:274 | empty range 1px | editor/contrib/linkedEditing | 3 | S |
 | semantic_tokens.rs:87, :89, :136 | per-model tokens (M); reset on language change (S); setting vs theme split (S) | semanticTokens | 3 | M |
 | brackets.rs:423 | unclosed pair range | editor/contrib/bracketMatching | 3 | M |
-| smart_select.rs:188 | 50-char window | editor/contrib/smartSelect | 3 | S |
+| `word_at` callers: suggest_controller.rs, snippets.rs, goto_definition_link.rs, marker_decorations.rs, goto_symbol.rs | `model.getWordAtPosition` takes the language's `wordPattern` through `getWordAtText`; the port matches `DEFAULT_WORD_REGEXP` | editor/common | 3 | M |
 | find/controller.rs:101 | model EOL in the seed string | editor/contrib/find | 3 | S |
 | edit.rs:795 | pushEOL on the undo stack | editor/common, platform/undoRedo | 3 | M |
 | unchanged_regions.rs:170 | regions tracked through edits | diff editor | 3 | M |
@@ -88,13 +89,11 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | local_history_actions.rs:133 | extension FS provider resources | contrib/localHistory | 3 | M |
 | webview_views.rs:76, :204, workbench.rs:1545 | badge; other view containers and `when`; webview views in view_panes | contrib/webviewView | 3 | L |
 | Files m12, explorer.rs:664, files/operations.rs:111 | unreadable folder error in the tree, non-file workspace folders, Finder file paste, reorder folders by drag, revert dirty editors on move, screen reader compact check | contrib/files | 3 | M |
-| Files m12 | explorer errors as dialog, Add Folder error, readonly: likely class 1, prove | contrib/files | 1 | S |
 | sticky tab | shrink with badge | contrib/files | 3 | S |
 | backup_tracker.rs:168, :278 | orphaned backups (services/workingCopy); interactive window backup (contrib/interactive) | services/workingCopy, contrib/interactive | 3 | M |
-| output_actions.rs:296, output_view.rs:170, :278, :3 | open `output:` resource; quiet reveal status entry; "..." menu; panel view (likely class 1), S each | contrib/output | 3 | S |
+| output_actions.rs:296 | open `output:` resource (the panel model holds the filtered text, so the editor needs its own model or hidden areas) | contrib/output | 3 | M |
 | comment_thread_widget.rs:5, :29, comments_view.rs:4, comment_navigation.rs:3 | several forms; body line height; thread menus, filter highlights and history, markdown body; focus and whole-line ranges | contrib/comments | 3 | M |
 | scm_view.rs:80, :492 | headers as view_panes panes; labels.ts shorten | contrib/scm | 3 | M |
-| perf_view.rs:119 | CPU speed and memory metrics | contrib/performance | 3 | S |
 | notebook_outline.rs:95, folding.rs:122, dnd.rs:89, m17d | sticky rows; levels above 1; multi-range drag; stale cell toolbar actions, restored status bar items, unfocused cell hovers, breadcrumbs `...` | contrib/notebook | 3 | M |
 | extension/ipynb | "differences left" (notes m17 765/775/779/785): mostly class 1, prove; the rest class 3 | extension/ipynb | 1 | M |
 | media_preview.rs:101, :127, :156 | non-file resources; several previews per file; mediaCodecs.ts | contrib/mediaPreview | 3 | M |
@@ -145,12 +144,9 @@ Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs
 |---|---|---|---|---|
 | exthost/session.rs:755 | generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe | seam/rpc | 3 | L |
 | config/workspace.rs:101 | folders of non-file schemes, with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace | platform/workspace, MainThreadExtensionService | 3 | L |
-| exthost/settings_file_system.rs:3 | `vscode://defaultsettings` only through openTextDocument | MainThreadFileSystem | 3 | M |
 | config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
 | host_sync.rs:179 | notebook cells: only rendered ones | MainThreadTextEditors | 3 | M |
-| nls.rs:29 | per-module messages | workbench/services/localization | 3 | M |
-| theme.rs:151 | `.tmTheme` tokenColors | workbench/services/themes | 3 | M |
-| keybindings_editor.rs:213 | command args metadata | workbench/services/keybinding | 3 | M |
+| nls.rs:29 | per-module messages: 353 English strings have more than one German translation; needs (module, key) per call from a build-time source map, no heuristic (manager), last | workbench/services/localization | 3 | L |
 | settings_editor.rs:935 | `@lang:` value | workbench/contrib/preferences | 3 | M |
 | webview.rs:398 | non-file resources | workbench/contrib/webview | 3 | M |
 | output.rs:265 | logger group and `when` | workbench/services/output | 3 | M |
@@ -163,31 +159,70 @@ Gaps of the Linux build (roadmap milestone 23): a macOS feature the Linux build 
 
 | where | gap | Linux shows now | size |
 |---|---|---|---|
+| app/src/webview/linux.rs:14 | webviews through WebKitGTK (wry): webview panels and views, editor insets, notebook outputs, extension details, release notes | no webview: `supported()` is false and each webview surface stays empty | L |
+| exthost/src/main_thread_secret_state.rs:46 | secrets in the Secret Service (libsecret) | secrets kept in memory, lost on quit | M |
+| app/src/clipboard.rs:97 | clipboard file lists, HTML and other custom formats, the find text | text only; the other formats read empty | M |
+| app/src/workbench/themes.rs:47 | host color scheme and high contrast from the xdg-desktop-portal Settings | always light, never high contrast | S |
+| app/src/dialog.rs:63 | native message box (GTK) | the custom workbench dialog | M |
+| app/src/system_wide_keybindings/linux.rs:20 | system-wide keybindings (xdg-desktop-portal GlobalShortcuts, X11 grabs) | registration fails | M |
+| app/src/power/linux.rs:8 | powerMonitor: idle time, lock state, battery, sleep and resume events, power save blockers (logind) | idle 0, never locked, on AC, no events, blockers return an id but hold nothing | M |
+| app/src/accessibility_signals.rs:119 | accessibility signal sounds | no sound, an error in the log | S |
+| app/src/metered_connection.rs:57 | metered connection (NetworkManager) | never metered | S |
+| app/src/keyboard_layout/linux.rs:8 | keyboard layout info and raw mapping (xkbcommon) | empty layout, US scan code fallback | M |
+| app/src/workbench/host.rs:330 | always on top | the commands do nothing, the context key stays false | S |
+| app/src/workbench/accessibility.rs:531 | screen reader and reduced motion detection (AT-SPI, portal) | never on | S |
+| app/src/file_dialog.rs:28 | dialog title, button label, filters and default folder in the portal file chooser | the portal chooser with its defaults | S |
+| exthost/src/request/linux.rs:24 | the `<local>` proxy bypass rule | left out of `--noproxy` | S |
+| app/src/workbench/shell_command.rs:65 | `code` CLI install to `~/.local/bin` | the macOS osascript install | S |
+| app/src/update/install.rs:51 | updates as a download link (no in-place install) | the macOS ditto and codesign install | M |
+| app/src/diagnostics.rs:308 | machine info from `/proc` (CPU model, memory, release) | sysctl fails, fields empty | S |
+| app/src/workbench/menubar.rs:173 | menu bar in the custom title bar | not checked yet (step 3 run) | M |
 
 ### Later
 
 | item | note |
 |---|---|
 | M20 completion check | once every row is `verified`, `removed` or `n/a` (api-tests and pixel-check already met) |
-| M21 uplift to 1.148.0 | postponed by Artur; plan `port/plans/uplift-1.147.0-to-1.148.0.md` |
-| M24 Windows build | after milestone 23 (roadmap); Authenticode certificate is Artur's decision |
+| M21 uplift to 1.148.0 | postponed by Artur; plan `port/plans/uplift-1.147.0-to-1.148.0.md`, summary `port/notes.md` "VS Code 1.148.0" |
+| M24 Windows build | after milestone 23 (roadmap) |
 | Oniguruma warnings | the app logs "Invalid regular expression ... unmatched range specifier" for the css, html, less, scss, handlebars and jsx-tags grammars at start (release clean clone), not investigated |
 | Bun host size | dropped from 57 to 41 MiB between milestones 1 and 2, not investigated (`port/results/benchmark.md`) |
 | Wu memory | measured 99 MiB once and 154 to 156 MiB later, cause not investigated |
 | Bun native-watchdog | Bun runs without `@vscode/native-watchdog` (oven-sh/bun#18546): a host with a stuck event loop is not killed; recheck on each Bun upgrade |
 | files pass leftovers | no TypeScript suggest list after typing `x` in the ui-pair run (unchecked); Explorer not paired in the light and high contrast themes |
 
-## Done
+## Milestones
 
-| milestone | scope | evidence |
+Status of every milestone. Built means its scope works end to end and its done-when checks ran; the rows it left `ported` name their gaps, and those gaps are the "Open work" tables above. Ported counts are from the ledger today.
+
+| milestone | status | evidence or what is left |
 |---|---|---|
-| 1 extension host seam | Rust parent, upstream framing and RPC, Bun host, 30/30 built-ins activate | `exthost-probe`, `port/results/benchmark.md` |
-| 2 empty workbench | title bar, activity bar, letterpress, status bar in 3 themes | `port/results/pixels.md` milestone 2 |
-| 3 open a folder | Explorer tree, folder in init data and `$initializeWorkspace` | `port/results/pixels.md` milestone 3 |
-| 4 open a file | tabs, breadcrumbs, gutter, guides, word highlight, overview ruler, host sees documents | `port/results/pixels.md` milestone 4 |
-| 5 edit and save | one cursor with selection, core moves and deletes, typing and IME, undo/redo, clipboard, save, dirty tabs, host sync with tab operations | `port/notes.md` milestone 5, `cargo test -p app` and its ignored `live_host` test |
+| 1 extension host seam | done | `exthost-probe` 30/30 built-ins on Bun, `port/results/benchmark.md`; `seam/rpc` ported |
+| 2 empty workbench | done | `port/results/pixels.md` milestone 2 |
+| 3 open a folder | done | `port/results/pixels.md` milestone 3 |
+| 4 open a file | done | `port/results/pixels.md` milestone 4 |
+| 5 edit and save | done | `port/notes.md` milestone 5, `cargo test -p app` with `live_host` |
+| 6 API test harness | done | `port/tools/api-tests`, `port/results/api-tests.md`; 1 row ported |
+| 7 syntax colors and themes | done | colorize fixtures match the reference; 1 row ported |
+| 8 editor viewport and editing | built, gaps open | 11 rows ported |
+| 9 commands, keybindings, menus, quick input | built, gaps open | 3 rows ported |
+| 10 settings, storage, profiles | built, gaps open | 4 rows ported |
+| 11 workbench layout and chrome | built, gaps open | 5 rows ported |
+| 12 files, explorer, search, workspace | built, gaps open | 6 rows ported |
+| 13 language features | built, gaps open | 19 rows ported |
+| 14 source control and diff | built, gaps open | 4 rows ported |
+| 15 terminal, tasks, output | built, gaps open | 3 rows ported |
+| 16 debug and testing | built, gaps open | 2 rows ported |
+| 17 webviews and notebooks | built, gaps open | 6 rows ported |
+| 18 extensions: install, update, gallery | built, gaps open | 3 rows ported |
+| 19 product shell, privacy, accessibility, release | built, gaps open | 2 rows ported; signed and notarized `v1.147.0-insider` published |
+| 20 parity | partly met | api-tests 318/28/0 and 4/0/0 met, pixel-check met; ledger not met: 71 rows ported |
+| 21 uplift to 1.148.0 | waiting | starts when milestone 20 closes; what changed and what it needs: `port/notes.md` "VS Code 1.148.0" |
+| 22 split from the VS Code tree | done | `main` holds the port only, `upstream/` at 1.147.0; clean clone build and api-tests (release check) |
+| 23 Linux build | in progress | branch `port-linux`: build container done, `cargo check` on Linux next |
+| 24 Windows build | planned | after milestone 23; Authenticode certificate waits on Artur |
 
-## 5. Edit and save (done)
+## 5. Edit and save
 
 Scope: one cursor with selection, the `coreCommands.ts` cursor and delete commands, typing with IME through GPUI's input handler, undo/redo with `editStack.ts` stops, clipboard, save and dirty state; the host hears `$acceptModelChanged`, `$acceptDirtyStateChanged`, `$acceptModelSaved` and selection changes. Written in `editor/cursor.rs`, `editor/edit.rs`, `workbench/text_input.rs`, `host_sync.rs`.
 
@@ -197,7 +232,7 @@ Notes shortcuts closed here: no editing and no keyboard. The cursor still does n
 
 Rows: `editor/contrib/clipboard` `editor/contrib/wordOperations`
 
-## 6. API test harness (done)
+## 6. API test harness
 
 Scope: run `extensions/vscode-api-tests` against the port, so every later milestone reports a pass count against the reference baseline (`port/results/api-tests-reference.md`: folder 356/46/0, workspace 4/0/0). Needs `--extensionDevelopmentPath` / `--extensionTestsPath` in `code-gpui`, the test runner's exit code reaching the parent, host errors and console forwarded to the port's log, and a `port/tools/api-tests` script on the Studio.
 
@@ -205,7 +240,7 @@ Done when: `port/tools/api-tests` prints passing/pending/failing per suite for t
 
 Rows: `extension/vscode-api-tests` `mainthread/MainThreadExtensionService` `mainthread/MainThreadErrors` `mainthread/MainThreadConsole` `mainthread/MainThreadLogger` `platform/log` `workbench/services/log` `workbench/services/driver` `base/test` `editor/test` `platform/test`
 
-## 7. Syntax colors and themes (done)
+## 7. Syntax colors and themes
 
 Scope: TextMate grammars from `contributes.grammars` (vscode-textmate's algorithm, Oniguruma regexes), token colors from the theme's `tokenColors` and `semanticTokenColors`, bracket pair colorization and matching, every built-in color theme including High Contrast Light, `firstLine` language detection.
 
@@ -325,7 +360,7 @@ Scope: nothing new; close the gaps the earlier milestones left.
 
 Done when: `port/tools/api-tests` gives 318/28/0 (folder) and 4/0/0 (workspace): the reference baseline 356/46/0 less the suites and tests of removed features (chat, lm, the integrated browser, `env.remoteName`) (port/results/api-tests-reference.md); pixel-check of every window has no difference beyond anti-aliasing and the causes listed in `port/results/pixels.md`; every ledger row is `verified`, `removed` or `n/a`.
 
-Status (completion check in port-m20-check): api-tests met (318/28/0 in the target's suites, 4/0/0, port/results/api-tests.md); pixel-check met, the remaining differences are the causes in port/results/pixels.md; ledger not met: 26 verified rows still name a gap (assigned to the gaps-* sessions; editor/contrib/rename's Refactor Preview among them).
+Status: api-tests met (318/28/0 in the target's suites, 4/0/0, port/results/api-tests.md); pixel-check met, the remaining differences are the causes in port/results/pixels.md; ledger not met: the `ported` rows, whose gaps are the Open work tables.
 
 Closed in workbench/contrib/comments: comment threads in diff and multi diff editors, floating ones included, with the floating style's `FloatingWidgetRoom`.
 

@@ -49,7 +49,7 @@ impl Test {
     }
 
     fn bind(&mut self) {
-        self.model = Some(FindModel::new(&mut self.editor, &mut self.state, VIEWPORT));
+        self.model = Some(FindModel::new(&mut self.editor, &mut self.state, VIEWPORT, crate::editor::word_operations::DEFAULT_WORD_SEPARATORS.into()));
     }
 
     fn dispose(&mut self) {

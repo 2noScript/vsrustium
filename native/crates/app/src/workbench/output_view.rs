@@ -1,6 +1,5 @@
 //! The Output view (outputView.ts `OutputViewPane` with output.contribution.ts): the active output channel's text in
 //! a read-only editor.
-// shortcut: the view is an editor tab of the group, not a panel view; the panel part is milestone 11's.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -17,6 +16,7 @@ use super::input_box_view::{InputId, InputView};
 use super::view_filter::ViewFilter;
 use crate::editor::{EditReason, OpenEditor, PANEL_GROUP, TextDocument};
 use crate::input_box::InputBox;
+use crate::main_thread_status_bar::{StatusEntry, set_or_update_entry};
 use crate::output::{Content, OUTPUT_SCHEME};
 
 #[cfg(test)]
@@ -24,6 +24,7 @@ mod tests;
 
 /// output.ts `OUTPUT_VIEW_ID`.
 pub const OUTPUT_VIEW_ID: &str = "workbench.panel.output";
+const SHOW_QUIETLY_STATUS_ID: &str = "status.view.showQuietly";
 
 /// outputChannelModel.ts `FileContentProvider` polls its file every 500 ms (`ThrottledDelayer(500)`).
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -48,6 +49,7 @@ pub struct OutputView {
     channel_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
     filter_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
     level_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
+    more_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl OutputView {
@@ -65,6 +67,7 @@ impl OutputView {
             channel_menu_bounds: Rc::default(),
             filter_menu_bounds: Rc::default(),
             level_menu_bounds: Rc::default(),
+            more_menu_bounds: Rc::default(),
         }
     }
 }
@@ -166,16 +169,37 @@ impl Workbench {
     }
 
     /// `MainThreadOutputService.$reveal`: with `workbench.view.showQuietly` on for the Output view and the view
-    /// hidden, the channel is not shown.
-    // shortcut: the quiet reveal shows no status bar entry; extension status bar entries are milestone 11's.
+    /// hidden, the channel is not shown; a status bar entry offers it.
     pub(crate) fn reveal_output_channel(&mut self, id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.output.channel(id).is_none() {
-            return;
-        }
+        let Some(channel) = self.output.channel(id) else { return };
         if !self.output_view_visible() && self.setting("workbench.view.showQuietly")[OUTPUT_VIEW_ID] == true {
+            let label = channel.label.clone();
+            self.show_output_channel_quietly(id, &label);
             return;
         }
         self.show_output_channel(id, preserve_focus, window, cx);
+    }
+
+    /// `_showChannelQuietly`: the prominent `$(output)` entry, at the right end before the notifications bell.
+    // shortcut: the entry stays on the right when the bell is on the left; upgrade when status entries take a location.
+    fn show_output_channel_quietly(&mut self, id: &str, label: &str) {
+        let entry = StatusEntry {
+            entry_id: SHOW_QUIETLY_STATUS_ID.into(),
+            extension_id: None,
+            id: SHOW_QUIETLY_STATUS_ID.into(),
+            name: "Show Output".into(),
+            text: "$(output)".into(),
+            tooltip: Some(format!("Show {label} Output Channel")),
+            command: Some(json!(format!("workbench.action.output.show.{id}"))),
+            color: None,
+            background_color: None,
+            kind: Some("prominent"),
+            align_left: false,
+            priority: f64::NEG_INFINITY,
+            secondary: 0,
+            show_progress: false,
+        };
+        set_or_update_entry(&mut self.status_entries, entry);
     }
 
     /// `viewsService.closeView(OUTPUT_VIEW_ID)`.
@@ -274,8 +298,7 @@ impl Workbench {
     }
 
     /// The view's title actions in the panel title: the filter, the channel dropdown, Clear
-    /// Output, Toggle Auto Scrolling and the log level gear (output.contribution.ts `MenuId.ViewTitle` items).
-    // shortcut: no "..." menu; its Save Output As, Export Logs, Add Compound Log and Import Log are not ported.
+    /// Output, Toggle Auto Scrolling, the log level gear and More Actions... (output.contribution.ts `MenuId.ViewTitle` items).
     pub(super) fn output_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let channel = self.output.active_channel();
         let label = channel.map(|channel| channel.label.clone()).unwrap_or_default();
@@ -290,6 +313,7 @@ impl Workbench {
             .child(self.action_bar_item(OUTPUT_VIEW_ID, "clear", self.search_action("clear-all", "workbench.output.action.clearOutput", true, cx), cx))
             .child(self.action_bar_item(OUTPUT_VIEW_ID, "scroll", self.search_action(scroll_icon, "workbench.output.action.toggleAutoScroll", true, cx), cx))
             .when(level_settable, |actions| actions.child(self.action_bar_item(OUTPUT_VIEW_ID, "level", self.output_dropdown_action("gear", self.output_view.level_menu_bounds.clone(), Workbench::show_output_log_level_menu, cx), cx)))
+            .child(self.action_bar_item(OUTPUT_VIEW_ID, "more", self.output_more_actions(cx), cx))
     }
 
     /// The filter dropdown shows as checked while level or category filters hide lines.
@@ -370,6 +394,11 @@ impl Workbench {
                     show(workbench, bounds.get(), window, cx);
                 }
             }))
+    }
+
+    fn output_more_actions(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let hover = super::hover::HoverContent::Text("Views and More Actions...".into());
+        self.output_dropdown_action("toolbar-more", self.output_view.more_menu_bounds.clone(), Workbench::show_output_more_menu, cx).child(self.hover_target("output-more-actions-hover", hover, super::hover::HoverOptions::action_item()))
     }
 
     /// `OutputViewPane.onDidChangeContent`: the view follows the end of the text.

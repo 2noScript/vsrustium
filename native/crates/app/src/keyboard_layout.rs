@@ -2,13 +2,20 @@
 //! native-keymap's keyboard_mac.mm reads it: the current input source and, per DOM key code, the characters of
 //! UCKeyTranslate without modifiers, with Shift, with Option (AltGr) and with Shift+Option.
 
-use std::ffi::c_void;
+use serde_json::{Value, json};
 
-use objc2_foundation::{NSArray, NSString};
-use serde_json::{Map, Value, json};
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "linux")]
+pub use linux::{current_key_event, current_layout_info, current_raw_mapping};
+#[cfg(target_os = "macos")]
+pub use macos::{current_key_event, current_layout_info, current_raw_mapping};
 
 /// The DOM codes with a macOS virtual key code, in the order of chromium's dom_code_data.inc that native-keymap
 /// walks (and so the order of the mapping's keys).
+#[cfg(target_os = "macos")]
 const MAC_KEY_CODES: [(&str, u16); 119] = [
     ("KeyA", 0), ("KeyB", 11), ("KeyC", 8), ("KeyD", 2), ("KeyE", 14), ("KeyF", 3), ("KeyG", 5),
     ("KeyH", 4), ("KeyI", 34), ("KeyJ", 38), ("KeyK", 40), ("KeyL", 37), ("KeyM", 46), ("KeyN", 45),
@@ -30,112 +37,9 @@ const MAC_KEY_CODES: [(&str, u16); 119] = [
 ];
 
 /// The macOS virtual key code of a DOM code, compared case-insensitively.
+#[cfg(target_os = "macos")]
 pub fn mac_key_code(dom_code: &str) -> Option<u16> {
     MAC_KEY_CODES.iter().find(|(code, _)| code.eq_ignore_ascii_case(dom_code)).map(|(_, key_code)| *key_code)
-}
-
-/// UCKeyTranslate's modifier key state: Carbon's `shiftKey` (1 << 9) and `optionKey` (1 << 11), shifted right by 8.
-const SHIFT: u32 = 2;
-const OPTION: u32 = 8;
-
-#[link(name = "Carbon", kind = "framework")]
-unsafe extern "C" {
-    fn TISCopyCurrentKeyboardInputSource() -> *const c_void;
-    fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
-    fn TISGetInputSourceProperty(source: *const c_void, key: *const c_void) -> *const c_void;
-    fn UCKeyTranslate(
-        layout: *const c_void,
-        virtual_key_code: u16,
-        key_action: u16,
-        modifier_key_state: u32,
-        keyboard_type: u32,
-        options: u32,
-        dead_key_state: *mut u32,
-        max_length: usize,
-        actual_length: *mut usize,
-        unicode: *mut u16,
-    ) -> i32;
-    fn LMGetKbdLast() -> u8;
-    static kTISPropertyUnicodeKeyLayoutData: *const c_void;
-    static kTISPropertyInputSourceID: *const c_void;
-    static kTISPropertyLocalizedName: *const c_void;
-    static kTISPropertyInputSourceLanguages: *const c_void;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
-    fn CFRelease(object: *const c_void);
-}
-
-/// `getCurrentKeyboardLayout()`: `{ id, localizedName, lang }` of the current input source (IMacKeyboardLayoutInfo).
-pub fn current_layout_info() -> Value {
-    let mut info = Map::new();
-    unsafe {
-        let source = TISCopyCurrentKeyboardInputSource();
-        let string = |key| (TISGetInputSourceProperty(source, key) as *const NSString).as_ref().map(|value| Value::from(value.to_string()));
-        if let Some(id) = string(kTISPropertyInputSourceID) {
-            info.insert("id".into(), id);
-        }
-        if let Some(name) = string(kTISPropertyLocalizedName) {
-            info.insert("localizedName".into(), name);
-        }
-        let languages = (TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages) as *const NSArray<NSString>).as_ref();
-        if let Some(lang) = languages.and_then(|languages| languages.firstObject()) {
-            info.insert("lang".into(), Value::from(lang.to_string()));
-        }
-        CFRelease(source);
-    }
-    Value::Object(info)
-}
-
-/// `getKeyMap()`: per DOM code, the four characters and whether each is a dead key; `{}` when the input source
-/// has no Unicode layout data.
-pub fn current_raw_mapping() -> Value {
-    let mut mapping = Map::new();
-    unsafe {
-        let mut source = TISCopyCurrentKeyboardInputSource();
-        let mut data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
-        // Japanese input sources have no layout data; their keyboard layout source has (native-keymap does the same).
-        if data.is_null() {
-            CFRelease(source);
-            source = TISCopyCurrentKeyboardLayoutInputSource();
-            data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
-        }
-        if !data.is_null() {
-            let layout = CFDataGetBytePtr(data) as *const c_void;
-            for (code, key_code) in MAC_KEY_CODES {
-                let mut entry = Map::new();
-                for (name, modifiers) in [("value", 0), ("withShift", SHIFT), ("withAltGr", OPTION), ("withShiftAltGr", SHIFT | OPTION)] {
-                    let (is_dead_key, text) = key_code_to_text(layout, key_code, modifiers);
-                    entry.insert(name.into(), Value::from(text));
-                    entry.insert(format!("{name}IsDeadKey"), Value::from(is_dead_key));
-                }
-                mapping.insert(code.into(), Value::Object(entry));
-            }
-        }
-        CFRelease(source);
-    }
-    Value::Object(mapping)
-}
-
-/// `ConvertKeyCodeToText`: a dead key gives the character of pressing it twice. native-keymap passes
-/// `kUCKeyTranslateNoDeadKeysBit` (0) as the options, so dead keys are processed.
-unsafe fn key_code_to_text(layout: *const c_void, key_code: u16, modifiers: u32) -> (bool, String) {
-    let keyboard_type = unsafe { LMGetKbdLast() } as u32;
-    let mut dead_key_state = 0;
-    let mut length = 0;
-    let mut unit = 0u16;
-    let mut status = unsafe { UCKeyTranslate(layout, key_code, 0, modifiers, keyboard_type, 0, &mut dead_key_state, 1, &mut length, &mut unit) };
-    let mut is_dead_key = false;
-    if status == 0 && length == 0 && dead_key_state != 0 {
-        is_dead_key = true;
-        status = unsafe { UCKeyTranslate(layout, key_code, 0, modifiers, keyboard_type, 0, &mut dead_key_state, 1, &mut length, &mut unit) };
-    }
-    match char::from_u32(unit as u32) {
-        Some(character) if status == 0 && length == 1 && !is_control(character) => (is_dead_key, character.to_string()),
-        _ => (false, String::new()),
-    }
 }
 
 /// A native key down: its DOM `code` and modifiers, as `StandardKeyboardEvent` reads them.
@@ -148,28 +52,8 @@ pub struct KeyEvent {
     pub meta: bool,
 }
 
-/// The key down AppKit is dispatching (`NSApp.currentEvent`), which GPUI's `Keystroke` reports without its key
-/// code; none for a synthesized keystroke.
-pub fn current_key_event() -> Option<KeyEvent> {
-    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
-    let mtm = objc2::MainThreadMarker::new()?;
-    let event = NSApplication::sharedApplication(mtm).currentEvent()?;
-    if event.r#type() != NSEventType::KeyDown {
-        return None;
-    }
-    let key_code = event.keyCode();
-    let code = MAC_KEY_CODES.iter().find(|(_, code)| *code == key_code)?.0;
-    let flags = event.modifierFlags();
-    Some(KeyEvent {
-        code,
-        ctrl: flags.contains(NSEventModifierFlags::Control),
-        shift: flags.contains(NSEventModifierFlags::Shift),
-        alt: flags.contains(NSEventModifierFlags::Option),
-        meta: flags.contains(NSEventModifierFlags::Command),
-    })
-}
-
 /// `std::iscntrl` of macOS's libc on a UTF-16 unit: C0, DEL and C1.
+#[cfg(any(target_os = "macos", test))]
 fn is_control(character: char) -> bool {
     matches!(character, '\0'..='\x1f' | '\x7f'..='\u{9f}')
 }
@@ -199,6 +83,7 @@ fn stringify(value: &Value) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn raw_mapping_has_every_dom_code_with_its_four_characters() {
         let mapping = current_raw_mapping();

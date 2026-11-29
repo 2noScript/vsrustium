@@ -202,20 +202,20 @@ fn row(command: &str, item: &Item, commands: &HashMap<&str, &MenuItem>) -> Row {
     }
 }
 
-/// `getAllUnboundCommands` over the palette items, the editor actions and the registered commands.
+/// `getAllUnboundCommands` over the palette items, the editor actions and the registered commands: private commands
+/// (`_`, `vscode.`) are left out, and registered ones with `metadata.args`.
 pub fn unbound_command_ids<'a>(menu: &'a [MenuItem], registered: &[&'a str], bound: &HashSet<&str>) -> Vec<&'a str> {
     // The workbench's palette items list commands the port may not register; an extension's are registered on activation.
-    let contributed = menu.iter().filter(|item| item.source.is_some()).map(|item| item.id.as_str());
-    unbound_commands(contributed.chain(EDITOR_ACTIONS.iter().map(|action| action.0)).chain(registered.iter().copied()), bound)
-}
-
-/// `getAllUnboundCommands`: private commands (`_`, `vscode.`) are left out.
-// shortcut: the registry has no command metadata, so commands with `args` metadata are listed too; upgrade when it does.
-fn unbound_commands<'a>(candidates: impl Iterator<Item = &'a str>, bound: &HashSet<&str>) -> Vec<&'a str> {
+    let contributed = menu.iter().filter(|item| item.source.is_some()).map(|item| (item.id.as_str(), true));
+    let editor_actions = EDITOR_ACTIONS.iter().map(|action| (action.0, true));
+    let registered = registered.iter().map(|id| (*id, false));
     let mut seen = HashSet::new();
     let mut unbound = Vec::new();
-    for id in candidates {
+    for (id, include_command_with_args) in contributed.chain(editor_actions).chain(registered) {
         if !seen.insert(id) || id.starts_with('_') || id.starts_with("vscode.") || bound.contains(id) {
+            continue;
+        }
+        if !include_command_with_args && crate::command_palette::has_args_metadata(id) {
             continue;
         }
         unbound.push(id);

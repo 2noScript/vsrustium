@@ -34,6 +34,8 @@ pub enum OutputPick {
     AddToCompound(String),
     /// Remove Output...: a compound log the user added.
     Remove(String),
+    /// Export Logs...: a log channel to save.
+    Export(String),
 }
 
 /// The level toggles of the filter menu, with `LogLevelToString` and `LogLevelToLocalizedString`.
@@ -225,6 +227,19 @@ impl Workbench {
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }
 
+    /// The view title's secondary groups: `1_export`, then `2_add`.
+    pub(super) fn show_output_more_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
+        let actions = vec![
+            command("workbench.action.saveActiveLogOutputAs", "Save Output As..."),
+            command("workbench.action.exportLogs", "Export Logs..."),
+            MenuAction::Separator,
+            command("workbench.action.output.addCompoundLog", "Add Compound Log..."),
+            command("workbench.action.importLog", "Import Log..."),
+        ];
+        self.show_context_menu_right_aligned(actions, anchor, window, cx);
+    }
+
     /// `OutputService.setLogLevel`: the logger's level changes and `MainThreadLogger` tells the host
     /// (`onDidChangeLogLevel`).
     pub(super) fn set_output_log_level(&mut self, id: &str, level: u8) {
@@ -309,7 +324,7 @@ impl Workbench {
             OutputPick::Level(level) => self.set_log_level(level),
             OutputPick::LogChannel(id) => self.show_channel_log_level_picker(&id, window, cx),
             OutputPick::ChannelLevel(id, level) => self.set_output_log_level(&id, level),
-            OutputPick::AddToCompound(_) | OutputPick::Remove(_) => self.accept_many_output_picks(vec![pick], window, cx),
+            OutputPick::AddToCompound(_) | OutputPick::Remove(_) | OutputPick::Export(_) => self.accept_many_output_picks(vec![pick], window, cx),
         }
     }
 

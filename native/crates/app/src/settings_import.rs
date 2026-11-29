@@ -20,9 +20,13 @@ pub struct Source {
     pub extensions_dir: PathBuf,
 }
 
-/// The editors the import looks for in their macOS locations under `home`.
+/// The editors the import looks for in their user data folders under `home` (Electron's `appData`).
 pub fn sources(home: &Path) -> Vec<Source> {
+    #[cfg(target_os = "macos")]
     let support = home.join("Library/Application Support");
+    // shortcut: ignores XDG_CONFIG_HOME, read it when a user moves ~/.config.
+    #[cfg(target_os = "linux")]
+    let support = home.join(".config");
     let source = |name, folder: &str, extensions: &str| Source { name, user_dir: support.join(folder).join("User"), extensions_dir: home.join(extensions).join("extensions") };
     let all = [source("VS Code", "Code", ".vscode"), source("Cursor", "Cursor", ".cursor"), source("VSCodium", "VSCodium", ".vscode-oss")];
     all.into_iter().filter(|source| source.user_dir.is_dir() || source.extensions_dir.is_dir()).collect()

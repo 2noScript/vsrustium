@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Dumps the command titles the reference's Keyboard Shortcuts editor and Command Palette read: MenuRegistry.getCommands()
 // (title, category, metadata description, precondition; extension commands left out, the port reads them from package.json), the labels and
-// preconditions of EditorExtensionsRegistry.getEditorActions(), and the MenuId.CommandPalette items with their `when`.
+// preconditions of EditorExtensionsRegistry.getEditorActions(), the MenuId.CommandPalette items with their `when`, and the
+// CommandsRegistry ids with `metadata.args`.
 // Usage: port/tools/ref-commands [out.json]   (env REF as port/tools/ref-screenshot). Run on the Studio.
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,6 +41,7 @@ try {
 		const { MenuRegistry, MenuId, isIMenuItem } = await load('/vs/platform/actions/common/actions.js');
 		const { EditorExtensionsRegistry } = await load('/vs/editor/browser/editorExtensions.js');
 		const { RawContextKey } = await load('/vs/platform/contextkey/common/contextkey.js');
+		const { CommandsRegistry } = await load('/vs/platform/commands/common/commands.js');
 		const text = value => typeof value === 'string' ? value : value?.value;
 		const label = command => command.category ? text(command.category) + ': ' + text(command.title) : text(command.title);
 		// KeybindingsEditor.getActionsLabels, then toKeybindingEntry's MenuRegistry.getCommand first.
@@ -60,8 +62,10 @@ try {
 				labels[id] = label(command);
 			}
 		}
+		// unboundCommands.ts leaves registered commands with metadata.args out of the unbound ones.
+		const commandsWithArgs = [...CommandsRegistry.getCommands()].filter(([, command]) => command.metadata?.args?.length).map(([id]) => id).sort();
 		const contextKeys = [...RawContextKey.all()].sort((a, b) => a.key.localeCompare(b.key));
-		return { labels, commandPalette, contextKeys };
+		return { labels, commandPalette, commandsWithArgs, contextKeys };
 	})()`);
 	const { contextKeys, ...commands } = dump;
 	writeFileSync(out, JSON.stringify(commands, null, '\t') + '\n');

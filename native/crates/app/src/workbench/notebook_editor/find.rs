@@ -18,7 +18,7 @@ use crate::editor::find::model::search_params;
 use crate::editor::find::replace_pattern::{ReplacePattern, parse_replace_string};
 use crate::editor::find::search::{FindMatch, find_matches};
 use crate::editor::find::state::{FindState, MATCHES_LIMIT};
-use crate::editor::{Position, Selection};
+use crate::editor::{Position, Selection, word_operations};
 use crate::input_box::InputBox;
 use crate::notebook::{CODE, MARKUP, layout};
 
@@ -160,7 +160,7 @@ impl Workbench {
     pub(in crate::workbench) fn show_notebook_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((tab, _)) = self.active_notebook_tab() else { return };
         let seed = match self.editor_focus.is_focused(window) {
-            true => self.editors.active().and_then(|editor| selection_search_string(editor, Seed::Single, false)),
+            true => self.editors.active().zip(self.word_classifier(false)).and_then(|(editor, classifier)| selection_search_string(editor, &classifier, Seed::Single, false)),
             false => None,
         };
         let find = &mut self.notebook_views.find;
@@ -299,7 +299,8 @@ impl Workbench {
         }
         let Some(model) = self.host.notebooks.model(&notebook) else { return };
         let filters = find.filters;
-        let params = search_params(&find.state);
+        let word_separators = self.setting("editor.wordSeparators");
+        let params = search_params(&find.state, word_separators.as_str().unwrap_or(word_operations::DEFAULT_WORD_SEPARATORS));
         let editing = self.notebook_views.views.get(&tab).map(|view| view.editing.clone()).unwrap_or_default();
         let mut matches = Vec::new();
         for (index, cell) in model.cells.iter().enumerate() {

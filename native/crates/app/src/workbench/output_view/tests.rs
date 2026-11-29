@@ -103,6 +103,27 @@ fn extension_channels_show_their_file_in_the_output_view(cx: &mut TestAppContext
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// mainThreadOutputService.ts `_showChannelQuietly`: a hidden Output view with `workbench.view.showQuietly` stays
+/// hidden and a status bar entry offers the channel.
+#[gpui::test]
+fn a_quiet_reveal_offers_the_channel_in_the_status_bar(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx);
+    let file = dir.join("1-hello.log");
+    std::fs::write(&file, "one\n").unwrap();
+    workbench.update(cx, |workbench, _| {
+        workbench.settings.lock().unwrap().update_value("workbench.view.showQuietly", Some(&json!({ "workbench.panel.output": true })), config::service::Target::User, None, &[]).unwrap();
+    });
+    let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
+    request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, true]));
+    assert_eq!(shown_text(&workbench, cx), None);
+    let entry = workbench.read_with(cx, |workbench, _| {
+        let entry = workbench.status_entries.iter().find(|entry| entry.entry_id == "status.view.showQuietly")?;
+        Some((entry.text.clone(), entry.tooltip.clone(), entry.command.clone(), entry.align_left))
+    });
+    assert_eq!(entry, Some(("$(output)".into(), Some("Show hello Output Channel".into()), Some(json!(format!("workbench.action.output.show.{}", id.as_str().unwrap()))), false)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// outputLinkProvider.ts: paths under a workspace folder in the Output view are links, also in appended text.
 #[gpui::test]
 fn output_paths_in_the_workspace_are_links(cx: &mut TestAppContext) {
@@ -281,6 +302,49 @@ fn set_default_log_level_writes_argv(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.output.channel_log_level("git")), Some(5));
     let sent: Vec<Vec<Value>> = receiver.try_iter().filter(|message| message.method == "$setLogLevel").map(|message| message.args).collect();
     assert_eq!(sent, [vec![json!(5), exthost::scan::file_uri(&file)]]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// output.contribution.ts Export Logs... and Import Log... in the view title's "...": picked channels go to a file,
+/// several as a compound log that does not stay registered; imported log files become a shown user channel.
+#[gpui::test]
+fn logs_export_to_a_file_and_import_as_a_channel(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = open(cx);
+    for (id, name, line) in [("exthost", "Extension Host", "2025-01-02 03:04:05.679 [info] host"), ("git", "Git", "2025-01-02 03:04:05.678 [info] git")] {
+        let file = dir.join(format!("{id}.log"));
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+        request(&workbench, cx, "MainThreadLogger", "$registerLogger", json!([{ "id": id, "name": name, "resource": { "scheme": "file", "path": file } }]));
+    }
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_output_more_menu(Default::default(), window, cx));
+    let titles = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the more actions menu shows");
+        let title = |action: &crate::menus::MenuAction| match action {
+            crate::menus::MenuAction::Command { title, .. } => title.clone(),
+            _ => "---".into(),
+        };
+        menu.levels[0].actions.iter().map(title).collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["Save Output As...", "Export Logs...", "---", "Add Compound Log...", "Import Log..."]);
+
+    let exported = dir.join("exported.log");
+    let channel_count = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.output.channels.len());
+    let channels = channel_count(&workbench, cx);
+    let mut export = |ids: Value| {
+        let args = vec![json!({ "outputPath": { "scheme": "file", "path": exported }, "outputChannelIds": ids })];
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.exportLogs", args, window, cx)));
+        cx.run_until_parked();
+        std::fs::read_to_string(&exported).unwrap()
+    };
+    assert_eq!(export(json!(["exthost"])), "2025-01-02 03:04:05.679 [info] host\n");
+    assert_eq!(export(json!([" EXTHOST", "git"])), "2025-01-02 03:04:05.678 [info] [Git] git\n2025-01-02 03:04:05.679 [info] [Extension Host] host\n");
+    assert_eq!(channel_count(&workbench, cx), channels, "the compound log is removed after the save");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.add_imported_log(vec![dir.join("git.log")], window, cx));
+    let (id, text) = shown_text(&workbench, cx).unwrap();
+    assert!(id.starts_with("importedLog."), "{id}");
+    assert_eq!(text, "2025-01-02 03:04:05.678 [info] git\n");
+    let channel = workbench.read_with(cx, |workbench, _| workbench.output.active_channel().map(|channel| (channel.label.clone(), channel.log, channel.user)));
+    assert_eq!(channel, Some(("git.log".into(), true, true)));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
