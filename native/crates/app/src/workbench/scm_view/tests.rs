@@ -216,6 +216,31 @@ fn the_repositories_tree_takes_shift_clicks_and_keys(cx: &mut TestAppContext) {
     });
 }
 
+/// listCommands.ts `list.toggleSelection` and `list.clear` (Escape) on the Repositories tree change its selection, not
+/// the shown repositories; `updateTreeSelection` selects the shown ones again once they change.
+#[gpui::test]
+fn escape_and_toggle_selection_leave_the_shown_repositories(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-repositories-clear", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    let drawn = |workbench: &Workbench| ["repo:0", "repo:1", "repo:2"].into_iter().filter(|id| workbench.scm_tree_row_selected(id)).collect::<Vec<_>>();
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in [(0, "/w/alpha"), (1, "/w/beta"), (2, "/w/gamma")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        workbench.click_scm_tree_row("repo:0", Default::default());
+        window.focus(&workbench.scm.repositories.focus.clone(), cx);
+        let mut run = |workbench: &mut Workbench, id: &str| assert!(matches!(workbench.execute_command(id, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{id}");
+        run(workbench, "list.focusDown");
+        run(workbench, "list.toggleSelection");
+        assert_eq!((shown(workbench), drawn(workbench)), (vec![0], vec!["repo:0", "repo:1"]));
+        run(workbench, "list.clear");
+        assert_eq!((shown(workbench), drawn(workbench)), (vec![0], vec![]));
+        workbench.click_scm_tree_row("repo:2", Default::default());
+        workbench.set_visible_scm_repositories(vec![1]);
+        assert_eq!((shown(workbench), drawn(workbench)), (vec![1], vec!["repo:1"]));
+    });
+}
+
 /// scmRepositoriesViewPane.ts `RepositoryTreeDataSource` in explorer mode: a repository expands into its artifact groups
 /// and a group with folders into a `ResourceTree` of its artifacts, single-child folders compressed; MainThreadSCM
 /// `$onDidChangeArtifacts` asks the expanded repository and groups again.

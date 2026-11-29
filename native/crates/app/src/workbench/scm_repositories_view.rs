@@ -28,10 +28,10 @@ pub struct RepositoriesView {
     /// Requests in flight by tree id, with their number: an answer to an older request is dropped.
     requests: HashMap<String, u64>,
     last_request: u64,
-    /// The selected artifact groups, folders and artifacts by repository and tree id; selected repositories are the
-    /// shown ones.
+    /// The tree's selection by repository and tree id; `sync_scm_tree_selection` moves it to the shown repositories.
     selected: Vec<(u64, String)>,
-    /// The tree's focus and selection anchor by tree id; without a focused row the focused repository's row.
+    /// The tree's focus and selection anchor by tree id; without a focused row the focused repository's row, and
+    /// `NO_ROW` after `list.clear` took the focus.
     pub(super) focused: Option<String>,
     anchor: Option<String>,
     scroll: ScrollHandle,
@@ -105,6 +105,8 @@ fn range_selection(selection: &[usize], anchor: usize, clicked: usize) -> Vec<us
     result.dedup();
     result
 }
+
+const NO_ROW: &str = "";
 
 fn repository_id(handle: u64) -> String {
     format!("repo:{handle}")
@@ -384,7 +386,7 @@ impl Workbench {
     fn scm_repositories_row(&self, provider: &Provider, depth: usize, expandable: bool, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let handle = provider.handle;
         let id = repository_id(handle);
-        let selected = self.scm_tree_row_selected(handle, &id);
+        let selected = self.scm_tree_row_selected(&id);
         let (selection, selection_foreground) = match list_focused {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
@@ -439,7 +441,7 @@ impl Workbench {
         };
         let id = row.id();
         let handle = provider.handle;
-        let selected = self.scm_tree_row_selected(handle, &id);
+        let selected = self.scm_tree_row_selected(&id);
         let outline = self.scm_tree_focus_outline(&id, list_focused);
         let (selection, selection_foreground) = match list_focused {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
@@ -538,15 +540,30 @@ impl Workbench {
             })
     }
 
-    /// The tree's selection as drawn: a shown repository without a selected row under it, and the selected artifact
-    /// groups, folders and artifacts of shown repositories.
-    fn scm_tree_row_selected(&self, handle: u64, id: &str) -> bool {
-        let selected = &self.scm.repositories.selected;
-        match self.scm.visible.contains(&handle) {
-            false => false,
-            true if id == repository_id(handle) => !selected.iter().any(|(owner, _)| *owner == handle),
-            true => selected.iter().any(|(_, selected)| selected == id),
+    pub(super) fn scm_tree_row_selected(&self, id: &str) -> bool {
+        self.scm.repositories.selected.iter().any(|(_, selected)| selected == id)
+    }
+
+    /// `updateTreeSelection` on `onDidChangeVisibleRepositories`: once the shown repositories differ from the
+    /// selection's repositories, the selection becomes its repositories still shown and the newly shown ones.
+    pub(super) fn sync_scm_tree_selection(&mut self) {
+        let mut old: Vec<u64> = Vec::new();
+        for (handle, _) in &self.scm.repositories.selected {
+            if !old.contains(handle) {
+                old.push(*handle);
+            }
         }
+        let visible = &self.scm.visible;
+        if old.len() == visible.len() && old.iter().all(|handle| visible.contains(handle)) {
+            return;
+        }
+        let mut selection: Vec<u64> = old.into_iter().filter(|handle| visible.contains(handle)).collect();
+        for provider in self.scm_repositories() {
+            if visible.contains(&provider.handle) && !selection.contains(&provider.handle) {
+                selection.push(provider.handle);
+            }
+        }
+        self.scm.repositories.selected = selection.into_iter().map(|handle| (handle, repository_id(handle))).collect();
     }
 
     /// The tree's focused row, else the focused repository's.
@@ -562,6 +579,8 @@ impl Workbench {
     /// Expands or collapses a row: a repository outside explorer mode against `collapseByDefault`, else as
     /// `toggle_scm_artifact_row`.
     fn toggle_scm_tree_row(&mut self, handle: u64, group: Option<String>, id: String, cx: &mut Context<Self>) {
+        // `onTreeContentHeightChange` runs `updateTreeSelection` too.
+        self.sync_scm_tree_selection();
         if id != repository_id(handle) || self.scm_explorer_enabled() {
             return self.toggle_scm_artifact_row(handle, group, id, cx);
         }
@@ -660,6 +679,9 @@ impl Workbench {
         context.insert("listSupportsMultiselect".into(), json!(!self.scm_single_selection()));
         let keys = self.scm_tree_keys();
         let focused = self.scm_tree_focus();
+        if !self.scm.repositories.selected.is_empty() {
+            context.insert("listHasSelectionOrFocus".into(), json!(true));
+        }
         let Some(index) = keys.iter().position(|key| Some(&key.id) == focused.as_ref()) else { return };
         let key = &keys[index];
         context.insert("listHasSelectionOrFocus".into(), json!(true));
@@ -686,23 +708,23 @@ impl Workbench {
     }
 
     fn scm_tree_selection(&self, keys: &[TreeKey]) -> Vec<usize> {
-        (0..keys.len()).filter(|&index| self.scm_tree_row_selected(keys[index].handle, &keys[index].id)).collect()
+        (0..keys.len()).filter(|&index| self.scm_tree_row_selected(&keys[index].id)).collect()
     }
 
     /// `onTreeSelectionChange`: selected repositories are the shown ones, selected artifact groups and artifacts show
     /// their repositories; a selection with a folder or with both keeps the shown repositories.
     fn select_scm_tree_rows(&mut self, keys: &[TreeKey], indices: &[usize]) {
-        if indices.is_empty() {
+        let rows: Vec<&TreeKey> = indices.iter().map(|&index| &keys[index]).collect();
+        self.scm.repositories.selected = rows.iter().map(|row| (row.handle, row.id.clone())).collect();
+        if rows.is_empty() {
             return;
         }
-        let rows: Vec<&TreeKey> = indices.iter().map(|&index| &keys[index]).collect();
         let mut handles = Vec::new();
         for row in &rows {
             if !handles.contains(&row.handle) {
                 handles.push(row.handle);
             }
         }
-        self.scm.repositories.selected = rows.iter().filter(|row| row.kind != RowKind::Repository).map(|row| (row.handle, row.id.clone())).collect();
         let repositories = rows.iter().all(|row| row.kind == RowKind::Repository);
         if repositories || rows.iter().all(|row| matches!(row.kind, RowKind::ArtifactGroup(_) | RowKind::Artifact)) {
             self.set_visible_scm_repositories(handles);
@@ -837,6 +859,28 @@ impl Workbench {
                     all.insert(0, scope);
                 }
                 self.select_scm_tree_rows(&keys, &all);
+                cx.notify();
+                return true;
+            }
+            // `setSelection` without a browser event: the shown repositories stay.
+            "list.toggleSelection" => {
+                let Some(index) = focus else { return true };
+                let view = &mut self.scm.repositories;
+                match view.selected.iter().position(|(_, id)| *id == keys[index].id) {
+                    Some(position) => drop(view.selected.remove(position)),
+                    None => view.selected.push((keys[index].handle, keys[index].id.clone())),
+                }
+                cx.notify();
+                return true;
+            }
+            // An empty selection leaves the shown repositories; with one row or none selected the focus goes too.
+            "list.clear" => {
+                let view = &mut self.scm.repositories;
+                if view.selected.len() <= 1 {
+                    view.focused = Some(NO_ROW.into());
+                }
+                view.selected.clear();
+                view.anchor = None;
                 cx.notify();
                 return true;
             }

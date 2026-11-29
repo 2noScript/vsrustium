@@ -187,6 +187,7 @@ impl Workbench {
             if self.visible_scm_providers().is_empty() {
                 self.scm.visible.extend(self.scm_repositories().first().map(|provider| provider.handle));
             }
+            self.sync_scm_tree_selection();
             self.sync_scm_repository_menus();
         }
         if method == "$unregisterSourceControl" && self.scm.focused == handle {
@@ -215,6 +216,7 @@ impl Workbench {
         if !self.scm_single_selection() || self.scm.visible.is_empty() {
             self.scm.visible.push(handle);
         }
+        self.sync_scm_tree_selection();
         self.sync_scm_repository_menus();
         let visible = self.scm.model.provider(handle).is_some_and(|provider| !provider.hidden);
         if visible && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
@@ -264,6 +266,7 @@ impl Workbench {
             self.scm.repositories.focused = None;
         }
         self.scm.visible = handles;
+        self.sync_scm_tree_selection();
         if self.scm.focused.is_some_and(|focused| !self.scm.visible.contains(&focused)) {
             self.scm.focused = None;
             let first = self.scm_repositories().into_iter().find(|provider| self.scm.visible.contains(&provider.handle));
