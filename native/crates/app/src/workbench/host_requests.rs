@@ -50,6 +50,7 @@ pub const HOST_REQUESTS: &[(&str, &str)] = &[
     ("MainThreadTextEditors", "$trySetDecorationsFast"),
     ("MainThreadTextEditors", "$tryShowEditor"),
     ("MainThreadTextEditors", "$tryHideEditor"),
+    ("MainThreadTextEditors", "$getDiffInformation"),
     ("MainThreadPower", "$getSystemIdleState"),
     ("MainThreadPower", "$getSystemIdleTime"),
     ("MainThreadPower", "$getCurrentThermalState"),
@@ -125,6 +126,7 @@ impl Workbench {
                 drop(self.close_editors(vec![index], window, cx));
                 Ok(null)
             }
+            ("MainThreadTextEditors", "$getDiffInformation") => self.editor_line_changes(arg(0).as_str().unwrap_or_default()),
             ("MainThreadTextEditors", method) => {
                 let id = arg(0).as_str().unwrap_or_default();
                 // Each group shows one editor at a time: a group's active editor is the only one the host can address.
