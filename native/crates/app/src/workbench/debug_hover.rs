@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, FocusHandle, Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, Point, ScrollHandle, Size, Task, WeakEntity, Window,
+    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, FocusHandle, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Point, ScrollHandle, Size, Task, WeakEntity, Window,
     canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use regex::Regex;
@@ -21,11 +21,13 @@ use super::debug_service::{answer, evaluate_lazy, on_workbench};
 use super::explorer_find::{TreeFindLook, label_matches};
 use super::find_widget::HISTORY_LIMIT;
 use super::input_box_view::{InputId, InputView};
+use super::variable_menu::VariableMenuRow;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::debug::session::{State, Variable};
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position, column_x, utf16_column};
 use crate::language_features::Candidate;
+use crate::menus::MenuId;
 
 #[cfg(test)]
 mod tests;
@@ -684,6 +686,11 @@ impl Workbench {
             let (key, session, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
             element = element.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.toggle_debug_hover_row(&key, &session, reference, !expanded, event.modifiers().alt, window, cx)));
         }
+        let (menu_session, parent_reference, variable) = (session.to_owned(), row.parent_reference, row.variable.clone());
+        element = element.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+            let row = VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, session: menu_session.clone(), parent_reference, variable: variable.clone() };
+            workbench.show_variable_menu(row, Bounds::new(event.position, Default::default()), window, cx);
+        }));
         let focused = self.debug_hover.focused.as_ref() == Some(&row.key);
         let selected = self.debug_hover.selected.as_ref() == Some(&row.key);
         // debugHover.css takes the hover background off the rows.

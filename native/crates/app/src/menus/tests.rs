@@ -185,6 +185,9 @@ fn api_menu_keys_reach_their_menus() {
         ("terminal/context", MenuId::TerminalInstanceContext),
         ("terminal/title/context", MenuId::TerminalTabContext),
         ("scm/resourceFolder/context", MenuId::ScmResourceFolderContext),
+        ("debug/callstack/context", MenuId::DebugCallStackContext),
+        ("debug/variables/context", MenuId::DebugVariablesContext),
+        ("debug/watch/context", MenuId::DebugWatchContext),
     ];
     for (key, menu) in keys {
         let items = extension_menus(&[extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [{ "command": "k.run" }] } }))]);
