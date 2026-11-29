@@ -336,19 +336,19 @@ async function downloadBun() {
 	return binary;
 }
 
-// node-gyp rebuild of a copied package's native module for ARCH, in a scratch copy of its source package; the
-// binding.gyp files require node-addon-api, found through NODE_PATH in the source entry.
+// node-gyp rebuild of a copied package's native module for ARCH, in a scratch copy of its source .pnpm entry's
+// node_modules with the links resolved: gyp writes makefiles for node-addon-api's gyp targets relative to the package.
 async function rebuildNativeModule(file: string) {
-	const [entryId, ...rest] = relative(join(app, 'node_modules/.pnpm'), file).split('/');
-	let packageDir = dirname(join(copiedEntries.get(entryId)!, ...rest));
+	const [entryId, , ...rest] = relative(join(app, 'node_modules/.pnpm'), file).split('/');
+	const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'vsrustium-native-')));
+	cpSync(join(copiedEntries.get(entryId)!, 'node_modules'), scratch, { recursive: true, dereference: true });
+	let packageDir = dirname(join(scratch, ...rest));
 	while (!existsSync(join(packageDir, 'binding.gyp'))) {
 		packageDir = dirname(packageDir);
 	}
-	const scratch = mkdtempSync(join(tmpdir(), 'vsrustium-native-'));
-	cpSync(packageDir, scratch, { recursive: true, filter: source => !['build', 'node_modules'].includes(relative(packageDir, source).split('/')[0]) });
 	nodeGyp ??= await installNodeGyp();
-	await Bun.$`${nodeGyp} rebuild --arch=${arch}`.cwd(scratch).env({ ...process.env, NODE_PATH: join(copiedEntries.get(entryId)!, 'node_modules') });
-	cpSync(join(scratch, 'build/Release', basename(file)), file);
+	await Bun.$`${nodeGyp} rebuild --arch=${arch}`.cwd(packageDir).quiet();
+	cpSync(join(scratch, ...rest), file);
 	rmSync(scratch, { recursive: true, force: true });
 	console.log(`rebuilt ${relative(app, file)} for ${arch}`);
 }
