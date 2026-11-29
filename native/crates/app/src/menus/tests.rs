@@ -212,19 +212,20 @@ fn extension_submenus() {
             "a",
             json!({
                 "commands": [{ "command": "a.one", "title": "One" }],
-                "submenus": [{ "id": "a.more", "label": "More" }, { "id": "a.blank", "label": "" }],
+                "submenus": [{ "id": "a.more", "label": "More", "icon": "$(plus)" }, { "id": "a.blank", "label": "" }],
                 "menus": {
                     "editor/context": [{ "submenu": "a.more", "group": "1_more" }, { "submenu": "a.more" }, { "submenu": "a.blank" }],
                     "a.more": [{ "command": "a.one" }]
                 }
             }),
         ),
-        extension("b", json!({ "submenus": [{ "id": "a.more", "label": "Again" }] })),
+        extension("b", json!({ "submenus": [{ "id": "a.more", "label": "Again", "icon": "$(gear)" }] })),
     ];
     let items = extension_menus(&extensions);
     let actions = menu_actions(&items, MenuId::EditorContext, &no_context());
     let one = MenuAction::Command { id: "a.one".into(), title: "One".into(), enabled: true, checked: false, alt: None };
     assert_eq!(actions, [MenuAction::Submenu { title: "More".into(), actions: vec![one], checked: false }]);
+    assert_eq!(submenu_icons(&extensions), [(MenuId::Api(0), CommandIcon::Codicon("plus".into()))].into());
 }
 
 /// menusExtensionPoint.ts, the `submenus` and `menus` handlers: what they skip is a message of the extension.

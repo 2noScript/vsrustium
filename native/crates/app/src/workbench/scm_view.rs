@@ -786,6 +786,25 @@ impl Workbench {
         }
         let context = self.scm_context(provider, None, None, window);
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
+        // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
+        let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
+        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != primary);
+        if !secondary.is_empty() {
+            let more = self.icon("toolbar-more", 22., 16., foreground);
+            let args = vec![Self::provider_arg(provider)];
+            let more = more.id(gpui::SharedString::from(format!("scm-repository-more-{menu:?}-{handle}"))).debug_selector(move || format!("scm-repository-more-{menu:?}-{handle}"));
+            toolbar = toolbar.child(
+                more.rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        workbench.show_context_menu_actions(secondary.clone(), &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                    }))
+                    .child(self.hover_target(gpui::SharedString::from(format!("scm-repository-more-hover-{menu:?}-{handle}")), HoverContent::Text("More Actions...".into()), HoverOptions::action_item())),
+            );
+        }
         let count = provider.count();
         let show_count = match self.setting("scm.providerCountBadge").as_str() {
             Some("visible") => true,
@@ -1064,16 +1083,15 @@ impl Workbench {
         let primary = if matches!(menu, MenuId::ScmTitle | MenuId::ScmSourceControlTitle | MenuId::ViewTitle) { "navigation" } else { "inline" };
         let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
-        let commands: Vec<(String, String)> = items
-            .into_iter()
-            .filter_map(|item| match &item.entry {
-                crate::menus::Entry::Command { id, .. } => Some((id.clone(), item.title.clone())),
-                crate::menus::Entry::Submenu { .. } => None,
-            })
-            .collect();
         let mut buttons = div().flex().items_center();
-        for (id, title) in commands {
-            let button = self.command_button(&id, title, args.clone(), foreground, cx);
+        for item in items {
+            let (id, button) = match &item.entry {
+                crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.clone(), foreground, cx)),
+                crate::menus::Entry::Submenu { submenu, .. } => {
+                    let button = self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), args.clone(), foreground, cx);
+                    (format!("{submenu:?}"), button)
+                }
+            };
             buttons = buttons.child(match bar {
                 Some(bar) => self.action_bar_item(bar, &id, button, cx),
                 None => button,
@@ -1082,16 +1100,43 @@ impl Workbench {
         buttons
     }
 
-    /// A menu command as a toolbar button (`MenuEntryActionViewItem`): its icon, else its title, with its hover.
-    pub(in crate::workbench) fn command_button(&self, id: &str, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let icon = match self.command_icons.get(id) {
+    /// A command's or submenu's icon in a toolbar: its codicon or image, else its title.
+    fn command_icon(&self, icon: Option<&CommandIcon>, title: &str, foreground: Rgba) -> Div {
+        match icon {
             Some(CommandIcon::Codicon(name)) => self.icon(name, 22., 16., foreground),
             Some(CommandIcon::Image(light, dark)) => {
                 let path = if self.theme.kind == crate::theme::ThemeKind::Light { light } else { dark };
                 div().size(px(22.)).flex().items_center().justify_center().child(img(path.clone()).size(px(16.)))
             }
-            None => div().px(px(4.)).child(title.clone()),
-        };
+            None => div().px(px(4.)).child(title.to_string()),
+        }
+    }
+
+    /// A submenu as a toolbar button (`SubmenuEntryActionViewItem`): its icon opens the submenu below it, whose
+    /// commands get `args`.
+    pub(in crate::workbench) fn submenu_button(&self, submenu: MenuId, icon: Option<&CommandIcon>, title: String, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let key = format!("{submenu:?}-{}", args.first().map(Value::to_string).unwrap_or_default());
+        self.command_icon(icon, &title, foreground)
+            .id(gpui::SharedString::from(format!("submenu-button-{key}")))
+            .debug_selector(move || format!("submenu-button-{submenu:?}"))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
+            .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
+                workbench.show_context_menu_actions(actions, &context, bounds.get(), args.clone(), window, cx);
+            }))
+            .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(self.hover_target(gpui::SharedString::from(format!("submenu-button-hover-{key}")), HoverContent::Text(title), HoverOptions::action_item()))
+    }
+
+    /// A menu command as a toolbar button (`MenuEntryActionViewItem`): its icon, else its title, with its hover.
+    pub(in crate::workbench) fn command_button(&self, id: &str, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let icon = self.command_icon(self.command_icons.get(id), &title, foreground);
         let command = id.to_string();
         icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.first().map(Value::to_string).unwrap_or_default())))
             .rounded(px(4.))
