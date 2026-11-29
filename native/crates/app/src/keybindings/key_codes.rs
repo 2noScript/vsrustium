@@ -136,6 +136,11 @@ pub const KEY_CODES: [(&str, &str, &str); 132] = [
     ("Clear", "Clear", "Clear"),
 ];
 
+/// The DOM `keyCode` per key code, `EVENT_KEY_CODE_MAP` inverted (one event key code per key code).
+pub const EVENT_KEY_CODES: [u8; 132] = [
+    0, 8, 9, 13, 16, 17, 18, 19, 20, 27, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 93, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 144, 145, 186, 187, 188, 189, 190, 191, 192, 219, 220, 221, 222, 223, 226, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 229, 193, 194, 173, 175, 174, 170, 172, 166, 167, 176, 177, 178, 179, 181, 180, 183, 12,
+];
+
 /// Lowercase scan code to its key code index on a US layout (usLayoutResolvedKeybinding.ts _scanCodeToKeyCode).
 pub const SCAN_CODES: [(&str, usize); 132] = [
     ("keya", 31),

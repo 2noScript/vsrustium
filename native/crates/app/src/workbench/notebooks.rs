@@ -358,6 +358,7 @@ impl Workbench {
         let transient = self.host.notebooks.serializer(view_type).map(|serializer| serializer.options.clone()).unwrap_or_default();
         let (mut model, texts) = NotebookModel::new(uri.clone(), view_type, data, transient);
         model.scratchpad = view_type == super::interactive::VIEW_TYPE && self.setting("interactiveWindow.promptToSaveOnClose") != true;
+        model.modified = dirty;
         model.dirty = dirty && !model.scratchpad;
         for text in &texts {
             self.create_cell_model(text);
@@ -610,16 +611,17 @@ impl Workbench {
         backups::resolve(&backups::backup_path(home, &resource, &type_id)).map(|backup| backup.content)
     }
 
-    /// ReplWindowWorkingCopyEditorHandler `createEditor` for a REPL backup without an open notebook: a REPL editor
-    /// on it opens in the background, its notebook resolved from the backup.
-    pub(super) fn restore_repl_backup(&mut self, uri: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let key = notebook::uri_string(&uri);
+    /// ReplWindowWorkingCopyEditorHandler and InteractiveWindowWorkingCopyEditorHandler `createEditor` for a backup
+    /// without an open notebook: a REPL editor or interactive window on it opens in the background, its notebook
+    /// resolved from the backup.
+    pub(super) fn restore_window_backup(&mut self, input: NotebookInput, window: &mut Window, cx: &mut Context<Self>) {
+        let key = notebook::uri_string(input.resource());
         let restoring = self.notebook_views.restores.iter().any(|restore| notebook::uri_string(restore.input.resource()) == key);
         if self.host.notebooks.model(&key).is_some() || self.host.notebooks.held.contains(&key) || restoring {
             return;
         }
         let index = self.editors.editors.len();
-        self.notebook_views.restores.push(NotebookRestore { group: self.editors.id, index, preview: false, sticky: false, active: false, input: NotebookInput::Repl { resource: uri, label: None } });
+        self.notebook_views.restores.push(NotebookRestore { group: self.editors.id, index, preview: false, sticky: false, active: false, input });
         if self.notebook_views.restores.len() == 1 {
             self.restore_notebook_editors(window, cx);
         }
@@ -1542,7 +1544,6 @@ async fn resolve_notebook(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, 
                 let model = workbench.host.notebooks.model_mut(&notebook::uri_string(&uri)).expect("just added");
                 model.repl_working_copy = true;
                 model.scratchpad = scratchpad;
-                model.modified = model.dirty;
                 model.dirty &= !scratchpad;
             }
         })

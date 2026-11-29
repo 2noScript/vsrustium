@@ -13,7 +13,7 @@ use crate::workbench::goto_symbol::tests::open;
 #[gpui::test]
 fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut TestAppContext) {
     let (workbench, cx, host, dir) = open(cx, "comment-thread-widget", "one\ntwo\nthree\n");
-    workbench.update_in(cx, |workbench, _, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx));
+    workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
     let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));

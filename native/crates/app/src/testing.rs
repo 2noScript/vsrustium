@@ -236,6 +236,7 @@ pub struct Profile {
     pub group: u64,
     pub is_default: bool,
     pub tag: Option<String>,
+    pub supports_continuous_run: bool,
 }
 
 impl Profile {
@@ -247,6 +248,7 @@ impl Profile {
             group: value["group"].as_u64().unwrap_or_default(),
             is_default: value["isDefault"] == true,
             tag: value["tag"].as_str().map(str::to_owned),
+            supports_continuous_run: value["supportsContinuousRun"] == true,
         }
     }
 
@@ -259,6 +261,9 @@ impl Profile {
         }
         if let Some(is_default) = patch["isDefault"].as_bool() {
             self.is_default = is_default;
+        }
+        if let Some(supports) = patch["supportsContinuousRun"].as_bool() {
+            self.supports_continuous_run = supports;
         }
         if patch.get("tag").is_some() {
             self.tag = patch["tag"].as_str().map(str::to_owned);

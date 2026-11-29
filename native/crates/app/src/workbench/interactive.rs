@@ -465,5 +465,13 @@ impl Workbench {
     }
 }
 
+/// interactive.contribution.ts `createEditor`: the input of the window on notebook `path`, numbered as its
+/// `/Interactive-N`.
+pub(super) fn input_uri(path: &str) -> Value {
+    let counter = path.match_indices("/Interactive-").map(|(at, found)| path[at + found.len()..].chars().take_while(char::is_ascii_digit).collect::<String>()).find(|digits| !digits.is_empty());
+    let path = counter.map_or("InteractiveInput".to_owned(), |counter| format!("/InteractiveInput-{counter}"));
+    json!({ "$mid": 1, "scheme": INPUT_SCHEME, "path": path })
+}
+
 #[cfg(test)]
 mod tests;

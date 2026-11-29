@@ -24,7 +24,7 @@ fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) ->
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.skip_dialogs = true;
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings, cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings);
         for path in &paths {
             workbench.open_file(path.clone(), true, window, cx);
         }

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::custom_documents::CUSTOM_EDITOR_SCHEME;
 use super::lifecycle::ShutdownReason;
+use super::notebooks::NotebookInput;
 use crate::backups;
 use crate::editor::{OpenEditor, TextDocument};
 use crate::uri::Uri;
@@ -143,7 +144,12 @@ impl Workbench {
                 continue;
             }
             if crate::notebook::repl_notebook_type_of_working_copy(&backup.type_id).is_some() {
-                self.restore_repl_backup(backup.resource.to_json(), window, cx);
+                self.restore_window_backup(NotebookInput::Repl { resource: backup.resource.to_json(), label: None }, window, cx);
+                continue;
+            }
+            if backup.type_id == crate::notebook::working_copy_type_id(super::interactive::VIEW_TYPE) {
+                let input = super::interactive::input_uri(&backup.resource.path);
+                self.restore_window_backup(NotebookInput::Interactive { resource: backup.resource.to_json(), input, name: None }, window, cx);
                 continue;
             }
             if !backup.type_id.is_empty() {
@@ -165,11 +171,8 @@ impl Workbench {
                     let document = match scheme.as_str() {
                         scheme if crate::editor::on_disk(scheme) => match self.read_document(scheme, &model_path) {
                             Ok(document) => document,
-                            // shortcut: a backup of a file that is gone stays on disk; upstream opens it as an orphaned model.
-                            Err(error) => {
-                                eprintln!("[backup tracker] restoring {}: {error}", model_path.display());
-                                continue;
-                            }
+                            // textFileEditorModel.ts `doResolveFromBackup`: the backup alone resolves the model of a file that is gone.
+                            Err(_) => TextDocument::from_text(scheme, &model_path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()),
                         },
                         "untitled" => TextDocument::untitled(&model_path, "", None, &self.languages, &self.settings.lock().unwrap()),
                         _ => continue,
@@ -178,6 +181,9 @@ impl Workbench {
                 }
             }
             self.update_model(&scheme, &model_path, &String::from_utf8_lossy(&backup.content), false);
+            if scheme == "file" && backup.meta.as_ref().is_some_and(|meta| meta["orphaned"] == true) {
+                self.text_files.orphaned.insert(model_path.clone());
+            }
             let version = self.editors.model(&scheme, &model_path).expect("just opened").alternative_version_id();
             self.lifecycle.backups.backed_up.insert((scheme, model_path), version);
             restored = true;
@@ -274,9 +280,8 @@ impl Workbench {
     fn dirty_documents(&self, kind: DocumentKind) -> Vec<((String, String), u64)> {
         match kind {
             DocumentKind::Custom => self.webview_panels.custom_editors.documents.iter().filter(|document| document.is_dirty()).map(|document| (document_key(&document.resource, &document.view_type), document.version)).collect(),
-            // workingCopyBackupTracker.ts backs up modified working copies, a REPL scratchpad too.
-            // shortcut: a modified interactive window does not back up, upgrade with `interactiveWindow.restore`.
-            DocumentKind::Notebook => self.host.notebooks.models.iter().filter(|model| model.dirty || (model.repl_working_copy && model.modified)).map(|model| (document_key(&model.uri, &model.view_type), model.version_id)).collect(),
+            // workingCopyBackupTracker.ts backs up dirty working copies and modified scratchpads.
+            DocumentKind::Notebook => self.host.notebooks.models.iter().filter(|model| model.dirty || (model.scratchpad && model.modified)).map(|model| (document_key(&model.uri, &model.view_type), model.version_id)).collect(),
         }
     }
 
