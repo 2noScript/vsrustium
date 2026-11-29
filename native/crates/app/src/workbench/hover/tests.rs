@@ -879,4 +879,7 @@ fn the_title_bar_toolbars_are_tab_stops_in_the_dom_order(cx: &mut TestAppContext
     let layout = "title-actions:workbench.action.toggleSidebarVisibility";
     // The command center's center is a nested toolbar: a tab stop after the navigation buttons', without the update entry.
     assert_eq!(stops, ["title-command-center:center", "title-command-center:back", "title-command-center:center", layout, "activity:workbench.view.explorer"]);
+    // workbench.css outlines the focused item itself, not the slot after its icon.
+    let outline = workbench.update_in(cx, |workbench, _, cx| workbench.drawn_action_bar_item_bounds("activity", "workbench.view.explorer", cx));
+    assert_eq!(Some(outline), cx.debug_bounds("workbench.view.explorer"));
 }
