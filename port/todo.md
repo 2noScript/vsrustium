@@ -6,9 +6,6 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 
 ## Now
 
-Session e868a7f6 (worktree `gaps-workbench`, branch `port-gaps-workbench`), row `platform/hover` and `workbench/services/layout`:
-- [ ] An editor window's title bar toolbars (compact mode, always on top, editor actions) as tab stops (`platform/hover`)
-
 ## Decisions waiting on Artur
 
 - [ ] Merge gate additions: `/skill:retro` and a window-open check (count of app windows, not only "process alive").

@@ -564,6 +564,12 @@ impl Workbench {
             return true;
         }
         let stops = self.group_title_tab_stops(cx);
+        // An editor window's title bar toolbars come right before its editor part in the DOM order.
+        let title_bars = self.title_bar_toolbars(window);
+        if !backwards && self.auxiliary_part_of_window(window).is_some() && self.focused_action_bar(window).is_some_and(|bar| title_bars.contains(&bar)) {
+            self.focus_group_title_stop_at(0, &stops, window, cx);
+            return true;
+        }
         let current = match self.focused_action_bar(window) == Some(super::editor_view::EDITOR_ACTIONS) {
             true => stops.iter().position(Option::is_none),
             false => stops.iter().position(|stop| stop.as_ref().is_some_and(|stop| stop.is_focused(window))),
@@ -605,10 +611,27 @@ impl Workbench {
     /// Moves the focus from the stop at `current` (`stops.len()` is the editor) to the one before or after it.
     fn focus_group_title_stop(&mut self, current: usize, backwards: bool, stops: &[Option<FocusHandle>], window: &mut Window, cx: &mut Context<Self>) {
         let target = match backwards {
-            true if current == 0 => return,
+            true if current == 0 => return self.focus_editor_window_title_bar(window, cx),
             true => current - 1,
             false => current + 1,
         };
+        self.focus_group_title_stop_at(target, stops, window, cx);
+    }
+
+    /// Shift+Tab from an editor window's first group title stop reaches its title bar's last toolbar.
+    fn focus_editor_window_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.auxiliary_part_of_window(window).is_none() {
+            return;
+        }
+        for bar in self.title_bar_toolbars(window).into_iter().rev() {
+            if self.focus_action_bar(bar, window, cx) {
+                return;
+            }
+        }
+    }
+
+    /// The stop at `target`, the editor past the last one.
+    fn focus_group_title_stop_at(&mut self, target: usize, stops: &[Option<FocusHandle>], window: &mut Window, cx: &mut Context<Self>) {
         match stops.get(target) {
             Some(Some(stop)) => window.focus(stop, cx),
             Some(None) => drop(self.focus_action_bar(super::editor_view::EDITOR_ACTIONS, window, cx)),

@@ -16,6 +16,8 @@ pub(super) struct ActionBars {
     drawn: Rc<RefCell<HashMap<&'static str, Vec<DrawnItem>>>>,
     /// actionbar.ts `focusedItem`: the item the bar gives the focus back to.
     last: HashMap<&'static str, FocusHandle>,
+    /// The names of an editor window's own bars, by the main window's name and the window's part.
+    part_bars: RefCell<HashMap<(&'static str, u32), &'static str>>,
 }
 
 /// The bars Tab and Shift+Tab reach from a bar, nearest first: the first with an item drawn takes the focus.
@@ -71,6 +73,12 @@ impl Workbench {
 
     pub(super) fn action_bar_focus(&self, bar: &'static str, key: &str, cx: &App) -> FocusHandle {
         self.action_bars.handles.borrow_mut().entry((bar, key.to_owned())).or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    /// `bar` of an editor window's part, with its own items and focus.
+    pub(super) fn part_action_bar(&self, bar: &'static str, part: u32) -> &'static str {
+        // shortcut: leaks one short name per bar and editor window opened; make bar names owned if windows churn.
+        self.action_bars.part_bars.borrow_mut().entry((bar, part)).or_insert_with(|| format!("{bar}-{part}").leak())
     }
 
     /// Forgets the items the last frame drew in a bar drawn without `action_bar`'s container.

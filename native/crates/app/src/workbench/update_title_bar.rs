@@ -101,7 +101,7 @@ impl Workbench {
 
     /// `UpdateTitleBarEntry.render` and `onStateChange`: the state's label, its look, and a click that runs the
     /// state's action or opens the tooltip.
-    pub(super) fn update_title_bar_entry(&self, track_bounds: bool, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn update_title_bar_entry(&self, bar: &'static str, tab_order: super::action_bar::TabOrder, track_bounds: bool, cx: &mut Context<Self>) -> Option<Div> {
         if !self.update_title_bar_entry_visible() {
             return None;
         }
@@ -148,11 +148,9 @@ impl Workbench {
             .child(text)
             .child(self.hover_target(TOOLTIP, HoverContent::Update, HoverOptions::instant().anchored_right()))
             .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.run_update_title_bar_action(window, cx)));
+        let entry = self.action_bar_item(bar, "update", entry, cx);
         // A new place redraws once more, so the tooltip shown with it points at the entry.
-        if !track_bounds {
-            return Some(div().child(entry));
-        }
-        let entry = self.action_bar_item(TOOLBAR, "update", entry, cx).child(
+        let entry = entry.when(track_bounds, |entry| entry.child(
                 canvas(
                     move |painted, window, _| {
                         if bounds.replace(painted) != painted {
@@ -163,9 +161,9 @@ impl Workbench {
                 )
                 .absolute()
                 .size_full(),
-            );
+            ));
         // titlebarPart.ts: `MenuId.TitleBarUpdate` is a toolbar of its own, one tab stop.
-        Some(self.action_bar(TOOLBAR, false, self.title_bar_tab_order(TOOLBAR), div().child(entry), cx))
+        Some(self.action_bar(bar, false, tab_order, div().child(entry), cx))
     }
 
     /// updateTitleBarEntry.ts: `workbench.action.showHover` on the focused entry shows its tooltip focused

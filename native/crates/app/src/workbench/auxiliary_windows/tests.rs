@@ -221,3 +221,37 @@ fn f6_in_an_editor_window_reaches_its_own_status_bar(cx: &mut TestAppContext) {
     window_cx.simulate_keystrokes("f6");
     assert_eq!(state(handle, &mut window_cx).0, Some(FocusPart::Editor));
 }
+
+/// titlebarPart.ts: an editor window's title bar has its own toolbars, each one tab stop before its editor part.
+#[gpui::test]
+fn an_editor_windows_title_bar_toolbars_are_its_own_tab_stops(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("title-toolbars", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+    let handle = editor_window(&workbench, cx);
+    let mut window_cx = VisualTestContext::from_window(handle, cx);
+    let main = cx.update(|window, _| window.window_handle());
+    let part = workbench.read_with(cx, |workbench, _| workbench.auxiliary_windows.part_ids().next().unwrap());
+    // `update_in` picks the window the workbench last drew in, so each read names its window.
+    let focus = |handle: AnyWindowHandle, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        handle.update(cx, |_, window, cx| {
+            let workbench = workbench.read(cx);
+            (workbench.focused_action_bar(window), workbench.editor_tab_focus.is_focused(window))
+        }).unwrap()
+    };
+    let [_, _, actions] = handle.update(&mut window_cx, |_, window, cx| workbench.read(cx).title_bar_toolbars(window)).unwrap();
+    assert_ne!(actions, "title-actions", "the editor window's toolbar is not the main window's");
+
+    handle.update(&mut window_cx, |_, window, cx| workbench.update(cx, |workbench, cx| assert!(workbench.focus_action_bar(actions, window, cx)))).unwrap();
+    assert_eq!(focus(handle, &mut window_cx), (Some(actions), false));
+    assert_eq!(focus(main, cx).0, None, "the main window's title bar keeps no focus");
+    window_cx.simulate_keystrokes("tab");
+    assert_eq!(focus(handle, &mut window_cx), (None, true), "Tab goes on to the editor window's active tab");
+    window_cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focus(handle, &mut window_cx), (Some(actions), false), "Shift+Tab from the tab comes back");
+    // The toolbar's first item is Turn On Compact Mode, which runs on Enter.
+    window_cx.simulate_keystrokes("home enter");
+    window_cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    window_cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.is_compact_part(part)));
+}
