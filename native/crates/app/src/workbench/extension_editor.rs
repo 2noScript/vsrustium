@@ -12,6 +12,7 @@ use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdo
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::opener::{OpenOptions, Target};
 use crate::editor::TextDocument;
 use crate::extensions_model::Extension;
 use crate::webview::{self, Webview};
@@ -179,31 +180,44 @@ impl Workbench {
                 continue;
             }
             let id = format!("extension-editor-{}", editor.id.to_lowercase());
+            let sanitizer = if is_builtin(&self.extensions_viewlet.installed, &editor.id) { &BUILTIN_README_SANITIZER } else { &README_SANITIZER };
             let mut webview = Webview::new(window, &id, &webview_origin(&editor.id), "", pre.clone(), Vec::new(), events.clone());
             webview.send("styles", theme_styles.clone());
-            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, &README_SANITIZER, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { "Readme" } else { "Changelog" }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": false, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
+            webview.send("content", json!({ "contents": render_body(&styles, &tokens_css, &render_markdown_document(text, sanitizer, |code, lang| highlight_markdown_code(&self.languages, &self.theme, code, lang))), "title": if editor.tab == Tab::Details { "Readme" } else { "Changelog" }, "options": { "allowMultipleAPIAcquire": false, "allowScripts": false, "allowForms": false }, "state": Value::Null, "cspSource": "'self' https://*.vscode-cdn.net", "confirmBeforeClose": "keyboardOnly" }));
             editor.webview = Some((editor.tab, webview));
         }
     }
 
-    /// A webview event of an extension editor (`onDidClickLink`): http, https and mailto links open outside.
+    /// A webview event of an extension editor.
     pub(super) fn handle_extension_editor_event(&mut self, id: &str, channel: &str, data: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.extension_editors.iter_mut().find(|editor| format!("extension-editor-{}", editor.id.to_lowercase()) == id) else { return };
+        if channel == "did-click-link" {
+            let extension_id = editor.id.clone();
+            return self.open_extension_readme_link(&extension_id, data["uri"].as_str().unwrap_or_default(), window, cx);
+        }
         let Some((_, webview)) = &mut editor.webview else { return };
         match channel {
             "webview-ready" => webview.did_become_ready(),
-            "did-click-link" => {
-                let link = data["uri"].as_str().unwrap_or_default();
-                if ["http:", "https:", "mailto:"].iter().any(|scheme| link.starts_with(scheme)) {
-                    cx.open_url(link);
-                }
-            }
             "did-focus" => {
                 webview.take_keyboard();
                 window.blur(cx);
             }
             _ => {}
         }
+    }
+
+    /// extensionEditor.ts `onDidClickLink`: web and mail links open; a built-in extension's readme may also run
+    /// Show Release Notes.
+    fn open_extension_readme_link(&mut self, extension_id: &str, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let builtin = is_builtin(&self.extensions_viewlet.installed, extension_id);
+        let (scheme, rest) = link.split_once(':').unwrap_or_default();
+        let command = rest.split_once('?').map_or(rest, |(command, _)| command);
+        let options = match scheme {
+            "http" | "https" | "mailto" => OpenOptions::default(),
+            "command" if builtin && command == "update.showCurrentReleaseNotes" => OpenOptions { allow_commands: true, ..OpenOptions::default() },
+            _ => return,
+        };
+        drop(self.open_link(Target::Text(link.into()), options, window, cx));
     }
 
     /// `ExtensionsInput.getName`: "Extension: <display name>".
@@ -543,9 +557,14 @@ impl Workbench {
     }
 }
 
-/// extensionEditor.ts `renderMarkdown`: links to the web and mail only.
-// shortcut: built-in extensions' `command:` links are dropped too; the editor does not run command links.
+/// extensionEditor.ts `renderMarkdown`: links to the web and mail only, and command links in a built-in extension's.
 const README_SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["http", "https", "mailto"]), media_protocols: &["http", "https"], allow_relative_media: false };
+const BUILTIN_README_SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["http", "https", "mailto", "command"]), ..README_SANITIZER };
+
+/// `extension.type === ExtensionType.System`.
+fn is_builtin(installed: &[exthost::scan::ScannedExtension], id: &str) -> bool {
+    installed.iter().any(|extension| extension.id.eq_ignore_ascii_case(id) && extension.description["isBuiltin"] == true)
+}
 
 /// The feature ids of the Features tab with their labels (extensionFeaturesTab.ts and the registered renderers).
 const FEATURE_LABELS: [(&str, &str); 12] = [
@@ -708,5 +727,49 @@ mod tests {
         assert_eq!(feature_entries(&manifest, "commands"), ["a.b"]);
         assert_eq!(feature_entries(&manifest, "configuration"), ["x.y"]);
         assert_eq!(feature_entries(&manifest, "activationEvents"), ["onLanguage:yaml"]);
+    }
+
+    #[test]
+    fn a_builtin_readme_keeps_its_command_links() {
+        let readme = "[notes](command:update.showCurrentReleaseNotes)";
+        let rendered = |sanitizer| render_markdown_document(readme, sanitizer, |code, _| code.to_owned());
+        assert!(rendered(&BUILTIN_README_SANITIZER).contains("href=\"command:update.showCurrentReleaseNotes\""));
+        assert!(!rendered(&README_SANITIZER).contains("href=\"command:"));
+    }
+
+    #[gpui::test]
+    fn a_builtin_readme_link_runs_only_show_release_notes(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let click = |workbench: &gpui::Entity<Workbench>, builtin: bool, cx: &mut gpui::VisualTestContext| {
+            let markdown = exthost::scan::scan_extension(&app_root.join("extensions/markdown-language-features"), builtin).unwrap();
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.extensions_viewlet.installed = vec![markdown];
+                let extension = workbench.find_extension("vscode.markdown-language-features").unwrap();
+                workbench.open_extension_editor(extension, false, window, cx);
+                for link in ["command:update.showCurrentReleaseNotes", "command:workbench.action.togglePanel"] {
+                    workbench.handle_extension_editor_event("extension-editor-vscode.markdown-language-features", "did-click-link", &json!({ "uri": link }), window, cx);
+                }
+            });
+            cx.run_until_parked();
+        };
+        workbench.update(cx, |workbench, _| {
+            for command in ["update.showCurrentReleaseNotes", "workbench.action.togglePanel"] {
+                let ran = ran.clone();
+                workbench.commands.register(command, move |_, _, _, _| {
+                    ran.borrow_mut().push(command);
+                    crate::commands::Outcome::done()
+                });
+            }
+        });
+        click(&workbench, false, cx);
+        assert!(ran.borrow().is_empty(), "an installed extension's readme runs no command");
+        click(&workbench, true, cx);
+        assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
     }
 }

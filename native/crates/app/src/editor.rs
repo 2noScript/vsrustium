@@ -138,6 +138,16 @@ pub fn language_of_path(scheme: &str, path: &Path, languages: &Languages, settin
 }
 
 impl TextDocument {
+    /// What the model keeps of its language's configuration, read again when the language or its configuration
+    /// changes (`LanguageConfigurationService.onDidChange`).
+    pub fn read_language_configuration(&mut self, languages: &Languages) {
+        let language_id = self.language_id.as_str();
+        self.off_side = languages.off_side(language_id);
+        self.folding_markers = languages.folding_markers(language_id);
+        self.word_pattern = languages.rules(language_id).and_then(|rules| rules.word_pattern.clone());
+        self.block_comment = languages.block_comment(language_id).map(|(start, end)| (start.to_string(), end.to_string()));
+    }
+
     pub fn read(path: &Path, languages: &Languages, settings: &Settings) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
         Ok(Self::from_bytes("file", path, &bytes, None, languages, settings))
@@ -787,10 +797,7 @@ impl OpenEditor {
             let old = creation_options(&settings.configuration, &document.path, &document.language_id);
             let new = creation_options(&settings.configuration, &document.path, language_id);
             document.language_id = language_id.to_string();
-            document.off_side = languages.off_side(language_id);
-            document.folding_markers = languages.folding_markers(language_id);
-            document.word_pattern = languages.rules(language_id).and_then(|rules| rules.word_pattern.clone());
-            document.block_comment = languages.block_comment(language_id).map(|(start, end)| (start.to_string(), end.to_string()));
+            document.read_language_configuration(languages);
             document.tokens = Tokenization::new(languages.grammars.grammar(language_id).filter(|_| !document.too_large_for_tokenization));
             match (old == new, new.detect_indentation) {
                 (true, _) => document.indentation,

@@ -104,7 +104,7 @@ fn step_in_provider(changes: &[QuickDiffChange], index: usize, provider: usize, 
 }
 
 /// The `IChange` the git extension's change commands take.
-fn change_json(change: &QuickDiffChange) -> Value {
+pub(super) fn change_json(change: &QuickDiffChange) -> Value {
     json!({
         "originalStartLineNumber": change.original_start,
         "originalEndLineNumber": change.original_end,
