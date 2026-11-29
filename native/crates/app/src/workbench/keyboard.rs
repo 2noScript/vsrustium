@@ -255,7 +255,9 @@ impl Workbench {
             self.debug_hover_key_down(window, cx);
         }
         if keystroke.key == "escape" && self.debug_hover_focus.contains_focused(window, cx) {
-            self.hide_debug_hover(window, cx);
+            self.debug_hover_escape(window, cx);
+            cx.stop_propagation();
+            return;
         }
         // contentHoverWidgetWrapper.ts: the widget's own keydown listener hides it on Escape.
         if keystroke.key == "escape" && self.content_hover_focused(window) {
@@ -527,6 +529,7 @@ impl Workbench {
             self.goto_symbol_context(&mut context);
             self.references_peek_context(window, &mut context);
             self.hierarchy_peek_context(editor, window, &mut context);
+            self.debug_hover_context(window, &mut context);
             context.insert("editorHoverVisible".into(), json!(self.content_hover_visible()));
             context.insert("editorHoverFocused".into(), json!(self.content_hover_focused(window)));
             self.suggest_context(&mut context);

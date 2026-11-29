@@ -31,7 +31,8 @@ impl Workbench {
         let explorer = self.explorer.focus.is_focused(window) && self.folder.is_some();
         let table = self.keybindings_editor.table_focus.is_focused(window);
         let action_widget = self.action_widget_focused(window);
-        if !explorer && !table && !action_widget {
+        let debug_hover = self.focused_debug_hover_tree(window).is_some();
+        if !explorer && !table && !action_widget && !debug_hover {
             return false;
         }
         let modifiers = &keystroke.modifiers;
@@ -59,6 +60,10 @@ impl Workbench {
         }));
         if action_widget {
             self.action_widget_type_navigation(&word, idle, cx);
+            return true;
+        }
+        if debug_hover {
+            self.debug_hover_type_navigation(&word, idle, cx);
             return true;
         }
         if table {
@@ -102,7 +107,7 @@ fn explorer_label(row: &Row) -> String {
 
 /// `onInput` without `typeNavigationEnabled`: from the focused row (the next one when a new word starts), the first
 /// row whose label starts with `word`, ignoring case.
-fn type_navigation_target(labels: &[String], focus: Option<usize>, word: &str, idle: bool) -> Option<usize> {
+pub(super) fn type_navigation_target(labels: &[String], focus: Option<usize>, word: &str, idle: bool) -> Option<usize> {
     let start = focus.unwrap_or(0);
     let delta = usize::from(idle);
     let word = word.to_lowercase();

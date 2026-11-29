@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, Modifiers, MouseDownEvent, MouseMoveEvent, Point, Size, Task, WeakEntity, Window,
+    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, Modifiers, MouseDownEvent, MouseMoveEvent, Point, ScrollHandle, Size, Task, WeakEntity, Window,
     canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use regex::Regex;
@@ -50,6 +50,10 @@ pub(super) struct DebugHover {
     pub(super) widget_bounds: Rc<Cell<Option<Bounds<f32>>>>,
     /// The tree's expanded rows by their path; `setInput` starts each value collapsed.
     expanded: HashSet<String>,
+    /// The tree's focused and selected rows by their path.
+    focused: Option<String>,
+    selected: Option<String>,
+    tree_scroll: ScrollHandle,
     focus_on_show: bool,
     /// Restarts the fade-in of each new value.
     shows: usize,
@@ -65,6 +69,14 @@ pub(super) struct ShownValue {
     above: Cell<Option<bool>>,
     /// The editor's scroll when shown: `onDidScrollChange` hides it.
     scroll: (f32, f32),
+}
+
+struct TreeRow<'a> {
+    /// The names from the shown value down, joined by `/`.
+    key: String,
+    depth: usize,
+    variable: &'a Variable,
+    expanded: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -207,8 +219,15 @@ impl Workbench {
             window.focus(&self.editor_focus, cx);
         }
         self.debug_hover.widget_bounds.set(None);
-        self.debug_hover.expanded.clear();
+        self.clear_debug_hover_tree();
         cx.notify();
+    }
+
+    fn clear_debug_hover_tree(&mut self) {
+        self.debug_hover.expanded.clear();
+        self.debug_hover.focused = None;
+        self.debug_hover.selected = None;
+        self.debug_hover.tree_scroll.set_offset(point(px(0.), px(0.)));
     }
 
     /// `preventDefaultEditorHover`: the editor hover hides and stays off until the lockout clears.
@@ -268,12 +287,13 @@ impl Workbench {
     }
 
     /// `doShow`: the value, and the children of a complex one, with the range highlighted.
+    #[allow(clippy::too_many_arguments, reason = "doShow's inputs")]
     fn set_debug_hover_value(&mut self, range: Anchor, session_id: String, value: Variable, focus: bool, mouse: Option<Point<f32>>, window: &mut Window, cx: &mut Context<Self>) {
         let scroll = self.editors.editor_by_id(range.model_id).map_or((0., 0.), |editor| (editor.scroll.top, editor.scroll.left));
         if value.has_children() {
             self.fetch_children(&session_id, value.variables_reference, window, cx);
         }
-        self.debug_hover.expanded.clear();
+        self.clear_debug_hover_tree();
         self.debug_hover.widget_bounds.set(None);
         self.debug_hover.shows += 1;
         self.debug_hover.shown = Some(ShownValue { range, session_id, value, origin: mouse, above: Cell::new(None), scroll });
@@ -333,7 +353,7 @@ impl Workbench {
         .absolute()
         .inset_0();
         let contents = match shown.value.has_children() {
-            true => self.debug_hover_complex_value(shown, editor_bounds.size.height, cx),
+            true => self.debug_hover_complex_value(shown, editor_bounds.size.height, anchor_top, window, cx),
             false => self.debug_hover_simple_value(&shown.value, editor_bounds.size.width),
         };
         let radius = super::content_hover_view::RADIUS;
@@ -390,15 +410,15 @@ impl Workbench {
     }
 
     /// `.complex-value`: the value as the title, its children as a tree, and the Alt tip.
-    fn debug_hover_complex_value(&self, shown: &ShownValue, editor_height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn debug_hover_complex_value(&self, shown: &ShownValue, editor_height: f32, hovered_line_top: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut rule = self.color("editorHoverWidget.foreground");
         (rule.r, rule.g, rule.b, rule.a) = (128. / 255., 128. / 255., 128. / 255., 0.35);
         let caption = |text: Div| text.h(px(ROW_HEIGHT)).pl(px(15.)).pr(px(2.)).text_size(px(11.)).line_height(px(ROW_HEIGHT)).overflow_hidden().whitespace_nowrap().text_ellipsis();
-        let mut rows = Vec::new();
-        self.debug_hover_rows(&shown.session_id, shown.value.variables_reference, "hover", 0, &mut rows, cx);
-        // shortcut: the tree takes 400 to 550px and up to max(266, 55% of the editor) of height, without layoutTree's
-        // cap that keeps an above hover off the hovered line; needs the tree's content size measured.
-        let tree = div().id("debug-hover-tree").flex().flex_col().max_h(px(266f32.max(editor_height * 0.55))).overflow_y_scroll().cursor_pointer().children(rows);
+        let tree_rows = self.debug_hover_tree_rows(shown);
+        let height = tree_height(editor_height, tree_rows.len(), hovered_line_top);
+        let tree_focused = self.debug_hover_focus.is_focused(window);
+        let rows = tree_rows.into_iter().map(|row| self.debug_hover_row(row, &shown.session_id, tree_focused, cx));
+        let tree = div().id("debug-hover-tree").track_scroll(&self.debug_hover.tree_scroll).flex().flex_col().h(px(height)).overflow_y_scroll().cursor_pointer().children(rows);
         div()
             .min_w(px(400.))
             .max_w(px(550.))
@@ -410,36 +430,164 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The tree rows of a reference's children (`VariablesRenderer`), with the expanded ones' children under them.
-    fn debug_hover_rows(&self, session: &str, reference: i64, parent: &str, depth: usize, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+    /// The tree's visible rows: the shown value's children, with the expanded ones' children under them.
+    fn debug_hover_tree_rows(&self, shown: &ShownValue) -> Vec<TreeRow<'_>> {
+        let mut rows = Vec::new();
+        self.collect_debug_hover_rows(&shown.session_id, shown.value.variables_reference, "hover", 0, &mut rows);
+        rows
+    }
+
+    fn collect_debug_hover_rows<'a>(&'a self, session: &str, reference: i64, parent: &str, depth: usize, rows: &mut Vec<TreeRow<'a>>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
-        let foreground = self.foreground_or("icon.foreground");
         for variable in children {
             let key = format!("{parent}/{}", variable.name);
-            let expandable = variable.has_children();
-            let expanded = expandable && self.debug_hover.expanded.contains(&key);
-            // tree.css `.monaco-tl-twistie`: 16px wide, `padding-right: 6px`, the chevron moved 3px right.
-            let twistie = div().w(px(22.)).pl(px(3.)).pr(px(3.)).flex_none().when(expandable, |twistie| {
-                twistie.child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 16., 16., foreground))
-            });
-            let (row_key, session_id, child_reference) = (key.clone(), session.to_owned(), variable.variables_reference);
-            // abstractTree.ts `TreeRenderer.DefaultIndent` (8px) plus `workbench.tree.indent` per level.
-            let indent = 8. + INDENT * depth as f32;
-            let mut row = div().id(gpui::SharedString::from(key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(variable));
-            if expandable {
-                row = row.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                    if !workbench.debug_hover.expanded.remove(&row_key) {
-                        workbench.debug_hover.expanded.insert(row_key.clone());
-                        workbench.fetch_children(&session_id, child_reference, window, cx);
-                    }
-                    cx.notify();
-                }));
-            }
-            rows.push(row.into_any_element());
+            let expanded = variable.has_children() && self.debug_hover.expanded.contains(&key);
+            rows.push(TreeRow { key: key.clone(), depth, variable, expanded });
             if expanded {
-                self.debug_hover_rows(session, variable.variables_reference, &key, depth + 1, rows, cx);
+                self.collect_debug_hover_rows(session, variable.variables_reference, &key, depth + 1, rows);
             }
         }
+    }
+
+    /// A `VariablesRenderer` row; a click toggles an expandable one without focusing the tree (`mouseSupport: false`).
+    fn debug_hover_row(&self, row: TreeRow<'_>, session: &str, tree_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let expandable = row.variable.has_children();
+        let foreground = self.foreground_or("icon.foreground");
+        // tree.css `.monaco-tl-twistie`: 16px wide, `padding-right: 6px`, the chevron moved 3px right.
+        let twistie = div().w(px(22.)).pl(px(3.)).pr(px(3.)).flex_none().when(expandable, |twistie| {
+            twistie.child(self.icon(if row.expanded { "chevron-down" } else { "chevron-right" }, 16., 16., foreground))
+        });
+        // abstractTree.ts `TreeRenderer.DefaultIndent` (8px) plus `workbench.tree.indent` per level.
+        let indent = 8. + INDENT * row.depth as f32;
+        let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable));
+        if expandable {
+            let (key, session, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
+            element = element.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.set_debug_hover_row_expanded(&key, &session, reference, !expanded, window, cx)));
+        }
+        let focused = self.debug_hover.focused.as_ref() == Some(&row.key);
+        let selected = self.debug_hover.selected.as_ref() == Some(&row.key);
+        // debugHover.css takes the hover background off the rows.
+        if focused || selected {
+            element = self.list_row_selection(element, selected, focused, tree_focused);
+        }
+        element.into_any_element()
+    }
+
+    fn set_debug_hover_row_expanded(&mut self, key: &str, session: &str, reference: i64, expand: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !expand {
+            self.debug_hover.expanded.remove(key);
+        } else if self.debug_hover.expanded.insert(key.to_owned()) {
+            self.fetch_children(session, reference, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The tree's keys while it has the focus: listWidget.ts `KeyboardController` and abstractTree.ts's arrows and
+    /// Space, plus the `list.*` keybindings.
+    pub(super) fn debug_hover_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = self.focused_debug_hover_tree(window) else { return false };
+        let session = shown.session_id.clone();
+        let rows: Vec<(String, usize, i64, bool)> = self.debug_hover_tree_rows(shown).iter().map(|row| (row.key.clone(), row.depth, row.variable.variables_reference, row.expanded)).collect();
+        if rows.is_empty() {
+            return true;
+        }
+        let focus = self.debug_hover.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.0 == *focused));
+        let last = rows.len() - 1;
+        let list = self.debug_hover_list_scroll(rows.len());
+        let target = match id {
+            "list.focusDown" => focus.map_or(0, |index| (index + 1).min(last)),
+            "list.focusUp" => focus.map_or(0, |index| index.saturating_sub(1)),
+            "list.focusFirst" => 0,
+            "list.focusLast" => last,
+            "list.focusPageDown" | "list.focusPageUp" => {
+                let Some((target, scroll_top)) = crate::list_tree::page_focus(list, id == "list.focusPageDown", focus) else { return true };
+                self.debug_hover.tree_scroll.set_offset(point(px(0.), px(-scroll_top)));
+                target
+            }
+            "list.select" => {
+                self.debug_hover.selected = self.debug_hover.focused.clone();
+                cx.notify();
+                return true;
+            }
+            "list.expand" | "list.collapse" | "list.toggleExpand" => {
+                let Some(index) = focus else { return true };
+                let (key, depth, reference, expanded) = &rows[index];
+                // Variable::has_children.
+                let expandable = *reference > 0;
+                match id {
+                    "list.toggleExpand" if expandable => self.set_debug_hover_row_expanded(key, &session, *reference, !expanded, window, cx),
+                    "list.expand" if expandable && !expanded => self.set_debug_hover_row_expanded(key, &session, *reference, true, window, cx),
+                    "list.collapse" if *expanded => self.set_debug_hover_row_expanded(key, &session, *reference, false, window, cx),
+                    "list.expand" if rows.get(index + 1).is_some_and(|child| child.1 > *depth) => self.focus_debug_hover_row(&rows[index + 1].0, index + 1, list, cx),
+                    "list.collapse" => {
+                        if let Some(parent) = rows[..index].iter().rposition(|parent| parent.1 < *depth) {
+                            self.focus_debug_hover_row(&rows[parent].0, parent, list, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        if let Some(row) = rows.get(target) {
+            self.focus_debug_hover_row(&row.0, target, list, cx);
+        }
+        true
+    }
+
+    fn focus_debug_hover_row(&mut self, key: &str, index: usize, list: crate::list_tree::ListScroll, cx: &mut Context<Self>) {
+        self.debug_hover.focused = Some(key.to_owned());
+        if let Some(scroll_top) = crate::list_tree::reveal_scroll_top(list, index, false) {
+            self.debug_hover.tree_scroll.set_offset(point(px(0.), px(-scroll_top)));
+        }
+        cx.notify();
+    }
+
+    /// The shown complex value while its tree has the focus.
+    pub(super) fn focused_debug_hover_tree(&self, window: &Window) -> Option<&ShownValue> {
+        self.debug_hover.shown.as_ref().filter(|shown| shown.value.has_children() && self.debug_hover_focus.is_focused(window))
+    }
+
+    /// The tree's `keyboardNavigationLabelProvider`: the variable's name.
+    pub(super) fn debug_hover_type_navigation(&mut self, word: &str, idle: bool, cx: &mut Context<Self>) {
+        let Some(shown) = self.debug_hover.shown.as_ref() else { return };
+        let rows = self.debug_hover_tree_rows(shown);
+        let labels: Vec<String> = rows.iter().map(|row| row.variable.name.clone()).collect();
+        let focus = self.debug_hover.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.key == *focused));
+        let Some(index) = super::type_navigation::type_navigation_target(&labels, focus, word, idle) else { return };
+        let key = rows[index].key.clone();
+        let list = self.debug_hover_list_scroll(rows.len());
+        self.focus_debug_hover_row(&key, index, list, cx);
+    }
+
+    fn debug_hover_list_scroll(&self, count: usize) -> crate::list_tree::ListScroll {
+        let scroll = &self.debug_hover.tree_scroll;
+        crate::list_tree::ListScroll { count, row_height: ROW_HEIGHT, viewport: f32::from(scroll.bounds().size.height), scroll_top: -f32::from(scroll.offset().y) }
+    }
+
+    /// listWidget.ts `onEscape`: a selection clears first, then debugHover.ts's own listener hides the widget.
+    pub(super) fn debug_hover_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.debug_hover.selected.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.hide_debug_hover(window, cx);
+    }
+
+    /// `WorkbenchAsyncDataTree`'s context keys while the hover's tree has the focus.
+    pub(super) fn debug_hover_context(&self, window: &Window, context: &mut std::collections::HashMap<String, serde_json::Value>) {
+        let Some(shown) = self.focused_debug_hover_tree(window) else { return };
+        context.insert("listFocus".into(), json!(true));
+        context.insert("listHasSelectionOrFocus".into(), json!(self.debug_hover.focused.is_some() || self.debug_hover.selected.is_some()));
+        let rows = self.debug_hover_tree_rows(shown);
+        let Some(index) = self.debug_hover.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.key == *focused)) else { return };
+        let row = &rows[index];
+        let expandable = row.variable.has_children();
+        context.insert("treeElementCanCollapse".into(), json!(expandable && row.expanded));
+        context.insert("treeElementCanExpand".into(), json!(expandable && !row.expanded));
+        context.insert("treeElementHasChild".into(), json!(rows.get(index + 1).is_some_and(|child| child.depth > row.depth)));
+        context.insert("treeElementHasParent".into(), json!(row.depth > 0));
     }
 }
 
@@ -587,6 +735,15 @@ fn hover_position(editor: &OpenEditor, line: usize, visible: f32) -> Option<Anch
     let under = anchor_at(editor, line, visible)?;
     let column = anchor_at(editor, line, visible + 0.5).map_or(under.end.max(under.start), |nearest| nearest.start);
     Some(Anchor { start: column, end: column, ..under })
+}
+
+/// debugHover.ts `layoutTree`: max(266px, 55% of the editor), at most the rows and the 10px scrollbar, and at most
+/// what keeps an above hover off the hovered line. The tree starts under the 18px title and its 1px border; the
+/// editor's own `offsetTop` in its container is 0.
+fn tree_height(editor_height: f32, rows: usize, hovered_line_top: f32) -> f32 {
+    let tree_top = ROW_HEIGHT + 1.;
+    let avoid_cursor = if tree_top < hovered_line_top { hovered_line_top - PAGE_PADDING } else { f32::INFINITY };
+    266f32.max(editor_height * 0.55).min(rows as f32 * ROW_HEIGHT + 10.).min(avoid_cursor)
 }
 
 /// dom.ts `SafeTriangle.contains`: the four triangles from the origin to the widget's corners, in its point order.
