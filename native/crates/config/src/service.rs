@@ -428,7 +428,8 @@ impl Settings {
         Some(self.workspace.as_ref()?.folder_of(resource?)?.path.as_path())
     }
 
-    fn watched_files(&self) -> Vec<PathBuf> {
+    /// The settings, tasks, launch and mcp files whose changes `reload_changed_files` reads.
+    pub fn watched_files(&self) -> Vec<PathBuf> {
         let user_files = &self.user_files;
         let mut files: Vec<PathBuf> = [&user_files.settings, &user_files.tasks, &user_files.mcp].into_iter().chain(&user_files.default_settings).cloned().collect();
         files.extend(self.workspace_file().map(Path::to_path_buf));

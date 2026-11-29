@@ -100,3 +100,47 @@ fn the_app_icon_setting_swaps_the_dock_icon_and_follows_the_appearance(cx: &mut 
     assert_eq!(crate::app_icon::image("default", true, true), None, "the bundle's own icon in VSRustium.app");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// configuration.ts's file watchers: an outside edit of the user's settings.json, and a folder's `.vscode/settings.json`
+/// made after the window opened, apply without a reload call.
+#[gpui::test]
+fn settings_files_edited_outside_the_app_reach_the_watcher(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-settings-watch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(dir.join("User/settings.json"), "{}").unwrap();
+    let workspace = config::workspace::Workspace::folder(folder.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.executor().allow_parking();
+    workbench.update_in(cx, |workbench, window, cx| workbench.watch_settings_files(window, cx));
+    let tab_size = |cx: &mut gpui::VisualTestContext| {
+        let overrides = config::configuration::Overrides { resource: Some(&folder), ..Default::default() };
+        workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().get_value(Some("editor.tabSize"), &overrides))
+    };
+    let wait_for = |expected: Value, cx: &mut gpui::VisualTestContext| {
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            cx.run_until_parked();
+            if tab_size(cx) == Some(expected.clone()) {
+                return;
+            }
+        }
+        assert_eq!(tab_size(cx), Some(expected));
+    };
+
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.tabSize": 7 }"#).unwrap();
+    wait_for(7.into(), cx);
+    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    std::fs::write(folder.join(".vscode/settings.json"), r#"{ "editor.tabSize": 3 }"#).unwrap();
+    wait_for(3.into(), cx);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::fs::write(folder.join(".vscode/settings.json"), r#"{ "editor.tabSize": 5 }"#).unwrap();
+    wait_for(5.into(), cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}

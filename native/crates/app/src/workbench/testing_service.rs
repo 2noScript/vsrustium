@@ -26,6 +26,7 @@ pub struct TestingService {
     pub profiles: Vec<Profile>,
     /// Newest first, as testResultService.ts keeps them.
     pub results: Vec<TestResult>,
+    pub continuous: Vec<super::testing_continuous::ContinuousRun>,
     subscribed: bool,
     next_run: u64,
 }
@@ -158,6 +159,9 @@ impl Workbench {
             "$markTestRetired" => {}
             "$appendCoverage" | "$getCoverageDetails" => return Outcome::Ready(Ok(json!([]))),
             _ => {}
+        }
+        if matches!(request.method.as_str(), "$unregisterTestController" | "$publishTestRunProfile" | "$updateTestRunConfig" | "$removeTestProfile") {
+            self.continuous_profiles_changed(window, cx);
         }
         cx.notify();
         Outcome::done()

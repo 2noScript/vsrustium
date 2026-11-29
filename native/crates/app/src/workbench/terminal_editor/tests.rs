@@ -138,7 +138,7 @@ fn the_initial_hint_stays_when_the_terminal_loses_focus(cx: &mut TestAppContext)
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
         // The hint names the Trigger Suggest keybinding.
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
         let id = workbench.active_terminal_editor().unwrap();
         let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
         workbench.terminal_view.instance_mut(id).unwrap().process(b"\x1b]633;A\x07$ \x1b]633;B\x07", &colors);

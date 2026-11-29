@@ -28,8 +28,24 @@ fn a_fixed_length_cuts_or_pads_the_label() {
 fn a_hint_after_a_word_attaches_after_it() {
     let languages = Languages::new(&[]);
     let document = TextDocument::untitled(std::path::Path::new("Untitled-1"), "let value = f(arg);", Some("plaintext"), &languages, &crate::default_settings().lock().unwrap());
-    let type_hint = hint_item(&document, &languages, 1, json!({ "label": ": number", "position": { "lineNumber": 1, "column": 10 } }));
+    let theme = dark_modern();
+    let type_hint = hint_item(&document, &languages, &theme, 1, json!({ "label": ": number", "position": { "lineNumber": 1, "column": 10 } }));
     assert_eq!((type_hint.position, type_hint.after), (Position::new(0, 9), true));
-    let parameter = hint_item(&document, &languages, 1, json!({ "label": "x:", "position": { "lineNumber": 1, "column": 15 } }));
+    let parameter = hint_item(&document, &languages, &theme, 1, json!({ "label": "x:", "position": { "lineNumber": 1, "column": 15 } }));
     assert_eq!((parameter.position, parameter.after), (Position::new(0, 14), false));
+}
+
+/// `_getRangeAtPosition`: off a word the hint goes after the token it is in; plain text is one token.
+#[test]
+fn a_hint_off_a_word_attaches_after_the_start_of_its_token() {
+    let languages = Languages::new(&[]);
+    let document = TextDocument::untitled(std::path::Path::new("Untitled-1"), "let value = f(arg);", Some("plaintext"), &languages, &crate::default_settings().lock().unwrap());
+    let at_equals = hint_item(&document, &languages, &dark_modern(), 1, json!({ "label": "x", "position": { "lineNumber": 1, "column": 11 } }));
+    assert_eq!((at_equals.position, at_equals.after), (Position::new(0, 10), true));
+}
+
+
+fn dark_modern() -> Theme {
+    let themes = exthost::scan::scan_extension(&std::path::Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
+    crate::theme::load_theme(&[themes], "Dark Modern").unwrap()
 }

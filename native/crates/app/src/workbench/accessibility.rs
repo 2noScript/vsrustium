@@ -720,7 +720,7 @@ mod tests {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("user"), None);
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench.watch_editor_focus(window, cx);
             let mut settings = workbench.settings.lock().unwrap();

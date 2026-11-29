@@ -15,6 +15,7 @@ use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner};
 use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
 use crate::languages::Languages;
+use crate::theme::Theme;
 use crate::language_features::Candidate;
 
 const REGISTER: &str = "$registerInlayHintsProvider";
@@ -219,7 +220,7 @@ impl Workbench {
                         caches.push((handle, cache_id));
                     }
                     for hint in list["hints"].as_array().into_iter().flatten() {
-                        items.push(hint_item(&editor.document(), &workbench.languages, handle, hint.clone()));
+                        items.push(hint_item(&editor.document(), &workbench.languages, &workbench.theme, handle, hint.clone()));
                     }
                 }
                 // `InlayHintsFragments` keeps the providers that answer; their events ask again.
@@ -656,17 +657,29 @@ fn hint_ranges(editor: &OpenEditor, viewport: crate::editor::Viewport) -> Vec<Va
 
 /// `InlayHintsFragments`: the hint at its validated position, attached after the word (or token) it ends, else
 /// before the one it starts.
-// shortcut: off a word the port looks at the chars around the position, where upstream takes the token at it.
-fn hint_item(document: &TextDocument, languages: &Languages, handle: u64, hint: Value) -> HintItem {
+fn hint_item(document: &TextDocument, languages: &Languages, theme: &Theme, handle: u64, hint: Value) -> HintItem {
     let lines = &document.lines;
     let line = (hint["position"]["lineNumber"].as_u64().unwrap_or(1).max(1) as usize - 1).min(lines.len() - 1);
     let text = &lines[line];
     let column = char_column(text, hint["position"]["column"].as_u64().unwrap_or(1).max(1) as usize - 1);
     let after = match document.word_at(languages, line, column) {
         Some(word) => word.start < column,
-        None => column > 0 && text.chars().nth(column - 1).is_some_and(|c| !c.is_whitespace()) && text.chars().nth(column).is_none_or(char::is_whitespace),
+        None => token_starts_before(document, theme, line, column),
     };
     HintItem { handle, hint, position: Position::new(line, column), after, resolved: false }
+}
+
+/// `_getRangeAtPosition` off a word: whether the token at `column` starts before it; a one char token starting
+/// there gives way to the token before it (from the third token on, as upstream's `idx > 1`).
+fn token_starts_before(document: &TextDocument, theme: &Theme, line: usize, column: usize) -> bool {
+    let ends: Vec<usize> = document.tokens.html_tokens(theme, &document.lines, line).iter().map(|token| token.end).collect();
+    let index = ends.iter().position(|&end| end > column).unwrap_or(ends.len() - 1);
+    let start = if index == 0 { 0 } else { ends[index - 1] };
+    if start < column {
+        return true;
+    }
+    let one_char = document.lines[line].chars().skip(start).take(ends[index] - start).map(char::len_utf16).sum::<usize>() == 1;
+    one_char && index > 1
 }
 
 fn label_part(hint: &Value, index: usize) -> Value {

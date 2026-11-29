@@ -34,7 +34,7 @@ fn workbench_with_cells(cells: serde_json::Value, cx: &mut TestAppContext) -> (g
     let uri = json!({ "scheme": "untitled", "authority": "", "path": "Untitled-1.ipynb", "query": "", "fragment": "" });
     let data = json!({ "cells": cells, "metadata": {} });
     workbench.update_in(cx, |workbench, window, cx| {
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         let key = crate::notebook::uri_string(&uri);
         // As `open_notebook` holds a model until its editor shows it.
         workbench.host.notebooks.held.push(key.clone());

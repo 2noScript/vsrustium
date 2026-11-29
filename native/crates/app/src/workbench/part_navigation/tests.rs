@@ -25,7 +25,7 @@ fn f6_walks_the_visible_parts(cx: &mut TestAppContext) {
     let workspace = Workspace::open(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         let storage = Arc::new(Mutex::new(Storage::in_memory()));
         workbench.restore_profile_state(storage.clone(), storage);
         workbench

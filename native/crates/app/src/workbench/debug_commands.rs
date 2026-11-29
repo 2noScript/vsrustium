@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use futures::channel::oneshot;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -231,7 +232,11 @@ impl Workbench {
         if granularity && self.debug.session(session_id).is_some_and(|session| session.capabilities["supportsSteppingGranularity"] == true) {
             arguments["granularity"] = json!("statement");
         }
-        let reply = self.dap_request(session_id, command, arguments);
+        let wait = self.debug.session(session_id).and_then(|session| session.wait_to_resume.clone());
+        let reply = match wait {
+            None => self.dap_request(session_id, command, arguments),
+            Some(wait) => self.dap_request_after_triggered_breakpoints(wait, session_id, command, arguments, cx),
+        };
         let all_threads = command == "continue";
         if let Some(session) = self.debug.session_mut(session_id) {
             session.continue_threads(if all_threads { None } else { Some(thread) });
@@ -241,6 +246,20 @@ impl Workbench {
         self.debug.children.clear();
         cx.notify();
         Outcome::Pending(reply)
+    }
+
+    /// debugSession.ts `waitForTriggeredBreakpoints`: the request waits for the dependent breakpoints, at most 1.5 s.
+    fn dap_request_after_triggered_breakpoints(&mut self, wait: futures::future::Shared<gpui::Task<()>>, session_id: &str, command: &str, arguments: Value, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Value, Value>> {
+        let (sender, receiver) = oneshot::channel();
+        let (session_id, command) = (session_id.to_owned(), command.to_owned());
+        let timeout = cx.background_executor().timer(std::time::Duration::from_millis(1500));
+        cx.spawn(async move |this, cx| {
+            futures::future::select(wait, timeout).await;
+            let Ok(reply) = this.update(cx, |workbench, _| workbench.dap_request(&session_id, &command, arguments)) else { return };
+            let _ = sender.send(reply.await.unwrap_or(Err(Value::Null)));
+        })
+        .detach();
+        receiver
     }
 
     /// debugEditorActions.ts RunToCursorAction and debugService.ts `runTo`: a breakpoint at the cursor unless one is
@@ -531,5 +550,103 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoints.len()), 0, "the stop removes the breakpoint");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_start_or_restart_saves_the_dirty_editors_unless_a_child_session_or_suppressed(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-save-before-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.js");
+        std::fs::write(&file, "").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.adapter_types.push("mock".into());
+            workbench.open_file(file.clone(), true, window, cx);
+        });
+        let mut start = |options: Value, typed: &str| {
+            cx.simulate_input(typed);
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.start_debugging(None, json!({ "type": "mock", "request": "launch", "name": "Mock" }), options, DebugTasks::PreLaunch, window, cx)));
+            for _ in 0..10 {
+                cx.run_until_parked();
+                for message in host.try_iter() {
+                    if let Some(reply) = message.reply {
+                        let _ = reply.send(Ok(Value::Null));
+                    }
+                }
+            }
+            std::fs::read_to_string(&file).unwrap()
+        };
+        assert_eq!(start(json!({ "parentSessionID": "parent" }), "a"), "", "a child session saves nothing");
+        assert_eq!(start(json!({ "suppressSaveBeforeStart": true }), "b"), "");
+        assert_eq!(start(json!({}), "c"), "abc");
+
+        cx.simulate_input("d");
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.sessions.push(Session::new("s".into(), 1, json!({ "name": "Mock", "type": "mock", "request": "launch" }), json!({}), None, json!({})));
+            drop(workbench.restart_session("s".into(), None, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "abcd", "saveBeforeRestart");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_hit_breakpoint_enables_its_dependents_in_the_session_before_it_resumes(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let uri = crate::debug::uri_from_string("file:///tmp/a.js");
+        let dependent = workbench.update_in(cx, |workbench, _, _| {
+            let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+            session.initialized = true;
+            session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+            workbench.debug.sessions.push(session);
+            workbench.debug.focus.session = Some("s".into());
+            workbench.debug.focus.thread = Some(1);
+            let trigger = workbench.debug.model.add_breakpoints(&uri, vec![BreakpointData::at(2)]).added[0].clone();
+            let data = crate::debug::SessionData::from_dap(&json!({ "id": 7, "verified": true, "line": 2 }), &json!({}));
+            workbench.debug.model.breakpoint_mut(&trigger).unwrap().set_session_data("s", Some(data));
+            workbench.debug.model.add_breakpoints(&uri, vec![BreakpointData { triggered_by: Some(trigger), ..BreakpointData::at(5) }]).added[0].clone()
+        });
+        let accept = |message: Value| ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), message] };
+        let requests = |host: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>| -> Vec<Value> { host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).collect() };
+        let respond = |request: &Value, body: Value| accept(json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": true, "command": request["command"], "body": body }));
+        let did_trigger = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoint(&dependent).unwrap().sessions_did_trigger.clone());
+
+        let stopped = json!({ "type": "event", "seq": 0, "event": "stopped", "body": { "reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [7] } });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept(stopped), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(did_trigger(&workbench, cx), vec!["s".to_owned()]);
+        let sent = requests(&host);
+        let set = sent.iter().find(|request| request["command"] == "setBreakpoints").expect("the file is sent again").clone();
+        assert_eq!(set["arguments"]["lines"], json!([2, 5]));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.run_thread_command("continue", false, window, cx)));
+        cx.run_until_parked();
+        assert!(!requests(&host).iter().any(|request| request["command"] == "continue"), "continue waits for the dependent breakpoints");
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(respond(&set, json!({ "breakpoints": [] })), window, cx)));
+        cx.run_until_parked();
+        assert!(requests(&host).iter().any(|request| request["command"] == "continue"));
+
+        // Without `hitBreakpointIds` the top frame's position finds the hit breakpoint.
+        workbench.update(cx, |workbench, _| workbench.debug.model.breakpoints.iter_mut().for_each(|breakpoint| breakpoint.sessions_did_trigger.clear()));
+        let stopped = json!({ "type": "event", "seq": 0, "event": "stopped", "body": { "reason": "breakpoint", "threadId": 1 } });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept(stopped), window, cx)));
+        for (command, body) in [("threads", json!({ "threads": [{ "id": 1, "name": "main" }] })), ("stackTrace", json!({ "stackFrames": [{ "id": 1, "name": "f", "line": 2, "column": 1, "source": { "path": "/tmp/a.js" } }] }))] {
+            cx.run_until_parked();
+            let request = requests(&host).into_iter().find(|request| request["command"] == command).unwrap();
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(respond(&request, body), window, cx)));
+        }
+        cx.run_until_parked();
+        assert_eq!(did_trigger(&workbench, cx), vec!["s".to_owned()]);
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.restart_session("s".into(), None, window, cx)));
+        cx.run_until_parked();
+        assert!(did_trigger(&workbench, cx).is_empty(), "a restart clears the session's triggers");
     }
 }
