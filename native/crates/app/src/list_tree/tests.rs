@@ -17,6 +17,14 @@ fn a_sticky_row_is_pushed_up_by_the_end_of_its_children() {
     assert_eq!(sticky_rows(&depths, 20., 60., 100., 1), []);
 }
 
+/// listWidget.ts `focusNextPage`: a page past the list's end focuses its last row, a full page the row above the edge.
+#[test]
+fn page_down_focuses_the_last_row_on_the_page() {
+    let short = ListScroll { count: 3, row_height: 18., viewport: 100., scroll_top: 0. };
+    assert_eq!(page_focus(short, true, None), Some((2, 0.)));
+    let long = ListScroll { count: 20, row_height: 18., viewport: 90., scroll_top: 0. };
+    assert_eq!(page_focus(long, true, Some(0)), Some((4, 0.)));
+}
 #[test]
 fn nested_parents_stick_up_to_the_item_count_and_40_percent_of_the_view() {
     // a/ b/ c/ with ten files in c, 22px rows.
