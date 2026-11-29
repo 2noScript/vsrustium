@@ -25,6 +25,33 @@ fn register(handle: u64, root: &str, hidden: bool) -> Vec<Value> {
     vec![json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, json!(hidden), input]
 }
 
+/// The Repositories tree as `depth label`: `+` an expandable row, `/-` an expanded folder, `/+` a collapsed one,
+/// `=` an artifact whose time is the row above's.
+fn tree_rows(workbench: &Workbench) -> Vec<String> {
+    use crate::workbench::scm_repositories_view::RepositoryRow;
+    let plus = |expandable: bool| if expandable { " +" } else { "" };
+    let rows = workbench.scm_repository_tree();
+    rows.iter()
+        .map(|row| match row {
+            RepositoryRow::Repository { provider, depth, expandable } => format!("{depth} repo{}{}", provider.handle, plus(*expandable)),
+            RepositoryRow::ArtifactGroup { group, expandable, .. } => format!("1 {}{}", group.name, plus(*expandable)),
+            RepositoryRow::ArtifactFolder { label, depth, expanded, .. } => format!("{depth} {label}/{}", if *expanded { "-" } else { "+" }),
+            RepositoryRow::Artifact { label, depth, hide_timestamp, .. } => format!("{depth} {label}{}", if *hide_timestamp { " =" } else { "" }),
+        })
+        .collect()
+}
+
+/// Answers the host calls waiting in `receiver`, one per method, and returns their arguments.
+fn answer<const N: usize>(receiver: &Receiver<HostMessage>, answers: [(&str, Value); N]) -> [Vec<Value>; N] {
+    let mut messages: Vec<HostMessage> = receiver.try_iter().collect();
+    answers.map(|(method, value)| {
+        let index = messages.iter().position(|message| message.method == method).unwrap_or_else(|| panic!("no {method}"));
+        let message = messages.remove(index);
+        message.reply.unwrap().send(Ok(value)).unwrap();
+        message.args
+    })
+}
+
 fn selections(receiver: &Receiver<HostMessage>) -> Vec<Value> {
     receiver.try_iter().filter(|message| message.method == "$setSelectedSourceControl").map(|message| message.args[0].clone()).collect()
 }
@@ -129,8 +156,7 @@ fn the_repositories_view_shows_on_focus_with_nested_repositories(cx: &mut TestAp
         workbench.layout_view_panes(700., cx);
         assert_eq!(ids(workbench), [SCM_REPOSITORIES_VIEW, SCM_CHANGES_VIEW]);
         assert!(workbench.scm.repositories.focus.is_focused(window));
-        let rows: Vec<(u64, usize, bool)> = workbench.scm_repository_tree().iter().map(|(provider, depth, expandable)| (provider.handle, *depth, *expandable)).collect();
-        assert_eq!(rows, [(0, 0, true), (2, 1, false), (1, 0, false)]);
+        assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 repo2", "0 repo1"]);
     });
 }
 
@@ -156,4 +182,43 @@ fn the_repositories_selection_is_what_changes_shows(cx: &mut TestAppContext) {
         drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.multiple", vec![], window, cx));
         assert_eq!(shown(workbench), [0, 1, 2]);
     });
+}
+
+/// scmRepositoriesViewPane.ts `RepositoryTreeDataSource` in explorer mode: a repository expands into its artifact groups
+/// and a group with folders into a `ResourceTree` of its artifacts, single-child folders compressed; MainThreadSCM
+/// `$onDidChangeArtifacts` asks the expanded repository and groups again.
+#[gpui::test]
+fn explorer_mode_lists_artifact_groups_and_refreshes_them(cx: &mut TestAppContext) {
+    let (workbench, receiver, cx) = workbench_in("scm-repositories-artifacts", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.scm.action.repositories.setSelectionMode.single", vec![], window, cx));
+        workbench.update_setting("scm.repositories.explorer", json!(true));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasArtifactProvider": true })], window, cx));
+        assert_eq!(tree_rows(workbench), ["0 repo0 +"]);
+        workbench.toggle_scm_artifact_row(0, None, "repo:0".into(), cx);
+    });
+    let groups = json!([{ "id": "branches", "name": "Branches", "supportsFolders": true }, { "id": "tags", "name": "Tags" }]);
+    assert_eq!(answer(&receiver, [("$provideArtifactGroups", groups.clone())]), [[json!(0)]]);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, cx| {
+        assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "1 Tags +"]);
+        workbench.toggle_scm_artifact_row(0, Some("branches".into()), "artifactGroup:0/branches".into(), cx);
+    });
+    let artifact = |name: &str, timestamp: i64| json!({ "id": name, "name": name, "timestamp": timestamp });
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let day = 24 * 60 * 60 * 1000;
+    let branches = json!([artifact("main", now), artifact("feature/login/ui", now - 3 * day), artifact("feature/login/api", now - 3 * day), artifact("release/v1/rc", now - 3 * day)]);
+    assert_eq!(answer(&receiver, [("$provideArtifacts", branches)]), [[json!(0), json!("branches")]]);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main", "2 feature/-", "3 login/+", "2 release/v1/+", "1 Tags +"]);
+        workbench.toggle_scm_artifact_row(0, None, "artifactFolder:0/branches/feature/login".into(), cx);
+        assert_eq!(tree_rows(workbench)[4..7], ["3 login/-", "4 ui", "4 api ="]);
+        drop(workbench.handle_scm_request("$onDidChangeArtifacts", &[json!(0), json!(["branches"])], window, cx));
+    });
+    let asked = answer(&receiver, [("$provideArtifactGroups", groups), ("$provideArtifacts", json!([artifact("main", now)]))]);
+    assert_eq!(asked, [vec![json!(0)], vec![json!(0), json!("branches")]]);
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main", "1 Tags +"]));
 }
