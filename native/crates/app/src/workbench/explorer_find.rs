@@ -93,7 +93,7 @@ impl ExplorerFind {
 
 impl Workbench {
     /// listCommands.ts `list.find`, `list.closeFind`, `list.toggleFindMode` and `list.toggleFindMatchType`, for the
-    /// Explorer and the Outline, the trees with a find widget.
+    /// Explorer, the Outline and the debug hover, the trees with a find widget.
     pub(super) fn register_explorer_find_commands(&mut self) {
         type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
         let commands: [(&str, Run); 4] = [
@@ -116,8 +116,18 @@ impl Workbench {
             ("list.toggleFindMode", |workbench, _, cx| workbench.toggle_outline_find_mode(cx)),
             ("list.toggleFindMatchType", |workbench, _, cx| workbench.toggle_outline_find_match_type(cx)),
         ];
-        for ((id, run), (_, outline_run)) in commands.into_iter().zip(outline_commands) {
+        let debug_hover_commands: [(&str, Run); 4] = [
+            ("list.find", |workbench, window, cx| workbench.open_debug_hover_find(window, cx)),
+            ("list.closeFind", |workbench, window, cx| workbench.close_debug_hover_find(window, cx)),
+            ("list.toggleFindMode", |workbench, _, cx| workbench.toggle_debug_hover_find(true, cx)),
+            ("list.toggleFindMatchType", |workbench, _, cx| workbench.toggle_debug_hover_find(false, cx)),
+        ];
+        for (((id, run), (_, outline_run)), (_, debug_hover_run)) in commands.into_iter().zip(outline_commands).zip(debug_hover_commands) {
             self.commands.register(id, move |workbench, _, window, cx| {
+                if workbench.debug_hover.shown.is_some() && (workbench.debug_hover_focus.is_focused(window) || workbench.debug_hover.find.focus.is_focused(window)) {
+                    debug_hover_run(workbench, window, cx);
+                    return Outcome::done();
+                }
                 if workbench.outline_pane.focus.is_focused(window) || workbench.outline_pane.find.focus.is_focused(window) {
                     outline_run(workbench, window, cx);
                     return Outcome::done();

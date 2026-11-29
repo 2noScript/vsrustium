@@ -3,12 +3,13 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, Modifiers, MouseDownEvent, MouseMoveEvent, Point, ScrollHandle, Size, Task, WeakEntity, Window,
+    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, FocusHandle, Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, Point, ScrollHandle, Size, Task, WeakEntity, Window,
     canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use regex::Regex;
@@ -17,6 +18,11 @@ use serde_json::json;
 use super::Workbench;
 use super::content_hover::{Anchor, HoverSource, MouseTarget, anchor_at};
 use super::debug_service::{answer, evaluate_lazy, on_workbench};
+use super::explorer_find::{TreeFindLook, label_matches};
+use super::find_widget::HISTORY_LIMIT;
+use super::input_box_view::{InputId, InputView};
+use crate::history::HistoryNavigator;
+use crate::input_box::InputBox;
 use crate::debug::session::{State, Variable};
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position, column_x, utf16_column};
 use crate::language_features::Candidate;
@@ -32,8 +38,8 @@ const ROW_HEIGHT: f32 = 18.;
 const INDENT: f32 = 8.;
 /// contentWidgets.ts: a widget keeps 22px from the page's top and bottom.
 const PAGE_PADDING: f32 = 22.;
+const FIND_PADDING: f32 = 30.;
 
-#[derive(Default)]
 pub(super) struct DebugHover {
     /// `hoverPosition`: the empty anchor under the mouse and the mouse there.
     position: Option<(Anchor, Point<f32>)>,
@@ -57,6 +63,59 @@ pub(super) struct DebugHover {
     focus_on_show: bool,
     /// Restarts the fade-in of each new value.
     shows: usize,
+    /// The tree's `FindController`; like the tree, it outlives each shown value.
+    pub(super) find: DebugHoverFind,
+}
+
+pub(super) struct DebugHoverFind {
+    pub focus: FocusHandle,
+    pub view: InputView,
+    pub input: InputBox,
+    history: HistoryNavigator,
+    open: bool,
+    previous_pattern: String,
+    /// The Filter and Fuzzy Match toggles; unset follows `workbench.list.defaultFindMode` and `defaultFindMatchType`.
+    filter_mode: Option<bool>,
+    fuzzy: Option<bool>,
+}
+
+/// The open find widget's pattern the rows are matched against.
+struct FindQuery {
+    pattern: String,
+    fuzzy: bool,
+    filter_mode: bool,
+}
+
+impl DebugHover {
+    pub fn new(cx: &mut gpui::App) -> Self {
+        let find = DebugHoverFind {
+            focus: cx.focus_handle(),
+            view: InputView::default(),
+            input: InputBox::default(),
+            history: HistoryNavigator::new(Vec::new(), HISTORY_LIMIT),
+            open: false,
+            previous_pattern: String::new(),
+            filter_mode: None,
+            fuzzy: None,
+        };
+        DebugHover {
+            position: None,
+            scheduled: None,
+            showing: None,
+            current: None,
+            shown: None,
+            lockout: false,
+            alt_pressed: false,
+            widget_bounds: Rc::default(),
+            expanded: HashSet::new(),
+            focused: None,
+            selected: None,
+            tree_scroll: ScrollHandle::new(),
+            focus_on_show: false,
+            shows: 0,
+            find,
+        }
+    }
 }
 
 pub(super) struct ShownValue {
@@ -78,6 +137,8 @@ struct TreeRow<'a> {
     parent_reference: i64,
     variable: &'a Variable,
     expanded: bool,
+    /// The find pattern's matched chars in the name.
+    highlights: Vec<Range<usize>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -424,10 +485,19 @@ impl Workbench {
         (rule.r, rule.g, rule.b, rule.a) = (128. / 255., 128. / 255., 128. / 255., 0.35);
         let caption = |text: Div| text.h(px(ROW_HEIGHT)).pl(px(15.)).pr(px(2.)).text_size(px(11.)).line_height(px(ROW_HEIGHT)).overflow_hidden().whitespace_nowrap().text_ellipsis();
         let tree_rows = self.debug_hover_tree_rows(shown);
-        let height = tree_height(editor_height, tree_rows.len(), hovered_line_top);
+        let find_open = self.debug_hover.find.open;
+        // abstractTree.ts `AbstractFindController.open`: `paddingTop: 30` over the rows while the widget shows.
+        // shortcut: the list keys' reveal ignores the padding, a revealed last row can sit 30px short; fix with ListScroll padding.
+        let padding = if find_open { FIND_PADDING } else { 0. };
+        let height = tree_height(editor_height, tree_rows.len(), padding, hovered_line_top);
         let tree_focused = self.debug_hover_focus.is_focused(window);
         let rows = tree_rows.into_iter().map(|row| self.debug_hover_row(row, &shown.session_id, tree_focused, cx));
-        let tree = div().id("debug-hover-tree").track_scroll(&self.debug_hover.tree_scroll).flex().flex_col().h(px(height)).overflow_y_scroll().cursor_pointer().children(rows);
+        let rows = div().id("debug-hover-tree").track_scroll(&self.debug_hover.tree_scroll).flex().flex_col().h(px(height)).pt(px(padding)).overflow_y_scroll().cursor_pointer().children(rows);
+        let find = find_open.then(|| {
+            let look = TreeFindLook { input: InputId::DebugHoverFind, message: self.debug_hover_find_message(), filter_mode: self.debug_hover_find_filter_mode(), fuzzy: self.debug_hover_find_fuzzy() };
+            self.tree_find_widget(look, |workbench, window, cx| workbench.close_debug_hover_find(window, cx), window, cx)
+        });
+        let tree = div().relative().child(rows).children(find);
         div()
             .min_w(px(400.))
             .max_w(px(550.))
@@ -442,20 +512,160 @@ impl Workbench {
     /// The tree's visible rows: the shown value's children, with the expanded ones' children under them.
     fn debug_hover_tree_rows(&self, shown: &ShownValue) -> Vec<TreeRow<'_>> {
         let mut rows = Vec::new();
-        self.collect_debug_hover_rows(&shown.session_id, shown.value.variables_reference, "hover", 0, &mut rows);
+        let query = self.debug_hover_find_query();
+        self.collect_debug_hover_rows(&shown.session_id, shown.value.variables_reference, "hover", 0, query.as_ref(), &mut rows);
         rows
     }
 
-    fn collect_debug_hover_rows<'a>(&'a self, session: &str, reference: i64, parent: &str, depth: usize, rows: &mut Vec<TreeRow<'a>>) {
+    fn collect_debug_hover_rows<'a>(&'a self, session: &str, reference: i64, parent: &str, depth: usize, query: Option<&FindQuery>, rows: &mut Vec<TreeRow<'a>>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
         for variable in children {
+            let highlights = query.and_then(|query| label_matches(&query.pattern, &variable.name, query.fuzzy));
+            // abstractTree.ts `FindFilter` in filter mode: `TreeVisibility.Recurse` for a row that does not match.
+            let hidden = match query {
+                Some(query) if query.filter_mode && highlights.is_none() => !self.debug_hover_descendant_matches(session, variable, query, &mut HashSet::new()),
+                _ => false,
+            };
+            if hidden {
+                continue;
+            }
             let key = format!("{parent}/{}", variable.name);
             let expanded = variable.has_children() && self.debug_hover.expanded.contains(&key);
-            rows.push(TreeRow { key: key.clone(), depth, parent_reference: reference, variable, expanded });
+            rows.push(TreeRow { key: key.clone(), depth, parent_reference: reference, variable, expanded, highlights: highlights.unwrap_or_default() });
             if expanded {
-                self.collect_debug_hover_rows(session, variable.variables_reference, &key, depth + 1, rows);
+                self.collect_debug_hover_rows(session, variable.variables_reference, &key, depth + 1, query, rows);
             }
         }
+    }
+
+    /// indexTreeModel.ts `_updateNodeAfterFilterChange`: the loaded children are filtered, collapsed or not.
+    /// `visited` stops at a reference an adapter hands out twice.
+    fn debug_hover_descendant_matches(&self, session: &str, variable: &Variable, query: &FindQuery, visited: &mut HashSet<i64>) -> bool {
+        if !variable.has_children() || !visited.insert(variable.variables_reference) {
+            return false;
+        }
+        let Some(children) = self.debug.children.get(&(session.to_owned(), variable.variables_reference)) else { return false };
+        children.iter().any(|child| label_matches(&query.pattern, &child.name, query.fuzzy).is_some() || self.debug_hover_descendant_matches(session, child, query, visited))
+    }
+
+    fn debug_hover_find_query(&self) -> Option<FindQuery> {
+        let find = &self.debug_hover.find;
+        if !find.open || find.input.value.is_empty() {
+            return None;
+        }
+        Some(FindQuery { pattern: find.input.value.clone(), fuzzy: self.debug_hover_find_fuzzy(), filter_mode: self.debug_hover_find_filter_mode() })
+    }
+
+    fn debug_hover_find_filter_mode(&self) -> bool {
+        self.debug_hover.find.filter_mode.unwrap_or_else(|| self.setting("workbench.list.defaultFindMode") == json!("filter"))
+    }
+
+    fn debug_hover_find_fuzzy(&self) -> bool {
+        self.debug_hover.find.fuzzy.unwrap_or_else(|| self.setting("workbench.list.defaultFindMatchType") != json!("contiguous"))
+    }
+
+    /// `AbstractFindController.open` (`list.find` while the tree has the focus): the widget shows with the last
+    /// pattern selected, or an open one takes the focus.
+    pub(super) fn open_debug_hover_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = &mut self.debug_hover.find;
+        window.focus(&find.focus.clone(), cx);
+        if !find.open {
+            find.open = true;
+            find.input.set_value(find.previous_pattern.clone());
+            self.apply_debug_hover_find_pattern(cx);
+        }
+        let find = &mut self.debug_hover.find;
+        find.input.select_all();
+        find.history.add_to_history(&find.input.value, true);
+        self.blink_caret(InputId::DebugHoverFind, window, cx);
+        cx.notify();
+    }
+
+    /// `AbstractFindController.close`: the pattern is kept for the next open, and the tree takes the focus.
+    pub(super) fn close_debug_hover_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = &mut self.debug_hover.find;
+        if !find.open {
+            return;
+        }
+        find.open = false;
+        find.previous_pattern = std::mem::take(&mut find.input.value);
+        find.input = InputBox::default();
+        find.view.reset();
+        self.apply_debug_hover_find_pattern(cx);
+        if self.debug_hover.shown.is_some() {
+            window.focus(&self.debug_hover_focus, cx);
+        }
+    }
+
+    /// `FindController.mode` and `matchType`: the rows refilter, the focus stays.
+    pub(super) fn toggle_debug_hover_find(&mut self, mode: bool, cx: &mut Context<Self>) {
+        match mode {
+            true => self.debug_hover.find.filter_mode = Some(!self.debug_hover_find_filter_mode()),
+            false => self.debug_hover.find.fuzzy = Some(!self.debug_hover_find_fuzzy()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn edit_debug_hover_find_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
+        let input = &mut self.debug_hover.find.input;
+        let before = input.value.clone();
+        edit(input);
+        cx.notify();
+        if input.value != before {
+            self.apply_debug_hover_find_pattern(cx);
+        }
+    }
+
+    /// `FindWidget`'s keydown: Enter returns to the tree, Up and Down walk the history, Down past its end returns to
+    /// the tree; Escape is the tree's.
+    pub(super) fn debug_hover_find_input_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let modifiers = keystroke.modifiers;
+        if modifiers.platform || modifiers.alt || modifiers.shift || modifiers.control {
+            return false;
+        }
+        let find = &mut self.debug_hover.find;
+        match keystroke.key.as_str() {
+            "escape" => self.debug_hover_escape(window, cx),
+            "enter" | "down" if keystroke.key == "enter" || find.history.is_last() || find.history.is_nowhere() => {
+                find.history.add_to_history(&find.input.value, false);
+                window.focus(&self.debug_hover_focus, cx);
+            }
+            "down" => {
+                let value = find.history.show_next_value(&find.input.value);
+                self.edit_debug_hover_find_input(|input| input.set_value(value), cx);
+            }
+            "up" => {
+                if let Some(value) = find.history.show_previous_value(&find.input.value) {
+                    self.edit_debug_hover_find_input(|input| input.set_value(value), cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// `FindController.applyPattern`: `focusNext(0, true)` from the focused row to the first one whose name matches;
+    /// without a match the focus stays.
+    fn apply_debug_hover_find_pattern(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(query) = self.debug_hover_find_query() else { return };
+        let Some(shown) = self.debug_hover.shown.as_ref() else { return };
+        let rows = self.debug_hover_tree_rows(shown);
+        let start = self.debug_hover.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.key == *focused)).unwrap_or(0);
+        let Some(index) = (0..rows.len()).map(|offset| (start + offset) % rows.len()).find(|&index| label_matches(&query.pattern, &rows[index].variable.name, query.fuzzy).is_some()) else { return };
+        let key = rows[index].key.clone();
+        let list = self.debug_hover_list_scroll(rows.len());
+        self.focus_debug_hover_row(&key, index, list, cx);
+    }
+
+    /// `FindController.render`: "No results found." when no loaded row matches.
+    fn debug_hover_find_message(&self) -> Option<String> {
+        let query = self.debug_hover_find_query()?;
+        let shown = self.debug_hover.shown.as_ref()?;
+        let found = self.debug_hover_descendant_matches(&shown.session_id, &shown.value, &query, &mut HashSet::new());
+        let any_rows = self.debug.children.get(&(shown.session_id.clone(), shown.value.variables_reference)).is_some_and(|children| !children.is_empty());
+        (!found && any_rows).then(|| "No results found.".to_owned())
     }
 
     /// A `VariablesRenderer` row; a click toggles an expandable one without focusing the tree (`mouseSupport: false`).
@@ -469,7 +679,7 @@ impl Workbench {
         // abstractTree.ts `TreeRenderer.DefaultIndent` (8px) plus `workbench.tree.indent` per level.
         let indent = 8. + INDENT * row.depth as f32;
         let lazy_button = row.variable.is_lazy().then(|| self.lazy_button(session, row.parent_reference, row.variable, &row.key, cx));
-        let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable, lazy_button));
+        let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable, &row.highlights, lazy_button));
         if expandable {
             let (key, session, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
             element = element.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.toggle_debug_hover_row(&key, &session, reference, !expanded, event.modifiers().alt, window, cx)));
@@ -608,17 +818,26 @@ impl Workbench {
 
     /// listWidget.ts `onEscape`: a selection clears first, then debugHover.ts's own listener hides the widget.
     pub(super) fn debug_hover_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.debug_hover.selected.take().is_some() {
+        // listWidget.ts's keydown filter skips the find input's keys.
+        if !self.debug_hover.find.focus.is_focused(window) && self.debug_hover.selected.take().is_some() {
             cx.notify();
             return;
         }
         self.hide_debug_hover(window, cx);
+        // The keybinding service's `list.closeFind` (listFocus && treeFindOpen) runs after the widget's listener.
+        self.close_debug_hover_find(window, cx);
     }
 
     /// `WorkbenchAsyncDataTree`'s context keys while the hover's tree has the focus.
     pub(super) fn debug_hover_context(&self, window: &Window, context: &mut std::collections::HashMap<String, serde_json::Value>) {
-        let Some(shown) = self.focused_debug_hover_tree(window) else { return };
+        let find_focused = self.debug_hover.find.focus.is_focused(window);
+        let Some(shown) = self.debug_hover.shown.as_ref().filter(|shown| shown.value.has_children() && (find_focused || self.debug_hover_focus.is_focused(window))) else { return };
         context.insert("listFocus".into(), json!(true));
+        context.insert("listSupportsFind".into(), json!(true));
+        context.insert("treeFindOpen".into(), json!(self.debug_hover.find.open));
+        if find_focused {
+            context.insert("inputFocus".into(), json!(true));
+        }
         context.insert("listHasSelectionOrFocus".into(), json!(self.debug_hover.focused.is_some() || self.debug_hover.selected.is_some()));
         let rows = self.debug_hover_tree_rows(shown);
         let Some(index) = self.debug_hover.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.key == *focused)) else { return };
@@ -787,10 +1006,10 @@ fn hover_position(editor: &OpenEditor, line: usize, visible: f32) -> Option<Anch
 /// debugHover.ts `layoutTree`: max(266px, 55% of the editor), at most the rows and the 10px scrollbar, and at most
 /// what keeps an above hover off the hovered line. The tree starts under the 18px title and its 1px border; the
 /// editor's own `offsetTop` in its container is 0.
-fn tree_height(editor_height: f32, rows: usize, hovered_line_top: f32) -> f32 {
+fn tree_height(editor_height: f32, rows: usize, padding: f32, hovered_line_top: f32) -> f32 {
     let tree_top = ROW_HEIGHT + 1.;
     let avoid_cursor = if tree_top < hovered_line_top { hovered_line_top - PAGE_PADDING } else { f32::INFINITY };
-    266f32.max(editor_height * 0.55).min(rows as f32 * ROW_HEIGHT + 10.).min(avoid_cursor)
+    266f32.max(editor_height * 0.55).min(padding + rows as f32 * ROW_HEIGHT + 10.).min(avoid_cursor)
 }
 
 /// dom.ts `SafeTriangle.contains`: the four triangles from the origin to the widget's corners, in its point order.
