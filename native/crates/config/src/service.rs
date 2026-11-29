@@ -159,6 +159,30 @@ impl Settings {
         Ok(self.set_workspace_folders(Workspace::from_file(file).folders))
     }
 
+    /// `initialize` with another workspace (workspaceEditingService.ts `doEnterWorkspace`): the folder and workspace
+    /// layers read for `workspace`, a folder's with the scopes of its new workbench state.
+    pub fn set_workspace(&mut self, workspace: Workspace) -> Change {
+        let before = self.configuration.clone();
+        let folders: Vec<PathBuf> = workspace.folders.iter().map(|folder| folder.path.clone()).collect();
+        self.workspace = Some(workspace);
+        self.configuration.has_workspace = true;
+        self.configuration.folders = folders.into_iter().map(|folder| (folder.clone(), self.load_folder(&folder))).collect();
+        self.configuration.workspace = self.load_workspace();
+        self.configuration.layers_changed();
+        self.stamps = self.watched_files().into_iter().map(|path| (path.clone(), stamp(&path))).collect();
+        let mut changes = vec![compare(Some(&before.workspace), Some(&self.configuration.workspace))];
+        for (folder, model) in &before.folders {
+            let now = self.configuration.folders.iter().find(|(path, _)| path == folder).map(|(_, model)| model);
+            changes.push(compare(Some(model), now));
+        }
+        for (folder, model) in &self.configuration.folders {
+            if !before.folders.iter().any(|(path, _)| path == folder) {
+                changes.push(compare(None, Some(model)));
+            }
+        }
+        merge_changes(&changes)
+    }
+
     /// `onFoldersChanged`: the settings layers of removed folders go, those of added folders are read.
     fn set_workspace_folders(&mut self, folders: Vec<crate::workspace::WorkspaceFolder>) -> Change {
         let Some(workspace) = self.workspace.as_mut() else { return Change::default() };

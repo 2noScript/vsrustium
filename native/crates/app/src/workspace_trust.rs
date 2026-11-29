@@ -58,8 +58,7 @@ impl Default for WorkspaceTrust {
 impl WorkspaceTrust {
     pub fn new(shared: Arc<Mutex<Storage>>, startup: Startup) -> WorkspaceTrust {
         let entries = load_entries(&shared.lock().unwrap());
-        let mut workspace_uris: Vec<PathBuf> = startup.workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
-        workspace_uris.extend(startup.workspace.and_then(|workspace| workspace.file.clone()));
+        let workspace_uris = workspace_uris(startup.workspace);
         let mut trust = WorkspaceTrust { enabled: startup.enabled, shared, entries, workspace_uris, trusted: false, requests: Vec::new(), startup_prompt_open: false };
         trust.trusted = trust.calculate(startup.workspace_storage, startup.empty_window_trusted);
         if trust.enabled && trust.is_empty(startup.workspace_storage) && memento(startup.workspace_storage)["isEmptyWorkspaceTrusted"].is_null() {
@@ -109,6 +108,13 @@ impl WorkspaceTrust {
         }
         let uris = self.workspace_uris.clone();
         self.set_uris_trust(&uris, trusted, workspace_storage, empty_window_trusted)
+    }
+
+    /// `onDidChangeWorkspaceFolders`: `updateWorkspaceTrust` for the window's new folders and workspace file. True
+    /// when the window's trust changed.
+    pub fn set_workspace(&mut self, workspace: &Workspace, workspace_storage: &mut Storage, empty_window_trusted: bool) -> bool {
+        self.workspace_uris = workspace_uris(Some(workspace));
+        self.update(None, workspace_storage, empty_window_trusted)
     }
 
     /// `setParentFolderTrust`.
@@ -168,6 +174,13 @@ impl WorkspaceTrust {
         }
         self.workspace_uris.iter().all(|uri| self.uri_trust_info(uri).0)
     }
+}
+
+/// `getWorkspaceUris`: the folders, then the workspace file.
+fn workspace_uris(workspace: Option<&Workspace>) -> Vec<PathBuf> {
+    let mut uris: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
+    uris.extend(workspace.and_then(|workspace| workspace.file.clone()));
+    uris
 }
 
 /// extensionEnablementService.ts `_isDisabledByWorkspaceTrust` in an untrusted window: an extension inside the
