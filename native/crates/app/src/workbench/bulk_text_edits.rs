@@ -304,6 +304,7 @@ impl Workbench {
             None => self.host.send_model_change(&self.editors, self.editors.model(scheme, path).expect("just edited"), change),
         }
         self.search_model_changed(scheme, path);
+        self.language_detection.content_changed(scheme, path);
     }
 }
 

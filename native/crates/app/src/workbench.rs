@@ -947,7 +947,7 @@ impl Workbench {
         workbench.register_color_detector();
         workbench.register_standalone_color_picker();
         workbench.register_inline_completions();
-        workbench.register_language_detection();
+        workbench.register_language_detection(cx);
         workbench.register_rename();
         workbench.register_links();
         workbench.register_linked_editing();

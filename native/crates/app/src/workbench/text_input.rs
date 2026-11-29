@@ -68,6 +68,7 @@ impl Workbench {
             let (scheme, path) = (document.scheme.clone(), document.path.clone());
             drop(document);
             self.search_model_changed(&scheme, &path);
+            self.language_detection_content_changed(&scheme, &path, cx);
             if change.is_some() {
                 self.cell_status_bar_content_changed(&scheme, &path, cx);
             }
@@ -104,7 +105,6 @@ impl Workbench {
             self.inlay_hints_content_changed(cx);
             self.color_detector_content_changed(cx);
             self.color_picker_content_changed(cx);
-            self.language_detection_content_changed(cx);
         }
         self.linked_editing_editor_changed(change.as_ref(), moved || change.is_some(), cx);
         // inlineCompletionsController.ts: typing (and the keyboard's deletes and Tab) triggers, other moves stop.
