@@ -26,6 +26,8 @@ Before this change the nine theme extensions gave 119281 to 233427 different pix
 
 What is left in each frame is the same in every theme and belongs to other milestones: the breadcrumbs' document symbol (`main`), the code action light bulb and the TypeScript language status item (milestone 13), and the status bar items shifted by it.
 
+Rerun after milestone 13 (`OUT=/tmp/pc-td WINDOWS=main THEMES="dark light hc hclight"`, head 1bb4c464697): different 5346 (dark), 4837 (light), 2411 (hc), 3504 (hclight). The breadcrumb symbol, light bulb and `{ } TypeScript` entry are drawn in both. Left: the reference's remote indicator (removed by decision) shifting the problems entry; translucent borders one level apart from GPU blending (commandCenter.border #cccccc33 over #242424 is #454545 in the reference, #464646 in the port, the same resolved color); High Contrast list outlines dashed where the reference's are dotted (GPUI has no dotted border, port/notes.md); the overview ruler's edge.
+
 ## Color variables
 
 `port/tools/ref-dom <dir> colors:<theme>` (with `THEME=<theme>`) writes the reference workbench's `--vscode-*` variables; `port/fixtures/theme-colors` keeps the color ids of `webview/color_ids.txt` for the 13 themes. `cargo test -p app theme::tests::resolved_colors_match_the_reference_workbench_variables` checks that every color the port resolves equals the reference's (the alpha within 1/255, as `rgba()` prints two decimals). It found and fixed: the `dropdown.*` ids (the port registered them as `select.*`, so `checkbox.*` and `menu.background` ignored the themes' dropdown colors), `minimap.findMatchHighlight` (`withOpacity` sets the alpha, it does not multiply it), and the webview variable names of ids with two dots.
