@@ -672,6 +672,8 @@ pub struct TextModel {
     pub host_reference: Option<Instant>,
     /// An untitled model the host opened for a path (`hasAssociatedFilePath`): dirty from the start, saved to that file.
     pub associated_file: bool,
+    /// fileEditorInput.ts `preferredName`: the name an opener gave the resource's editor, kept while the model lives.
+    pub preferred_name: Option<String>,
     /// The decorations of the model's problem markers.
     pub markers: Vec<marker_decorations::MarkerDecoration>,
     /// More markers than `MAX_MARKER_DECORATIONS` (`_isMarkerLimitExceeded`): only that many are decorated.
@@ -680,6 +682,7 @@ pub struct TextModel {
     pub(crate) edits: Vec<(u32, Position, Position, Position)>,
     /// The placeholder model of a custom document's webview editor: whether the document is dirty.
     pub custom_document_dirty: bool,
+    pub semantic_tokens: crate::semantic_tokens::ModelSemanticTokens,
 }
 
 /// One model shared by the editors of its resource in every group.
@@ -766,7 +769,7 @@ impl OpenEditor {
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, associated_file: false, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false };
+        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 

@@ -172,6 +172,8 @@ Pixels of main more than 2/255 off in any channel, anti-aliased ones included, b
 
 No difference is a layout or color mismatch of the port's own making beyond the text-width rounding.
 
+At the close of the milestone's last unit gap (bracket pair ranges, port-audit-editor), `WINDOWS=main`: dark 5346, light 4837, hc 2411, hclight 3440 different pixels (anti-aliased 19673 / 18811 / 21446 / 20410), each below the table's.
+
 ## Milestone 5: edit and save
 
 The file window with the editing work in (cursor drawn only when the editor is focused, selection drawing, dirty tabs) gives the milestone 4 numbers below unchanged in all three themes: dark 10859, light 6376, hc 4396 different pixels.

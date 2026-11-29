@@ -265,7 +265,7 @@ mod workspace_trust_editor;
 mod workspace_trust_view;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -430,9 +430,13 @@ pub struct Workbench {
     /// localHistoryCommands.ts `itemSelectedForCompare`: the timeline item of Select for Compare.
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
+    /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
+    pub(crate) file_system_providers: HashSet<String>,
     pub editor_focus: FocusHandle,
     /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
     merge_input_focus: [FocusHandle; 2],
+    /// The window x of each merge input pane's lines, for a press's column.
+    merge_input_left: [Rc<Cell<f32>>; 2],
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
@@ -442,6 +446,8 @@ pub struct Workbench {
     status_bar_focus: FocusHandle,
     /// contentHoverWidget.ts: the hover's container is focusable (`tabIndex = 0`) inside the editor's DOM node.
     content_hover_focus: FocusHandle,
+    /// standaloneColorPickerWidget.ts: the standalone color picker's body is focusable (`tabIndex = 0`) inside the editor's DOM node.
+    standalone_color_picker_focus: FocusHandle,
     /// hoverWidget.ts: the workbench hover's container is focusable (`tabIndex = 0`).
     workbench_hover_focus: FocusHandle,
     /// `editor.tabFocusMode` when Toggle Tab Key Moves Focus last ran, and the mode it set.
@@ -598,6 +604,7 @@ impl Render for Workbench {
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
         self.follow_content_hover_editor(window, cx);
+        self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
         self.follow_rename_editor_state(window, cx);
         self.folding_model_changed(cx);
@@ -791,14 +798,17 @@ impl Workbench {
             local_history_labels: HashMap::new(),
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
+            file_system_providers: HashSet::new(),
             editor_focus: cx.focus_handle(),
             merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
+            merge_input_left: Default::default(),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),
             status_bar_focus: cx.focus_handle(),
             content_hover_focus: cx.focus_handle(),
+            standalone_color_picker_focus: cx.focus_handle(),
             workbench_hover_focus: cx.focus_handle(),
             tab_focus_toggle: None,
             overtype: false,
@@ -1192,7 +1202,7 @@ impl Workbench {
         self.close_auxiliary_windows_of_closed_parts(cx);
         self.show_editor_if_hidden(cx);
         self.send_notebook_changes();
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.send_host_changes();
         self.problems_quick_fix_model_opened(cx);
         self.track_locked_scroll_panes();
         cx.notify();

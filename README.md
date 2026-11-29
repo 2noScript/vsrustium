@@ -11,27 +11,27 @@ Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (586 rows). V
 
 ```mermaid
 pie showData
-    "verified" : 395
-    "ported" : 37
+    "verified" : 402
+    "ported" : 30
     "removed" : 126
     "n/a" : 28
 ```
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| workbench contribution | 53 | 17 | 30 | 3 | `███████████████░░░░░ 76%` |
-| src/vs/platform | 67 | 2 | 30 | 13 | `███████████████████░ 97%` |
+| workbench contribution | 55 | 15 | 30 | 3 | `████████████████░░░░ 79%` |
+| src/vs/platform | 68 | 1 | 30 | 13 | `████████████████████ 99%` |
 | built-in extension | 88 | 1 | 6 | 0 | `████████████████████ 99%` |
 | MainThread* shape (Rust side) | 58 | 1 | 30 | 0 | `████████████████████ 98%` |
-| workbench service | 58 | 7 | 23 | 7 | `██████████████████░░ 89%` |
-| src/vs/editor/contrib | 48 | 6 | 2 | 1 | `██████████████████░░ 89%` |
+| workbench service | 59 | 6 | 23 | 7 | `██████████████████░░ 91%` |
+| src/vs/editor/contrib | 51 | 3 | 2 | 1 | `███████████████████░ 94%` |
 | workbench part | 10 | 1 | 2 | 0 | `██████████████████░░ 91%` |
 | extension host seam | 7 | 0 | 0 | 0 | `████████████████████ 100%` |
 | cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **395** | **37** | **126** | **28** | `██████████████████░░ 91%` |
+| **all** | **402** | **30** | **126** | **28** | `███████████████████░ 93%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
@@ -84,3 +84,6 @@ cd native && cargo run --release -p app -- <folder>
 ## License
 
 [MIT](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose notice it keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
+
+
+Unmerged paths: README.md. Read the resolving-merge-conflicts skill and follow it to the end.

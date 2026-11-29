@@ -250,7 +250,7 @@ impl Workbench {
             if let Some(format) = self.format_on_save(&scheme, &path, reason, cx) {
                 return self.save_after_format(scheme, path, reason, options, format, cx);
             }
-            self.run_save_participants(&scheme, &path, reason, SavePhase::All);
+            self.run_save_participants(&scheme, &path, reason, SavePhase::All, cx);
         }
         let editor = self.editors.model(&scheme, &path).expect("participants keep the model");
         let version = editor.alternative_version_id();
@@ -527,7 +527,7 @@ impl Workbench {
             }
             self.editors_changed(cx);
         }
-        self.update_model("file", &target, &text, false);
+        self.update_model("file", &target, &text, false, cx);
         let target_model = self.editors.model_mut("file", &target).expect("opened above");
         target_model.document_mut().encoding = encoding;
         target_model.document_mut().eol = eol;
@@ -543,7 +543,7 @@ impl Workbench {
         let source_index = self.editors.editors.iter().position(|editor| editor.document().is(scheme, path));
         match scheme {
             "untitled" => {
-                self.revert_untitled(path);
+                self.revert_untitled(path, cx);
                 self.editors.models.retain(|model| !model.document().is("untitled", path));
             }
             _ => {
@@ -648,7 +648,7 @@ impl Workbench {
         let (was_dirty, encoding) = (model.is_dirty(), model.document().encoding.clone());
         let sent = match std::fs::read(path) {
             Ok(bytes) => {
-                let sent = self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true);
+                let sent = self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true, cx);
                 if let Some(stat) = stat(path) {
                     self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
                 }
@@ -670,8 +670,8 @@ impl Workbench {
 
     /// untitledTextEditorModel.ts `revert`: the text is emptied and the model disposed, also for the extension host;
     /// the caller closes its editor.
-    pub(super) fn revert_untitled(&mut self, path: &Path) {
-        self.update_model("untitled", path, "", false);
+    pub(super) fn revert_untitled(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.update_model("untitled", path, "", false, cx);
         let model = self.editors.model_mut("untitled", path).expect("still open");
         let dirty = model.is_dirty();
         model.text_model_mut().associated_file = false;
@@ -686,20 +686,20 @@ impl Workbench {
     /// that differ (`_computeEdits`); the same text changes nothing. With `clean` the model is clean after it, before
     /// the host hears the change (textFileEditorModel.ts `ignoreDirtyOnModelContentChange`). Answers whether the
     /// host heard a change.
-    pub(super) fn update_model(&mut self, scheme: &str, path: &Path, text: &str, clean: bool) -> bool {
+    pub(super) fn update_model(&mut self, scheme: &str, path: &Path, text: &str, clean: bool, cx: &mut Context<Self>) -> bool {
         let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
         let (lines, eol) = crate::editor::split_lines(text);
+        let new_eol = eol.unwrap_or(model.document().eol);
+        let edit = compute_edits(&model.document().lines, &lines, new_eol);
+        let differs = edit.is_some() || new_eol != model.document().eol;
+        if differs {
+            model.push_undo_stop();
+        }
         let eol_change = eol.and_then(|eol| model.push_eol(if eol == "\r\n" { 1 } else { 0 }));
-        let edit = compute_edits(&model.document().lines, &lines, model.document().eol);
-        let change = match edit {
-            Some(edit) => {
-                model.push_undo_stop();
-                let change = model.execute_edits(vec![(edit.start, edit.end, edit.text, true)], None, EditReason::Unknown("updateModel"));
-                model.push_undo_stop();
-                change
-            }
-            None => None,
-        };
+        let change = edit.and_then(|edit| model.execute_edits(vec![(edit.start, edit.end, edit.text, true)], None, EditReason::Unknown("updateModel")));
+        if differs {
+            model.push_undo_stop();
+        }
         if clean {
             model.mark_saved();
         }
@@ -707,7 +707,7 @@ impl Workbench {
         if self.editors.active().is_some_and(|editor| editor.document().is(scheme, path)) {
             self.find_editor_edited(Some(&change));
         }
-        self.send_model_edit(scheme, path, &change);
+        self.send_model_edit(scheme, path, &change, cx);
         true
     }
 
@@ -813,7 +813,7 @@ impl Workbench {
                         self.reload_model(scheme, &change.path, cx);
                     }
                     if self.editors.model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &change.path).is_some() {
-                        let _ = self.read_conflict_resolution_model(&change.path);
+                        let _ = self.read_conflict_resolution_model(&change.path, cx);
                     }
                 }
                 ChangeType::Deleted if !self.text_files.orphaned.contains(&change.path) => {
@@ -858,7 +858,7 @@ impl Workbench {
         }
         let Ok(bytes) = std::fs::read(path) else { return };
         let encoding = self.editors.model(scheme, path).expect("the caller found the model").document().encoding.clone();
-        self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true);
+        self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true, cx);
         self.text_files.stats.insert(key, disk);
         cx.notify();
     }

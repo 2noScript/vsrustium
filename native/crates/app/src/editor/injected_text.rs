@@ -14,6 +14,8 @@ pub enum InjectionOwner {
     InlayHint,
     Color,
     GhostText,
+    /// The `before` and `after` content text of an extension's decoration type.
+    DecorationContent,
     /// The room of the inline progress widget, which draws itself.
     InlineProgress,
 }

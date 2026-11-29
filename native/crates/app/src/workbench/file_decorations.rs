@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
-use crate::decorations::{Decoration, DecorationData, MARKERS_PROVIDER};
+use crate::decorations::{Decoration, DecorationData, EXPLORER_PROVIDER, MARKERS_PROVIDER};
 use crate::markers::{ERROR, ReadOptions, WARNING};
 
 #[cfg(test)]
@@ -98,7 +98,19 @@ impl Workbench {
 
     /// `getDecoration(uri, includeChildren)` for a file label; a folder includes its bubbling descendants.
     pub(super) fn file_decoration(&self, path: &Path, is_dir: bool) -> Option<Decoration> {
-        self.decorations.borrow_mut().decoration(&path.to_string_lossy(), is_dir)
+        let mut decorations = self.decorations.borrow_mut();
+        // explorerDecorationsProvider.ts `provideDecorations`: a workspace root that failed to resolve.
+        if let Some(folder) = self.folder.as_ref().filter(|folder| folder.is_root(path)) {
+            let data = folder.root_error(path).map(|error| DecorationData {
+                weight: 0,
+                bubble: false,
+                tooltip: Some(format!("Unable to resolve workspace folder ({error})")),
+                letter: Some("!".to_owned()),
+                color: Some("list.invalidItemForeground".to_owned()),
+            });
+            decorations.set(EXPLORER_PROVIDER, &path.to_string_lossy(), data);
+        }
+        decorations.decoration(&path.to_string_lossy(), is_dir)
     }
 
     /// The label color of a decoration, when the label's `colors` option is on.

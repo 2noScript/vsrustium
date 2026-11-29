@@ -138,6 +138,7 @@ impl Workbench {
             window.toggle_fullscreen();
         }
         window.focus(&self.editor_focus.clone(), cx);
+        self.send_host_changes();
         cx.notify();
     }
 }

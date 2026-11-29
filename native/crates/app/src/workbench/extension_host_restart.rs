@@ -123,7 +123,7 @@ impl Workbench {
         host.send_color_theme(self.theme.kind);
         host.send_language_ids(&self.languages);
         self.host = host;
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.send_host_changes();
 
         let runtime = if std::env::args().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
         let app_root = self.app_root.clone();

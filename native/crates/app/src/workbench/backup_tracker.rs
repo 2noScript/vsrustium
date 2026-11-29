@@ -180,7 +180,7 @@ impl Workbench {
                     self.editors.open(document, false);
                 }
             }
-            self.update_model(&scheme, &model_path, &String::from_utf8_lossy(&backup.content), false);
+            self.update_model(&scheme, &model_path, &String::from_utf8_lossy(&backup.content), false, cx);
             if scheme == "file" && backup.meta.as_ref().is_some_and(|meta| meta["orphaned"] == true) {
                 self.text_files.orphaned.insert(model_path.clone());
             }

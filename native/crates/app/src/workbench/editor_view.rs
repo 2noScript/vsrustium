@@ -552,7 +552,11 @@ impl Workbench {
             // `MergeEditorInput` keeps `getTitle` of its result.
             (None, _) => match self.editors.merges.get(&editor.model_id) {
                 Some(merge) => crate::quick_input::path_label(&merge.result.path, None),
-                None => crate::quick_input::path_label(&editor.document().path, None),
+                // fileEditorInput.ts `getTitle`: a preferred name goes before the path.
+                None => match editor.text_model().preferred_name.clone() {
+                    Some(name) => format!("{name} ({})", crate::quick_input::path_label(&editor.document().path, None)),
+                    None => crate::quick_input::path_label(&editor.document().path, None),
+                },
             },
         };
         let content = if editor.preview { super::hover::HoverContent::Preview(title) } else { super::hover::HoverContent::Text(title) };
@@ -1002,6 +1006,23 @@ impl Workbench {
         }
     }
 
+    /// host_sync.rs `options` of `editor`, with the `RenderLineNumbersType` it draws.
+    pub(super) fn host_editor_options(&self, editor: &OpenEditor) -> Value {
+        let line_numbers = match self.line_numbers(editor) {
+            LineNumbers::Off => 0,
+            LineNumbers::On => 1,
+            LineNumbers::Relative => 2,
+            LineNumbers::Interval => 3,
+        };
+        crate::host_sync::options(editor, &self.settings.lock().unwrap(), line_numbers)
+    }
+
+    /// `HostSync::send_changes` with the options each text editor draws.
+    pub(super) fn send_host_changes(&mut self) {
+        let options: HashMap<String, Value> = self.host.text_editors(&self.editors).into_iter().map(|(_, editor, _)| (crate::host_sync::snapshot_id(editor), self.host_editor_options(editor))).collect();
+        self.host.send_changes(&self.editors, &|editor| options[&crate::host_sync::snapshot_id(editor)].clone());
+    }
+
     /// One of several live code editors stacked in one scrolling view (`EditorGroup::stacked_editors`, a notebook's
     /// cells): the group's code editor for the model it edits, the lines of the others; sized by its caller.
     pub(super) fn embedded_code_editor(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1036,9 +1057,15 @@ impl Workbench {
         let mut rows = Vec::new();
         for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
             // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
-            // shortcut: the diagonal fill zones' `suppressMouseDown` (cursor to the zone's position) is left out, add it with a zone kind on multi diff zones.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
-                self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx).on_mouse_down(MouseButton::Left, |_, window, cx| {
+                let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
+                if self.suppresses_mouse_down(editor, zone.2) {
+                    // mouseTarget.ts `_getZoneAtCoord`: the upper half presses the end of the line above, the lower half the start of the line below.
+                    let line_below = zone.0;
+                    let (upper, lower) = if line_below > 0 { ((line_below - 1, f32::MAX), (line_below, 0.)) } else { ((line_below, 0.), (line_below, 0.)) };
+                    return body.child(self.zone_press_half(upper, cx).top_0()).child(self.zone_press_half(lower, cx).bottom_0());
+                }
+                body.on_mouse_down(MouseButton::Left, |_, window, cx| {
                     cx.stop_propagation();
                     window.blur(cx);
                 })
@@ -1866,7 +1893,7 @@ impl Workbench {
                 let (find_whole_lines, find_matches, find_colors) = self.find_line_decorations(editor, index, char_width, scroll_left);
                 content = content.children(find_whole_lines);
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
-                content = content.children(self.text_decoration_boxes(editor, index, scroll_left, |column| layout.x(column) * char_width));
+                content = content.children(self.text_decoration_boxes(editor, index, scroll_left, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
                 if let Some(anchor) = editor.selection_anchor
@@ -2344,6 +2371,20 @@ impl Workbench {
     pub(super) fn click_text(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, cx: &mut Context<Self>) {
         let position = self.text_position(line, visible);
         self.dispatch_mouse(position, visible, modifiers, select, click_count, true, cx);
+    }
+
+    /// Half of a `suppressMouseDown` view zone: a press there focuses the editor and starts a mouse-down operation at
+    /// `(line, visible)` (mouseHandler.ts `_onMouseDown`).
+    fn zone_press_half(&self, (line, visible): (usize, f32), cx: &mut Context<Self>) -> Div {
+        div().absolute().left_0().right_0().h_1_2().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&workbench.editor_focus, cx);
+                workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+                workbench.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
+            }),
+        )
     }
 
     /// The position a press at visible column `visible` of `line` takes.
