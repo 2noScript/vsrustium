@@ -157,17 +157,47 @@ pub fn translate(lines: &[String], hidden: &[Range<usize>], position: Position, 
     (position, if was_at_edge { 0 } else { leftover })
 }
 
-/// `CursorColumns.columnFromVisibleColumn`: the column nearest to `visible`, the left one on a tie.
+/// `CursorColumns.visibleColumnFromColumn`: over graphemes, a tab to the next tab stop, a full-width char or emoji
+/// two columns.
+pub fn visible_column_from_column(line: &str, column: usize, tab_size: usize) -> usize {
+    let text: String = line.chars().take(column).collect();
+    grapheme_columns(&text).into_iter().fold(0, |visible, (_, c)| next_visible_column(c, visible, tab_size))
+}
+
+/// `CursorColumns.columnFromVisibleColumn`: the grapheme edge nearest `visible`, the earlier one on a tie.
 pub fn column_from_visible(line: &str, visible: usize, tab_size: usize) -> usize {
-    let mut before = 0;
-    for (index, c) in line.chars().enumerate() {
-        let after = if c == '\t' { before + tab_size - before % tab_size } else { before + 1 };
-        if after >= visible {
-            return if after - visible < visible - before { index + 1 } else { index };
+    if visible == 0 {
+        return 0;
+    }
+    let (mut before_visible, mut before_column) = (0, 0);
+    for (after_column, c) in grapheme_columns(line) {
+        let after_visible = next_visible_column(c, before_visible, tab_size);
+        if after_visible >= visible {
+            return if after_visible - visible < visible - before_visible { after_column } else { before_column };
         }
-        before = after;
+        (before_visible, before_column) = (after_visible, after_column);
     }
     line.chars().count()
+}
+
+/// The graphemes of `line` as (char column after it, its first code point).
+fn grapheme_columns(line: &str) -> Vec<(usize, char)> {
+    let breaks: Vec<usize> = icu_segmenter::GraphemeClusterSegmenter::new().segment_str(line).collect();
+    breaks.windows(2).map(|pair| (line[..pair[1]].chars().count(), line[pair[0]..].chars().next().expect("a grapheme has a char"))).collect()
+}
+
+/// `CursorColumns._nextVisibleColumn`.
+fn next_visible_column(c: char, visible: usize, tab_size: usize) -> usize {
+    match c {
+        '\t' => visible + tab_size - visible % tab_size,
+        c if super::minimap::is_full_width_character(c as u32) || is_emoji_imprecise(c) => visible + 2,
+        _ => visible + 1,
+    }
+}
+
+/// strings.ts `isEmojiImprecise`.
+fn is_emoji_imprecise(c: char) -> bool {
+    matches!(c as u32, 0x1F1E6..=0x1F1FF | 8986 | 8987 | 9200 | 9203 | 9728..=10175 | 11088 | 11093 | 127744..=128591 | 128640..=128764 | 128992..=129008 | 129280..=129535 | 129648..=129782)
 }
 
 fn first_non_whitespace(line: &[char]) -> Option<usize> {

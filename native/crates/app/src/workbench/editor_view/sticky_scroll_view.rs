@@ -9,7 +9,7 @@ use serde_json::json;
 use super::{DECORATIONS_WIDTH, EditorMetrics, FoldControls, Workbench};
 use crate::commands::Outcome;
 use super::super::goto_symbol::DEFINITION;
-use crate::editor::{OpenEditor, Position, Reveal, Selection, VERTICAL_SCROLLBAR_WIDTH, expand_tabs, utf16_column, visible_column};
+use crate::editor::{OpenEditor, Position, Reveal, Selection, VERTICAL_SCROLLBAR_WIDTH, expand_tabs, utf16_column, column_x};
 
 const ENABLED: &str = "editor.stickyScroll.enabled";
 
@@ -457,7 +457,7 @@ impl Workbench {
 fn span_at(text: &str, span_starts: &[usize], visible: f32, tab_size: usize) -> Option<Range<usize>> {
     let mut byte_under = None;
     for (char_index, (byte, _)) in text.char_indices().enumerate() {
-        if visible < visible_column(text, char_index + 1, tab_size) as f32 {
+        if visible < column_x(text, char_index + 1, tab_size) {
             byte_under = Some(byte);
             break;
         }

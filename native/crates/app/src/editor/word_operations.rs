@@ -95,7 +95,7 @@ impl WordClassifier {
 }
 
 /// `WordSegmenterLocales.validate`: a string or an array of strings, keeping the locales the segmenter knows.
-/// shortcut: any well-formed BCP 47 tag counts as supported, where V8 also drops tags ICU has no data for.
+/// Accepted platform difference: any well-formed BCP 47 tag counts as supported, where V8 also drops tags ICU has no data for.
 pub fn segmenter_locales(value: Option<&serde_json::Value>) -> Vec<String> {
     let values = match value {
         Some(serde_json::Value::String(locale)) => vec![locale.as_str()],

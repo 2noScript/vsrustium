@@ -11,7 +11,7 @@ use crate::commands::Outcome;
 use gpui::{Div, ParentElement, Styled, div, px};
 
 use crate::editor::word_wrap::{BREAK_AFTER, BREAK_BEFORE, Segment, WrapOptions, WrappingIndent};
-use crate::editor::{OpenEditor, VERTICAL_SCROLLBAR_WIDTH, Viewport, visible_column};
+use crate::editor::{OpenEditor, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
 
 impl Workbench {
     pub(super) fn register_word_wrap_commands(&mut self) {
@@ -80,7 +80,7 @@ impl Workbench {
         let head = editor.selections.last().expect("an editor has a cursor").head;
         let end_visible = {
             let document = editor.document();
-            visible_column(&document.lines[segment.line], segment.end, document.indentation.tab_size) as f32
+            column_x(&document.lines[segment.line], segment.end, document.indentation.tab_size)
         };
         if !segment.last && head == crate::editor::Position::new(segment.line, segment.end) && visible >= end_visible - 0.5 {
             editor.set_row_ends(vec![head]);
@@ -135,8 +135,7 @@ impl Workbench {
             indent: WrappingIndent::from_setting(&string("editor.wrappingIndent")),
             keep_all: string("editor.wordBreak") == "keepAll",
             wrap_on_escaped_line_feeds: value("editor.wrapOnEscapedLineFeeds") == json!(true),
-            // shortcut: the font's full-width advance is not measured (fontInfo.ts `typicalFullwidthCharacterWidth`), CJK counts two columns; measure it when CJK text needs exact wrapping.
-            columns_for_full_width_char: 2.,
+            columns_for_full_width_char: crate::editor::full_width_columns() as f64,
             two_cell_full_width: string("editor.fullwidthCharacterWidth") == "twoCells",
             break_before: BREAK_BEFORE.into(),
             break_after: BREAK_AFTER.into(),

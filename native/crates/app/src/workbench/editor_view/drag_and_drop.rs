@@ -4,7 +4,7 @@
 use gpui::{Context, CursorStyle, Div, Modifiers, Rgba, div, prelude::*, px, rgb};
 
 use super::Workbench;
-use crate::editor::{Position, Selection, column_at_visible, drag_and_drop, visible_column};
+use crate::editor::{Position, Selection, column_at_visible, drag_and_drop, column_x};
 use crate::theme::ThemeKind;
 
 #[derive(Default)]
@@ -24,7 +24,7 @@ impl Workbench {
         let editor = self.editors.active().expect("text is clickable only with an editor open");
         let text = &editor.document().lines[line];
         let tab_size = editor.document().indentation.tab_size;
-        let on_text = visible < visible_column(text, text.chars().count(), tab_size) as f32;
+        let on_text = visible < column_x(text, text.chars().count(), tab_size);
         let position = Position::new(line, column_at_visible(text, visible, tab_size));
         let primary = editor.selection();
         let enabled = self.setting("editor.dragAndDrop") == true && self.setting("editor.columnSelection") != true && self.active_editor_readonly().is_none();

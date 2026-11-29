@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, PathBuilder, S
 use serde_json::{Value, json};
 
 use super::Workbench;
-use crate::editor::{OpenEditor, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, char_column, expand_tabs, visible_column};
+use crate::editor::{OpenEditor, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, char_column, expand_tabs, column_x};
 
 /// zoneWidget.ts: the arrow is a third of a line high; peekView.ts: the head is 1.2 lines.
 pub(super) const ARROW_HEIGHT: f32 = 6.;
@@ -124,7 +124,7 @@ impl Workbench {
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + visible_column(line, arrow_column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left;
+        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -374,8 +374,8 @@ impl Workbench {
             for &(start_line, start, end_line, end) in marks.iter().filter(|range| range.0 <= index && index <= range.2) {
                 let from = if start_line == index { char_column(text, start) } else { 0 };
                 let to = if end_line == index { char_column(text, end) } else { text.chars().count() };
-                let left = visible_column(text, from, tab_size) as f32 * char_width;
-                let right = visible_column(text, to, tab_size) as f32 * char_width;
+                let left = column_x(text, from, tab_size) * char_width;
+                let right = column_x(text, to, tab_size) * char_width;
                 content = content.child(
                     div()
                         .absolute()
