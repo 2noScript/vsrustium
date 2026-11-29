@@ -18,7 +18,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 |---|---:|---|
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 19 | branch `port-audit-views` |
+| [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 30 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
 | [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
