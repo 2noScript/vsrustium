@@ -148,7 +148,7 @@ for (const [name, path] of copyDependencies(vscodeSrc, guessPackages)) {
 	notices += `\n\n---------------------------------------------------------\n\n${name} ${manifest.version}\n${manifest.homepage ?? manifest.repository?.url ?? ''}\n\n${license}\n\n---------------------------------------------------------\n`;
 }
 writeFileSync(join(app, 'ThirdPartyNotices.txt'), notices);
-cpSync(join(vscodeSrc, 'LICENSE.txt'), join(app, 'LICENSE.txt'));
+cpSync(join(root, 'LICENSE.txt'), join(app, 'LICENSE.txt'));
 
 // A pnpm entry links its dev and peer dependencies too; the ones not copied would dangle, and codesign --strict
 // refuses a bundle with a dangling link.

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use exthost::session::ForwardedRequest;
-use gpui::Context;
+use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -62,7 +62,7 @@ fn now_millis() -> u64 {
 
 impl Workbench {
     /// MainThreadTesting's methods.
-    pub(crate) fn handle_testing_request(&mut self, request: ForwardedRequest, cx: &mut Context<Self>) -> Outcome {
+    pub(crate) fn handle_testing_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let args = request.args;
         let arg = |index: usize| args.get(index).cloned().unwrap_or(Value::Null);
         let text = |index: usize| args.get(index).and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -126,7 +126,7 @@ impl Workbench {
                 self.send_default_profiles();
             }
             "$runTests" => {
-                let id = self.run_resolved_tests(arg(0), cx);
+                let id = self.run_resolved_tests(arg(0), window, cx);
                 return Outcome::Ready(Ok(json!(id)));
             }
             "$startedExtensionTestRun" => {
@@ -213,7 +213,7 @@ impl Workbench {
     }
 
     /// testServiceImpl.ts `runTests`: the tests grouped by the profile of the group that runs each of them.
-    pub(crate) fn run_tests(&mut self, test_ids: &[String], group: u64, cx: &mut Context<Self>) -> Option<String> {
+    pub(crate) fn run_tests(&mut self, test_ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let mut targets: Vec<(String, i64, Vec<String>)> = Vec::new();
         for id in test_ids {
             let Some(test) = self.testing.collection.items.get(id) else { continue };
@@ -227,14 +227,35 @@ impl Workbench {
             return None;
         }
         let targets: Vec<Value> = targets.into_iter().map(|(controller, profile, ids)| json!({ "controllerId": controller, "profileId": profile, "testIds": ids })).collect();
-        Some(self.run_resolved_tests(json!({ "group": group, "targets": targets }), cx))
+        Some(self.run_resolved_tests(json!({ "group": group, "targets": targets }), window, cx))
     }
 
-    /// `runResolvedTests`: a live result, then `$runControllerTests` for each controller; the result completes
-    /// when every controller answers.
-    // shortcut: no workspace trust prompt, the port has no restricted mode.
-    fn run_resolved_tests(&mut self, request: Value, cx: &mut Context<Self>) -> String {
+    /// `runResolvedTests`: a live result, the workspace trust request, then `$runControllerTests` for each
+    /// controller; the result completes when every controller answers, or at once without trust.
+    fn run_resolved_tests(&mut self, request: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
         let run = self.testing.create_result(None, request.clone());
+        self.show_test_results_on_start(&run, cx);
+        let trust = match self.request_workspace_trust(&json!({ "message": "Running tests may execute code in your workspace." }), window, cx) {
+            Outcome::Ready(answer) => {
+                self.run_trusted_tests(&run, &request, matches!(answer, Ok(Value::Bool(true))), cx);
+                return run;
+            }
+            Outcome::Pending(answer) => answer,
+        };
+        let id = run.clone();
+        cx.spawn(async move |this, cx| {
+            let trusted = matches!(trust.await, Ok(Ok(Value::Bool(true))));
+            let _ = this.update(cx, |workbench, cx| workbench.run_trusted_tests(&id, &request, trusted, cx));
+        })
+        .detach();
+        run
+    }
+
+    fn run_trusted_tests(&mut self, run: &str, request: &Value, trusted: bool, cx: &mut Context<Self>) {
+        if !trusted {
+            self.finish_test_run(run, cx);
+            return;
+        }
         let exclude = request["exclude"].as_array().cloned().unwrap_or_default();
         let mut by_controller: HashMap<String, Vec<Value>> = HashMap::new();
         for target in request["targets"].as_array().into_iter().flatten() {
@@ -244,8 +265,7 @@ impl Workbench {
             by_controller.entry(controller.clone()).or_default().push(json!({ "runId": run, "excludeExtIds": exclude, "profileId": target["profileId"], "controllerId": controller, "testIds": ids }));
         }
         let replies: Vec<_> = by_controller.into_values().map(|requests| self.host.call("ExtHostTesting", "$runControllerTests", vec![json!(requests)])).collect();
-        self.show_test_results_on_start(&run, cx);
-        let finished = run.clone();
+        let finished = run.to_owned();
         cx.spawn(async move |this, cx| {
             let mut errors = Vec::new();
             for reply in replies {
@@ -262,7 +282,6 @@ impl Workbench {
             });
         })
         .detach();
-        run
     }
 
     /// `testing.cancelRun`: `$cancelExtensionTestRun` of the running results.
@@ -270,5 +289,44 @@ impl Workbench {
         for result in self.testing.results.iter().filter(|result| result.completed_at.is_none()) {
             self.host.send("ExtHostTesting", "$cancelExtensionTestRun", vec![json!(result.id), Value::Null]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    use crate::workbench::Workbench;
+    use crate::workspace_trust::{Startup, WorkspaceTrust};
+
+    #[gpui::test]
+    fn a_test_run_waits_for_workspace_trust_and_completes_when_it_is_refused(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
+            let mut storage = storage::Storage::in_memory();
+            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+            workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
+            workbench
+        });
+        let request = json!({ "group": 2, "targets": [{ "controllerId": "c", "profileId": 1, "testIds": ["t"] }] });
+        let mut runs = Vec::new();
+        for button in [2, 0] {
+            let run = workbench.update_in(cx, |workbench, window, cx| workbench.run_resolved_tests(request.clone(), window, cx));
+            cx.run_until_parked();
+            let asked_first = host.try_iter().all(|message| message.method != "$runControllerTests");
+            workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
+            cx.run_until_parked();
+            let ran = host.try_iter().any(|message| message.method == "$runControllerTests");
+            let completed = workbench.read_with(cx, |workbench, _| workbench.testing.results.iter().any(|result| result.id == run && result.completed_at.is_some()));
+            runs.push((asked_first, ran, completed));
+        }
+        assert_eq!(runs, [(true, false, true), (true, true, false)]);
     }
 }

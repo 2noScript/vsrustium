@@ -129,6 +129,19 @@ fn the_workspace_timeline_shows_without_an_editor_and_pins(cx: &mut TestAppConte
     });
 }
 
+/// timelinePane.ts `pageSize`: a `null` setting fits the page to the view's rows, 20 at least.
+#[gpui::test]
+fn a_null_page_size_follows_the_view_height(cx: &mut TestAppContext) {
+    let (_dir, workbench, receiver, cx) = workbench_in("timeline-page-size", cx);
+    workbench.update_in(cx, |workbench, _, cx| {
+        workbench.settings.lock().unwrap().update_value("timeline.pageSize", Some(&Value::Null), config::service::Target::User, None, &[]).unwrap();
+        register_git(workbench, true, cx);
+        workbench.update_timeline(cx);
+    });
+    let requests = timeline_requests(&receiver);
+    assert_eq!(requests.last().unwrap().args[2]["limit"], json!(20));
+}
+
 #[gpui::test]
 fn two_selected_items_compare_older_against_newer(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("timeline-compare", cx);

@@ -127,6 +127,14 @@ impl Indentation {
 #[cfg(test)]
 const DEFAULT_INDENTATION: Indentation = Indentation { tab_size: 4, indent_size: None, insert_spaces: true };
 
+/// textResourceConfiguration.ts `getLanguage` of a resource without a model: `files.associations`, else
+/// `guessLanguageIdByFilepathOrFirstLine` by its path alone.
+pub fn language_of_path(scheme: &str, path: &Path, languages: &Languages, settings: &Settings) -> Option<String> {
+    let associations = settings.get_value(Some("files.associations"), &Overrides::default()).unwrap_or_default();
+    let (uri_path, _) = split_query(scheme, path);
+    Languages::configured_language(&associations, uri_path).or_else(|| languages.guess_language(uri_path, "").map(str::to_string))
+}
+
 impl TextDocument {
     pub fn read(path: &Path, languages: &Languages, settings: &Settings) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
@@ -138,14 +146,15 @@ impl TextDocument {
     pub fn from_bytes(scheme: &str, path: &Path, bytes: &[u8], requested: Option<&str>, languages: &Languages, settings: &Settings) -> Self {
         let resource = on_disk(scheme).then_some(path);
         let detected = crate::encoding_guess::detect(bytes, settings, resource, false);
-        let encoding = encoding::read_encoding(settings, resource, requested, detected.as_deref());
+        let language = language_of_path(scheme, path, languages, settings);
+        let encoding = encoding::read_encoding(settings, &Overrides { resource, override_identifier: language.as_deref() }, requested, detected.as_deref());
         let text = encoding::decode(bytes, &encoding);
         Self::from_text(scheme, path, &text, encoding, None, languages, settings)
     }
 
     /// An untitled model (untitledTextEditorModel.ts): `language_id` or the language of its name and first line.
     pub fn untitled(path: &Path, text: &str, language_id: Option<&str>, languages: &Languages, settings: &Settings) -> Self {
-        let (encoding, _) = encoding::write_encoding(settings, None, None);
+        let (encoding, _) = encoding::write_encoding(settings, &Overrides { resource: None, override_identifier: language_id }, None);
         Self::from_text("untitled", path, text, encoding, language_id, languages, settings)
     }
 
@@ -464,14 +473,35 @@ pub(crate) fn is_word_char(c: char) -> bool {
     !c.is_whitespace() && !WORD_SEPARATORS.contains(c)
 }
 
-/// The word at or touching a cursor before char `column`, as `getWordAtPosition` finds it with the default word pattern.
-/// shortcut: the pattern's number branch (`-?\d*\.\d\w*`) is not ported, so "3.14" is two words; add it when a language needs it.
+/// The word at or touching a cursor before char `column`, as `getWordAtPosition` finds it with
+/// `DEFAULT_WORD_REGEXP`: the first match from the line start that touches the column.
 pub fn word_at(line: &str, column: usize) -> Option<Range<usize>> {
     let chars: Vec<char> = line.chars().collect();
     let column = column.min(chars.len());
-    let start = column - chars[..column].iter().rev().take_while(|&&c| is_word_char(c)).count();
-    let end = column + chars[column..].iter().take_while(|&&c| is_word_char(c)).count();
-    (start < end).then_some(start..end)
+    let mut start = 0;
+    while start < chars.len() && start <= column {
+        let rest = &chars[start..];
+        let len = number_len(rest).unwrap_or_else(|| rest.iter().take_while(|&&c| is_word_char(c)).count());
+        if len == 0 {
+            start += 1;
+            continue;
+        }
+        if column <= start + len {
+            return Some(start..start + len);
+        }
+        start += len;
+    }
+    None
+}
+
+/// The length of a match of `-?\d*\.\d\w*`, the number branch of `DEFAULT_WORD_REGEXP`, at the start of `chars`.
+fn number_len(chars: &[char]) -> Option<usize> {
+    let sign = usize::from(chars.first() == Some(&'-'));
+    let dot = sign + chars[sign..].iter().take_while(|c| c.is_ascii_digit()).count();
+    if chars.get(dot) != Some(&'.') || !chars.get(dot + 1).is_some_and(char::is_ascii_digit) {
+        return None;
+    }
+    Some(dot + 2 + chars[dot + 2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count())
 }
 
 /// Whole-word, case-sensitive occurrences of `word` in char ranges, as `TextualDocumentHighlightProvider` finds them.
@@ -1552,6 +1582,25 @@ mod tests {
 
     fn lines(text: &str) -> Vec<String> {
         split_lines(text).0
+    }
+
+    #[test]
+    fn the_word_at_a_column_takes_numbers_with_their_fraction() {
+        // model.test.ts 'Get word at position', columns from 0.
+        let text = "This text has some  words. ";
+        assert_eq!(word_at(text, 0), Some(0..4));
+        assert_eq!(word_at(text, 4), Some(0..4));
+        assert_eq!(word_at(text, 5), Some(5..9));
+        assert_eq!(word_at(text, 18), Some(14..18));
+        assert_eq!(word_at(text, 19), None);
+        assert_eq!(word_at(text, 25), Some(20..25));
+        assert_eq!(word_at(text, 26), None);
+        // The number branch of DEFAULT_WORD_REGEXP, `-?\d*\.\d\w*`.
+        assert_eq!(word_at("x = 3.14;", 5), Some(4..8));
+        assert_eq!(word_at("x = -1.5e3", 6), Some(4..10));
+        assert_eq!(word_at("a.5", 2), Some(1..3));
+        assert_eq!(word_at("ab.5", 2), Some(0..2));
+        assert_eq!(word_at("1.x", 1), Some(0..1));
     }
 
     #[test]

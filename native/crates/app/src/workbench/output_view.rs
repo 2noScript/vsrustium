@@ -1,6 +1,5 @@
 //! The Output view (outputView.ts `OutputViewPane` with output.contribution.ts): the active output channel's text in
 //! a read-only editor.
-// shortcut: the view is an editor tab of the group, not a panel view; the panel part is milestone 11's.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -17,6 +16,7 @@ use super::input_box_view::{InputId, InputView};
 use super::view_filter::ViewFilter;
 use crate::editor::{EditReason, OpenEditor, PANEL_GROUP, TextDocument};
 use crate::input_box::InputBox;
+use crate::main_thread_status_bar::{StatusEntry, set_or_update_entry};
 use crate::output::{Content, OUTPUT_SCHEME};
 
 #[cfg(test)]
@@ -24,6 +24,7 @@ mod tests;
 
 /// output.ts `OUTPUT_VIEW_ID`.
 pub const OUTPUT_VIEW_ID: &str = "workbench.panel.output";
+const SHOW_QUIETLY_STATUS_ID: &str = "status.view.showQuietly";
 
 /// outputChannelModel.ts `FileContentProvider` polls its file every 500 ms (`ThrottledDelayer(500)`).
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -166,16 +167,37 @@ impl Workbench {
     }
 
     /// `MainThreadOutputService.$reveal`: with `workbench.view.showQuietly` on for the Output view and the view
-    /// hidden, the channel is not shown.
-    // shortcut: the quiet reveal shows no status bar entry; extension status bar entries are milestone 11's.
+    /// hidden, the channel is not shown; a status bar entry offers it.
     pub(crate) fn reveal_output_channel(&mut self, id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.output.channel(id).is_none() {
-            return;
-        }
+        let Some(channel) = self.output.channel(id) else { return };
         if !self.output_view_visible() && self.setting("workbench.view.showQuietly")[OUTPUT_VIEW_ID] == true {
+            let label = channel.label.clone();
+            self.show_output_channel_quietly(id, &label);
             return;
         }
         self.show_output_channel(id, preserve_focus, window, cx);
+    }
+
+    /// `_showChannelQuietly`: the prominent `$(output)` entry, at the right end before the notifications bell.
+    // shortcut: the entry stays on the right when the bell is on the left; upgrade when status entries take a location.
+    fn show_output_channel_quietly(&mut self, id: &str, label: &str) {
+        let entry = StatusEntry {
+            entry_id: SHOW_QUIETLY_STATUS_ID.into(),
+            extension_id: None,
+            id: SHOW_QUIETLY_STATUS_ID.into(),
+            name: "Show Output".into(),
+            text: "$(output)".into(),
+            tooltip: Some(format!("Show {label} Output Channel")),
+            command: Some(json!(format!("workbench.action.output.show.{id}"))),
+            color: None,
+            background_color: None,
+            kind: Some("prominent"),
+            align_left: false,
+            priority: f64::NEG_INFINITY,
+            secondary: 0,
+            show_progress: false,
+        };
+        set_or_update_entry(&mut self.status_entries, entry);
     }
 
     /// `viewsService.closeView(OUTPUT_VIEW_ID)`.

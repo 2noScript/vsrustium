@@ -379,6 +379,15 @@ fn a_markdown_hover_wraps_at_the_max_width_and_is_placed_by_its_measured_size(cx
     assert_eq!(links, ["command:extension.js-debug.createDiagnostics"]);
 }
 
+/// Each `<a>` is its own tab stop, also two adjacent links to one href, and a styled link stays one.
+#[test]
+fn adjacent_links_to_one_href_are_two_links() {
+    let markdown = serde_json::json!({ "value": "[a](command:x)[b](command:x) [**c**d](command:x)", "isTrusted": true });
+    let mut blocks = super::parse(&super::MarkdownString::from_value(&markdown));
+    let links: Vec<usize> = super::link_spans(&mut blocks).iter().map(Vec::len).collect();
+    assert_eq!(links, [1, 1, 2]);
+}
+
 /// hoverWidget.css: a `---` rule is 1px, 8px below the paragraph before it (its 4px top margin collapses) and 4px
 /// above the one after it (its -4px bottom margin), as the terminal decoration's hover draws it.
 #[gpui::test]

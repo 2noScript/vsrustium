@@ -2062,6 +2062,9 @@ impl Workbench {
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
+                        if !workbench.row_editor_active(model_id) {
+                            return;
+                        }
                         let visible = visible_at(workbench, event.position.x);
                         if workbench.text_drag.is_some() {
                             return workbench.drop_text(index, visible, event.modifiers, cx);
@@ -2076,6 +2079,9 @@ impl Workbench {
                         workbench.definition_link_mouse_up(index, visible, event.modifiers, event.click_count, window, cx);
                     }))
                     .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
+                        if !workbench.row_editor_active(model_id) {
+                            return;
+                        }
                         if workbench.links_mouse_up(index, visible_at(workbench, event.position.x), event.modifiers, true, window, cx) {
                             return;
                         }
@@ -2084,17 +2090,23 @@ impl Workbench {
                         }
                     }))
                     .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                        if event.bounds.contains(&event.event.position) {
+                        if event.bounds.contains(&event.event.position) && workbench.row_editor_active(model_id) {
                             workbench.drag_files_over_text(Some((index, visible_at(workbench, event.event.position.x))), event.event.modifiers.shift, cx);
                         }
                     }))
                     .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
+                        if !workbench.row_editor_active(model_id) {
+                            return;
+                        }
                         let visible = visible_at(workbench, window.mouse_position().x);
                         workbench.drop_files_on_text(index, visible, paths.paths().to_vec(), window, cx);
                     }))
                     .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
-                        workbench.editor_message_mouse_moved(index, cx);
                         workbench.commenting_hover_moved(Some((model_id, index)), cx);
+                        if !workbench.row_editor_active(model_id) {
+                            return;
+                        }
+                        workbench.editor_message_mouse_moved(index, cx);
                         workbench.content_hover.row_target = Some((index, visible_at(workbench, event.position.x)));
                         workbench.definition_link_mouse_moved(index, visible_at(workbench, event.position.x), event.modifiers, event.pressed_button.is_some(), cx);
                         match event.pressed_button {
@@ -2287,6 +2299,12 @@ impl Workbench {
         let (line, visible, _) = self.active_editor_text_at(origin, event.position, window);
         self.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
         cx.notify();
+    }
+
+    /// Whether a row of editor `model_id` belongs to the focused editor, the one its listeners act on. Another code
+    /// editor's rows take a press only, which focuses it first; until then the gesture is the focused editor's.
+    fn row_editor_active(&self, model_id: u32) -> bool {
+        self.editors.active().is_some_and(|editor| editor.model_id == model_id)
     }
 
     /// A move over the lines with the button of a selecting press held.
