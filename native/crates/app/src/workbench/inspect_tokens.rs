@@ -47,12 +47,14 @@ pub(super) struct InspectTokens {
 struct SemanticRequest {
     position: Position,
     enabled: bool,
-    /// `None` while the provider has not answered ("Loading...").
-    answer: Option<Option<SemanticTokens>>,
+    /// `None` while the provider has not answered ("Loading..."); then its tokens and the TextMate token at the
+    /// position, both taken when it answered as `_compute` does.
+    answer: Option<(Option<SemanticTokens>, Option<TextMateToken>)>,
     _task: Task<()>,
 }
 
 type SemanticTokens = (Vec<u32>, SemanticTokensLegend);
+type TextMateToken = (std::ops::Range<usize>, Rc<textmate::ScopeStack>, StandardTokenType);
 
 #[derive(Debug, PartialEq)]
 struct TokenInspection {
@@ -140,8 +142,14 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 match answer {
                     Ok(tokens) => {
+                        let editor = workbench.editors.active().expect("the inspector closes with its editor");
+                        let document = editor.document();
+                        let line = &document.lines[position.line];
+                        let offset = line.char_indices().nth(position.column).map_or(line.len(), |(offset, _)| offset);
+                        let textmate = document.tokens.token_at(&document.lines, position.line, offset);
+                        drop(document);
                         let request = workbench.inspect_tokens.semantic.as_mut().expect("a running request is the current one");
-                        request.answer = Some(tokens);
+                        request.answer = Some((tokens, textmate));
                     }
                     // `notificationService.warn(err)`, then `stop`.
                     Err(error) => {
@@ -220,7 +228,7 @@ impl Workbench {
         let answer = self.inspect_tokens.semantic.as_ref().filter(|request| request.position == position).and_then(|request| request.answer.as_ref());
         let widget = match answer {
             None => widget.child("Loading..."),
-            Some(semantic) => match inspect(&editor.document(), position, &self.theme, semantic.as_ref()) {
+            Some((semantic, textmate)) => match inspect(&editor.document(), position, &self.theme, semantic.as_ref(), textmate.clone()) {
                 None => widget.child("No grammar or semantic tokens available."),
                 Some(inspection) => widget.children(self.inspection_content(inspection, window)),
             },
@@ -299,12 +307,9 @@ fn text_width(text: &str, window: &Window) -> f32 {
 }
 
 /// `_compute`: the semantic token at `position` from `semantic` and the TextMate token there; none without either.
-// shortcut: a line over `editor.maxTokenizationLineLength` has no tokens here, where upstream tokenizes it anew; reuse a fresh tokenizer if that matters.
-fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic: Option<&SemanticTokens>) -> Option<TokenInspection> {
+fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic: Option<&SemanticTokens>, textmate: Option<TextMateToken>) -> Option<TokenInspection> {
     let line = &document.lines[position.line];
     let semantic = semantic.and_then(|tokens| semantic_token_at(tokens, line, position, &theme.semantic, &document.language_id));
-    let offset = line.char_indices().nth(position.column).map_or(line.len(), |(offset, _)| offset);
-    let textmate = document.tokens.token_at(&document.lines, position.line, offset);
     if semantic.is_none() && textmate.is_none() {
         return None;
     }

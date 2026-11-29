@@ -222,13 +222,18 @@ impl Tokenization {
         tokens.iter().find(|token| token.end > offset).or(tokens.last()).map_or(textmate::StandardTokenType::Other, |token| token.token_type)
     }
 
-    /// The token at byte `offset` of line `index` as the inspector picks it (the last one starting at or before
-    /// it, else the first): its byte range, scopes and standard type; none without a grammar or tokens.
+    /// inspectEditorTokens.ts `_getTokensAtPosition`: the token at byte `offset` of line `index` (the last one starting
+    /// at or before it, else the first) from a fresh tokenization of the lines up to it, with no line length limit:
+    /// its byte range, scopes and standard type; none without a grammar or tokens.
     pub fn token_at(&self, lines: &[String], index: usize, offset: usize) -> Option<(Range<usize>, std::rc::Rc<textmate::ScopeStack>, textmate::StandardTokenType)> {
-        self.grammar.as_ref()?;
-        self.tokenize_to(lines, index);
-        let tokenized = self.lines.borrow();
-        let tokens = &tokenized[index].0;
+        let grammar = self.grammar.as_ref()?;
+        let mut state = None;
+        for line in &lines[..index] {
+            if let Ok((_, next)) = grammar.tokenize_line(line, state.as_ref()) {
+                state = Some(next);
+            }
+        }
+        let (tokens, _) = grammar.tokenize_line(&lines[index], state.as_ref()).ok()?;
         let token = tokens.iter().rev().find(|token| token.start <= offset).or(tokens.first())?;
         Some((token.start..token.end.min(lines[index].len()), token.scopes.clone(), token.token_type))
     }

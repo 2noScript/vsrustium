@@ -82,6 +82,26 @@ fn of_equally_specific_selectors_the_later_rule_wins() {
     assert_eq!(find_matching_theme_rule(&rules, &["comment"]).unwrap().1, "{\n\t\"foreground\": \"#222222\"\n}");
 }
 
+fn textmate_at(document: &TextDocument, position: Position) -> Option<TextMateToken> {
+    document.tokens.token_at(&document.lines, position.line, position.column)
+}
+
+/// `_getTokensAtPosition` tokenizes anew, so a line past `editor.maxTokenizationLineLength` has its tokens here.
+#[test]
+fn a_line_past_the_tokenization_limit_is_tokenized_for_the_inspector() {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
+    let languages = Languages::new(&extensions);
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let path = std::env::temp_dir().join(format!("code-gpui-inspect-long-{}.ts", std::process::id()));
+    std::fs::write(&path, format!("let a = 1;\n// {}\n", "x".repeat(20_001))).unwrap();
+    let document = TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let position = Position::new(1, 4);
+    let inspection = inspect(&document, position, &theme, None, textmate_at(&document, position)).expect("a TextMate token");
+    assert_eq!(&inspection.tables[0][..2], &[row("language", "typescript"), row("standard token type", "Comment")]);
+}
+
 #[test]
 fn a_typescript_comment_shows_its_scopes_innermost_first_and_the_theme_comment_rule() {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -93,7 +113,7 @@ fn a_typescript_comment_shows_its_scopes_innermost_first_and_the_theme_comment_r
     let document = TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
     std::fs::remove_file(&path).unwrap();
 
-    let inspection = inspect(&document, Position::new(1, 4), &theme, None).unwrap();
+    let inspection = inspect(&document, Position::new(1, 4), &theme, None, textmate_at(&document, Position::new(1, 4))).unwrap();
     assert_eq!(inspection.text, "\u{00B7}note");
     assert_eq!(inspection.length, 5);
     assert_eq!(&inspection.tables[0][..3], &[row("language", "typescript"), row("standard token type", "Comment"), row("foreground", "#6A9955")]);
@@ -117,7 +137,7 @@ fn a_semantic_token_adds_its_table_and_strikes_the_textmate_rule_it_overrides() 
     // `answer` at 0:6, a variable declaration, which Dark Modern colors apart from the TextMate constant.
     let tokens = (vec![0, 6, 6, 0, 0b01], legend);
 
-    let inspection = inspect(&document, Position::new(0, 8), &theme, Some(&tokens)).unwrap();
+    let inspection = inspect(&document, Position::new(0, 8), &theme, Some(&tokens), textmate_at(&document, Position::new(0, 8))).unwrap();
     assert_eq!((inspection.text.as_str(), inspection.length), ("answer", 6));
     assert_eq!(inspection.tables[0][2], ("foreground".to_string(), Value_::Runs(vec![("#9CDCFE".into(), true)])));
     assert_eq!(&inspection.tables[1][..2], &[row("semantic token type", "variable"), row("modifiers", "declaration")]);
