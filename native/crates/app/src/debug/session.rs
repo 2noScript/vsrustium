@@ -434,6 +434,11 @@ pub fn from_adapter_paths(message: &Value) -> Value {
             "breakpoint" => uri_to_path(&mut message["body"]["breakpoint"]["source"]),
             _ => {}
         },
+        Some("request") if message["command"] == "launchVSCode" => {
+            for arg in message["arguments"]["args"].as_array_mut().into_iter().flatten() {
+                uri_to_path(arg);
+            }
+        }
         Some("response") if message["success"] == true => {
             let command = message["command"].as_str().unwrap_or_default().to_owned();
             let body = &mut message["body"];

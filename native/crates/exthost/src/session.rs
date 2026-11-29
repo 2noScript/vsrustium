@@ -144,6 +144,7 @@ pub fn configuration_init_data(extensions: &[ScannedExtension]) -> Value {
     data
 }
 
+#[derive(Debug)]
 pub enum CallResult {
     Ok(Reply),
     Err(Option<Value>),
@@ -265,8 +266,11 @@ impl Session {
         let delta = json!({
             "versionId": 1, "toRemove": [], "toAdd": [], "addActivationEvents": {}, "myToRemove": [], "myToAdd": [],
         });
-        self.call("ExtHostExtensionService", "$startExtensionHost", vec![Arg::Json(delta)], Duration::from_secs(60))?;
-        Ok(())
+        // No timeout, as upstream: a host paused at a breakpoint of an eager extension (`--inspect-brk-extensions`) answers once it runs on.
+        match self.request("ExtHostExtensionService", "$startExtensionHost", vec![Arg::Json(delta)], None)? {
+            CallResult::Ok(_) => Ok(()),
+            CallResult::Err(error) => anyhow::bail!("ExtHostExtensionService.$startExtensionHost failed: {}", error.unwrap_or(Value::Null)),
+        }
     }
 
     /// The part of a delta `_deltaExtensions` applies: `canRemoveExtension` drops ids that are unknown or whose

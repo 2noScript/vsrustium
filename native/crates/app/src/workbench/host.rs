@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
 use gpui::{App, Context, Window, WindowHandle};
 #[cfg(target_os = "macos")]
@@ -106,7 +107,12 @@ impl Workbench {
                 (false, _) => Default::default(),
             };
             workbench.user_data_profiles.reloading = reason == ShutdownReason::Reload;
-            let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, ..WindowRequest::default() };
+            // windowImpl.ts `reload`: an extension development window stays one, with its debug flags.
+            let (development, host_debug) = match reason == ShutdownReason::Reload {
+                true => (workbench.development.clone(), workbench.extension_host_debug.clone()),
+                false => Default::default(),
+            };
+            let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, ..WindowRequest::default() };
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
@@ -310,6 +316,57 @@ pub(super) fn open_command_line_window(path: Option<PathBuf>, mut files: FilesTo
             #[cfg(test)]
             None => tests::open_request_window(request, cx),
         }
+    });
+}
+
+/// extensionHostDebugIpc.ts and windowsMainService.ts `openExtensionDevelopmentHostWindow`: the window on the same
+/// extension path reloads with the new debug flags, else a new window opens on the arguments' folder and files.
+pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut App) -> anyhow::Result<()> {
+    let Some(development) = ExtensionDevelopment::from_args(args)? else { anyhow::bail!("no --extensionDevelopmentPath") };
+    let host_debug = ExtensionHostDebug::from_args(args);
+    let (parsed, _) = crate::argv::parse_and_validate(args).map_err(anyhow::Error::msg)?;
+    let CommandLine { workspaces, files, .. } = CommandLine::from_args(&parsed, &std::env::current_dir()?);
+    cx.defer(move |cx| {
+        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
+        let existing = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.development.as_ref().is_some_and(|open| open.extension_path == development.extension_path)));
+        if let Some(handle) = existing {
+            drop(handle.update(cx, |workbench, window, cx| {
+                workbench.extension_host_debug = host_debug;
+                let folder = workbench.workspace_location();
+                workbench.relaunch(ShutdownReason::Reload, folder, FilesToOpen::default(), window, cx)
+            }));
+            return;
+        }
+        let request = WindowRequest { workspace: workspaces.into_iter().next().map(config::workspace::Workspace::open), files, development: Some(development), host_debug, ..WindowRequest::default() };
+        #[cfg(not(test))]
+        open_window_or_log(request, cx);
+        #[cfg(test)]
+        tests::open_request_window(request, cx);
+    });
+    Ok(())
+}
+
+/// extensionHostDebugService.ts `close` and `reload` as localProcessExtensionHost.ts hears them: the extension
+/// development window whose `--debugId` is the session's runs `command`.
+pub(super) fn run_in_extension_development_host(debug_id: &str, command: &'static str, cx: &mut App) {
+    let debug_id = debug_id.to_owned();
+    cx.defer(move |cx| {
+        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
+        let found = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.extension_development && workbench.extension_host_debug.debug_id.as_deref() == Some(debug_id.as_str())));
+        let Some(handle) = found else { return };
+        drop(handle.update(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
+    });
+}
+
+/// localProcessExtensionHost.ts `attachSession`: a host started with an inspector port in a window a debug session
+/// launched has that session, in whichever window runs it, attach to the port.
+pub(super) fn attach_extension_host_session(host_debug: &ExtensionHostDebug, cx: &mut App) {
+    let (Some(debug_id), Some(port)) = (host_debug.debug_id.clone(), host_debug.port) else { return };
+    cx.defer(move |cx| {
+        let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
+        let found = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.debug.sessions_including_inactive().iter().any(|session| session.id == debug_id)));
+        let Some(handle) = found else { return };
+        drop(handle.update(cx, |workbench, window, cx| workbench.attach_session(&debug_id, port, window, cx)));
     });
 }
 

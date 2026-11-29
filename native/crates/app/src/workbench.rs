@@ -337,6 +337,12 @@ pub struct Workbench {
     wait_markers: Vec<PathBuf>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
+    /// The window's `--extensionDevelopmentPath` and `--extensionTestsPath`, kept for a host restart and a reload.
+    pub development: Option<exthost::extension_development::ExtensionDevelopment>,
+    /// The window's `--inspect[-brk]-extensions`, `--debugId` and `--extensionEnvironment`.
+    pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
+    /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
+    pub extension_host_starts: u32,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
     pub proposed_api: exthost::proposed_api::ProposedApi,
     proxy_auth: proxy_auth::ProxyAuth,
@@ -729,6 +735,9 @@ impl Workbench {
             wait_shown: Vec::new(),
             wait_markers: Vec::new(),
             extension_development: false,
+            development: None,
+            extension_host_debug: Default::default(),
+            extension_host_starts: 0,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),

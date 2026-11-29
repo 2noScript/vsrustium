@@ -15,7 +15,7 @@ use exthost::session::ForwardedRequest;
 use exthost::Runtime;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -74,7 +74,7 @@ impl Workbench {
             Ok(user) => add_user_extensions(&mut installed, user.unwrap_or_default()),
             Err(error) => eprintln!("[extensions] scanning the user extensions: {error:#}"),
         }
-        let development = development_without_tests();
+        let development = self.development_without_tests();
         if let Some(development) = &development
             && let Err(error) = development.add_extension(&mut installed)
         {
@@ -136,11 +136,13 @@ impl Workbench {
         let window_closed = Arc::new(AtomicBool::new(false));
         let (session_ended, ended) = futures::channel::oneshot::channel::<()>();
         self.watch_session_end(window_closed.clone(), ended, cx);
+        let development = self.development_without_tests();
+        let host_debug = self.extension_host_debug.clone();
+        let start = self.extension_host_started(cx);
         std::thread::Builder::new()
             .name("exthost-session".into())
             .spawn(move || {
-                let development = development_without_tests();
-                let started = crate::run_extension_host(runtime, app_root, extensions, settings, storage, trusted, user_data, workspace, development, main_thread, request_sender, replies, &status, &window_closed);
+                let started = crate::run_extension_host(runtime, app_root, extensions, settings, storage, trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, &status, &window_closed);
                 if let Err(error) = started {
                     let _ = status.unbounded_send(format!("extension host failed: {error:#}"));
                 }
@@ -152,6 +154,9 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             while let Some(line) = status_lines.next().await {
                 eprintln!("{line}");
+                if line == crate::EXITED_LINE {
+                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
+                }
                 if line.starts_with(crate::HANDSHAKE_PREFIX) {
                     let _ = workbench.update(cx, |workbench, _| {
                         workbench.host.installed_extensions_registered = true;
@@ -164,11 +169,30 @@ impl Workbench {
     }
 }
 
-/// The extension under development without its tests: a restarted host does not run them again.
-fn development_without_tests() -> Option<ExtensionDevelopment> {
-    let args: Vec<String> = std::env::args().collect();
-    let development = ExtensionDevelopment::from_args(&args).ok().flatten()?;
-    Some(ExtensionDevelopment { tests_path: None, ..development })
+impl Workbench {
+    /// Counts a host this window starts, whose exit is reported with the returned number, and has a debug session
+    /// attach to its inspector port.
+    pub fn extension_host_started(&mut self, cx: &mut App) -> u32 {
+        self.extension_host_starts += 1;
+        super::host::attach_extension_host_session(&self.extension_host_debug, cx);
+        self.extension_host_starts
+    }
+
+    /// abstractExtensionService.ts `_onExtensionHostCrashOrExit`: the exit of an extension development window's
+    /// current host closes the window (nativeExtensionService.ts `_onExtensionHostExit`). A host a restart replaced
+    /// does not count.
+    pub fn extension_host_exited(&mut self, start: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if start != self.extension_host_starts || !self.extension_development {
+            return;
+        }
+        _ = self.execute_command("workbench.action.closeWindow", vec![], window, cx);
+    }
+
+    /// The extension under development without its tests: a restarted host does not run them again.
+    fn development_without_tests(&self) -> Option<ExtensionDevelopment> {
+        let development = self.development.clone()?;
+        Some(ExtensionDevelopment { tests_path: None, ..development })
+    }
 }
 
 /// Answers the host requests the session forwards to the workbench, each on the window's thread.

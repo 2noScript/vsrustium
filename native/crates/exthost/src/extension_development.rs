@@ -7,9 +7,40 @@ use serde_json::{Value, json};
 
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExtensionDevelopment {
     pub extension_path: PathBuf,
     pub tests_path: Option<PathBuf>,
+}
+
+/// environmentService.ts `debugExtensionHost` (`parseExtensionHostDebugPort`): `--inspect-extensions=<port>` or
+/// `--inspect-brk-extensions=<port>`, `--debugId=<debug session>` and `--extensionEnvironment=<JSON object>`.
+/// shortcut: no 5870 default port of a build from source, the checkout would always run Node.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtensionHostDebug {
+    pub port: Option<u16>,
+    pub break_on_start: bool,
+    pub debug_id: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl ExtensionHostDebug {
+    pub fn from_args(args: &[String]) -> Self {
+        let value = |flag: &str| args.iter().find_map(|arg| arg.strip_prefix(flag)?.strip_prefix('='));
+        let brk_port = value("--inspect-brk-extensions").and_then(|port| port.parse::<u16>().ok()).filter(|port| *port != 0);
+        let port = brk_port.or_else(|| value("--inspect-extensions").and_then(|port| port.parse::<u16>().ok()).filter(|port| *port != 0));
+        // parseDebugParams ignores an environment that is not JSON; values that are not strings are left out.
+        let env = value("--extensionEnvironment").and_then(|json| serde_json::from_str::<serde_json::Map<String, Value>>(json).ok()).unwrap_or_default();
+        let env = env.into_iter().filter_map(|(key, value)| Some((key, value.as_str()?.to_owned()))).collect();
+        ExtensionHostDebug { port, break_on_start: brk_port.is_some(), debug_id: value("--debugId").map(str::to_owned), env }
+    }
+
+    /// localProcessExtensionHost.ts `_start` execArgv: the inspector on the port, paused before the first line with
+    /// `--inspect-brk-extensions`. Bun has no V8 inspector, so a debugged host runs on Node.
+    pub fn node_args(&self, port: u16) -> Vec<String> {
+        let inspect = if self.break_on_start { "--inspect-brk" } else { "--inspect" };
+        vec!["--dns-result-order=ipv4first".into(), "--experimental-network-inspection".into(), "--nolazy".into(), format!("{inspect}=127.0.0.1:{port}")]
+    }
 }
 
 impl ExtensionDevelopment {
@@ -66,6 +97,17 @@ mod tests {
         assert_eq!((development.extension_path, development.tests_path), (dir.clone(), Some(dir.clone())));
         assert!(ExtensionDevelopment::from_args(&args(&["code-gpui", "folder"])).unwrap().is_none());
         assert!(ExtensionDevelopment::from_args(&args(&["code-gpui", &format!("--extensionTestsPath={}", dir.display())])).is_err());
+    }
+
+    #[test]
+    fn reads_the_extension_host_debug_flags() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let debug = ExtensionHostDebug::from_args(&args(&["code", "--debugId=abc", "--inspect-brk-extensions=9333", r#"--extensionEnvironment={"A":"1","B":null}"#]));
+        assert_eq!(debug, ExtensionHostDebug { port: Some(9333), break_on_start: true, debug_id: Some("abc".into()), env: vec![("A".into(), "1".into())] });
+        assert_eq!(debug.node_args(9333), ["--dns-result-order=ipv4first", "--experimental-network-inspection", "--nolazy", "--inspect-brk=127.0.0.1:9333"]);
+        let debug = ExtensionHostDebug::from_args(&args(&["code", "--inspect-extensions=9334", "--extensionEnvironment=nope"]));
+        assert_eq!((debug.port, debug.break_on_start, debug.env.len()), (Some(9334), false, 0));
+        assert_eq!(ExtensionHostDebug::from_args(&args(&["code", "--inspect-extensions"])), ExtensionHostDebug::default());
     }
 
     #[test]

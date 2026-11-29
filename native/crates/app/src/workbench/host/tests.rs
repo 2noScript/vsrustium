@@ -1,11 +1,15 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
 use config::service::Settings;
+use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use exthost::scan::scan_extension;
+use exthost::session::ForwardedRequest;
 use gpui::{AppContext, TestAppContext, VisualTestContext};
+use serde_json::json;
 
+use crate::debug::session::Session;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::quick_input::Event;
@@ -22,6 +26,101 @@ fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyW
     (workbench, vcx.update(|window, _| window.window_handle()))
 }
 
+/// rawDebugSession.ts `launchVsCode`: js-debug's `launchVSCode` opens an extension development window with the
+/// debug flags, and the adapter hears it opened.
+#[gpui::test]
+fn launch_vs_code_opens_an_extension_development_window_with_the_debug_flags(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    let request = json!({ "type": "request", "seq": 3, "command": "launchVSCode", "arguments": {
+        "args": [{ "prefix": "--debugId=s" }, { "prefix": "--inspect-brk-extensions=9229" }, { "prefix": "--extensionDevelopmentPath=", "path": { "$mid": 1, "scheme": "file", "path": "/tmp/ext" } }],
+        "env": { "A": "1" },
+    } });
+    workbench.update_in(vcx, |workbench, window, cx| {
+        workbench.debug.sessions.push(Session::new("s".into(), 1, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({})));
+        drop(workbench.handle_debug_request(ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), request] }, window, cx));
+    });
+    vcx.run_until_parked();
+    let response = host.try_iter().find(|message| message.method == "$sendDAMessage").expect("the response").args[1].clone();
+    assert_eq!((response["command"].clone(), response["success"].clone()), (json!("launchVSCode"), json!(true)));
+    let opened: Vec<_> = vcx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.read_with(vcx, |workbench, _| workbench.development.clone().map(|development| (development.extension_path, workbench.extension_host_debug.clone()))).ok().flatten()).collect();
+    let env = [("A".to_owned(), "1".to_owned())].into_iter().collect();
+    assert_eq!(opened, [(PathBuf::from("/tmp/ext"), ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env })]);
+}
+
+/// debugService.ts `onDidEndAdapter` (#3905): the end of a 'Run Without Debugging' extension host session closes its
+/// development window, and only that one.
+#[gpui::test]
+fn the_end_of_a_run_without_debugging_session_closes_its_extension_development_window(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let development = |debug_id: &str| crate::WindowRequest { development: Some(ExtensionDevelopment { extension_path: "/tmp/ext".into(), tests_path: None }), host_debug: ExtensionHostDebug { debug_id: Some(debug_id.into()), ..Default::default() }, ..Default::default() };
+    cx.update(|cx| {
+        open_request_window(development("s"), cx);
+        open_request_window(development("another"), cx);
+    });
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    workbench.update_in(vcx, |workbench, window, cx| {
+        let mut session = Session::new("s".into(), 1, json!({ "name": "Run Extension", "type": "extensionHost", "request": "launch", "noDebug": true }), json!({}), None, json!({}));
+        session.initialized = true;
+        workbench.debug.sessions.push(session);
+        workbench.session_ended("s", window, cx);
+        let mut debugged = Session::new("another".into(), 2, json!({ "name": "Run Extension", "type": "extensionHost", "request": "launch" }), json!({}), None, json!({}));
+        debugged.initialized = true;
+        workbench.debug.sessions.push(debugged);
+        workbench.session_ended("another", window, cx);
+    });
+    vcx.run_until_parked();
+    let debug_ids: Vec<_> = vcx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.read_with(vcx, |workbench, _| workbench.extension_host_debug.debug_id.clone()).ok()).collect();
+    assert_eq!(debug_ids, [None, Some("another".to_owned())], "the debugging window and the other session's window stay");
+}
+
+/// nativeExtensionService.ts `_onExtensionHostExit`: an extension development window closes with its host, but not for
+/// the exit of a host a restart replaced.
+#[gpui::test]
+fn an_extension_development_window_closes_when_its_current_host_exits(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    let replaced = workbench.update(vcx, |workbench, cx| {
+        workbench.extension_development = true;
+        let replaced = workbench.extension_host_started(cx);
+        workbench.extension_host_started(cx);
+        replaced
+    });
+    workbench.update_in(vcx, |workbench, window, cx| workbench.extension_host_exited(replaced, window, cx));
+    vcx.run_until_parked();
+    assert_eq!(vcx.windows().len(), 1, "a replaced host's exit leaves the window open");
+    workbench.update_in(vcx, |workbench, window, cx| workbench.extension_host_exited(replaced + 1, window, cx));
+    vcx.run_until_parked();
+    assert_eq!(vcx.windows().len(), 0);
+}
+
+/// localProcessExtensionHost.ts `attachSession` and debugService.ts `onAttachSession`: a debugged extension host's
+/// start has the session that launched it attach to its inspector port on a new adapter.
+#[gpui::test]
+fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    workbench.update(vcx, |workbench, cx| {
+        workbench.debug.sessions.push(Session::new("s".into(), 7, json!({ "name": "Run Extension", "type": "pwa-extensionHost", "request": "launch" }), json!({}), None, json!({})));
+        let host_debug = ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env: Default::default() };
+        workbench.extension_host_debug = host_debug;
+        workbench.extension_host_started(cx);
+    });
+    vcx.run_until_parked();
+    let messages: Vec<_> = host.try_iter().filter(|message| message.method.ends_with("DASession")).map(|message| (message.method, message.args[0].clone())).collect();
+    let (handle, configuration) = workbench.read_with(vcx, |workbench, _| {
+        let session = workbench.debug.session("s").unwrap();
+        (session.handle, session.configuration.clone())
+    });
+    assert_eq!(messages, [("$stopDASession", json!(7)), ("$startDASession", json!(handle))]);
+    assert_ne!(handle, 7);
+    assert_eq!((configuration["request"].clone(), configuration["port"].clone()), (json!("attach"), json!(9229)));
+}
+
 /// `open_window_or_log` for a test: an empty workbench window with the request's files.
 pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::App) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -30,6 +129,9 @@ pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::
         cx.new(|cx| {
             let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.open_command_line_files(request.files, None, window, cx);
+            workbench.extension_development = request.development.is_some();
+            workbench.development = request.development;
+            workbench.extension_host_debug = request.host_debug;
             workbench
         })
     });
