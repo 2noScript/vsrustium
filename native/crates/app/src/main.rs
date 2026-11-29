@@ -601,7 +601,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 if restores_parts {
                     workbench.restore_auxiliary_windows(cx);
                 }
-                workbench.revive_terminal_editors(window, cx);
+                workbench.revive_terminals(window, cx);
                 workbench.run_startup_page(args.iter().any(|arg| arg == "--skip-welcome"), window, cx);
                 workbench.show_release_notes_after_update(args.iter().any(|arg| arg == "--skip-release-notes"), window, cx);
                 perf::set_startup_editors(workbench.visible_editor_ids());

@@ -259,18 +259,21 @@ impl Workbench {
     }
 
     /// terminalService.ts `_onWillShutdown` on quit, with localTerminalBackend.ts `persistTerminalState` and
-    /// ptyService.ts `serializeTerminalState`: each persistent editor terminal with its buffer replay.
-    // shortcut: panel terminals are left out, as the port does not restore the panel's terminal layout; add them with it.
+    /// ptyService.ts `serializeTerminalState`: each persistent terminal with its buffer replay, and the panel's groups
+    /// (`_saveState`, which upstream stores on each change; nothing changes them between the last change and quit).
     pub(super) fn persist_terminal_state(&self) {
-        if self.setting("terminal.integrated.persistentSessionReviveProcess") == "never" {
-            self.workspace_storage.lock().unwrap().delete(BUFFER_STATE_KEY);
+        if self.setting("terminal.integrated.enablePersistentSessions") == false || self.setting("terminal.integrated.persistentSessionReviveProcess") == "never" {
+            let mut storage = self.workspace_storage.lock().unwrap();
+            storage.delete(BUFFER_STATE_KEY);
+            storage.delete(LAYOUT_INFO_KEY);
             return;
         }
         let scrollback = self.setting("terminal.integrated.persistentSessionScrollback").as_u64().unwrap_or(100) as usize;
         let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let view = &self.terminal_view;
         let mut state = Vec::new();
-        for id in &self.terminal_view.editor_instances {
-            let Some(instance) = self.terminal_view.instance(*id).filter(|instance| self.terminal_persists(instance)) else { continue };
+        for id in view.groups.iter().flat_map(|group| &group.instances).chain(&view.editor_instances) {
+            let Some(instance) = view.instance(*id).filter(|instance| self.terminal_persists(instance)) else { continue };
             let launch = &instance.launch;
             let cwd = instance.cwd.clone().unwrap_or_else(|| launch.cwd.to_string_lossy().into_owned());
             state.push(json!({
@@ -282,17 +285,40 @@ impl Workbench {
             }));
         }
         let serialized = json!({ "version": 1, "state": state }).to_string();
-        self.workspace_storage.lock().unwrap().set(BUFFER_STATE_KEY, serialized);
+        let layout = self.terminal_layout_info().to_string();
+        let mut storage = self.workspace_storage.lock().unwrap();
+        storage.set(BUFFER_STATE_KEY, serialized);
+        storage.set(LAYOUT_INFO_KEY, layout);
     }
 
-    /// terminalEditorSerializer.ts `deserialize` and terminalEditorService.ts `reviveInput`: the editor of a stored
-    /// terminal; its shell starts in `revive_terminal_editors`. Without a stored buffer there is nothing to revive.
-    pub(super) fn revive_terminal_editor(&mut self, value: &Value) -> Option<TextDocument> {
-        let stored: Value = serde_json::from_str(self.workspace_storage.lock().unwrap().get(BUFFER_STATE_KEY)?).ok()?;
-        let terminal = stored["state"].as_array()?.iter().find(|terminal| terminal["id"] == value["id"])?;
+    /// terminalGroup.ts `getLayoutInfo` of each group as localTerminalBackend.ts `setTerminalLayoutInfo` stores them.
+    fn terminal_layout_info(&self) -> Value {
+        let view = &self.terminal_view;
+        let mut tabs = Vec::new();
+        for (index, group) in view.groups.iter().enumerate() {
+            let persistent: Vec<u32> = group.instances.iter().copied().filter(|id| view.instance(*id).is_some_and(|instance| self.terminal_persists(instance))).collect();
+            // The port's split panes share their group's width equally.
+            let relative_size = 1. / persistent.len().max(1) as f64;
+            tabs.push(json!({
+                "isActive": index == view.active_group,
+                "activePersistentProcessId": group.instances.get(group.active),
+                "terminals": persistent.iter().map(|id| json!({ "relativeSize": relative_size, "terminal": id })).collect::<Vec<_>>(),
+            }));
+        }
+        json!({ "workspaceId": self.workspace_id(), "tabs": tabs, "background": [] })
+    }
+
+    fn stored_buffer_state(&self) -> Option<Value> {
+        serde_json::from_str(self.workspace_storage.lock().unwrap().get(BUFFER_STATE_KEY)?).ok()
+    }
+
+    /// ptyService.ts `_reviveTerminalProcess`: the launch of the stored terminal `id`, with its replayed buffer as the
+    /// initial text, under a new instance id.
+    fn terminal_revive(&mut self, stored: &Value, id: &Value) -> Option<TerminalRevive> {
+        let terminal = stored["state"].as_array()?.iter().find(|terminal| terminal["id"] == *id)?;
         let (launch, details, replay) = (&terminal["shellLaunchConfig"], &terminal["processDetails"], &terminal["replayEvent"]["events"][0]);
         let cwd = PathBuf::from(details["cwd"].as_str()?);
-        // ptyService.ts `_reviveTerminalProcess`: a name only for a title the API gave, a freshly resolved environment.
+        // A name only for a title the API gave, a freshly resolved environment.
         let launch = ShellLaunchConfig {
             name: (details["titleSource"] == TITLE_SOURCE_API).then(|| details["title"].as_str().map(str::to_owned)).flatten(),
             executable: PathBuf::from(launch["executable"].as_str()?),
@@ -306,28 +332,76 @@ impl Workbench {
         let size = (replay["cols"].as_u64().unwrap_or(80) as u16, replay["rows"].as_u64().unwrap_or(30) as u16);
         // `initialText` goes out with `writeln`.
         let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal("History restored"));
-        let id = self.terminal_view.reserve_id();
-        self.terminal_view.revives.push(TerminalRevive { id, launch, size, initial_text });
-        Some(TextDocument::from_text(TERMINAL_EDITOR_SCHEME, &self.terminal_editor_path(id), "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()))
+        Some(TerminalRevive { id: self.terminal_view.reserve_id(), launch, size, initial_text })
     }
 
-    /// localTerminalBackend.ts `getTerminalLayoutInfo`: the restored editors' shells start, each after its replayed
-    /// buffer, and the stored buffers are dropped.
-    pub fn revive_terminal_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let revives = std::mem::take(&mut self.terminal_view.revives);
-        if revives.is_empty() {
-            return;
+    /// terminalEditorSerializer.ts `deserialize` and terminalEditorService.ts `reviveInput`: the editor of a stored
+    /// terminal; its shell starts in `revive_terminals`. Without a stored buffer there is nothing to revive.
+    pub(super) fn revive_terminal_editor(&mut self, value: &Value) -> Option<TextDocument> {
+        let stored = self.stored_buffer_state()?;
+        let revive = self.terminal_revive(&stored, &value["id"])?;
+        let path = self.terminal_editor_path(revive.id);
+        self.terminal_view.revives.push(revive);
+        Some(TextDocument::from_text(TERMINAL_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()))
+    }
+
+    /// localTerminalBackend.ts `getTerminalLayoutInfo` with terminalService.ts `_reconnectToLocalTerminals`: the
+    /// panel's stored groups and the restored editors' shells start, each after its replayed buffer, and the stored
+    /// buffers and layout are dropped.
+    pub fn revive_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor_revives = std::mem::take(&mut self.terminal_view.revives);
+        let Some(stored) = self.stored_buffer_state() else { return };
+        let layout = self.workspace_storage.lock().unwrap().get(LAYOUT_INFO_KEY).and_then(|layout| serde_json::from_str::<Value>(layout).ok());
+        {
+            let mut storage = self.workspace_storage.lock().unwrap();
+            storage.delete(BUFFER_STATE_KEY);
+            storage.delete(LAYOUT_INFO_KEY);
         }
-        self.workspace_storage.lock().unwrap().delete(BUFFER_STATE_KEY);
-        let colors = TerminalColors::new(&self.theme);
-        for revive in revives {
-            self.add_terminal_with_id(revive.id, revive.launch, revive.size, TerminalLocation::Editor, window, cx);
-            self.terminal_view.editor_instances.push(revive.id);
-            let instance = self.terminal_view.instance_mut(revive.id).expect("the instance was just added");
-            instance.process(revive.initial_text.as_bytes(), &colors);
+        if let Some(layout) = layout {
+            self.recreate_terminal_groups(&stored, &layout, window, cx);
+        }
+        for revive in editor_revives {
+            let id = revive.id;
+            self.start_revived_terminal(revive, TerminalLocation::Editor, window, cx);
+            self.terminal_view.editor_instances.push(id);
         }
         self.editors_changed(cx);
         self.sync_terminals_to_host();
+    }
+
+    /// terminalService.ts `_recreateTerminalGroups`: each stored tab comes back as a group of split panes, with its
+    /// active pane, and the active tab's group is the active group.
+    fn recreate_terminal_groups(&mut self, stored: &Value, layout: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let mut active_pane = None;
+        for tab in layout["tabs"].as_array().into_iter().flatten() {
+            let mut previous = None;
+            let mut tab_active_pane = None;
+            for terminal in tab["terminals"].as_array().into_iter().flatten() {
+                let Some(revive) = self.terminal_revive(stored, &terminal["terminal"]) else { continue };
+                let id = revive.id;
+                self.start_revived_terminal(revive, TerminalLocation::Panel { split_from: previous }, window, cx);
+                if terminal["terminal"] == tab["activePersistentProcessId"] {
+                    tab_active_pane = Some(id);
+                }
+                previous = Some(id);
+            }
+            if let Some(id) = tab_active_pane {
+                self.terminal_view.set_active(id);
+            }
+            if tab["isActive"] == true {
+                active_pane = tab_active_pane.or(previous);
+            }
+        }
+        if let Some(id) = active_pane {
+            self.terminal_view.set_active(id);
+        }
+    }
+
+    fn start_revived_terminal(&mut self, revive: TerminalRevive, location: TerminalLocation, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_terminal_with_id(revive.id, revive.launch, revive.size, location, window, cx);
+        let colors = TerminalColors::new(&self.theme);
+        let instance = self.terminal_view.instance_mut(revive.id).expect("the instance was just added");
+        instance.process(revive.initial_text.as_bytes(), &colors);
     }
 }
 
@@ -335,6 +409,8 @@ impl Workbench {
 pub(super) const TERMINAL_EDITOR_INPUT: &str = "workbench.editors.terminal";
 /// terminalStorageKeys.ts `TerminalBufferState`.
 const BUFFER_STATE_KEY: &str = "terminal.integrated.bufferState";
+/// terminalStorageKeys.ts `TerminalLayoutInfo`.
+const LAYOUT_INFO_KEY: &str = "terminal.integrated.layoutInfo";
 /// terminal.ts `TitleEventSource.Api` and `.Process`.
 const TITLE_SOURCE_API: u8 = 0;
 const TITLE_SOURCE_PROCESS: u8 = 1;

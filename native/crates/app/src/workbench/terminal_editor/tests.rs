@@ -319,11 +319,67 @@ fn a_terminal_editor_revives_with_its_history_after_a_restart(cx: &mut TestAppCo
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         workbench.workspace_storage = storage;
         workbench.restore_editor_part_state();
-        workbench.revive_terminal_editors(window, cx);
+        workbench.revive_terminals(window, cx);
         let id = workbench.active_terminal_editor().expect("the terminal editor is restored");
         assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.color.as_deref(), Some("terminal.ansiRed"));
         assert_eq!(screen(workbench, id)[..5], ["$ echo restored-text", "restored-text", "$", " *  History restored", ""]);
         assert!(workbench.workspace_storage.lock().unwrap().get("terminal.integrated.bufferState").is_none(), "the buffers are revived once");
+    });
+}
+
+/// terminalService.ts `_saveState` and `_recreateTerminalGroups`: the panel's groups and split panes come back after a
+/// restart with their history, the active group and each group's active pane as they were.
+#[gpui::test]
+fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-terminal-panel-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let new_workbench = || {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (app_root, settings) = (app_root.clone(), settings.clone());
+        move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    };
+    let first_line = |workbench: &Workbench, id: u32| {
+        use alacritty_terminal::index::{Column, Line};
+        let term = &workbench.terminal_view.instance(id).unwrap().term;
+        (0..8).map(|column| term.grid()[Line(0)][Column(column)].c).collect::<String>()
+    };
+
+    let (first, first_cx) = cx.add_window_view(new_workbench());
+    let storage = first.update_in(first_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.terminal.split", Vec::new(), window, cx);
+        let groups = workbench.terminal_view.group_instances();
+        let [single, split] = [groups[0].clone(), groups[1].clone()];
+        assert_eq!(split.len(), 2);
+        let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+        for (id, text) in [(single[0], "single-1"), (split[0], "split-l1"), (split[1], "split-r1")] {
+            workbench.terminal_view.instance_mut(id).unwrap().process(format!("\x1b[H\x1b[2J{text}\r\n").as_bytes(), &colors);
+        }
+        // The left pane of the split group is active, then the single terminal's group.
+        workbench.terminal_view.set_active(split[0]);
+        workbench.terminal_view.set_active(single[0]);
+        workbench.persist_terminal_state();
+        workbench.workspace_storage.clone()
+    });
+
+    let (second, second_cx) = cx.add_window_view(new_workbench());
+    second.update_in(second_cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.workspace_storage = storage;
+        workbench.revive_terminals(window, cx);
+        let groups = workbench.terminal_view.group_instances();
+        let lines: Vec<Vec<String>> = groups.iter().map(|group| group.iter().map(|id| first_line(workbench, *id)).collect()).collect();
+        assert_eq!(lines, [vec!["single-1"], vec!["split-l1", "split-r1"]]);
+        assert_eq!(workbench.terminal_view.group_active_instance_id(), Some(groups[0][0]), "the active group is the single terminal's");
+        workbench.terminal_view.active_group = 1;
+        assert_eq!(workbench.terminal_view.group_active_instance_id(), Some(groups[1][0]), "the split group's active pane is its left one");
+        let storage = workbench.workspace_storage.lock().unwrap();
+        assert!(storage.get("terminal.integrated.bufferState").is_none() && storage.get("terminal.integrated.layoutInfo").is_none(), "the terminals are revived once");
     });
 }
 
