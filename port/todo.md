@@ -39,7 +39,8 @@ Class 3, behavior gaps:
 - [ ] brackets.rs:423 unclosed pair range (bracketMatching) M
 - [x] editor.rs:467 number branch of the default word pattern (editor/common) S
 - [x] smart_select.rs:188 50-char window (smartSelect) S: class 3, upstream's window is 15 chars with a 1000-char cut (wordHelper.ts `getWordAtText`); the_pattern_word_at
-- [ ] `word_at` callers (find seed, multicursor, suggest, snippets, goto_definition_link, marker_decorations, goto_symbol) match `DEFAULT_WORD_REGEXP` where upstream's `model.getWordAtPosition` takes the language's `wordPattern` through `getWordAtText` (editor/common) M
+- [ ] find and multicursor: whole-word search, Cmd+D sessions, select all matches and the selection highlight use the `WORD_SEPARATORS` constant, where upstream reads `editor.wordSeparators` (findModel.ts, multicursor.ts); the seed and Cmd+D word under an empty cursor is `word_at`, where upstream's `getConfiguredWordAtPosition` runs `WordOperations.getWordAtPosition` with the configured separators (findController.ts:54, multicursor.ts:331, :571) (find, multicursor) M
+- [ ] `model.getWordAtPosition` callers (suggest, snippets, goto_definition_link, marker_decorations, goto_symbol) use `word_at` (`DEFAULT_WORD_REGEXP`), where upstream takes the language's `wordPattern` through `getWordAtText` (editor/common) M
 - [ ] find/controller.rs:101 model EOL in the seed string (find) S
 - [ ] edit.rs:795 pushEOL on the undo stack (editor/common, platform/undoRedo) M
 - [ ] unchanged_regions.rs:170 regions tracked through edits (diff editor) M
