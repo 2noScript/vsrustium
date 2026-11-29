@@ -116,8 +116,8 @@ pub struct LineLayout {
     text_x: Vec<f32>,
     /// The visible column each char starts at, the injected chars before it counted (`_renderLine`'s `visibleColumn`).
     visible: Vec<usize>,
-    /// (char column, width) of each injection, by column.
-    injections: Vec<(usize, f32)>,
+    /// (char column, width, width of its last char) of each injection, by column.
+    injections: Vec<(usize, f32, f32)>,
 }
 
 impl LineLayout {
@@ -138,7 +138,7 @@ impl LineLayout {
             visible += char_columns(c, visible, tab_size);
             text_x.push(x);
         }
-        LineLayout { text_x, visible: visible_at, injections: injections.into_iter().map(|(column, width, _)| (column, width)).collect() }
+        LineLayout { text_x, visible: visible_at, injections: injections.into_iter().map(|(column, width, content)| (column, width, width / content.chars().count().max(1) as f32)).collect() }
     }
 
     /// The visible column char `column` starts at, the injected chars before it counted.
@@ -151,7 +151,7 @@ impl LineLayout {
     }
 
     fn injected_before(&self, column: usize, including_column: bool) -> f32 {
-        self.injections.iter().take_while(|(at, _)| *at < column || (including_column && *at == column)).map(|(_, width)| width).sum()
+        self.injections.iter().take_while(|(at, ..)| *at < column || (including_column && *at == column)).map(|(_, width, _)| width).sum()
     }
 
     /// `PositionAffinity.None`: a position at an injection is before it, as the cursor draws.
@@ -163,7 +163,7 @@ impl LineLayout {
     /// A cursor at `column` after `past` of the injections there.
     pub fn cursor_x(&self, column: usize, past: usize) -> f32 {
         let column = column.min(self.len());
-        let at_column = self.injections.iter().filter(|(at, _)| *at == column).take(past).map(|(_, width)| width).sum::<f32>();
+        let at_column = self.injections.iter().filter(|(at, ..)| *at == column).take(past).map(|(_, width, _)| width).sum::<f32>();
         self.x(column) + at_column
     }
 
@@ -175,8 +175,6 @@ impl LineLayout {
 
     /// `convertModelRangeToViewRange`: an empty range sits before the injections at it; a range starts after
     /// the injections at its start and ends before the ones at its end.
-    // shortcut: a selection whose head sits after an injection at its end still ends before it, where upstream's view
-    // range covers it; take the head's `past` here when selections over hints matter.
     pub fn range(&self, start: usize, end: usize) -> (f32, f32) {
         match start == end {
             true => (self.x(start), self.x(start)),
@@ -191,20 +189,31 @@ impl LineLayout {
 
     /// The model column nearest to `x` for a click: a char takes the clicks up to its middle, a click on an
     /// injection goes to its column.
-    // shortcut: a click on an injection lands before it, where upstream lands after an inlay hint or color box when
-    // the click is past the middle of its last char; return a `past` count when clicks on hints matter.
     pub fn column_at(&self, x: f32) -> usize {
-        for column in 0..self.len() {
-            let start = self.char_x(column);
-            if x < start {
-                return column;
+        self.position_at(x).0
+    }
+
+    /// The view position nearest to `x` for a click (`caretRangeFromPoint`), as (model column, injections there
+    /// it is past): an injection takes the clicks up to the middle of its last char, the char after it the clicks up
+    /// to its own middle, both after the injection.
+    pub fn position_at(&self, x: f32) -> (usize, usize) {
+        let mut injections = self.injections.iter().peekable();
+        for column in 0..=self.len() {
+            let mut left = self.x(column);
+            let mut past = 0;
+            while let Some((_, width, last_char)) = injections.next_if(|(at, ..)| *at == column) {
+                if x < left + width {
+                    return (column, if x > left + width - last_char / 2. { past + 1 } else { past });
+                }
+                left += width;
+                past += 1;
             }
             // `columnFromVisibleColumn`: the left column on a tie.
-            if x <= (start + self.x(column + 1)) / 2. {
-                return column;
+            if column == self.len() || x <= (left + self.x(column + 1)) / 2. {
+                return (column, past);
             }
         }
-        self.len()
+        unreachable!("the last column returns")
     }
 
     /// `column_at` as the x of the model text alone, which the click handlers take.
@@ -218,7 +227,7 @@ impl LineLayout {
 
     /// The injections of the line with their x, for drawing.
     pub fn injection_x(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
-        self.injections.iter().enumerate().map(|(index, &(column, _))| (index, self.text_x[column.min(self.len())] + self.injections[..index].iter().map(|(_, width)| width).sum::<f32>()))
+        self.injections.iter().enumerate().map(|(index, &(column, ..))| (index, self.text_x[column.min(self.len())] + self.injections[..index].iter().map(|(_, width, _)| width).sum::<f32>()))
     }
 }
 
@@ -243,6 +252,31 @@ impl OpenEditor {
     pub(super) fn set_heads_past_injections(&mut self, heads: impl IntoIterator<Item = (Position, usize)>) {
         let heads: Vec<_> = heads.into_iter().map(|(head, past)| (head, cursor_stop(&self.cursor_stops(head), past))).filter(|(_, past)| *past > 0).collect();
         self.past_injections = (!heads.is_empty()).then(|| (self.selections.clone(), heads));
+    }
+
+    /// A press at x `layout_x` of model line `line` that put the last cursor at its column: it rests past the
+    /// injections the press was past (`normalizePosition` with `PositionAffinity.None`).
+    pub fn click_past_injections(&mut self, line: usize, layout_x: f32) {
+        let (column, past) = self.line_layout(line).position_at(layout_x);
+        let head = self.selections.last().expect("an editor has a cursor").head;
+        if head == Position::new(line, column) {
+            let heads: Vec<_> = self.selections.iter().map(|selection| (selection.head, if selection.head == head { past } else { 0 })).collect();
+            self.set_heads_past_injections(heads);
+        }
+    }
+
+    /// The x range of cursor `index`'s selection over columns `start..end` of `layout`'s model line `line`: `range`,
+    /// its head's edge at the head's view position (`viewState.selection`), past the injections it moved over.
+    pub fn selection_x(&self, index: usize, layout: &LineLayout, line: usize, start: usize, end: usize) -> (f32, f32) {
+        let selection = self.selections[index];
+        let (mut left, mut right) = layout.range(start, end);
+        if selection.head == Position::new(line, end) && selection.head > selection.anchor {
+            right = layout.cursor_x(end, self.head_past_injections(index));
+        }
+        if selection.head == Position::new(line, start) && selection.head < selection.anchor {
+            left = layout.cursor_x(start, self.head_past_injections(index));
+        }
+        (left, right)
     }
 
     fn cursor_stops(&self, position: Position) -> Vec<CursorStops> {

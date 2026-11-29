@@ -277,13 +277,16 @@ impl OpenEditor {
         }
         let tab_size = self.document().indentation.tab_size;
         let hidden = self.folding.hidden().to_vec();
+        let injected = self.injected_text.clone();
+        let mut heads_past = (0..self.selections.len()).map(|index| self.head_past_injections(index)).collect::<Vec<_>>().into_iter();
         self.move_cursors(select, |lines, selection, leftover| {
-            let from = match (select || selection.is_empty(), down) {
-                (true, _) => selection.head,
-                (false, false) => selection.start(),
-                (false, true) => selection.end(),
+            let head_past = heads_past.next().expect("one past count per cursor");
+            let (from, past) = match (select || selection.is_empty(), down) {
+                (true, _) => (selection.head, head_past),
+                (false, false) => (selection.start(), if selection.start() == selection.head { head_past } else { 0 }),
+                (false, true) => (selection.end(), if selection.end() == selection.head { head_past } else { 0 }),
             };
-            cursor::vertical(lines, &hidden, from, leftover, down, tab_size)
+            cursor::vertical_over_injections(lines, &injected, &hidden, from, past, leftover, down, tab_size)
         });
         self.set_heads_past_all_injections(down);
     }
