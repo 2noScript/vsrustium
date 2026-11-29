@@ -60,6 +60,8 @@ struct Provider {
     options: Value,
     text: bool,
     supports_move: bool,
+    /// `supportsMultipleEditorsPerDocument`: else an editor of the resource is a singleton the open moves.
+    supports_multiple_editors: bool,
 }
 
 struct PendingOpen {
@@ -100,7 +102,9 @@ impl Workbench {
                 if self.webview_panels.custom_editors.providers.contains_key(&view_type) {
                     return Outcome::Ready(Err(serialized_error(&format!("Provider for {view_type} already registered"))));
                 }
-                let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: arg(3)["supportsMove"] == true };
+                let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: arg(3)["supportsMove"] == true,
+                    supports_multiple_editors: method == "$registerTextEditorProvider" || arg(4) == true,
+                };
                 self.webview_panels.custom_editors.providers.insert(view_type, provider);
                 self.open_pending_custom_editors(window, cx);
             }
@@ -623,10 +627,16 @@ impl Workbench {
         let provider = &self.webview_panels.custom_editors.providers[view_type];
         let (text, extension, retain) = (provider.text, provider.extension.clone(), provider.options["retainContextWhenHidden"] == true);
         let find_enabled = provider.options["enableFindWidget"] == true;
+        let multiple = provider.supports_multiple_editors;
         let title = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let backup_id = options["backupId"].as_str().map(str::to_owned);
         let custom = Some(CustomEditor { resource: resource.clone(), resolved: false, backup_id });
         let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
+        let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
+        // A custom document with several editors gets one more in the active group.
+        // shortcut: a custom text editor's panel is keyed by the text model, so its editors in two groups share one
+        // webview; upstream gives each its own (supportsMultipleEditorsPerDocument). Key panels by editor to fix.
+        let shows = |panel: &WebviewPanel| shows(panel) && (text || !multiple || in_active_group(panel));
         let handle = match self.webview_panels.panels.iter().find(|panel| shows(panel)) {
             Some(panel) => panel.handle.clone(),
             None if text => {
@@ -643,10 +653,14 @@ impl Workbench {
         if text {
             self.try_show_text_document(resource, options, window, cx)?;
         } else {
-            // shortcut: one panel per resource, so a custom editor open in another group shows there; upstream opens a
-            // second editor of the resource in the active group.
+            // editorResolverService.ts `moveExistingEditorForResource`: a singleton editor in another group moves here.
             let (group, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
-            self.activate_group(group);
+            if group != self.editors.id {
+                let editor = self.with_group(group, |workbench| workbench.editors.take_editor(index));
+                self.insert_moved_editor(editor);
+                self.close_group_if_empty(group);
+            }
+            let (_, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
             self.editors.activate(index);
             if options["pinned"] == true {
                 self.editors.pin(index);

@@ -229,6 +229,49 @@ fn a_workspace_association_wins_over_a_user_one_of_the_same_length(cx: &mut Test
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// editorResolverService.ts `moveExistingEditorForResource` and customEditors.ts `singlePerResource`: opening a
+/// custom document open in another group moves its editor here, or with `supportsMultipleEditorsPerDocument` opens
+/// a second one; as tab schemes of the first group, then of the active second.
+fn tabs_after_opening_in_a_second_group(multiple: bool, cx: &mut TestAppContext) -> (Vec<String>, Vec<String>) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let args = [extension, json!(VIEW_TYPE), json!({}), json!({}), json!(multiple), json!(false)];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_custom_editors_request("$registerCustomEditorProvider", &args, window, cx)));
+    let open_a = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource(&dir), Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
+        cx.run_until_parked();
+    };
+    open_a(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("folder/b.txt"), true, window, cx);
+        workbench.execute_command("workbench.action.splitEditorRight", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    open_a(cx);
+    let tabs = workbench.read_with(cx, |workbench, _| {
+        let groups = workbench.groups_in_grid_order();
+        assert_eq!(workbench.editors.id, groups[1], "the second group stays active");
+        let schemes = |group| workbench.editors.group_tabs(group).0.iter().map(|editor| editor.document().scheme.clone()).collect::<Vec<_>>();
+        (schemes(groups[0]), schemes(groups[1]))
+    });
+    let _ = std::fs::remove_dir_all(dir);
+    tabs
+}
+
+#[gpui::test]
+fn a_custom_document_open_in_another_group_moves_to_the_active_one(cx: &mut TestAppContext) {
+    let (first, second) = tabs_after_opening_in_a_second_group(false, cx);
+    assert_eq!((first, second), (vec!["file".to_owned()], vec!["file".to_owned(), WEBVIEW_PANEL_SCHEME.to_owned()]));
+}
+
+#[gpui::test]
+fn a_custom_document_with_multiple_editors_opens_one_more_in_the_active_group(cx: &mut TestAppContext) {
+    let (first, second) = tabs_after_opening_in_a_second_group(true, cx);
+    assert_eq!((first, second), (vec![WEBVIEW_PANEL_SCHEME.to_owned(), "file".to_owned()], vec!["file".to_owned(), WEBVIEW_PANEL_SCHEME.to_owned()]));
+}
+
 /// editorResolverService.ts `doHandleConflictingDefaults`: two default editors for a.bin and no association warn once;
 /// closing the warning keeps the first and stores the editors for `*.bin`, so the next open does not ask.
 #[gpui::test]
