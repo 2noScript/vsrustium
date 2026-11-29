@@ -104,6 +104,40 @@ fn the_wait_marker_is_deleted_once_its_editors_close(cx: &mut TestAppContext) {
     assert!(!marker.exists());
 }
 
+/// editor.ts `whenEditorClosed`: the first close of an editor of the file releases the wait, a move does not.
+#[gpui::test]
+fn the_wait_marker_is_deleted_when_one_of_two_editors_of_its_file_closes(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-groups", cx);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.txt"], &dir));
+
+    run(&workbench, cx, "workbench.action.moveEditorToRightGroup");
+    assert!(marker.exists(), "a move is not a close");
+    run(&workbench, cx, "workbench.action.splitEditor");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 2);
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    assert!(!marker.exists());
+}
+
+/// editor.ts `whenEditorClosed`: a file still dirty when its editor closes keeps the marker until it is saved
+/// (`onDidChangeDirty`), with no timer in between.
+#[gpui::test]
+fn the_wait_marker_waits_for_the_dirty_file_to_be_saved(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-dirty", cx);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.txt"], &dir));
+    run(&workbench, cx, "workbench.action.splitEditor");
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("type", vec![serde_json::json!({ "text": "x" })], window, cx));
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 1, "a tab open in another group closes without asking");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().is_dirty()));
+    assert!(marker.exists(), "the file is still dirty");
+    run(&workbench, cx, "workbench.action.files.save");
+    assert!(!marker.exists());
+}
+
 #[gpui::test]
 fn the_wait_marker_is_deleted_when_the_window_closes(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("wait-window", cx);

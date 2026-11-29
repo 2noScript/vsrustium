@@ -6,7 +6,7 @@ Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Cod
 
 Mouse cursors are part of the look (Artur): every element gets the cursor the reference CSS gives it (`rg 'cursor:' src/vs --glob '*.css'`): `pointer` on clickable items (activity bar, tabs, list rows, status bar items with a command, buttons, links), `text` over editor text and input fields, the resize cursors on sashes, `default` elsewhere. GPUI: `.cursor_pointer()`, `.cursor_text()`, `.cursor_ew_resize()` and the like on the element, never a window-wide cursor.
 
-Ledger today: 370 verified, 69 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
+Ledger today: 373 verified, 66 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
 
 ## Open work
 
@@ -19,7 +19,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
 | [Gap audit: editor](#gap-audit-editor) | 39 | branch `port-audit-editor` |
 | [Gap audit: views](#gap-audit-views) | 19 | branch `port-audit-views` |
-| [Gap audit: shell](#gap-audit-shell) | 31 | branch `port-audit-shell` |
+| [Gap audit: shell](#gap-audit-shell) | 27 | branch `port-audit-shell` |
 | [Gap audit: platform](#gap-audit-platform) | 7 | branch `port-audit-platform` |
 | [Linux](#linux) | 18 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
@@ -112,10 +112,7 @@ Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays
 | contributes.menus | about 38 unmapped ids: debug/*, terminal/*, testing/*, scm/repository*, scm/artifact*, viewContainer/title, webview/context, extension/context, editor/title/run, modalEditor/editorTitle, notebook/cell/execute, notebook/kernelSource, mergeEditor/result/title, comments peek, issue/reporter; chat/*, agents/*, ports/*, statusBar/remoteIndicator class 4; touchBar class 2 | workbench/services/actions | 3 | L |
 | view_locations.rs:523 | extension containers take no added views, hidden state keyed by Explorer | workbench/services/views | 3 | M |
 | workspace_editing.rs:243, :379 | window reopens in place (L); (S) | workbench/services/workspaces | 3 | L |
-| opener.rs:268 | fromWorkspace | workbench/contrib/url | 3 | S |
 | side-by-side editor | editor type for custom editors and media, copied/reopened opens as primary, host sees primary only | workbench/services/preferences | 3 | M |
-| actions.rs:277, :287 | small | MainThreadEditorTabs | 3 | S |
-| command_line.rs:159, :197 | small | | 3 | S |
 | workspace_actions.rs:129 | small | | 3 | S |
 | relauncher.rs:49 | small | | 3 | S |
 | scroll_locking.rs:21 | small | | 3 | S |
@@ -136,7 +133,6 @@ Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays
 | terminal_editor.rs:249 | panel terminal persistence | | 3 | L |
 | extension_editor.rs:485 | feature tables | | 3 | L |
 | proxy_auth.rs:48 | proxy login dialog | | 3 | L |
-| welcome_page.rs, walkthrough_part.rs | tests for bold/italic/code runs (422615446e4) and h4 uppercase (f65b6c41a04) go through the rendered path, fail without the call | welcomeGettingStarted, welcomeWalkthrough | 1 | S |
 | language_status.rs | hover 4 px wider; no background under the hovered item | languageStatus | 3 | S |
 
 Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs:928, search_editor_view.rs:436 (dotted borders); context_menu.rs:406, quick_input_view.rs:420 (transforms); middle_scroll.rs:77 (all-scroll cursor); dialog_view.rs:285; settings_editor_view.rs:1451; search_editor_view.rs:487 (screen reader alert); localization.rs:260. Class 4: editor_group_watermark.rs:69 (chat); workspace_trust_view.rs:53 (branding); release_notes.rs:5 (GitHub release feed).
