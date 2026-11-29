@@ -273,6 +273,44 @@ fn the_focused_tree_moves_with_the_list_keys(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
+/// abstractTree.ts: Alt+click toggles a row with every descendant whose children are loaded, the others stay
+/// collapsed (asyncDataTree.ts collapses a stale node a deep expand reaches).
+#[gpui::test]
+fn alt_click_toggles_the_loaded_subtree(cx: &mut TestAppContext) {
+    let file = temp_file("recursive", "function f(obj) {\n  return obj;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 10))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "alpha", "value": "Object", "variablesReference": 8 }] }))], cx);
+    let toggle = |key: &str, reference: i64, expand: bool, alt: bool, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row(key, "s", reference, expand, alt, window, cx));
+        cx.run_until_parked();
+    };
+    toggle("hover/alpha", 8, true, false, cx);
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "x", "value": "Object", "variablesReference": 10 }, { "name": "y", "value": "Object", "variablesReference": 11 }] }))], cx);
+    toggle("hover/alpha/x", 10, true, false, cx);
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "z", "value": "1" }] }))], cx);
+    toggle("hover/alpha/x", 10, false, false, cx);
+    toggle("hover/alpha", 8, false, false, cx);
+    let expanded = |cx: &mut VisualTestContext| {
+        let mut keys: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.debug_hover.expanded.iter().cloned().collect());
+        keys.sort();
+        keys
+    };
+    assert!(expanded(cx).is_empty());
+
+    toggle("hover/alpha", 8, true, true, cx);
+    assert_eq!(expanded(cx), ["hover/alpha", "hover/alpha/x"], "y's children are not loaded");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.focused.clone()).as_deref(), Some("hover/alpha"));
+    toggle("hover/alpha", 8, false, true, cx);
+    assert!(expanded(cx).is_empty());
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
 /// A `presentationHint.lazy` child is not expandable until its eye button evaluates it: the `variables` request of
 /// its reference answers with the one variable it stands for, which takes the row and expands (baseDebugView.ts
 /// `lazyButton`, debugModel.ts `evaluateLazy`).
