@@ -84,10 +84,9 @@ impl Workbench {
             workbench.move_action_widget_focus(ActionList::focus_previous, cx);
             Outcome::done()
         });
-        // shortcut: no refactor preview panel, so previewing applies the action as accepting does.
-        for id in ["acceptSelectedCodeAction", "previewSelectedCodeAction"] {
-            self.commands.register(id, |workbench, _, window, cx| {
-                workbench.accept_action_widget_row(None, window, cx);
+        for (id, preview) in [("acceptSelectedCodeAction", false), ("previewSelectedCodeAction", true)] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                workbench.accept_action_widget_row(None, preview, window, cx);
                 Outcome::done()
             });
         }
@@ -188,8 +187,9 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `acceptSelected` or a click on `row`: an action row applies its action and the widget hides.
-    fn accept_action_widget_row(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `acceptSelected` or a click on `row`: an action row applies its action, a code action through the Refactor
+    /// Preview with `preview`, and the widget hides.
+    fn accept_action_widget_row(&mut self, row: Option<usize>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.action_widget.shown.as_mut() else { return };
         let accepted = match row {
             Some(row) => shown.list.accept_row(row, false, false),
@@ -200,7 +200,7 @@ impl Workbench {
             Owner::CodeActions { set, .. } => {
                 let set = set.clone();
                 self.hide_action_widget(cx);
-                self.accept_code_action(item, set, window, cx);
+                self.accept_code_action(item, set, preview, window, cx);
             }
             Owner::PasteEdits => {
                 self.hide_action_widget(cx);
@@ -373,7 +373,7 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
                 cx.stop_propagation();
-                workbench.accept_action_widget_row(Some(row), window, cx);
+                workbench.accept_action_widget_row(Some(row), false, window, cx);
             }))
             .into_any_element()
     }

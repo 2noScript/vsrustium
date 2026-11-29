@@ -21,13 +21,6 @@ Session e868a7f6 (worktree `gaps-workbench`, branch `port-gaps-workbench`), row 
 Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Scheduling differences" only with a measured same result and typing on a 50k-line TS file under 16 ms per edit; otherwise class 3.
 
 Class 3, the port already has what the comment waits for:
-- [ ] editor_message.rs:58 alert (editor/contrib/message) S
-- [ ] editor_commands.rs:199 "Anchor set at" alert (editor/contrib/anchorSelect) S
-- [ ] marker_navigation.rs:446 aria alert (editor/contrib/gotoError) S
-- [ ] editor_status.rs:100 tab focus alert (editor/contrib/toggleTabFocusMode) S
-- [ ] parameter_hints.rs:276 "hint" announcement and docs scroll (editor/contrib/parameterHints) S/M
-- [ ] editor_status.rs:150 read-only indentation pick (editor/contrib/indentation) S
-- [ ] action_widget.rs:87 preview opens Refactor Preview (editor/contrib/codeAction) S
 - [ ] define_keybinding.rs:182 mark message in editor hover (workbench/contrib/preferences) S
 - [ ] inspect_tokens.rs:3 semantic token rows (workbench/contrib/codeEditor) M
 - [ ] accessibility.rs:74 BreakpointTextProperty; ledger "breakpoints wait for milestone 16" (workbench/contrib/accessibilitySignals) M
@@ -51,12 +44,12 @@ Class 3, behavior gaps:
 - [ ] bulk_text_edits.rs:159 delete soft-revert, move onto an open model (workbench/contrib/bulkEdit) M
 - [ ] bulk_undo.rs:96 reload other schemes (platform/undoRedo) S
 - [ ] language_detection.rs:4 all untitled models (workbench/contrib/languageDetection) M
-- [ ] code_actions.rs:267 action widget focus L; :456 file and cell edits M; :888 menu-contributed hover actions S (AI entry class 4) (codeAction)
+- [ ] code_actions.rs:267 action widget focus L; :888 menu-contributed hover actions S (AI entry class 4) (codeAction)
 - [ ] suggest_controller.rs:803 additional edits position tracking S; :822 snippet items in `_executeCompletionItemProvider` M (suggest)
 - [ ] text_input.rs:160 local history source after undo/redo (workbench/contrib/localHistory) S
 - [ ] content_hover_view.rs:449 tooltip target S; content_hover.rs:481 Tab stops inside parts M (hover)
 - [ ] host_requests.rs:243 FS provider model read L; :360 computeMoreMinimalEdits M; :387 save answer after dialogs M; :566 cursorStyle/lineNumbers M (MainThreadDocuments, MainThreadTextEditors)
-- [ ] marker_navigation.rs:447 6px scrollbars (gotoError) S
+- [ ] marker_navigation.rs:447, parameter_hints.rs docs body: 6px scrollbars (gotoError, parameterHints) S
 - [ ] inline_completions.rs:424 semanticId (inlineCompletions) S
 - [ ] inspect_tokens.rs:192 long lines (codeEditor) S
 - [ ] standalone_color_picker.rs:4 focus (colorPicker) M

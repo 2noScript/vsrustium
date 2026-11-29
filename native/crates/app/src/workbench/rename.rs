@@ -3,7 +3,7 @@
 
 use exthost::main_thread_bulk_edits::{EditKind, file_edit, kind};
 use futures::channel::oneshot;
-use gpui::{AnyElement, AsyncWindowContext, BoxShadow, Context, FocusHandle, Task, WeakEntity, Window, deferred, div, point, prelude::*, px};
+use gpui::{AnyElement, AsyncApp, BoxShadow, Context, FocusHandle, Task, WeakEntity, Window, deferred, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -473,7 +473,7 @@ impl Workbench {
 
 /// `BulkEdit.perform` for an edit the workbench holds: consecutive edits of one kind run together in the workspace
 /// edit's order, all in one undo group; the file edits run on the host thread with the extension host's participants.
-async fn apply_workspace_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, dto: &Value) -> Result<(), String> {
+pub(super) async fn apply_workspace_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, dto: &Value) -> Result<(), String> {
     let undo_group = files::operations::new_undo_group();
     let edits = dto["edits"].as_array().map(Vec::as_slice).unwrap_or_default();
     let message = |error: Value| error["message"].as_str().unwrap_or_default().to_owned();

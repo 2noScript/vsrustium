@@ -56,7 +56,7 @@ impl Workbench {
                 let set = Rc::new(collect_code_actions(calls, &filter, &Rc::new(RefCell::new(Vec::new()))).await);
                 // A failing action does not stop the others.
                 for item in set.valid.clone() {
-                    let Ok(apply) = workbench.update(cx, |workbench, cx| workbench.apply_code_action(item, set.clone(), false, window, cx)) else { return };
+                    let Ok(apply) = workbench.update(cx, |workbench, cx| workbench.apply_code_action(item, set.clone(), false, false, window, cx)) else { return };
                     apply.await;
                 }
                 let _ = workbench.update(cx, |workbench, _| workbench.release_code_action_set(set));
