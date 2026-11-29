@@ -108,12 +108,16 @@ pub(super) struct ModalHeader {
     pub json_command: &'static str,
     /// A text editor's file icon, name and description, drawn in place of `icon` and `title`.
     pub resource: Option<AnyElement>,
+    /// `EditorPartModalCanMoveToEditorArea`: Open Modal Editor in Main Window is enabled.
+    pub can_move_to_main: bool,
 }
 
 pub struct KeybindingsEditor {
     pub open: bool,
     /// The modal editor part's maximized state, which the Settings editor in it shares.
     pub(super) maximized: bool,
+    /// The size of the editor area group that shows the Settings or Keyboard Shortcuts editor, measured last frame.
+    pub(super) group_pane_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     model: Model,
     /// The `Keybindings::generation` the rows were built from.
     model_generation: u64,
@@ -173,6 +177,7 @@ impl KeybindingsEditor {
         KeybindingsEditor {
             open: false,
             maximized: false,
+            group_pane_size: Default::default(),
             model: Model::default(),
             model_generation: 0,
             entries: Vec::new(),
@@ -275,6 +280,10 @@ impl Workbench {
         });
         commands.register(CLOSE_MODAL_COMMAND, |workbench, _, window, cx| {
             workbench.close_modal_editor(window, cx);
+            Outcome::done()
+        });
+        commands.register("workbench.action.moveModalEditorToMain", |workbench, _, window, cx| {
+            workbench.move_modal_editor_to_main(window, cx);
             Outcome::done()
         });
         commands.register("workbench.action.toggleModalEditorMaximized", |workbench, _, _, cx| {
@@ -605,7 +614,7 @@ impl Workbench {
     pub(super) fn modal_blocks_command(&self, resolution: &Resolution, window: &Window) -> bool {
         let Resolution::KbFound { command, .. } = resolution else { return false };
         let use_modal = self.setting("workbench.editor.useModal");
-        (self.keybindings_editor_focused(window) || self.settings_editor_focused(window) || self.modal_group_focused(window))
+        self.modal_group_focused(window)
             && command.starts_with("workbench.")
             && !MODAL_ALLOWED_COMMANDS.contains(&command.as_str())
             && use_modal != json!("all")
@@ -617,7 +626,7 @@ impl Workbench {
         editor.open && [&editor.modal_focus, &editor.search_focus, &editor.table_focus, &editor.define_focus, &editor.when_focus].into_iter().any(|focus| focus.is_focused(window))
     }
 
-    /// The context keys of the modal part (`editorPartModal`) and the editor (`inKeybindings` and its widgets').
+    /// The context keys of the editor (`inKeybindings` and its widgets').
     pub(super) fn keybindings_editor_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
         if !self.keybindings_editor_focused(window) {
             return;
@@ -626,9 +635,6 @@ impl Workbench {
         let search_focused = editor.search_focus.is_focused(window);
         let table_focused = editor.table_focus.is_focused(window);
         let when_focused = editor.when_focus.is_focused(window);
-        context.insert("editorPartModal".into(), json!(true));
-        context.insert("editorPartModalVisible".into(), json!(true));
-        context.insert("editorPartModalMaximized".into(), json!(editor.maximized));
         context.insert("activeEditor".into(), json!("workbench.editor.keybindings"));
         context.insert("inKeybindings".into(), json!(true));
         context.insert("inKeybindingsSearch".into(), json!(search_focused));
@@ -879,9 +885,31 @@ impl Workbench {
 
     /// The modal editor part: the dimmed window, the dialog with its header, and the Keyboard Shortcuts editor.
     pub(super) fn keybindings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None };
+        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None, can_move_to_main: true };
         let focus = self.keybindings_editor.modal_focus.clone();
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.keybindings_editor_pane(width, height, window, cx).into_any_element())
+    }
+
+    /// The Settings or Keyboard Shortcuts editor (`path`) in a group of the editor area, below its tabs.
+    pub(super) fn preferences_group_body(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let size = self.keybindings_editor.group_pane_size.clone();
+        let (width, height) = size.get();
+        let (focus, pane) = match path.to_str() {
+            Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => (self.settings_editor.modal_focus.clone(), self.settings_editor_pane(width, height, window, cx)),
+            _ => (self.keybindings_editor.modal_focus.clone(), self.keybindings_editor_pane(width, height, window, cx).into_any_element()),
+        };
+        let measure = canvas(
+            move |bounds, window, _| {
+                let measured = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                if size.replace(measured) != measured {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .size_full();
+        div().id("preferences-editor").track_focus(&focus).flex_1().min_h_0().relative().overflow_hidden().bg(self.color("editor.background")).child(measure).child(pane).into_any_element()
     }
 
     /// The modal editor part around `editor`, which gets the size inside the dialog's border and header.
@@ -907,6 +935,7 @@ impl Workbench {
         let editor = editor(self, width - 2., editor_height, window, cx);
         let modal = div()
             .id("modal-editor")
+            .debug_selector(|| "modal-editor".into())
             .track_focus(focus)
             .absolute()
             .left(px(left))
@@ -952,6 +981,7 @@ impl Workbench {
         let action = |name: &'static str, title: &'static str, command: &'static str| {
             self.icon(name, 22., 16., foreground)
                 .id(command)
+                .debug_selector(move || command.into())
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|item| item.bg(self.color("toolbar.hoverBackground")))
@@ -991,8 +1021,11 @@ impl Workbench {
             .when(!header.json_command.is_empty(), |row| {
                 row.child(action("go-to-file", header.json_title, header.json_command)).child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3))
             })
-            // shortcut: Open Modal Editor in Main Window is drawn disabled: the port's editor area only hosts text editors; upgrade with the editor pane registry.
-            .child(self.icon("open-in-product", 22., 16., foreground).opacity(0.4))
+            .map(|row| match header.can_move_to_main {
+                true => row.child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain")),
+                // shortcut: the Profiles and Workspace Trust editors are no group editors, so they cannot move to the main window; upgrade when they open in the modal group.
+                false => row.child(self.icon("open-in-product", 22., 16., foreground).opacity(0.4)),
+            })
             .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized").ml(px(4.)))
             .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND).ml(px(4.)))
     }
