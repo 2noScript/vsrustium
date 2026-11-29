@@ -2,6 +2,9 @@
 //! text chunks against a query, which the Command Palette uses to suggest "similar commands".
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 pub struct Document {
     pub key: String,
@@ -146,29 +149,10 @@ fn split_terms(input: &str) -> Vec<String> {
     terms
 }
 
-/// The regex walk: `\b` and `\d` are ASCII-only in JavaScript even with the `u` flag.
-/// shortcut: `\p{Letter}` is `char::is_alphabetic`, which also takes letter numbers and some marks; std has no Letter class.
+/// JavaScript's `\b` and `\d` are ASCII-only even with the `u` flag.
 fn words(input: &str) -> Vec<String> {
-    let chars: Vec<char> = input.chars().collect();
-    let is_word_char = |index: usize| chars.get(index).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_');
-    let is_boundary = |index: usize| (index > 0 && is_word_char(index - 1)) != is_word_char(index);
-    let mut words = Vec::new();
-    let mut start = 0;
-    while start < chars.len() {
-        if !(chars[start].is_alphabetic() && is_boundary(start)) {
-            start += 1;
-            continue;
-        }
-        let run = chars[start + 1..].iter().take_while(|c| c.is_alphabetic() || c.is_ascii_digit()).count();
-        // Greedy, then backtracking to the longest run of at least two that ends on a boundary.
-        let Some(end) = (2..=run).rev().map(|length| start + 1 + length).find(|end| is_boundary(*end)) else {
-            start += 1;
-            continue;
-        };
-        words.push(chars[start..end].iter().collect());
-        start = end;
-    }
-    words
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u:\b)\p{Letter}[\p{Letter}0-9]{2,}(?-u:\b)").unwrap());
+    WORD.find_iter(input).map(|word| word.as_str().to_owned()).collect()
 }
 
 /// `word.replace(/([a-z])([A-Z])/g, '$1 $2').split(/\s+/g)`.
@@ -186,14 +170,8 @@ fn split_camel_case(word: &str) -> Vec<String> {
 }
 
 fn has_three_letters_in_a_row(part: &str) -> bool {
-    let mut run = 0;
-    for c in part.chars() {
-        run = if c.is_alphabetic() { run + 1 } else { 0 };
-        if run >= 3 {
-            return true;
-        }
-    }
-    false
+    static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Letter}{3,}").unwrap());
+    LETTERS.is_match(part)
 }
 
 #[cfg(test)]

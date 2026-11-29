@@ -63,10 +63,14 @@ fn summarize(completions: &[TerminalCompletion]) -> Vec<Summary> {
     completions.iter().map(|c| (c.label.clone(), c.detail.clone().unwrap_or_default(), c.kind.unwrap_or(Folder), c.replacement_range)).collect()
 }
 
-/// `assertCompletions`: exactly these completions in this order.
+/// `assertCompletions`: exactly these completions. Sorted, since a real folder lists its children in readdir order
+/// where upstream's mock file service keeps insertion order.
 fn assert_completions(actual: Option<Vec<TerminalCompletion>>, expected: &[(&str, String, TerminalCompletionItemKind)], range: (usize, usize)) {
-    let expected: Vec<Summary> = expected.iter().map(|(label, detail, kind)| (label.to_string(), detail.clone(), *kind, Some(range))).collect();
-    assert_eq!(summarize(&actual.expect("completions")), expected);
+    let mut expected: Vec<Summary> = expected.iter().map(|(label, detail, kind)| (label.to_string(), detail.clone(), *kind, Some(range))).collect();
+    let mut actual = summarize(&actual.expect("completions"));
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    actual.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(actual, expected);
 }
 
 /// `assertPartialCompletionsExist`: the first completion with each expected detail matches it.
@@ -84,6 +88,20 @@ fn no_env(_: &str) -> Option<String> {
 
 fn resolve(options: &TerminalCompletionResourceOptions, prompt: &str, cursor: usize, env: &dyn Fn(&str) -> Option<String>) -> Option<Vec<TerminalCompletion>> {
     resolve_resources(options, prompt, cursor, PROVIDER, None, env, "off")
+}
+
+#[test]
+fn children_keep_the_readdir_order() {
+    let fixture = Fixture::new("readdir-order");
+    for name in ["zeta", "alpha", "Mid", "beta", "omega", "_under", "gamma", "delta"] {
+        fixture.file(&format!("/{name}"), false);
+    }
+    let readdir: Vec<String> = fs::read_dir(&fixture.root).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut sorted = readdir.clone();
+    sorted.sort();
+    assert_ne!(readdir, sorted, "this file system lists these names unsorted, so the check below can fail");
+    let children: Vec<String> = read_children(&fixture.path("")).unwrap().into_iter().map(|child| child.name).collect();
+    assert_eq!(children, readdir);
 }
 
 #[test]

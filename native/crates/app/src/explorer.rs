@@ -589,8 +589,16 @@ impl FileTree {
         let nests = self.nester(folder).map(|nester| {
             let files: Vec<String> = children.iter().filter(|child| !child.is_dir).map(|child| child.name.to_lowercase()).collect();
             let dirname = folder.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-            nester.nest(&files, &dirname)
+            nester?.nest(&files, &dirname)
         });
+        // A pattern with a second `*` throws in upstream's fetchChildren: the folder's children fail as an unreadable folder's do.
+        let nests = match nests.transpose() {
+            Ok(nests) => nests,
+            Err(error) => {
+                eprintln!("explorer.fileNesting: {error}");
+                return Vec::new();
+            }
+        };
         let mut entries = Vec::new();
         for child in &children {
             if !visible(&child.name) {
@@ -625,7 +633,7 @@ impl FileTree {
     }
 
     /// explorerModel.ts `fileNester` for the folder's `explorer.fileNesting.patterns`; `None` while nesting is off.
-    fn nester(&self, folder: &Path) -> Option<FileNestingTrie> {
+    fn nester(&self, folder: &Path) -> Option<Result<FileNestingTrie, String>> {
         if self.nesting_setting(folder, "explorer.fileNesting.enabled").as_bool() != Some(true) {
             return None;
         }

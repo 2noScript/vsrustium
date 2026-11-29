@@ -638,9 +638,22 @@ fn module_name(module: &str) -> &'static str {
     }
 }
 
+/// The `featuredFor` globs of an extension's walkthroughs, by walkthrough id: `isFeatured` once one matches a file
+/// of the workspace (`checkGlobFileExists`).
+pub fn featured_for(extension_id: &str, manifest: &Value) -> Vec<(String, Vec<String>)> {
+    let mut result = Vec::new();
+    for walkthrough in manifest["contributes"]["walkthroughs"].as_array().into_iter().flatten() {
+        let (Some(walkthrough_id), Some(globs)) = (walkthrough["id"].as_str(), walkthrough["featuredFor"].as_array()) else { continue };
+        let globs: Vec<String> = globs.iter().filter_map(|glob| glob.as_str().map(str::to_owned)).collect();
+        if !globs.is_empty() {
+            result.push((format!("{extension_id}#{walkthrough_id}"), globs));
+        }
+    }
+    result
+}
+
 /// `registerExtensionWalkthroughContributions` for one extension: ids `<extension id>#<walkthrough id>` and
 /// `<extension id>#<walkthrough id>#<step id>`. A step without media is dropped with the error upstream throws.
-// shortcut: `featuredFor` globs are not matched against the workspace, so extension walkthroughs are never featured; port when a caller needs it.
 pub fn from_extension(extension_id: &str, location: &Path, manifest: &Value) -> Vec<Walkthrough> {
     let Some(walkthroughs) = manifest["contributes"]["walkthroughs"].as_array() else { return Vec::new() };
     let name = manifest["displayName"].as_str().or(manifest["name"].as_str()).unwrap_or(extension_id).to_owned();

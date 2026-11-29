@@ -18,23 +18,23 @@ pub struct FileNestingTrie {
 }
 
 impl FileNestingTrie {
-    pub fn new(config: &[(String, Vec<String>)]) -> Self {
+    pub fn new(config: &[(String, Vec<String>)]) -> Result<Self, String> {
         let mut root = PreTrie::default();
         for (parent_pattern, child_patterns) in config {
             for child_pattern in child_patterns {
-                root.add(parent_pattern, child_pattern);
+                root.add(parent_pattern, child_pattern)?;
             }
         }
-        Self { root }
+        Ok(Self { root })
     }
 
     /// The root ancestors among `files`, each with the files nested under it (none for a file nothing nests
     /// under). A file missing from the keys is shown only under its parents.
-    pub fn nest(&self, files: &[String], dirname: &str) -> HashMap<String, Vec<String>> {
+    pub fn nest(&self, files: &[String], dirname: &str) -> Result<HashMap<String, Vec<String>>, String> {
         let mut parent_finder = PreTrie::default();
         for potential_parent in files {
             for child in self.root.get(potential_parent, &attributes(potential_parent, dirname)) {
-                parent_finder.add(&child, potential_parent);
+                parent_finder.add(&child, potential_parent)?;
             }
         }
 
@@ -52,7 +52,7 @@ impl FileNestingTrie {
                 }
             }
         }
-        result
+        Ok(result)
     }
 }
 
@@ -90,7 +90,7 @@ pub struct PreTrie {
 }
 
 impl PreTrie {
-    pub fn add(&mut self, key: &str, value: &str) {
+    pub fn add(&mut self, key: &str, value: &str) -> Result<(), String> {
         let mut chars = key.chars();
         match chars.next() {
             None | Some('*') => self.value.add(key, value),
@@ -117,16 +117,15 @@ pub struct SufTrie {
 }
 
 impl SufTrie {
-    pub fn add(&mut self, key: &str, value: &str) {
+    pub fn add(&mut self, key: &str, value: &str) -> Result<(), String> {
         let mut chars = key.chars();
         match (key, chars.next_back()) {
             ("*", _) => self.star.push(SubstitutionString::new(value)),
             (_, None) => self.epsilon.push(SubstitutionString::new(value)),
-            // Upstream throws "Unexpected star in SufTrie key", which fails the whole folder's children.
-            // shortcut: a key with a second `*` is dropped instead, the settings schema allows one.
-            (_, Some('*')) => eprintln!("explorer.fileNesting: unexpected star in {key}"),
-            (_, Some(tail)) => self.map.entry(tail).or_default().add(chars.as_str(), value),
+            (_, Some('*')) => return Err(format!("Unexpected star in SufTrie key: {key}")),
+            (_, Some(tail)) => return self.map.entry(tail).or_default().add(chars.as_str(), value),
         }
+        Ok(())
     }
 
     pub fn get(&self, key: &str, attributes: &FilenameAttributes) -> Vec<String> {

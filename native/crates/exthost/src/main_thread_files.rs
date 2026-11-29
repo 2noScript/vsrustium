@@ -26,10 +26,6 @@ use crate::settings_file_system;
 /// the host from 0 up.
 const WORKSPACE_WATCH: u64 = u64::MAX;
 
-/// shortcut: a provider call that takes longer fails instead of waiting forever, upstream has no limit; raise it if a
-/// slow remote provider needs more.
-const PROVIDER_TIMEOUT: Duration = Duration::from_secs(300);
-
 /// The correlated session, if any, the scheme the changes are reported under, and the disk changes.
 type Events = (Option<u64>, &'static str, Vec<Change>);
 
@@ -274,7 +270,7 @@ impl Providers<'_> {
         let handle = files(self.session).providers[&resource.scheme].handle;
         args.insert(0, Arg::Json(json!(handle)));
         args.insert(1, Arg::Json(uri(resource)));
-        match self.session.request("ExtHostFileSystem", method, args, PROVIDER_TIMEOUT) {
+        match self.session.request("ExtHostFileSystem", method, args, None) {
             Ok(CallResult::Ok(reply)) => Ok(reply),
             Ok(CallResult::Err(error)) => {
                 let error = error.unwrap_or_default();
@@ -313,7 +309,7 @@ impl FileSystem for Providers<'_> {
             let event = json!(format!("onFileSystem:{scheme}"));
             if registered(main_thread).is_some() {
                 self.session.notify("ExtHostExtensionService", "$activateByEvent", vec![event, json!(0)]);
-            } else if let Err(err) = self.session.request("ExtHostExtensionService", "$activateByEvent", vec![Arg::Json(event), Arg::Json(json!(0))], PROVIDER_TIMEOUT) {
+            } else if let Err(err) = self.session.request("ExtHostExtensionService", "$activateByEvent", vec![Arg::Json(event), Arg::Json(json!(0))], None) {
                 eprintln!("[exthost] activating onFileSystem:{scheme} failed: {err}");
             }
         }

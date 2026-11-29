@@ -147,8 +147,7 @@ impl MainThreadWorkspace {
     }
 
     /// The folder the extension named, else every workspace folder.
-    // shortcut: folders of other schemes are skipped, the port has no extension search providers
-    // (`$registerFileSearchProvider`); add them with that ledger row.
+    // Folders of other schemes are skipped: extension search providers are removed (ledger mainthread/MainThreadSearch).
     fn search_folders(&self, folder: &Value) -> Vec<PathBuf> {
         if folder.is_null() {
             return self.folders.clone();

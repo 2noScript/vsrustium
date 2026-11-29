@@ -1012,7 +1012,7 @@ impl Workbench {
     fn quick_input_file_icon(&self, path: &Path, folder: bool, foreground: Rgba) -> Option<Div> {
         let icons = self.file_icons.as_ref()?;
         let icon = match folder {
-            true => icons.folder_icon(crate::file_icons::FolderIcon { name: &path.file_name()?.to_string_lossy(), is_root: false, expanded: false }, self.theme.kind, 13., ROW_HEIGHT, foreground)?,
+            true => icons.folder_icon(crate::file_icons::FolderIcon { path: &path, is_root: false, expanded: false }, self.theme.kind, 13., ROW_HEIGHT, foreground)?,
             false => icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground)?,
         };
         Some(icon.mr(px(6.)))
