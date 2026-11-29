@@ -18,6 +18,7 @@ impl Workbench {
         self.update_state = service.read(cx).state().clone();
         self.update_title_bar_state_changed(window, cx);
         cx.subscribe_in(&service, window, |workbench, _, state, window, cx| workbench.update_state_changed(state, window, cx)).detach();
+        self.start_unattended_restart(window, cx);
         for id in ["update.check", "update.checkForUpdate"] {
             self.commands.register(id, |_, _, _, cx| {
                 crate::update::service(cx).update(cx, |service, cx| service.check_for_updates(true, cx));
@@ -134,7 +135,7 @@ impl Workbench {
 
 /// `quitAndInstall`: Restarting, then every window's shutdown; a veto puts Ready back. The helper starts when the
 /// app quits (`UpdateService::install_on_quit`).
-fn quit_and_install(window: &mut Window, cx: &mut Context<Workbench>) {
+pub(super) fn quit_and_install(window: &mut Window, cx: &mut Context<Workbench>) {
     let service = crate::update::service(cx);
     if !service.update(cx, |service, cx| service.begin_restart(cx)) {
         return;
@@ -179,6 +180,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("User")).unwrap();
         let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
+        let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+        cx.update(|cx| cx.set_global(crate::AppState { args: vec!["vsrustium".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage }));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
         cx.run_until_parked();
         (workbench, cx)

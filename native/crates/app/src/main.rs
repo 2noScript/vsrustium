@@ -281,10 +281,15 @@ fn main() -> anyhow::Result<()> {
         // startup window's place and open from the task, as effects deferred from this callback never run.
         let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_recv().ok()).collect();
         let opens_documents = no_cli_paths && launch_urls.iter().flatten().any(|url| url.starts_with("file:"));
-        let restored = match restores {
+        let exact_restore = windows_state::take_exact_restore(&app.user_data);
+        let mut restored = match restores {
             true => last_session_windows(&app.user_data, !no_cli_paths, opens_documents),
             false => Vec::new(),
         };
+        // windowsMainService.ts `openInBrowserWindow`: a window comes back minimized only in an exact restore.
+        for ui in restored.iter_mut().filter_map(|window| window.ui.as_mut()) {
+            ui.minimized &= exact_restore.is_some();
+        }
         let opens_startup = !opens_documents && (!no_cli_paths || restored.is_empty());
         cx.spawn(async move |cx| {
             let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
@@ -314,7 +319,12 @@ fn main() -> anyhow::Result<()> {
         if let Some(launches) = launches {
             launch::handle_launches(launches, cx);
         }
-        cx.activate(true);
+        // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
+        if exact_restore.is_some_and(|exact| exact.hide_application) {
+            cx.hide();
+        } else {
+            cx.activate(true);
+        }
     });
     Ok(())
 }
@@ -486,6 +496,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         backup_path: backup_folder.clone(),
         ui: None,
     };
+    // Only a restored window of an exact restore asks for it; it must not take focus (windowImpl.ts `applyState`).
+    let minimized = ui.is_some_and(|ui| ui.minimized);
     let ui = ui.or_else(|| windows_state::stored_ui_state(&user_data, &location, open_windows.is_empty(), cx).filter(|_| !extension_tests));
     // windowsStateHandler.ts `doGetNewWindowState` for a window without a stored state: `window.newWindowDimensions`.
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>());
@@ -503,7 +515,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::product::linux_desktop_name(), ..Default::default() };
+    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::product::linux_desktop_name(), focus: !minimized, ..Default::default() };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
@@ -685,6 +697,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             })
         })?
     };
+    if minimized {
+        window.update(cx, |_, window, _| window.minimize_window())?;
+    }
     perf::mark("code/didCreateCodeWindow");
     Ok(window)
 }
@@ -900,7 +915,7 @@ fn a_finder_launch_restores_the_last_session_only_with_preserve() {
     std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
     std::fs::create_dir_all(user_data.join("folder")).unwrap();
     let folder = windows_state::WindowState { folder: Some(user_data.join("folder")), ..Default::default() };
-    windows_state::save(&user_data, Some(&folder), &[]);
+    windows_state::save(&user_data, Some(&folder), &[], None);
     let restored_with = |setting: &str| {
         std::fs::write(user_data.join("User/settings.json"), format!(r#"{{ "window.restoreWindows": "{setting}" }}"#)).unwrap();
         last_session_windows(&user_data, false, true)

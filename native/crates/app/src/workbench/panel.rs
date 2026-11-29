@@ -848,9 +848,9 @@ fn fitting_tabs(tabs: &[(&'static str, f32)], active: Option<&'static str>, limi
 /// Records the painted bounds and draws again when the size changed, so a layout reading them catches up at once.
 fn size_tracker(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     gpui::canvas(
-        move |painted, window, _| {
+        move |painted, window, cx| {
             if bounds.get().size != painted.size {
-                window.refresh();
+                super::part_view::redraw_after_frame(window, cx);
             }
             bounds.set(painted);
         },

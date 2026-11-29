@@ -10,7 +10,7 @@ use super::Workbench;
 use super::actions::{file_names_message, save_confirm_text};
 use crate::commands::Outcome;
 use crate::dialog;
-use crate::windows_state::{self, LastClosedWindow, WindowState};
+use crate::windows_state::{self, LastClosedWindow, NextExactRestore, WindowState};
 
 /// `ShutdownReason`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,15 +116,20 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             if veto.await == Ok(false) {
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
-                    // storageService's `onWillSaveState` on shutdown: a webview's state changes without an editor change.
-                    workbench.save_editor_part_state();
-                    workbench.save_suggest_memory();
-                    workbench.save_code_lens_cache();
+                    workbench.will_save_state();
                     then(workbench, window, cx)
                 });
             }
         })
         .detach();
+    }
+
+    /// storageService's `onWillSaveState`, on shutdown and before a storage switch: a webview's state changes without
+    /// an editor change.
+    pub(super) fn will_save_state(&mut self) {
+        self.save_editor_part_state();
+        self.save_suggest_memory();
+        self.save_code_lens_cache();
     }
 
     /// The `onBeforeShutdown` vetoes of this window: true when one vetoed. A shutdown asked while another runs is
@@ -210,6 +215,7 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
 /// windows when there are two or more.
 fn save_windows_state(cx: &mut App) {
     let mut last_active = cx.try_global::<LastClosedWindow>().and_then(|closed| closed.0.clone());
+    let exact = cx.try_global::<NextExactRestore>().and_then(|next| next.0);
     let mut active = None;
     let mut opened = Vec::new();
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
@@ -217,7 +223,10 @@ fn save_windows_state(cx: &mut App) {
             if workbench.extension_development {
                 return;
             }
-            let state = workbench.window_state(window, cx);
+            let mut state = workbench.window_state(window, cx);
+            if let Some(ui) = &mut state.ui {
+                ui.minimized = exact.is_some() && windows_state::is_minimized(window);
+            }
             if window.is_window_active() {
                 active = Some(state.clone());
             }
@@ -229,7 +238,7 @@ fn save_windows_state(cx: &mut App) {
         opened.clear();
     }
     let user_data = cx.global::<crate::AppState>().user_data.clone();
-    windows_state::save(&user_data, last_active.as_ref(), &opened);
+    windows_state::save(&user_data, last_active.as_ref(), &opened, exact);
 }
 
 /// The `onBeforeShutdown` participants in order; true when one vetoes.

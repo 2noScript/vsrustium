@@ -36,12 +36,17 @@ impl Workbench {
     /// `stopExtensionHosts` then `startExtensionHosts`, with the user extensions of the current profile.
     pub(crate) fn restart_extension_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_extension_host(cx);
+        self.start_extension_hosts(window, cx);
+    }
+
+    /// `startExtensionHosts`: a new host with the window's extensions to run.
+    pub(super) fn start_extension_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let extensions = self.extensions_to_run();
         self.set_running_extensions_after_restart(extensions.clone(), cx);
         self.start_extension_host(extensions, window, cx);
     }
 
-    fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
         self.host.stop_extension_host();
         // MainThreadCommands: the commands the host registered.
         for (id, registration) in std::mem::take(&mut self.extension_commands) {
@@ -108,6 +113,11 @@ impl Workbench {
 
     /// The channels, session thread and workbench loops of a new host, as main.rs starts the first one.
     fn start_extension_host(&mut self, extensions: Vec<ScannedExtension>, window: &mut Window, cx: &mut Context<Self>) {
+        // A host process needs bun and a built app root, and its threads would wake the test scheduler.
+        if cfg!(test) {
+            self.extension_host_started(cx);
+            return;
+        }
         let (status, mut status_lines) = unbounded::<String>();
         let (host_sender, host_receiver) = channel();
         let (request_sender, requests) = unbounded::<ForwardedRequest>();

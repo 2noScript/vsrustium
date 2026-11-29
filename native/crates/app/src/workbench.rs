@@ -141,6 +141,7 @@ pub(crate) use notebooks::notebook_cells;
 mod notifications_view;
 mod panel;
 mod part_grid;
+mod part_view;
 mod zen_mode;
 mod activity;
 mod centered_layout;
@@ -247,7 +248,7 @@ mod text_input;
 mod timeline_view;
 mod title_bar_actions;
 mod type_navigation;
-mod unattended_restart;
+pub(crate) mod unattended_restart;
 mod unicode_highlight;
 mod unusual_line_terminators;
 pub(crate) mod scm_actions;
@@ -338,7 +339,6 @@ pub struct Workbench {
     /// When the window finished restoring (`LifecyclePhase.Restored`).
     pub restored_at: Option<std::time::Instant>,
     /// The blockers `can_restart_unattended` logged last.
-    #[expect(dead_code, reason = "the unattended restart scheduler, the next step of the lifecycle row's unattendedRestart gap, calls it")]
     unattended_restart_logged: String,
     /// The group and path of each editor `release_closed_wait_files` saw last, to tell a close from a move.
     wait_shown: Vec<(u32, PathBuf)>,
@@ -544,6 +544,7 @@ pub struct Workbench {
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
+    part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
     centered_layout: centered_layout::CenteredLayout,
@@ -597,7 +598,7 @@ pub struct Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
-        self.hovers.forget_painted_targets();
+        self.forget_painted_hover_targets();
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
         self.follow_inspect_tokens_cursor(cx);
@@ -650,11 +651,10 @@ impl Render for Workbench {
         self.sync_editors(cx);
         self.auxiliary_windows.main_window = Some(window.window_handle());
         self.close_auxiliary_windows_of_closed_parts(cx);
-        let editor = self.in_part(editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx));
         // The title and the status bar's editor items follow the main part's active editor (windowTitle.ts and
         // editorStatus.ts are scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
-        let status_bar = self.is_status_bar_visible().then(|| self.with_group(main_group, |workbench| workbench.status_bar(window, cx)));
+        let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let grid = div()
             .absolute()
             .left(px(inset))
@@ -665,7 +665,7 @@ impl Render for Workbench {
             .flex_col()
             .child(self.with_group(main_group, |workbench| workbench.title_bar(f32::from(viewport.width), window, None, cx)))
             .children(self.banner_part(window, cx))
-            .child(self.middle_section(viewport, editor, window, cx))
+            .child(self.middle_section(viewport, window, cx))
             .children(status_bar);
         let modal_editor = self.modal_group_widget(window, cx);
         let profile_icon_picker = self.profile_icon_picker(window, cx);
@@ -901,6 +901,7 @@ impl Workbench {
             user_data_profiles: Default::default(),
             icon_select: Default::default(),
             part_grid: part_grid::PartGrid::default(),
+            part_views: HashMap::new(),
             zen_mode: Default::default(),
             activities: Default::default(),
             centered_layout: Default::default(),

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::layout::{Alignment, Arrangement, Grid, Part, PartSizes, Position, Sash, card_margins};
+use super::part_view::CachedPart;
 use crate::commands::Outcome;
 use crate::split_view::SashState;
 
@@ -478,7 +479,7 @@ impl Workbench {
 
     /// The grid's middle row for a window of `viewport`: every part where the grid puts it, inside its card margins,
     /// and the sashes. A changed `workbench.sideBar.location` moves the parts (`onDidChangeConfiguration`).
-    pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, editor: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let status_bar_height = if self.is_status_bar_visible() { self.status_bar_height() } else { 0. };
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - TITLE_BAR_HEIGHT - self.banner_height() - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
@@ -510,19 +511,15 @@ impl Workbench {
             self.layout_view_panes(parts.iter().find(|(part, _)| *part == Part::SideBar).map_or(height, |(_, [_, _, _, h])| *h) - bottom_gap, cx);
         }
         self.sync_tree_views(cx);
-        let mut editor = Some(editor);
         let mut section = div().relative().h(px(height)).flex_none();
         for &(part, rect) in &parts {
             let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
             let content = match part {
-                Part::ActivityBar => self.activity_bar(window, cx),
-                Part::SideBar => {
-                    self.prepare_moved_view_panes(window, cx);
-                    self.side_bar(window, cx)
-                }
-                Part::Editor => editor.take().expect("one editor part"),
-                Part::Panel => self.panel_part(window, cx),
-                Part::AuxiliaryBar => self.auxiliary_bar_part(window, cx),
+                Part::ActivityBar => self.activity_bar(window, cx).into_any_element(),
+                Part::SideBar => self.part_view(CachedPart::Grid(Part::SideBar), cx),
+                Part::Editor => self.part_view(CachedPart::Grid(Part::Editor), cx),
+                Part::Panel => self.part_view(CachedPart::Grid(Part::Panel), cx),
+                Part::AuxiliaryBar => self.auxiliary_bar_part(window, cx).into_any_element(),
             };
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
