@@ -4,6 +4,8 @@
 	"applicationName": "vsrustium",
 	"dataFolderName": ".vsrustium",
 	"darwinBundleIdentifier": "com.rokartur.vsrustium",
+	"linuxDesktopName": "com.rokartur.vsrustium",
+	"linuxIconName": "vsrustium",
 	"urlProtocol": "vsrustium",
 	"updateUrl": "https://github.com/rokartur/vsrustium/releases",
 	"releaseNotesUrl": "https://github.com/rokartur/vsrustium/releases",

@@ -38,6 +38,17 @@ cpSync(realpathSync(Bun.which('bun')!), join(out, 'bun'));
 const shellCommand = readFileSync(join(vscodeSrc, 'resources/linux/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', name).replaceAll('@@PRODNAME@@', product.nameLong);
 mkdirSync(join(out, 'bin'));
 writeFileSync(join(out, 'bin', name), shellCommand, { mode: 0o755 });
+// resources/linux/code.desktop filled as gulpfile.vscode.linux.ts fills it for the deb, but Exec is the command on
+// PATH (bin/<applicationName> linked there): an archive does not know where it is unpacked. The icon is
+// port/AppIcon.png, ictool's 512 px render of port/AppIcon.icon.
+const desktop = readFileSync(join(vscodeSrc, 'resources/linux/code.desktop'), 'utf8')
+	.replaceAll('@@NAME_LONG@@', product.nameLong)
+	.replaceAll('@@DESKTOP_NAME@@', product.linuxDesktopName)
+	.replaceAll('@@NAME@@', name)
+	.replaceAll('@@EXEC@@', name)
+	.replaceAll('@@ICON@@', product.linuxIconName);
+writeFileSync(join(out, `${product.linuxDesktopName}.desktop`), desktop);
+cpSync('port/AppIcon.png', join(out, `${product.linuxIconName}.png`));
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
 
