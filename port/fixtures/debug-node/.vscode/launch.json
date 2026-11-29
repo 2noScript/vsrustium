@@ -23,6 +23,12 @@
 			"request": "launch",
 			"name": "Launch throw.js",
 			"program": "${workspaceFolder}/throw.js"
+		},
+		{
+			"type": "node",
+			"request": "launch",
+			"name": "Launch lazy.js",
+			"program": "${workspaceFolder}/lazy.js"
 		}
 	]
 }

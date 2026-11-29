@@ -65,6 +65,8 @@ pub enum HoverContent {
     /// settingsEditorSettingIndicators.ts' policy indicator: the text, then the "View policy settings" action in the
     /// hover's status bar.
     Policy(String),
+    /// treeView.ts `getHover` of an extension's tree item whose tooltip the host resolves (`$resolve`) when it shows.
+    TreeItem { view: &'static str, handle: String },
 }
 
 /// What the target's hover delegate decides.
@@ -373,8 +375,30 @@ impl Workbench {
         if matches!(target.content, HoverContent::LanguageStatus) {
             self.count_language_status_interaction();
         }
+        if let HoverContent::TreeItem { view, handle } = &target.content {
+            self.resolve_tree_item_hover(view, handle.clone(), target.id.clone(), window, cx);
+        }
         self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default() });
         cx.notify();
+    }
+
+    /// The content computed after `target`'s hover showed replaces its "Loading..." in place; none hides it.
+    pub(super) fn replace_shown_hover(&mut self, target: &gpui::ElementId, content: Option<HoverContent>, window: &Window) {
+        if !self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id == *target) {
+            return;
+        }
+        let Some(content) = content else {
+            self.hovers.shown = None;
+            return;
+        };
+        let text = self.hover_text(&content, window);
+        let shown = self.hovers.shown.as_mut().expect("checked above");
+        shown.text = text;
+        shown.target.content = content.clone();
+        self.hovers.last = Some(shown.target.clone());
+        if let Some(target) = self.hovers.target.as_mut().filter(|target| target.id == shown.target.id) {
+            target.content = content;
+        }
     }
 
     /// The last hover's `textContent`, which hoverAccessibleViews.ts `ExtHoverAccessibleView` reads.
@@ -530,6 +554,7 @@ impl Workbench {
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(title, command, &self.key_context(window)),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
             HoverContent::Update => "Update".into(),
+            HoverContent::TreeItem { .. } => "Loading...".into(),
         }
     }
 
