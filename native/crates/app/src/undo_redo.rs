@@ -189,10 +189,13 @@ impl<E: Split> UndoRedoService<E> {
         self.elements[stack.past.last()?].actual.as_ref()
     }
 
-    /// `getLastElement(resource).label`.
-    #[cfg(test)]
+    /// `getLastElement(resource).label`: none while the stack has a future.
     pub fn last_label(&self, key: &str) -> Option<&str> {
-        Some(&self.elements[self.stacks.get(key)?.past.last()?].label)
+        let stack = self.stacks.get(key)?;
+        if !stack.future.is_empty() {
+            return None;
+        }
+        Some(&self.elements[stack.past.last()?].label)
     }
     /// `getLastElement` to append to (`EditStack._getOrCreateEditStackElement`).
     pub fn last_element_mut(&mut self, key: &str) -> Option<&mut E> {

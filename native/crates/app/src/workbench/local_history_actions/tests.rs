@@ -118,3 +118,18 @@ fn the_timeline_lists_the_entries_and_their_commands_run(cx: &mut TestAppContext
     assert_eq!(sources(), ["First", "Renamed"]);
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+/// workingCopyHistoryTracker.ts `resolveSourceFromUndoRedo`: a save after typing has no source, one after an undo
+/// is named "Undo / Redo".
+#[gpui::test]
+fn a_save_after_an_undo_is_named_after_it(cx: &mut TestAppContext) {
+    let (workbench, cx, file) = open(cx, "undo-source");
+    cx.simulate_input("typed ");
+    run(&workbench, cx, "workbench.action.files.save");
+    run(&workbench, cx, "undo");
+    run(&workbench, cx, "workbench.action.files.save");
+    let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
+    let sources = local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
+    assert_eq!(sources, [None, Some("undoRedo.source".to_owned())]);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}

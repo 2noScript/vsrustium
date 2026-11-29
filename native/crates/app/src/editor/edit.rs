@@ -1075,7 +1075,7 @@ impl OpenEditor {
         }
         let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, selections_before);
         element.append(edits, version_id, self.selections.clone());
-        service.push("Typing".into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
+        service.push(TYPING_LABEL.into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
     }
 
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do
@@ -1362,6 +1362,9 @@ pub fn char_column(line: &str, utf16: usize) -> usize {
     }
     line.chars().count()
 }
+
+/// editStack.ts: the label of the elements a model's own edits push, the ones of code `undoredo.textBufferEdit`.
+pub const TYPING_LABEL: &str = "Typing";
 
 pub fn utf16_column(line: &str, column: usize) -> usize {
     line.chars().take(column).map(char::len_utf16).sum()
