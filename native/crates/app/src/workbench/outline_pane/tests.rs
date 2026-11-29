@@ -344,6 +344,8 @@ fn a_custom_text_editor_s_navigation_drives_the_outline(cx: &mut TestAppContext)
     let range = |start: (usize, usize), end: (usize, usize)| json!({ "startLineNumber": start.0, "startColumn": start.1, "endLineNumber": end.0, "endColumn": end.1 });
     let ltr = |start: (usize, usize), end: (usize, usize)| json!({ "selectionStartLineNumber": start.0, "selectionStartColumn": start.1, "positionLineNumber": end.0, "positionColumn": end.1 });
     assert_eq!(reveal.args, [handle.clone(), range((4, 7), (4, 7)), ltr((4, 7), (4, 7)), json!(false)]);
+    let head = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    assert_eq!((head.line, head.column), (0, 0), "options.selection leaves the text editor under the panel alone");
     let symbols = messages.into_iter().find(|message| message.method == "$provideDocumentSymbols").expect("the outline asks once the navigation resolved");
     let symbol_range = |start: usize, end: usize| json!({ "startLineNumber": start, "startColumn": 1, "endLineNumber": end, "endColumn": 20 });
     let name = |line: usize, column: usize| json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column + 1 });

@@ -688,7 +688,10 @@ impl Workbench {
             panel.find_enabled = find_enabled;
         }
         if text {
-            self.try_show_text_document(resource, options, window, cx)?;
+            // The selection goes to the panel (`$revealCustomTextEditorRange`), not to the text model under it.
+            let mut options = options.clone();
+            options["selection"] = Value::Null;
+            self.try_show_text_document(resource, &options, window, cx)?;
         } else {
             // editorResolverService.ts `moveExistingEditorForResource`: a singleton editor in another group moves here.
             let (group, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
