@@ -6,9 +6,6 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 
 ## Now
 
-Session e868a7f6 (worktree `gaps-workbench`, branch `port-gaps-workbench`), row `platform/hover` and `workbench/services/layout`:
-- [ ] An editor window's title bar toolbars (compact mode, always on top, editor actions) as tab stops (`platform/hover`)
-
 ## Decisions waiting on Artur
 
 - [ ] Merge gate additions: `/skill:retro` and a window-open check (count of app windows, not only "process alive").
@@ -26,8 +23,8 @@ Class 3, the port already has what the comment waits for:
 - [ ] inline_progress.rs:2 room via injected text (editor/contrib/inlineProgress) M
 
 Class 3, behavior gaps:
-- [ ] editor_view.rs:2147 drag select outside the lines, by word and line (editor/browser) M
-- [ ] Mouse selection (mouseHandler.ts, editor/browser) M: four clicks select all; double click picks the word through WordOperations.word, not `word_at`; `editor.doubleClickSelectsBlock` (default true); Alt + double click drag selects the word under the pointer on each move. Plan in /tmp/audit-editor-handoff-pause.md.
+- [x] editor_view.rs:2147 drag select outside the lines, by word and line (editor/browser) M
+- [x] Mouse selection (mouseHandler.ts, editor/browser) M: four clicks select all; double click picks the word through WordOperations.word, not `word_at`; `editor.doubleClickSelectsBlock` (default true); Alt + double click drag selects the word under the pointer on each move.
 - [ ] clipboard.rs:298, word_wrap.rs:138 wide chars as two columns, full-width advance (editor/common, editor/browser) L
 - [ ] text_input.rs:194 IME candidate window placement and multi-line; :262 caret in marked text (editor/browser) M
 - [ ] injected_text.rs:4 cursor stops after injections L; :35 tab stops S (editor/contrib/inlayHints)
@@ -111,7 +108,7 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 - [ ] workbench/services/workspaces: workspace_editing.rs:243 window reopens in place L; :379 S
 - [ ] workbench/contrib/url: opener.rs:268 fromWorkspace S
 - [ ] workbench/services/preferences: side-by-side editor type for custom editors and media, copied/reopened opens as primary, host sees primary only M
-- [ ] Callers landed, port now: unsupported_settings.rs:116 (remote part class 4); welcome_page.rs:148, :1405; url_handlers.rs:49; search_editor_view.rs:270; menubar.rs:193 (Check for Updates, Switch Window, Always on Top: port if GPUI sets window level, else class 2 naming the API) S each
+- [ ] Callers landed, port now: welcome_page.rs:1426 (`onView:` for panel and auxiliary bar views) S
 - [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; walkthrough_part.rs:324; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; language_status.rs:525; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; welcome_page.rs:207, :1469; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
 - [ ] Large: modal_editor_group.rs:25 and keybindings_editor_view.rs:1009 editor pane registry; references_peek.rs:67 embedded editor preview; terminal_editor.rs:249 panel terminal persistence; extension_editor.rs:485 feature tables; proxy_auth.rs:48 proxy login dialog
 - [ ] Need hover.rs (after the item-focus session): hover.rs:720; language_status.rs:243, :294

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
+use files::watcher::{Change, ChangeType};
 use futures::channel::oneshot;
 use gpui::{Context, Div, Styled, Task, Window, div, prelude::FluentBuilder, px};
 use search::ripgrep::Cancellation;
@@ -16,7 +17,7 @@ use super::Workbench;
 use super::search_view::SearchField;
 use crate::commands::Outcome;
 use crate::host_sync::SearchTab;
-use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column, visible_column};
+use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, OpenError, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column, visible_column};
 use crate::search_editor::{
     SearchConfiguration, TextRange, adjacent_match, parse_serialized_search_editor, result_block_lines, search_editor_name, serialize_search_configuration,
     serialize_search_result_for_editor, suggest_file_name,
@@ -244,11 +245,15 @@ impl Workbench {
     /// model's path.
     fn open_search_editor(&mut self, config: SearchConfiguration, text: String, backing_file: Option<PathBuf>, preview: bool) -> PathBuf {
         let path = (1..).map(|n| PathBuf::from(format!("/{n}"))).find(|path| !self.search_editors.contains_key(path)).expect("a free name");
-        let document = TextDocument::from_text(SEARCH_EDITOR_SCHEME, &path, &text, "utf8".into(), Some("search-result"), &self.languages, &self.settings.lock().unwrap());
+        let document = self.search_editor_document(&path, &text);
         self.leave_locked_group(SEARCH_EDITOR_SCHEME, &path);
         self.editors.open(document, preview);
         self.search_editors.insert(path.clone(), SearchEditor { config, match_ranges: Vec::new(), backing_file, cancellation: None, run: None });
         path
+    }
+
+    fn search_editor_document(&self, path: &Path, text: &str) -> TextDocument {
+        TextDocument::from_text(SEARCH_EDITOR_SCHEME, path, text, "utf8".into(), Some("search-result"), &self.languages, &self.settings.lock().unwrap())
     }
 
     /// The `*.code-search` editor resolver (`getOrMakeSearchEditorInput` from `existingFile`): the search editor of
@@ -264,19 +269,57 @@ impl Workbench {
                 }
             }
             None => {
-                let parsed = std::fs::read_to_string(&file).map_err(|error| error.to_string()).and_then(|text| parse_serialized_search_editor(&text));
-                let (config, text) = match parsed {
-                    Ok(parsed) => parsed,
-                    // shortcut: a read error is logged, not shown as the reference's editor error placeholder.
-                    Err(error) => return eprintln!("opening {}: {error}", file.display()),
+                let (config, text, open_error) = match read_search_editor_file(&file) {
+                    Ok((config, text)) => (config, text, None),
+                    Err(error) => (SearchConfiguration::default(), String::new(), Some(error)),
                 };
                 self.open_search_editor(config, text, Some(file), !pinned);
+                self.editors.active_mut().expect("just opened").document_mut().open_error = open_error;
             }
         }
         self.editors_changed(cx);
+        let failed = self.editors.active().is_some_and(|editor| editor.document().open_error.is_some());
         match pinned {
+            // The error placeholder takes the editor's focus.
+            true if failed => window.focus(&self.editor_focus, cx),
             true => self.focus_search_editor_input(SearchField::Query, false, window, cx),
             false => window.focus(&self.explorer.focus, cx),
+        }
+    }
+
+    /// ErrorPlaceholderEditor's Try Again, and its reload once a missing backing file is added: the search editor of
+    /// `path` reads its `.code-search` file again.
+    pub(super) fn reopen_search_editor_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(SEARCH_EDITOR_SCHEME, path)) else { return };
+        let editor = self.search_editors.get_mut(path).expect("an open search editor has its state");
+        let file = editor.backing_file.clone().expect("only a file's search editor fails to open");
+        let document = match read_search_editor_file(&file) {
+            Ok((config, text)) => {
+                editor.config = config;
+                self.search_editor_document(path, &text)
+            }
+            Err(error) => TextDocument { open_error: Some(error), ..self.search_editor_document(path, "") },
+        };
+        if self.search_editor_widget.path.as_deref() == Some(path) {
+            self.search_editor_widget.path = None;
+        }
+        self.editors.reload(index, document);
+        self.search_editor_label_changed();
+        self.editors_changed(cx);
+        cx.notify();
+    }
+
+    /// editorPlaceholder.ts: a search editor whose backing file was missing reopens once the file is added or updated.
+    pub(super) fn search_editor_files_changed(&mut self, changes: &[Change], cx: &mut Context<Self>) {
+        for change in changes.iter().filter(|change| matches!(change.kind, ChangeType::Added | ChangeType::Updated)) {
+            let missing = self.search_editors.iter().find(|(path, editor)| {
+                editor.backing_file.as_ref() == Some(&change.path)
+                    && self.editors.model(SEARCH_EDITOR_SCHEME, path).is_some_and(|model| model.document().open_error == Some(OpenError::NotFound))
+            });
+            if let Some((path, _)) = missing {
+                let path = path.clone();
+                self.reopen_search_editor_file(&path, cx);
+            }
         }
     }
 
@@ -580,6 +623,21 @@ impl Workbench {
         self.editors.active_mut().expect("checked above").set_selections(vec![Selection::caret(Position::new(index, column))]);
         drop(self.execute_command(command, Vec::new(), window, cx));
     }
+}
+
+/// `parseSavedSearchEditor`: the configuration and results saved in `file`, or the error its editor shows.
+fn read_search_editor_file(file: &Path) -> Result<(SearchConfiguration, String), OpenError> {
+    let text = std::fs::read_to_string(file).map_err(|error| {
+        eprintln!("opening {}: {error}", file.display());
+        match error.kind() {
+            std::io::ErrorKind::NotFound => OpenError::NotFound,
+            _ => OpenError::Failed,
+        }
+    })?;
+    parse_serialized_search_editor(&text).map_err(|error| {
+        eprintln!("opening {}: {error}", file.display());
+        OpenError::Failed
+    })
 }
 
 /// searchEditor.ts `FILE_LINE_REGEX`: `^(\S.*):$`.

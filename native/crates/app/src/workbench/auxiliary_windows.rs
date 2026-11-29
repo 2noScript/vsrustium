@@ -464,7 +464,7 @@ impl Workbench {
 
     /// An editor window's `MenuId.LayoutControlMenu` items: Turn On/Off Compact Mode (auxiliaryEditorPart.ts, order 0)
     /// and Turn On/Off Always on Top (windowActions.ts, order 1).
-    pub(super) fn editor_window_title_actions(&self, state: EditorWindowTitle, foreground: Rgba, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    pub(super) fn editor_window_title_actions(&self, state: EditorWindowTitle, foreground: Rgba, cx: &mut Context<Self>) -> [(&'static str, gpui::Stateful<gpui::Div>); 2] {
         let compact = match state.compact {
             true => ("screen-normal", "Turn Off Compact Mode", "workbench.action.disableCompactAuxiliaryWindow"),
             false => ("screen-full", "Turn On Compact Mode", "workbench.action.enableCompactAuxiliaryWindow"),
@@ -474,12 +474,13 @@ impl Workbench {
             false => ("pin", "Turn On Always on Top", "workbench.action.enableWindowAlwaysOnTop"),
         };
         [compact, always_on_top].map(|(icon, title, command)| {
-            self.icon(icon, 22., 16., foreground)
+            let action = self
+                .icon(icon, 22., 16., foreground)
                 .id(command)
                 .cursor_pointer()
                 .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
-                .child(self.action_hover(title, command, HoverOptions::instant()))
-                .into_any_element()
+                .child(self.action_hover(title, command, HoverOptions::instant()));
+            (command, action)
         })
     }
 

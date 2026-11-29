@@ -10,6 +10,7 @@ use crate::languages::Languages;
 use crate::menus::MenuAction;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::editor_view::MouseDown;
 
 fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -307,22 +308,76 @@ fn gutter_presses_select_whole_lines_and_drags_extend_them(cx: &mut TestAppConte
     });
     let selections = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
     let none = gpui::Modifiers::none();
-    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(1, none, cx));
+    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(1, none, false, true, cx));
     assert_eq!(selections(cx), [Selection { anchor: Position::new(1, 0), head: Position::new(2, 0) }]);
-    workbench.update(cx, |workbench, cx| workbench.gutter_line_select_drag(3, cx));
+    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(3, none, true, true, cx));
     assert_eq!(selections(cx), [Selection { anchor: Position::new(1, 0), head: Position::new(3, 4) }], "the last line ends at its end");
-    workbench.update(cx, |workbench, cx| workbench.gutter_line_select_drag(0, cx));
+    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(0, none, true, true, cx));
     assert_eq!(selections(cx), [Selection { anchor: Position::new(2, 0), head: Position::new(0, 0) }], "above, from the entering line's end");
-    workbench.update(cx, |workbench, _| workbench.line_select_start = None);
     let alt = gpui::Modifiers { alt: true, ..none };
-    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(3, alt, cx));
+    workbench.update(cx, |workbench, cx| workbench.gutter_line_select(3, alt, false, true, cx));
     assert_eq!(selections(cx).len(), 2, "Alt adds a cursor selecting the line");
     let shift = gpui::Modifiers { shift: true, ..none };
     workbench.update(cx, |workbench, cx| {
         workbench.editors.active_mut().unwrap().set_selections(vec![Selection::caret(Position::new(0, 2))]);
-        workbench.gutter_line_select(2, shift, cx);
+        workbench.gutter_line_select(2, shift, true, true, cx);
     });
     assert_eq!(selections(cx), [Selection { anchor: Position::new(0, 2), head: Position::new(3, 0) }], "Shift extends from the cursor");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn text_clicks_select_words_lines_and_everything_and_drags_go_on_by_them(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("text-click-select", &["a.txt"], cx);
+    let selections = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
+    let press = |line: usize, visible: f32, count: usize, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.selecting_text = Some(MouseDown { count, on_gutter: false });
+            workbench.click_text(line, visible, gpui::Modifiers::none(), false, count, cx);
+        });
+    };
+    let drag = |line: usize, visible: f32, cx: &mut VisualTestContext| workbench.update(cx, |workbench, cx| workbench.drag_select(line, visible, gpui::Modifiers::none(), cx));
+    press(0, 2., 4, cx);
+    assert_eq!(selections(cx), [Selection { anchor: Position::new(0, 0), head: Position::new(1, 11) }], "four clicks select everything");
+    press(0, 7., 2, cx);
+    assert_eq!(selections(cx), [Selection { anchor: Position::new(0, 6), head: Position::new(0, 11) }]);
+    drag(1, 1., cx);
+    assert_eq!(selections(cx), [Selection { anchor: Position::new(0, 6), head: Position::new(1, 6) }], "a double click's drag goes by words");
+    press(1, 2., 3, cx);
+    drag(0, 2., cx);
+    assert_eq!(selections(cx), [Selection { anchor: Position::new(1, 11), head: Position::new(0, 0) }], "a triple click's drag goes by lines");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_selecting_drag_below_the_editor_scrolls_and_selects_to_the_bottom_line(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("drag-scroll", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let text = (0..300).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
+        let edit = (Position::new(0, 0), Position::new(1, 11), text, false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    let viewport = workbench.read_with(cx, |workbench, _| workbench.editors.viewport);
+    assert!(viewport.height > 0., "the editor laid out");
+    workbench.update(cx, |workbench, cx| {
+        workbench.selecting_text = Some(MouseDown { count: 1, on_gutter: false });
+        workbench.click_text(0, 0., gpui::Modifiers::none(), false, 1, cx);
+        let below = point(px(3. * viewport.char_width), px(viewport.height + 50.));
+        workbench.drag_select_moved(point(px(0.), px(0.)), viewport.height, (0., viewport.width), below, gpui::Modifiers::none(), cx);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(workbench.update(cx, |workbench, cx| workbench.drag_scroll_frame(cx)));
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let bottom = editor.visible_lines(viewport).end - 1;
+        assert!(editor.scroll.top > 0., "the drag scrolls down");
+        assert_eq!(editor.selections, [Selection { anchor: Position::new(0, 0), head: Position::new(bottom, 3) }], "to the pointer's column on the bottom line");
+    });
+    workbench.update(cx, |workbench, cx| {
+        workbench.selecting_text = None;
+        assert!(!workbench.drag_scroll_frame(cx), "a release ends the scrolling");
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
