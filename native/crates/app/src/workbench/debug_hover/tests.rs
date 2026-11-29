@@ -183,3 +183,58 @@ fn a_provider_range_without_an_expression_evaluates_the_range_text(cx: &mut Test
     assert_eq!(shown(&workbench, cx).map(|(range, value, _)| (range.start, range.end, value)), Some((9, 16, "3".to_owned())));
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+/// debugHover.ts `layoutTree` in a 600px editor: the rows plus the 10px scrollbar, at most 55% of the editor, and at
+/// most the hovered line's top less the 22px page padding unless the line is under the tree's top.
+#[test]
+fn the_tree_height_keeps_an_above_hover_off_the_hovered_line() {
+    assert_eq!(tree_height(600., 3, 400.), 64.);
+    assert_eq!(tree_height(600., 100, 400.), 330.);
+    assert_eq!(tree_height(600., 100, 200.), 178.);
+    assert_eq!(tree_height(600., 100, 19.), 330.);
+}
+
+/// The focused tree takes the list keys: Down focuses the first row, Right expands it and then enters it, Left goes
+/// back and collapses, a typed name focuses its row, End and Home jump, Enter selects, and Escape clears the
+/// selection before it hides the hover.
+#[gpui::test]
+fn the_focused_tree_moves_with_the_list_keys(cx: &mut TestAppContext) {
+    let file = temp_file("keys", "function f(obj) {\n  return obj;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 10))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
+    let children = json!({ "variables": [{ "name": "alpha", "value": "Object", "variablesReference": 8 }, { "name": "beta", "value": "2" }, { "name": "gamma", "value": "3" }] });
+    respond(&workbench, &host, &[("variables", children)], cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_hover_focus, cx));
+    let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.debug_hover.focused.clone(), workbench.debug_hover.expanded.len(), workbench.debug_hover.selected.clone()));
+    let some = |key: &str| Some(key.to_owned());
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.parent().unwrap().join("keybindings.json")));
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(state(cx), (some("hover/alpha"), 0, None));
+    cx.simulate_keystrokes("right");
+    assert_eq!(state(cx), (some("hover/alpha"), 1, None));
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "x", "value": "1" }] }))], cx);
+    cx.simulate_keystrokes("right");
+    assert_eq!(state(cx), (some("hover/alpha/x"), 1, None));
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), (some("hover/alpha"), 1, None));
+    cx.simulate_keystrokes("left");
+    assert_eq!(state(cx), (some("hover/alpha"), 0, None));
+    cx.simulate_keystrokes("g");
+    assert_eq!(state(cx), (some("hover/gamma"), 0, None));
+    cx.simulate_keystrokes("home");
+    assert_eq!(state(cx), (some("hover/alpha"), 0, None));
+    cx.simulate_keystrokes("end enter");
+    assert_eq!(state(cx), (some("hover/gamma"), 0, some("hover/gamma")));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx).2, None);
+    assert!(shown(&workbench, cx).is_some(), "the first Escape only clears the selection");
+    cx.simulate_keystrokes("escape");
+    assert!(shown(&workbench, cx).is_none());
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
