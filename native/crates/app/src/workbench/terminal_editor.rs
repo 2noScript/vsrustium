@@ -118,7 +118,7 @@ impl Workbench {
     }
 
     /// terminalEditorService.ts `openEditor`.
-    fn open_terminal_editor(&mut self, id: u32, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_terminal_editor(&mut self, id: u32, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
         let path = terminal_editor_path(id);
         match target {
             EditorTarget::Active => self.leave_locked_group(TERMINAL_EDITOR_SCHEME, &path),
