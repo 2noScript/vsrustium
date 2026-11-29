@@ -9,7 +9,7 @@ use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, StrikethroughStyle
 use serde_json::{Map, Value, json};
 use textmate::{Grammar, State, Token};
 
-use crate::brackets::{BracketGuide, BracketGuideOptions, BracketRange, DocumentBrackets, LineBracket, Span, line_brackets};
+use crate::brackets::{BracketCache, BracketGuide, BracketGuideOptions, BracketRange, DocumentBrackets, Span, line_brackets};
 use crate::languages::Languages;
 use crate::theme::{Theme, ThemeKind};
 
@@ -103,10 +103,9 @@ struct TokenStore {
     tokens: Vec<Vec<Token>>,
     end_states: Vec<Option<State>>,
     invalid: InvalidLines,
-    /// Each line's brackets under the drawing theme, and under the empty theme `pairs` reads, until its text or
-    /// tokens change.
-    brackets: Vec<Option<Vec<LineBracket>>>,
-    plain_brackets: Vec<Option<Vec<LineBracket>>>,
+    /// The brackets under the drawing theme, and under the empty theme `pairs` reads.
+    brackets: BracketCache,
+    plain_brackets: BracketCache,
     /// abstractSyntaxTokenBackend.ts `AttachedViewHandler._computedLineRanges`: the lines in view last tokenized, and
     /// whether their tokens were guessed.
     viewport: Option<(usize, usize, bool)>,
@@ -119,8 +118,8 @@ impl TokenStore {
         self.end_states = vec![None; line_count];
         self.invalid = InvalidLines::default();
         self.invalid.add_range(0..line_count);
-        self.brackets = vec![None; line_count];
-        self.plain_brackets = vec![None; line_count];
+        self.brackets = BracketCache::new(line_count);
+        self.plain_brackets = BracketCache::new(line_count);
         self.viewport = None;
     }
 
@@ -154,7 +153,7 @@ impl Tokenization {
         let colors = bracket_colors(theme);
         let unexpected = theme.color("editorBracketHighlight.unexpectedBracket.foreground").map(Hsla::from);
         let mut colored = Vec::new();
-        for bracket in &brackets.lines[index] {
+        for bracket in brackets.line(index) {
             // An undefined color leaves the CSS rule invalid, so the token color stays.
             let color = if bracket.invalid { unexpected } else { colors.get((bracket.level % 30) as usize % colors.len().max(1)).copied() };
             if let Some(color) = color {
@@ -215,7 +214,7 @@ impl Tokenization {
             previous = Some(style);
             start = token.end;
         }
-        for bracket in &brackets.lines[index] {
+        for bracket in brackets.line(index) {
             starts.extend([bracket.range.start, bracket.range.end]);
         }
         starts.retain(|&start| start < lines[index].len() || start == 0);
@@ -307,7 +306,8 @@ impl Tokenization {
     pub fn matching_bracket_up(&self, languages: &Languages, lines: &[String], language: &str, close: &str, line: usize, offset: usize) -> Option<usize> {
         let config = languages.brackets.get(language)?;
         let brackets = self.pairs(languages, lines, language);
-        let pair = brackets.pairs.iter().rev().find(|pair| {
+        let pairs = brackets.pairs_in((line, offset), (line, offset));
+        let pair = pairs.iter().rev().find(|pair| {
             let (open_line, open_range) = &pair.open;
             let starts_before = (*open_line, open_range.start) <= (line, offset);
             let ends_after = pair.end >= (line, offset);
@@ -317,24 +317,17 @@ impl Tokenization {
     }
 
     /// The bracket pairs of the document in `language`, also without a grammar.
-    // shortcut: pairs all lines' brackets per call, where upstream queries its incremental bracket tree.
     pub fn pairs(&self, languages: &Languages, lines: &[String], language: &str) -> DocumentBrackets {
-        if self.grammar.is_some() {
-            return self.document_brackets(&textmate::Theme::new(&[]), languages, lines, true);
-        }
-        // nullTokenize: one Other token over each line, in the model's language.
-        let style = textmate::Style { font_style: 0, foreground: 0, background: 0 };
-        let spans: Vec<_> = lines.iter().map(|text| (text.as_str(), vec![Span { end: text.len(), language, token_type: textmate::StandardTokenType::Other, balanced_brackets: true, style }])).collect();
-        DocumentBrackets::new(&spans, &languages.brackets)
+        self.document_brackets(&textmate::Theme::new(&[]), languages, lines, language, true)
     }
 
     /// `bracket_guides` of lines `range` over the pairs the brackets were colored with, or `pairs` without a grammar.
     #[allow(clippy::too_many_arguments)]
     pub fn bracket_guides(&self, theme: &Theme, languages: &Languages, lines: &[String], language: &str, tab_size: usize, range: Range<usize>, cursor: Option<(usize, usize)>, options: &BracketGuideOptions) -> Vec<Vec<BracketGuide>> {
         if self.grammar.is_some() {
-            return crate::brackets::bracket_guides(&self.brackets(theme, languages, lines).pairs, lines, tab_size, range, cursor, options);
+            return crate::brackets::bracket_guides(&self.brackets(theme, languages, lines).pairs_in_lines(range.clone()), lines, tab_size, range, cursor, options);
         }
-        crate::brackets::bracket_guides(&self.pairs(languages, lines, language).pairs, lines, tab_size, range, cursor, options)
+        crate::brackets::bracket_guides(&self.pairs(languages, lines, language).pairs_in_lines(range.clone()), lines, tab_size, range, cursor, options)
     }
 
     /// `BracketMatchingController` with `editor.matchBrackets` "always": the pair whose bracket touches
@@ -344,18 +337,15 @@ impl Tokenization {
         let brackets = self.brackets(theme, languages, lines);
         let (line, column) = cursor;
         let offset = lines[line].char_indices().nth(column).map_or(lines[line].len(), |(offset, _)| offset);
-        let owned = |[open, close]: [&BracketRange; 2]| [open.clone(), close.clone()];
         match brackets.match_bracket(line, offset) {
-            Some(pair) => Some((owned(pair), true)),
-            None => brackets.enclosing_brackets(line, offset).map(|pair| (owned(pair), false)),
+            Some(pair) => Some((pair, true)),
+            None => brackets.enclosing_brackets(line, offset).map(|pair| (pair, false)),
         }
     }
 
     /// `acceptChange` after an edit that replaced lines `start..=end` by `new_line_count` lines: their end states
     /// are untrusted, the last one kept to compare with; the first line keeps its stale tokens, the others have none
-    /// until tokenized. The bracket pairs are dropped.
-    // shortcut: pairs the brackets of all lines again (6.5 ms for 78k brackets), where upstream's BracketPairsTree reuses
-    // the unchanged nodes; upgrade when the typing_latency_on_a_large_file gate fails on the pairing.
+    /// until tokenized. The bracket tree is parsed again on its next read, reusing the nodes the edit left.
     pub fn accept_edit(&mut self, start: usize, end: usize, new_line_count: usize) {
         self.brackets = OnceCell::new();
         let store = self.lines.get_mut();
@@ -366,8 +356,8 @@ impl Tokenization {
         store.tokens.splice(start + 1..=end, (1..new_line_count).map(|_| Vec::new()));
         store.end_states.splice(start..end, (1..new_line_count).map(|_| None));
         store.invalid.add_range_and_resize(start..end + 1, new_line_count);
-        store.brackets.splice(start..=end, (0..new_line_count).map(|_| None));
-        store.plain_brackets.splice(start..=end, (0..new_line_count).map(|_| None));
+        store.brackets.accept_edit(start, end, new_line_count);
+        store.plain_brackets.accept_edit(start, end, new_line_count);
     }
 
     /// tokenization.ts `ForceRetokenizeAction`: `resetTokenization`, then `forceTokenization` of every line.
@@ -392,41 +382,45 @@ impl Tokenization {
     /// The bracket pairs hold token styles of the theme they were paired under.
     pub fn theme_changed(&mut self) {
         self.brackets = OnceCell::new();
-        self.lines.get_mut().brackets.fill(None);
+        let store = self.lines.get_mut();
+        store.brackets = BracketCache::new(store.tokens.len());
     }
 
     fn brackets(&self, theme: &Theme, languages: &Languages, lines: &[String]) -> &DocumentBrackets {
-        self.brackets.get_or_init(|| self.document_brackets(&theme.tokens, languages, lines, false))
+        self.brackets.get_or_init(|| self.document_brackets(&theme.tokens, languages, lines, "", false))
     }
 
     /// The bracket pairs over the tokens as they are, as bracketPairsTree.ts reads the token store while the background
     /// tokenizer runs: a line not tokenized yet holds no brackets. The lines an edit left untrusted are tokenized first,
     /// `BRACKET_TOKENIZE_LINES` at most, so the edited line's brackets count. Only lines whose text or tokens changed
-    /// are read again; `plain` picks the brackets under the empty theme.
-    fn document_brackets(&self, theme: &textmate::Theme, languages: &Languages, lines: &[String], plain: bool) -> DocumentBrackets {
-        self.tokenize_for(lines, Duration::MAX, BRACKET_TOKENIZE_LINES);
-        let mut store = self.synced(lines);
-        let store = &mut *store;
-        let cache = if plain { &mut store.plain_brackets } else { &mut store.brackets };
-        for ((text, tokens), brackets) in lines.iter().zip(&store.tokens).zip(cache.iter_mut()) {
-            if brackets.is_some() {
-                continue;
-            }
-            let spans: Vec<_> = tokens
-                .iter()
-                .map(|token| Span {
-                    end: token.end,
-                    language: token.scopes.language.as_deref().unwrap_or_default(),
-                    token_type: token.token_type,
-                    balanced_brackets: token.balanced_brackets,
-                    style: theme.style(&token.scopes),
-                })
-                .collect();
-            *brackets = Some(line_brackets(text, &spans, &languages.brackets));
+    /// are read again; `plain` picks the brackets under the empty theme. Without a grammar each line is one `Other`
+    /// token in `language` (`nullTokenize`).
+    fn document_brackets(&self, theme: &textmate::Theme, languages: &Languages, lines: &[String], language: &str, plain: bool) -> DocumentBrackets {
+        if self.grammar.is_some() {
+            self.tokenize_for(lines, Duration::MAX, BRACKET_TOKENIZE_LINES);
         }
-        let found: Vec<_> = cache.iter().map(|brackets| brackets.as_deref().expect("every line's brackets were just read")).collect();
-        let document_end = lines.last().map_or((0, 0), |text| (lines.len() - 1, text.len()));
-        DocumentBrackets::from_lines(&found, document_end)
+        let mut store = self.synced(lines);
+        let TokenStore { tokens, brackets, plain_brackets, .. } = &mut *store;
+        let cache = if plain { plain_brackets } else { brackets };
+        cache.document(lines, |index| {
+            let spans: Vec<_> = match self.grammar {
+                Some(_) => tokens[index]
+                    .iter()
+                    .map(|token| Span {
+                        end: token.end,
+                        language: token.scopes.language.as_deref().unwrap_or_default(),
+                        token_type: token.token_type,
+                        balanced_brackets: token.balanced_brackets,
+                        style: theme.style(&token.scopes),
+                    })
+                    .collect(),
+                None => {
+                    let style = textmate::Style { font_style: 0, foreground: 0, background: 0 };
+                    vec![Span { end: lines[index].len(), language, token_type: textmate::StandardTokenType::Other, balanced_brackets: true, style }]
+                }
+            };
+            line_brackets(&lines[index], &spans, &languages.brackets)
+        })
     }
 
     /// tokenizerSyntaxTokenBackend.ts `refreshRange` for lines `first..=last` in view, once per range
@@ -460,8 +454,8 @@ impl Tokenization {
         for line in first..=last {
             let (tokens, end_state) = tokenize_text(grammar, lines, line, state.as_ref());
             store.tokens[line] = tokens;
-            store.brackets[line] = None;
-            store.plain_brackets[line] = None;
+            store.brackets.lines[line] = None;
+            store.plain_brackets.lines[line] = None;
             state = Some(end_state);
         }
         store.invalid.add_range(first..last + 1);
@@ -542,8 +536,8 @@ impl Tokenization {
         };
         let (tokens, state) = tokenize_text(grammar, lines, line, previous);
         store.tokens[line] = tokens;
-        store.brackets[line] = None;
-        store.plain_brackets[line] = None;
+        store.brackets.lines[line] = None;
+        store.plain_brackets.lines[line] = None;
         store.set_end_state(line, state);
     }
 }
@@ -775,13 +769,13 @@ mod tests {
         let languages = Languages::new(&extensions);
         let mut lines: Vec<String> = ["f(1);", "g(2);"].map(String::from).into();
         let mut tokens = Tokenization::new(languages.grammars.grammar("typescript"));
-        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs.len(), 2);
+        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs_in_lines(0..lines.len()).len(), 2);
         lines[0] = "f((1);".into();
         tokens.accept_edit(0, 0, 1);
-        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs.len(), 3);
+        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs_in_lines(0..lines.len()).len(), 3);
         lines[0] = "/* f(1);".into();
         tokens.accept_edit(0, 0, 1);
-        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs.len(), 0, "the comment opened above hides line 2's brackets");
+        assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs_in_lines(0..lines.len()).len(), 0, "the comment opened above hides line 2's brackets");
     }
 
     /// Typing latency on a 52k-line TypeScript file (textModel.ts repeated): the median per edit of one typed char

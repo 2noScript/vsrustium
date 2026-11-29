@@ -27,7 +27,7 @@ fn word_pattern<'a>(editor: &OpenEditor, languages: &'a Languages) -> Option<&'a
 }
 
 fn brackets_of(editor: &OpenEditor, languages: &Languages) -> Vec<PairBracket> {
-    editor.document().tokens.pairs(languages, &editor.document().lines, &editor.document().language_id).brackets
+    editor.document().tokens.pairs(languages, &editor.document().lines, &editor.document().language_id).pair_brackets()
 }
 
 /// `assertGetRangesToPosition`: `expected` lists the outermost range first.

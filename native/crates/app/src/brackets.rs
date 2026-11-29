@@ -2,12 +2,22 @@
 //! tokenizer over the TextMate tokens (tokenizer.ts), the pair parser (parser.ts) and the nesting levels
 //! `collectBrackets` hands to the decoration provider (bracketPairsTree.ts).
 
+mod edits;
+mod ids;
+mod length;
+mod tree;
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use serde_json::Value;
 use textmate::{StandardTokenType, Style};
+
+use edits::{TextEditInfo, combine_text_edit_infos};
+use ids::BracketIds;
+use length::Length;
+use tree::Node;
 
 /// The brackets of one language: `LanguageBracketsConfiguration` turned into `BracketTokens`.
 pub struct LanguageBrackets {
@@ -19,10 +29,12 @@ struct BracketToken {
     opening: bool,
     /// `languageId:::text` of the bracket, or of the first opening bracket a closing one closes.
     id: String,
+    /// The key of `id`.
+    key: usize,
     /// The opening brackets this one opens or closes.
-    ids: Vec<String>,
+    ids: BracketIds,
     /// The opening brackets a closing one closes as a colorized pair.
-    colorized_openings: Vec<String>,
+    colorized_openings: BracketIds,
 }
 
 impl LanguageBrackets {
@@ -57,10 +69,12 @@ impl LanguageBrackets {
         }
         let mut tokens = HashMap::new();
         for open in openings {
-            tokens.insert(open.to_string(), Arc::new(BracketToken { opening: true, id: id(open), ids: vec![id(open)], colorized_openings: Vec::new() }));
+            let token = BracketToken { opening: true, id: id(open), key: ids::key(&id(open)), ids: BracketIds::of(&[id(open)]), colorized_openings: BracketIds::EMPTY };
+            tokens.insert(open.to_string(), Arc::new(token));
         }
         for (close, opened, colorized_openings) in closings {
-            tokens.insert(close.to_string(), Arc::new(BracketToken { opening: false, id: opened[0].clone(), ids: opened, colorized_openings }));
+            let token = BracketToken { opening: false, id: opened[0].clone(), key: ids::key(&opened[0]), ids: BracketIds::of(&opened), colorized_openings: BracketIds::of(&colorized_openings) };
+            tokens.insert(close.to_string(), Arc::new(token));
         }
         let mut texts: Vec<&String> = tokens.keys().collect();
         texts.sort();
@@ -80,7 +94,7 @@ impl LanguageBrackets {
     /// `ClosingBracketKind.closes`: `close` is a closing bracket of the opening bracket `open`.
     pub fn closes(&self, close: &str, open: &str) -> bool {
         let (Some(close), Some(open)) = (self.token(close), self.token(open)) else { return false };
-        !close.opening && close.ids.contains(&open.id)
+        !close.opening && close.ids.has(open.key)
     }
 
     /// `text.replace(getBracketRegExp({ global: true }), '')`: the text without any bracket.
@@ -173,83 +187,136 @@ pub struct PairBracket {
     pub key: String,
 }
 
-/// The brackets of a whole document: the colorized brackets of each line
-/// (`getBracketsInRange(range, true)`), every pair, outer pairs first (`getBracketPairsInRange`), and
-/// every bracket of a pair in document order (`getFirstBracketAfter`/`Before` skip unexpected closings).
-#[derive(Default)]
+/// The bracket tree of a document (bracketPairsTree.ts): the colorized brackets of a line
+/// (`getBracketsInRange(range, true)`), the pairs that touch a range, outer pairs first (`getBracketPairsInRange`),
+/// and every bracket of a pair in document order (`getFirstBracketAfter`/`Before` skip unexpected closings).
+#[derive(Clone)]
 pub struct DocumentBrackets {
-    pub lines: Vec<Vec<Bracket>>,
-    pub pairs: Vec<Pair>,
-    pub brackets: Vec<PairBracket>,
+    root: Arc<Node>,
 }
 
 impl DocumentBrackets {
+    #[cfg(test)]
     pub fn new(lines: &[(&str, Vec<Span>)], languages: &HashMap<String, LanguageBrackets>) -> Self {
         let found: Vec<_> = lines.iter().map(|(text, spans)| line_brackets(text, spans, languages)).collect();
         let found: Vec<_> = found.iter().map(Vec::as_slice).collect();
-        let document_end = lines.last().map_or((0, 0), |(text, _)| (lines.len() - 1, text.len()));
-        DocumentBrackets::from_lines(&found, document_end)
+        let lengths: Vec<_> = lines.iter().map(|(text, _)| text.len()).collect();
+        DocumentBrackets { root: tree::parse_document(&found, &lengths, &[], None) }
     }
 
-    /// The pairs over the brackets of each line; an unclosed pair at the end runs to `document_end`.
-    pub fn from_lines(lines: &[&[LineBracket]], document_end: (usize, usize)) -> Self {
+    /// The colorized brackets of line `line`.
+    pub fn line(&self, line: usize) -> Vec<Bracket> {
         let mut found = Vec::new();
-        for (line, brackets) in lines.iter().enumerate() {
-            found.extend(brackets.iter().map(|bracket| Found { line, range: bracket.range.clone(), token: &bracket.token }));
+        collect_brackets(&self.root, Length::ZERO, (Length::new(line, 0), Length::new(line, usize::MAX)), 0, false, &mut found);
+        found.into_iter().filter(|(start, _)| start.lines == line).map(|(_, bracket)| bracket).collect()
+    }
+
+    /// The pairs whose range touches the one from (line, byte) `from` to `to`.
+    pub fn pairs_in(&self, from: (usize, usize), to: (usize, usize)) -> Vec<Pair> {
+        let mut pairs = Vec::new();
+        collect_pairs(&self.root, Length::ZERO, (Length::new(from.0, from.1), Length::new(to.0, to.1)), 0, &mut pairs);
+        pairs
+    }
+
+    /// The pairs that touch lines `lines`.
+    pub fn pairs_in_lines(&self, lines: Range<usize>) -> Vec<Pair> {
+        match lines.is_empty() {
+            true => Vec::new(),
+            false => self.pairs_in((lines.start, 0), (lines.end - 1, usize::MAX)),
         }
-        let mut parser = Parser { found: &found, next: 0, document_end };
-        let mut nodes = Vec::new();
-        while parser.next < found.len() {
-            nodes.extend(parser.parse_child(&[], 1));
-        }
-        let mut result = DocumentBrackets { lines: vec![Vec::new(); lines.len()], pairs: Vec::new(), brackets: Vec::new() };
-        collect(&nodes, &found, 0, &mut result.lines);
-        collect_pairs(&nodes, &found, 0, &mut result.pairs);
-        collect_pair_brackets(&nodes, &found, &mut result.brackets);
-        result
     }
 
     /// `matchBracket`: the closed pair with a bracket that touches the position (line, byte), the
     /// bracket starting last winning.
-    pub fn match_bracket(&self, line: usize, offset: usize) -> Option<[&BracketRange; 2]> {
+    pub fn match_bracket(&self, line: usize, offset: usize) -> Option<[BracketRange; 2]> {
         let touches = |(bracket_line, range): &BracketRange| *bracket_line == line && range.start <= offset && offset <= range.end;
-        let mut best: Option<(&BracketRange, [&BracketRange; 2])> = None;
-        for pair in &self.pairs {
-            let Some(close) = &pair.close else { continue };
+        let mut best: Option<(BracketRange, [BracketRange; 2])> = None;
+        for pair in self.pairs_in((line, offset), (line, offset)) {
+            let Some(close) = pair.close else { continue };
             let bracket = if touches(&pair.open) {
-                &pair.open
-            } else if touches(close) {
-                close
+                pair.open.clone()
+            } else if touches(&close) {
+                close.clone()
             } else {
                 continue;
             };
-            if best.is_none_or(|(best, _)| (bracket.0, bracket.1.start) >= (best.0, best.1.start)) {
-                best = Some((bracket, [&pair.open, close]));
+            if best.as_ref().is_none_or(|(best, _)| (bracket.0, bracket.1.start) >= (best.0, best.1.start)) {
+                best = Some((bracket, [pair.open, close]));
             }
         }
         best.map(|(_, pair)| pair)
     }
 
     /// `findNextBracket` (`getFirstBracketAfter`): the first bracket of a pair that ends after the position (line, byte).
-    pub fn next_bracket(&self, line: usize, offset: usize) -> Option<&BracketRange> {
-        self.brackets.iter().map(|bracket| &bracket.range).find(|(bracket_line, range)| (*bracket_line, range.end) > (line, offset))
+    pub fn next_bracket(&self, line: usize, offset: usize) -> Option<BracketRange> {
+        first_bracket_after(&self.root, Length::ZERO, Length::new(line, offset))
     }
 
     /// `findEnclosingBrackets`: the innermost closed pair strictly around the position (line, byte).
-    pub fn enclosing_brackets(&self, line: usize, offset: usize) -> Option<[&BracketRange; 2]> {
-        self.pairs.iter().rev().find_map(|pair| {
-            let close = pair.close.as_ref()?;
+    pub fn enclosing_brackets(&self, line: usize, offset: usize) -> Option<[BracketRange; 2]> {
+        self.pairs_in((line, offset), (line, offset)).into_iter().rev().find_map(|pair| {
+            let close = pair.close?;
             let after_open = (line, offset) > (pair.open.0, pair.open.1.start);
             let before_close = (line, offset) < (close.0, close.1.end);
-            (after_open && before_close).then_some([&pair.open, close])
+            (after_open && before_close).then_some([pair.open, close])
         })
+    }
+
+    /// Every bracket of a pair, in document order.
+    pub fn pair_brackets(&self) -> Vec<PairBracket> {
+        let mut brackets = Vec::new();
+        collect_pair_brackets(&self.root, Length::ZERO, &mut brackets);
+        brackets
     }
 }
 
-struct Found<'a> {
-    line: usize,
-    range: Range<usize>,
-    token: &'a BracketToken,
+/// Each line's brackets until its text or tokens change, and the bracket tree over them with the edits since its
+/// parse (`queuedTextEdits`).
+#[derive(Default)]
+pub struct BracketCache {
+    pub lines: Vec<Option<Vec<LineBracket>>>,
+    tree: Option<DocumentBrackets>,
+    edits: Vec<TextEditInfo>,
+}
+
+impl BracketCache {
+    pub fn new(line_count: usize) -> Self {
+        BracketCache { lines: vec![None; line_count], ..BracketCache::default() }
+    }
+
+    /// `handleContentChanged` after lines `start..=end` were replaced by `new_line_count` lines.
+    pub fn accept_edit(&mut self, start: usize, end: usize, new_line_count: usize) {
+        self.lines.splice(start..=end, (0..new_line_count).map(|_| None));
+        let edit = TextEditInfo { start: Length::new(start, 0), end: Length::new(end + 1, 0), new_length: Length::new(new_line_count, 0) };
+        self.edits = combine_text_edit_infos(&self.edits, &[edit]);
+    }
+
+    /// The tree over the brackets of `lines`, `read_line` reading those of a line whose text or tokens changed.
+    /// A line read again is an edit that keeps its length (`handleDidChangeTokens`).
+    pub fn document(&mut self, lines: &[String], mut read_line: impl FnMut(usize) -> Vec<LineBracket>) -> DocumentBrackets {
+        let mut read_again: Vec<TextEditInfo> = Vec::new();
+        for (index, brackets) in self.lines.iter_mut().enumerate() {
+            if brackets.is_some() {
+                continue;
+            }
+            *brackets = Some(read_line(index));
+            match read_again.last_mut() {
+                Some(edit) if edit.end == Length::new(index, 0) => {
+                    edit.end = Length::new(index + 1, 0);
+                    edit.new_length.lines += 1;
+                }
+                _ => read_again.push(TextEditInfo { start: Length::new(index, 0), end: Length::new(index + 1, 0), new_length: Length::new(1, 0) }),
+            }
+        }
+        let edits = combine_text_edit_infos(&std::mem::take(&mut self.edits), &read_again);
+        if self.tree.is_none() || !edits.is_empty() {
+            let found: Vec<_> = self.lines.iter().map(|brackets| brackets.as_deref().expect("every line's brackets were just read")).collect();
+            let lengths: Vec<_> = lines.iter().map(String::len).collect();
+            let previous = self.tree.take().map(|tree| tree.root);
+            self.tree = Some(DocumentBrackets { root: tree::parse_document(&found, &lengths, &edits, previous) });
+        }
+        self.tree.clone().expect("parsed above")
+    }
 }
 
 /// A bracket on a line: it holds as long as the line's text and tokens do.
@@ -293,118 +360,107 @@ pub fn line_brackets(text: &str, spans: &[Span], languages: &HashMap<String, Lan
     found
 }
 
-enum Node {
-    Pair { open: usize, children: Vec<Node>, close: Option<usize>, end: (usize, usize) },
-    Unexpected(usize),
+/// A bracket node at `start` as the line and byte range it covers; brackets never span lines.
+fn bracket_range(start: Length, node: &Node) -> BracketRange {
+    (start.lines, start.columns..start.columns + node.length().columns)
 }
 
-/// `Parser` (parser.ts) without the incremental reuse: an opening bracket starts a pair that a closing
-/// bracket of the same set ends; a closing bracket of an outer pair ends the inner ones unclosed.
-struct Parser<'a> {
-    found: &'a [Found<'a>],
-    next: usize,
-    document_end: (usize, usize),
-}
-
-impl Parser<'_> {
-    fn parse_list(&mut self, opened: &[&str], level: usize) -> Vec<Node> {
-        let mut items = Vec::new();
-        while let Some(next) = self.found.get(self.next) {
-            if !next.token.opening && intersects(&next.token.ids, opened) {
-                break;
-            }
-            items.extend(self.parse_child(opened, level + 1));
-        }
-        items
-    }
-
-    fn parse_child(&mut self, opened: &[&str], level: usize) -> Option<Node> {
-        let index = self.next;
-        self.next += 1;
-        let token = self.found[index].token;
-        if !token.opening {
-            return Some(Node::Unexpected(index));
-        }
-        // Deeper openings read as text.
-        if level > 300 {
-            return None;
-        }
-        let mut set = opened.to_vec();
-        for id in &token.ids {
-            if !set.contains(&id.as_str()) {
-                set.push(id);
-            }
-        }
-        let children = self.parse_list(&set, level + 1);
-        let mut close = None;
-        if let Some(next) = self.found.get(self.next)
-            && !next.token.opening
-            && (next.token.id == token.id || next.token.ids.iter().any(|id| token.ids.contains(id)))
-        {
-            close = Some(self.next);
-            self.next += 1;
-        }
-        // An unclosed pair ends where the bracket that stopped its parse starts.
-        let end = match close {
-            Some(close) => (self.found[close].line, self.found[close].range.end),
-            None => self.found.get(self.next).map_or(self.document_end, |next| (next.line, next.range.start)),
-        };
-        Some(Node::Pair { open: index, children, close, end })
-    }
-}
-
-fn collect_pair_brackets(nodes: &[Node], found: &[Found], result: &mut Vec<PairBracket>) {
-    for node in nodes {
-        let Node::Pair { open, children, close, .. } = node else { continue };
-        let bracket = |index: usize| PairBracket { range: (found[index].line, found[index].range.clone()), opening: found[index].token.opening, key: found[index].token.id.clone() };
-        result.push(bracket(*open));
-        collect_pair_brackets(children, found, result);
-        if let Some(close) = close {
-            result.push(bracket(*close));
-        }
-    }
-}
-
-fn intersects(ids: &[String], opened: &[&str]) -> bool {
-    ids.iter().any(|id| opened.contains(&id.as_str()))
-}
-
-/// `collectBrackets` with `onlyColorizedBrackets`: a pair that is not colorized (`<>` by default) adds
-/// no level and shows no brackets; an unclosed pair's opening bracket is invalid.
-fn collect(nodes: &[Node], found: &[Found], level: isize, result: &mut [Vec<Bracket>]) {
+/// `collectBrackets` with `onlyColorizedBrackets`, of the nodes that touch `range`, each with its start: a pair that is
+/// not colorized (`<>` by default) adds no level and shows no brackets; an unclosed pair's opening bracket is invalid.
+fn collect_brackets(node: &Node, start: Length, range: (Length, Length), level: isize, incomplete_parent: bool, found: &mut Vec<(Length, Bracket)>) {
     if level > 200 {
         return;
     }
-    for node in nodes {
-        match node {
-            Node::Unexpected(index) => push(result, &found[*index], level - 1, true),
-            Node::Pair { open, children, close, .. } => {
-                let colorize = close.is_none_or(|close| found[close].token.colorized_openings.contains(&found[*open].token.id));
-                let child_level = if colorize { level + 1 } else { level };
-                let visible = colorize && child_level <= 200;
-                if visible {
-                    push(result, &found[*open], child_level - 1, close.is_none());
+    match node {
+        Node::Text(_) => {}
+        Node::Bracket { .. } => found.push((start, Bracket { range: bracket_range(start, node).1, level: level - 1, invalid: incomplete_parent })),
+        Node::Unexpected { .. } => found.push((start, Bracket { range: bracket_range(start, node).1, level: level - 1, invalid: true })),
+        Node::List { children, .. } => {
+            let mut child_start = start;
+            for child in children {
+                let child_end = child_start + child.length();
+                if child_start <= range.1 && child_end >= range.0 {
+                    collect_brackets(child, child_start, range, level, false, found);
                 }
-                collect(children, found, child_level, result);
-                if let Some(close) = close
-                    && visible
-                {
-                    push(result, &found[*close], child_level - 1, false);
+                child_start = child_end;
+            }
+        }
+        Node::Pair { open, close, .. } => {
+            let colorize = match close.as_deref() {
+                Some(Node::Bracket { token: close, .. }) => matches!(&**open, Node::Bracket { token: open, .. } if close.colorized_openings.has(open.key)),
+                _ => true,
+            };
+            let child_level = if colorize { level + 1 } else { level };
+            let mut child_start = start;
+            for child in node.children() {
+                let child_end = child_start + child.length();
+                let is_bracket = matches!(**child, Node::Bracket { .. });
+                if child_start <= range.1 && child_end >= range.0 && (colorize || !is_bracket || close.is_none()) {
+                    collect_brackets(child, child_start, range, child_level, close.is_none(), found);
                 }
+                child_start = child_end;
             }
         }
     }
 }
 
-/// `collectBracketPairs`: every pair, colorized or not, before the pairs inside it.
-fn collect_pairs(nodes: &[Node], found: &[Found], level: usize, pairs: &mut Vec<Pair>) {
-    for node in nodes {
-        if let Node::Pair { open, children, close, end } = node {
-            let range = |index: usize| (found[index].line, found[index].range.clone());
-            pairs.push(Pair { open: range(*open), close: close.map(range), end: *end, level });
-            collect_pairs(children, found, level + 1, pairs);
-        }
+/// `collectBracketPairs`: the pairs that touch `range`, colorized or not, each before the pairs inside it.
+fn collect_pairs(node: &Node, start: Length, range: (Length, Length), level: usize, pairs: &mut Vec<Pair>) {
+    if level > 200 {
+        return;
     }
+    if let Node::Pair { length, open, child, close, .. } = node {
+        let end = start + *length;
+        let child_start = start + open.length();
+        let close_start = child.as_ref().map_or(child_start, |child| child_start + child.length());
+        pairs.push(Pair { open: bracket_range(start, open), close: close.as_ref().map(|close| bracket_range(close_start, close)), end: (end.lines, end.columns), level });
+        if let Some(child) = child
+            && child_start <= range.1
+            && close_start >= range.0
+        {
+            collect_pairs(child, child_start, range, level + 1, pairs);
+        }
+        return;
+    }
+    let mut child_start = start;
+    for child in node.children() {
+        let child_end = child_start + child.length();
+        if child_start <= range.1 && range.0 <= child_end {
+            collect_pairs(child, child_start, range, level, pairs);
+        }
+        child_start = child_end;
+    }
+}
+
+/// The brackets of the pairs, in document order: unexpected closing brackets are none.
+fn collect_pair_brackets(node: &Node, start: Length, brackets: &mut Vec<PairBracket>) {
+    if let Node::Bracket { token, .. } = node {
+        brackets.push(PairBracket { range: bracket_range(start, node), opening: token.opening, key: token.id.clone() });
+        return;
+    }
+    let mut child_start = start;
+    for child in node.children() {
+        collect_pair_brackets(child, child_start, brackets);
+        child_start = child_start + child.length();
+    }
+}
+
+/// `getFirstBracketAfter`: the first bracket of a pair that ends after `position`.
+fn first_bracket_after(node: &Node, start: Length, position: Length) -> Option<BracketRange> {
+    if let Node::Bracket { .. } = node {
+        return Some(bracket_range(start, node));
+    }
+    let mut child_start = start;
+    for child in node.children() {
+        let child_end = child_start + child.length();
+        if position < child_end
+            && let Some(found) = first_bracket_after(child, child_start, position)
+        {
+            return Some(found);
+        }
+        child_start = child_end;
+    }
+    None
 }
 
 /// `editor.guides.bracketPairsHorizontal` as `HorizontalGuidesState`.
@@ -512,10 +568,6 @@ fn min_indentation(lines: &[String], tab_size: usize, inside: Range<usize>) -> u
     min
 }
 
-fn push(result: &mut [Vec<Bracket>], found: &Found, level: isize, invalid: bool) {
-    result[found.line].push(Bracket { range: found.range.clone(), level, invalid });
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -527,7 +579,7 @@ mod tests {
         let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &config))]);
         let style = Style { font_style: 0, foreground: 1, background: 2 };
         let span = Span { end: text.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style };
-        DocumentBrackets::new(&[(text, vec![span])], &languages).lines[0].iter().map(|b| (b.level, b.range.clone(), b.invalid)).collect()
+        DocumentBrackets::new(&[(text, vec![span])], &languages).line(0).into_iter().map(|b| (b.level, b.range, b.invalid)).collect()
     }
 
     fn colorized_config() -> Value {
@@ -547,15 +599,16 @@ mod tests {
         let token = |text: &str| {
             let token = brackets.token(text).unwrap();
             let strip = |id: &str| id.trim_start_matches("testMode1:::").to_string();
-            (token.opening, strip(&token.id), token.ids.iter().map(|id| strip(id)).collect::<Vec<_>>())
+            (token.opening, strip(&token.id), token.ids.clone())
         };
-        assert_eq!(token("begin"), (true, "begin".into(), vec!["begin".into()]));
-        assert_eq!(token("\\left."), (true, "\\left.".into(), vec!["\\left.".into()]));
-        assert_eq!(token("end"), (false, "begin".into(), vec!["begin".into()]));
-        assert_eq!(token("endcase"), (false, "case".into(), vec!["case".into(), "casez".into()]));
-        assert_eq!(token("\\right)"), (false, "\\left(".into(), vec!["\\left(".into(), "\\left.".into()]));
-        assert_eq!(token("\\right."), (false, "\\left(".into(), vec!["\\left(".into(), "\\left[".into()]));
-        assert_eq!(token("\\right]"), (false, "\\left[".into(), vec!["\\left[".into(), "\\left.".into()]));
+        let ids = |texts: &[&str]| BracketIds::of(&texts.iter().map(|text| format!("testMode1:::{text}")).collect::<Vec<_>>());
+        assert_eq!(token("begin"), (true, "begin".into(), ids(&["begin"])));
+        assert_eq!(token("\\left."), (true, "\\left.".into(), ids(&["\\left."])));
+        assert_eq!(token("end"), (false, "begin".into(), ids(&["begin"])));
+        assert_eq!(token("endcase"), (false, "case".into(), ids(&["case", "casez"])));
+        assert_eq!(token("\\right)"), (false, "\\left(".into(), ids(&["\\left(", "\\left."])));
+        assert_eq!(token("\\right."), (false, "\\left(".into(), ids(&["\\left(", "\\left["])));
+        assert_eq!(token("\\right]"), (false, "\\left[".into(), ids(&["\\left[", "\\left."])));
     }
 
     /// getBracketPairsInRange.test.ts "getBracketsInRange"; ranges are 0-based byte offsets.
@@ -587,7 +640,7 @@ mod tests {
         let style = Style { font_style: 0, foreground: 1, background: 2 };
         let span = Span { end: text.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style };
         let brackets = DocumentBrackets::new(&[(text, vec![span])], &languages);
-        let ranges = |pair: Option<[&BracketRange; 2]>| pair.map(|[open, close]| (open.1.clone(), close.1.clone()));
+        let ranges = |pair: Option<[BracketRange; 2]>| pair.map(|[open, close]| (open.1.clone(), close.1.clone()));
         assert_eq!(ranges(brackets.match_bracket(0, 2)), Some((2..3, 6..7)));
         // Right after ")": a bracket touches the position from either side.
         assert_eq!(ranges(brackets.match_bracket(0, 7)), Some((2..3, 6..7)));
@@ -609,7 +662,7 @@ mod tests {
         let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &json!({ "brackets": [["{", "}"], ["(", ")"]] })))]);
         let style = Style { font_style: 0, foreground: 1, background: 2 };
         let spans: Vec<_> = text.iter().map(|line| (line.as_str(), vec![Span { end: line.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style }])).collect();
-        let pairs = DocumentBrackets::new(&spans, &languages).pairs;
+        let pairs = DocumentBrackets::new(&spans, &languages).pairs_in_lines(0..5);
         let columns = |guides: Vec<Vec<BracketGuide>>| guides.into_iter().map(|line| line.into_iter().map(|guide| (guide.visible_column, guide.level, guide.active, guide.horizontal)).collect::<Vec<_>>()).collect::<Vec<_>>();
         let all = BracketGuideOptions { include_inactive: true, highlight_active: true, horizontal: HorizontalGuides::Disabled };
         let guides = columns(bracket_guides(&pairs, &text, 4, 0..5, None, &all));
@@ -627,7 +680,7 @@ mod tests {
         let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &json!({ "brackets": [["{", "}"], ["(", ")"]] })))]);
         let style = Style { font_style: 0, foreground: 1, background: 2 };
         let spans: Vec<_> = text.iter().map(|line| (line.as_str(), vec![Span { end: line.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style }])).collect();
-        let pairs = DocumentBrackets::new(&spans, &languages).pairs;
+        let pairs = DocumentBrackets::new(&spans, &languages).pairs_in_lines(0..4);
         assert_eq!(pairs.iter().map(|pair| pair.end).collect::<Vec<_>>(), [(3, 1), (3, 0)]);
         // The `}` closes `{` and ends the unclosed `(` before it, so the cursor there is in `{` only.
         let active = BracketGuideOptions { include_inactive: false, highlight_active: true, horizontal: HorizontalGuides::Disabled };
@@ -639,5 +692,94 @@ mod tests {
     fn word_brackets_need_word_boundaries() {
         let config = json!({ "brackets": [["begin", "end"]] });
         assert_eq!(brackets_of("begin x beginning end", config), [(0, 0..5, false), (0, 18..21, false)]);
+    }
+
+    /// `createTextModelWithColorizedBracketPairs` of getBracketPairsInRange.test.ts over one line.
+    fn colorized_document(text: &str) -> DocumentBrackets {
+        let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &colorized_config()))]);
+        let style = Style { font_style: 0, foreground: 1, background: 2 };
+        let span = Span { end: text.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style };
+        DocumentBrackets::new(&[(text, vec![span])], &languages)
+    }
+
+    /// Each pair as (level, open, close) byte ranges on line 0.
+    fn pairs_between(text: &str, from: usize, to: usize) -> Vec<(usize, Range<usize>, Option<Range<usize>>)> {
+        colorized_document(text).pairs_in((0, from), (0, to)).into_iter().map(|pair| (pair.level, pair.open.1, pair.close.map(|close| close.1))).collect()
+    }
+
+    /// getBracketPairsInRange.test.ts "Basic 1", "Basic 2", "Basic Empty" and "Basic All", the markers at byte offsets.
+    #[test]
+    fn pairs_in_range_are_the_pairs_that_touch_it() {
+        let text = "{ ( []  ) [  { } ] () } []";
+        assert_eq!(pairs_between(text, 7, 12), [(0, 0..1, Some(22..23)), (1, 2..3, Some(8..9)), (1, 10..11, Some(17..18))]);
+        assert_eq!(pairs_between(text, 7, 8), [(0, 0..1, Some(22..23)), (1, 2..3, Some(8..9))]);
+        assert_eq!(pairs_between("  { ( [] ) [  { } ] () } []", 0, 1), []);
+        let all = pairs_between(" { ( [] ) [  { } ] () } [] ", 0, 27);
+        let expected = [(0, 1..2, 22..23), (1, 3..4, 8..9), (2, 5..6, 6..7), (1, 10..11, 17..18), (2, 13..14, 15..16), (1, 19..20, 20..21), (0, 24..25, 25..26)];
+        assert_eq!(all, expected.map(|(level, open, close)| (level, open, Some(close))));
+    }
+
+    /// A tree of brackets over `lines`, one `Other` token per line, as `TokenStore` keeps it.
+    fn cached_document(cache: &mut BracketCache, lines: &[String], languages: &HashMap<String, LanguageBrackets>) -> DocumentBrackets {
+        let style = Style { font_style: 0, foreground: 1, background: 2 };
+        cache.document(lines, |index| {
+            let span = Span { end: lines[index].len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style };
+            line_brackets(&lines[index], &[span], languages)
+        })
+    }
+
+    fn first_pair(node: &Arc<Node>) -> Option<&Arc<Node>> {
+        match &**node {
+            Node::Pair { .. } => Some(node),
+            _ => node.children().find_map(first_pair),
+        }
+    }
+
+    /// `parseDocument` with the tree before an edit reuses the pairs the edit left.
+    #[test]
+    fn an_edit_reuses_the_pairs_before_it() {
+        let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &colorized_config()))]);
+        let mut lines: Vec<String> = ["{ ( [] ) }", "x", "(y)"].map(String::from).into();
+        let mut cache = BracketCache::new(lines.len());
+        let before = cached_document(&mut cache, &lines, &languages);
+        lines[2] = "(z))".to_string();
+        cache.accept_edit(2, 2, 1);
+        let after = cached_document(&mut cache, &lines, &languages);
+        assert!(Arc::ptr_eq(first_pair(&before.root).unwrap(), first_pair(&after.root).unwrap()));
+        assert_eq!(after.line(2).len(), 3);
+    }
+
+    /// The tree after random line edits holds the brackets and pairs of a tree parsed from scratch.
+    #[test]
+    fn edits_leave_the_tree_a_fresh_parse_builds() {
+        let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &colorized_config()))]);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        let alphabet = ['{', '}', '(', ')', '[', ']', '<', '>', ' ', 'a'];
+        let random_line = |next: &mut dyn FnMut(usize) -> usize| (0..next(12)).map(|_| alphabet[next(alphabet.len())]).collect::<String>();
+        let mut lines: Vec<String> = (0..40).map(|_| random_line(&mut next)).collect();
+        let mut cache = BracketCache::new(lines.len());
+        for _ in 0..300 {
+            let start = next(lines.len());
+            let end = start + next((lines.len() - start).min(3));
+            let new_lines: Vec<String> = (0..1 + next(3)).map(|_| random_line(&mut next)).collect();
+            cache.accept_edit(start, end, new_lines.len());
+            lines.splice(start..=end, new_lines);
+            let edited = cached_document(&mut cache, &lines, &languages);
+            let style = Style { font_style: 0, foreground: 1, background: 2 };
+            let spans: Vec<_> = lines.iter().map(|text| (text.as_str(), vec![Span { end: text.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style }])).collect();
+            let fresh = DocumentBrackets::new(&spans, &languages);
+            let all = 0..lines.len();
+            let pairs = |document: &DocumentBrackets| document.pairs_in_lines(all.clone()).into_iter().map(|pair| (pair.open, pair.close, pair.end, pair.level)).collect::<Vec<_>>();
+            assert_eq!(pairs(&edited), pairs(&fresh), "{lines:?}");
+            for line in all.clone() {
+                assert_eq!(edited.line(line), fresh.line(line), "line {line} of {lines:?}");
+            }
+        }
     }
 }

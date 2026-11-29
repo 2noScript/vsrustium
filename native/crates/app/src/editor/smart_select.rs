@@ -95,7 +95,7 @@ impl OpenEditor {
         let lines = &self.document().lines;
         let brackets = match provided {
             Some(_) => Vec::new(),
-            None => self.document().tokens.pairs(languages, lines, &self.document().language_id).brackets,
+            None => self.document().tokens.pairs(languages, lines, &self.document().language_id).pair_brackets(),
         };
         let brackets = char_brackets(lines, &brackets);
         let word_pattern = languages.rules(&self.document().language_id).and_then(|rules| rules.word_pattern.as_deref());
@@ -113,7 +113,7 @@ impl OpenEditor {
     /// `BracketSelectionRangeProvider` alone at `position` (1-based column), inner first, as wordDistance.ts asks it.
     pub fn bracket_selection_ranges(&self, languages: &Languages, position: Position) -> Vec<Span> {
         let lines = &self.document().lines;
-        let brackets = self.document().tokens.pairs(languages, lines, &self.document().language_id).brackets;
+        let brackets = self.document().tokens.pairs(languages, lines, &self.document().language_id).pair_brackets();
         bracket_ranges(lines, &char_brackets(lines, &brackets), position)
     }
 }
