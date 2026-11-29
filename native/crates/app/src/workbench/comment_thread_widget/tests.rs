@@ -134,6 +134,27 @@ fn only_a_state_change_while_the_zone_shows_styles_it(cx: &mut TestAppContext) {
     });
 }
 
+/// A comment's `code` span keeps the text's background: only the hover, suggest details and parameter hints draw
+/// `textCodeBlock.background` behind it (hover.css, suggest.css, parameterHints.css; commentsWidget has no rule).
+#[gpui::test]
+fn a_comment_s_code_span_draws_no_code_block_background(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-code-span", "one\ntwo\n");
+    workbench.update(cx, |workbench, _| workbench.theme.set_customizations(&json!({ "textCodeBlock.background": "#123456" }), &json!({})));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": { "value": "Rename `count` here" }, "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    cx.run_until_parked();
+    let code_block = gpui::Background::from(workbench.read_with(cx, |workbench, _| gpui::Hsla::from(workbench.color("textCodeBlock.background"))));
+    let quads = cx.update(|window, _| window.painted_quads());
+    assert!(quads.iter().all(|quad| quad.background != code_block), "a quad on textCodeBlock.background");
+}
+
 #[test]
 fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
     let comment = |body: Value| json!({ "body": body, "userName": "Ann" });
