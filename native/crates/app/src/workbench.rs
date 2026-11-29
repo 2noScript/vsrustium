@@ -35,6 +35,7 @@ mod debug_toolbar;
 pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
+mod testing_continuous;
 pub(crate) mod testing_service;
 mod testing_view;
 mod define_keybinding;

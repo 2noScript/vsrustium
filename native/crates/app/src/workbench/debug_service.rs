@@ -1207,12 +1207,14 @@ impl Workbench {
         receiver
     }
 
-    /// The picker or input box of the start flow: Enter answers the item's handle or the typed value.
+    /// The picker or input box of the start flow: Enter answers the item's handle (the selected handles joined by
+    /// commas with `can_select_many`) or the typed value.
     pub fn debug_pick_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             Event::Accept(_) => {
                 let Some(input) = self.quick_inputs.get(id) else { return };
                 let answer = match input.kind {
+                    Kind::QuickPick if input.can_select_many => Some(input.selected_handles().iter().map(i64::to_string).collect::<Vec<_>>().join(",")),
                     Kind::QuickPick => input.selected_handles().first().map(|handle| handle.to_string()),
                     Kind::InputBox => Some(input.input_box.value.clone()),
                     Kind::Widget => None,
