@@ -159,7 +159,7 @@ fn icons(extensions: &[ScannedExtension]) {
     }
 }
 
-fn is_truthy(value: &Value) -> bool {
+pub fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,

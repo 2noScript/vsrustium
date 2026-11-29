@@ -402,7 +402,7 @@ mod tests {
         if background {
             description["background"] = json!({ "beginsPattern": "^start$", "endsPattern": "^end$" });
         }
-        registry.parse(&description).unwrap()
+        registry.parse(&description, &mut Vec::new()).unwrap()
     }
 
     #[test]
