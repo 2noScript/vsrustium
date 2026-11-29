@@ -143,8 +143,9 @@ impl Workbench {
         if scheme == "untitled" {
             return Ok(TextDocument::untitled(path, "", None, &self.languages, &settings));
         }
-        if scheme == "file" {
-            return TextDocument::read(path, &self.languages, &settings).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())));
+        if crate::editor::on_disk(scheme) {
+            let bytes = std::fs::read(path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
+            return Ok(TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &settings));
         }
         let file = provider_files.as_array().into_iter().flatten().find(|file| uri_parts(&file["uri"]).is_ok_and(|(file_scheme, file_path)| file_scheme == scheme && file_path == path));
         let Some(file) = file else {
@@ -156,8 +157,7 @@ impl Workbench {
 
     /// `onDidRunWorkingCopyFileOperation` of TextFileEditorModelManager: the models of a moved resource and its children
     /// continue at the target with their text and dirty state; the model of a created file reverts to its new contents.
-    // shortcut: a delete keeps the model dirty where upstream soft-reverts it, and a model already open at a move's target
-    // stays beside the moved one; both wait for the editor's deleted and conflict states.
+    /// workingCopyFileService.ts soft-reverts the dirty models of a deleted resource, so they close or orphan clean.
     pub fn models_after_file_operation(&mut self, operation: u64, pairs: &Value, cx: &mut Context<Self>) {
         let mut changed = false;
         for pair in pairs.as_array().into_iter().flatten() {
@@ -167,6 +167,12 @@ impl Workbench {
                 0 => {
                     if let Ok(bytes) = serde_json::from_value::<Vec<u8>>(pair["bytes"].clone()) {
                         changed |= self.revert_model(scheme, target, &bytes);
+                    }
+                }
+                // FileOperation.Delete
+                1 => {
+                    for path in self.model_paths_under(scheme, target) {
+                        self.soft_revert_model(scheme, &path);
                     }
                 }
                 // FileOperation.Move
@@ -186,18 +192,74 @@ impl Workbench {
             self.editors_changed(cx);
         }
         self.resolve_custom_editors(cx);
+        cx.notify();
+    }
+
+    /// The paths of the models of `scheme` at `resource` or inside it (`isEqualOrParent`), each once.
+    fn model_paths_under(&self, scheme: &str, resource: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for model in self.editors.all_editors() {
+            let document = model.document();
+            if document.scheme == scheme && document.path.starts_with(resource) && !paths.contains(&document.path) {
+                paths.push(document.path.clone());
+            }
+        }
+        paths
+    }
+
+    /// `revert({ soft: true })`: a dirty model keeps its text and is clean.
+    fn soft_revert_model(&mut self, scheme: &str, path: &Path) {
+        let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
+        if !model.is_dirty() {
+            return;
+        }
+        model.mark_saved();
+        let model = self.editors.model(scheme, path).expect("found above");
+        self.host.send_dirty_state(&self.editors, model, false);
     }
 
     fn move_models(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path) -> bool {
-        let mut moved = false;
-        for model in self.editors.editors.iter_mut().chain(&mut self.editors.models) {
+        let sources = self.model_paths_under(source_scheme, source);
+        for old in &sources {
+            let rest = old.strip_prefix(source).expect("model_paths_under");
+            let new = if rest.as_os_str().is_empty() { target.to_path_buf() } else { target.join(rest) };
+            if self.editors.model(target_scheme, &new).is_some() {
+                self.move_onto_open_model(source_scheme, old, target_scheme, &new);
+                continue;
+            }
+            let model = self.editors.model_mut(source_scheme, old).expect("model_paths_under");
             let mut document = model.document_mut();
-            let Some(rest) = document.path.strip_prefix(source).ok().filter(|_| document.scheme == source_scheme) else { continue };
-            document.path = if rest.as_os_str().is_empty() { target.to_path_buf() } else { target.join(rest) };
+            document.path = new;
             document.scheme = target_scheme.to_string();
-            moved = true;
         }
-        moved
+        !sources.is_empty()
+    }
+
+    /// A move onto a resource with a model: the source is soft-reverted, the target model takes the source's text
+    /// (dirty when the source was, else as on disk), and the active group's editors of the source show the target model
+    /// (editorService.ts `replaceEditors`), or close where the group has an editor of it already.
+    // shortcut: the other groups keep their editors of the source; move them too with GroupState editing.
+    fn move_onto_open_model(&mut self, source_scheme: &str, source: &Path, target_scheme: &str, target: &Path) {
+        let model = self.editors.model(source_scheme, source).expect("the caller found the model");
+        let (text, dirty) = (model.document().lines.join(model.document().eol), model.is_dirty());
+        self.soft_revert_model(source_scheme, source);
+        self.update_model(target_scheme, target, &text, !dirty);
+        let target_model = self.editors.model(target_scheme, target).expect("the caller found the model").model.clone();
+        for index in (0..self.editors.editors.len()).rev() {
+            if !self.editors.editors[index].document().is(source_scheme, source) {
+                continue;
+            }
+            match self.editors.editors.iter().position(|editor| editor.document().is(target_scheme, target)) {
+                Some(shown) => {
+                    let active = self.editors.active_index() == Some(index);
+                    self.editors.close(index);
+                    if active {
+                        self.editors.activate(if shown > index { shown - 1 } else { shown });
+                    }
+                }
+                None => self.editors.replace_model(index, target_model.clone()),
+            }
+        }
     }
 
     /// workingCopyHistoryTracker.ts `onDidRunWorkingCopyFileOperation` for a move: the history of the moved files
@@ -254,3 +316,6 @@ pub(super) fn document_end(lines: &[String]) -> Position {
 pub(super) fn escape_snippet(text: &str) -> String {
     text.replace('\\', "\\\\").replace('$', "\\$").replace('}', "\\}")
 }
+
+#[cfg(test)]
+mod tests;

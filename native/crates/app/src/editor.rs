@@ -1136,14 +1136,29 @@ impl EditorGroup {
     /// editor placeholder resolving its file again), and activates it.
     pub fn reload(&mut self, index: usize, document: TextDocument) {
         self.next_model_id += 1;
-        let mut editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
+        let editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
+        self.swap_editor(index, editor);
+        self.activate(index);
+    }
+
+    /// `replaceEditors`: the editor at `index` shows `model`, in the old editor's place in the tabs and the recency order.
+    pub fn replace_model(&mut self, index: usize, model: SharedModel) {
+        self.next_model_id += 1;
+        let editor = OpenEditor::of_model(model, self.editors[index].preview, self.next_model_id);
+        let (old, new) = (self.editors[index].model_id, editor.model_id);
+        let shown = self.recent.first().copied();
+        self.recent.iter_mut().filter(|id| **id == old).for_each(|id| *id = new);
+        self.swap_editor(index, editor);
+        self.shown_model_changed(shown);
+    }
+
+    fn swap_editor(&mut self, index: usize, mut editor: OpenEditor) {
         editor.sticky = self.editors[index].sticky;
         self.restore_view_state(&mut editor);
         let replaced = std::mem::replace(&mut self.editors[index], editor);
         self.recent.retain(|id| *id != replaced.model_id);
         self.remove_input(&replaced.model_id);
         self.keep_or_dispose(replaced);
-        self.activate(index);
     }
 
     /// Creates a text model with no editor, as `$tryOpenDocument` does; returns its index in `models`.

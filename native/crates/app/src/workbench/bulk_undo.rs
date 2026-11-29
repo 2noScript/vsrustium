@@ -93,15 +93,16 @@ impl Workbench {
 
     /// `ModelUndoRedoParticipant.prepareUndoRedo`: the closed files' models open again; one that cannot be read
     /// stays closed.
-    // shortcut: only `file` models load again, the other kept scheme (`fake-fs`) is the tests'.
     fn load_missing_models(&mut self, missing: &[(String, String)], cx: &mut Context<Self>) {
         let mut opened = false;
-        for (_, path) in missing {
+        for (key, path) in missing {
             let path = Path::new(path);
-            if self.editors.model("file", path).is_some() {
+            // The kept schemes the workbench reads itself; `fake-fs` has no provider here.
+            let Some(scheme) = ["file", files::user_data::SCHEME].into_iter().find(|scheme| crate::editor::uri_string(scheme, path) == *key) else { continue };
+            if self.editors.model(scheme, path).is_some() {
                 continue;
             }
-            let Ok(document) = self.resolve_document("file", path, &Value::Null) else { continue };
+            let Ok(document) = self.resolve_document(scheme, path, &Value::Null) else { continue };
             self.editors.open_model(document);
             opened = true;
         }
