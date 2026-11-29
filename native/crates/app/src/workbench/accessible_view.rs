@@ -400,7 +400,7 @@ impl Workbench {
 
     /// contentHoverRendered.ts `getAccessibleContent`: each rendered part's text, in hover order, a blank line
     /// apart; with a part `index` (`getAccessibleHoverContentAtIndex`) that part's text, empty when it is gone.
-    fn hover_accessible_content(&self, index: Option<usize>, window: &Window) -> String {
+    pub(super) fn hover_accessible_content(&self, index: Option<usize>, window: &Window) -> String {
         let Some(shown) = &self.content_hover.shown else { return String::new() };
         let mut parts: Vec<_> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));

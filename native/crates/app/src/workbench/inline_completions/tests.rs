@@ -714,6 +714,27 @@ fn next_and_previous_cycle_through_the_items(cx: &mut TestAppContext) {
     assert_eq!(views, ["foo[bizz2]", "foo[buzz3]", "foo[bar1]", "foo[buzz3]", "foo[bizz2]", "foo[bar1]"]);
 }
 
+/// inlineCompletionsSource.ts `distinctByKey(updatedItems, i => i.semanticId)`: two ranges around the same change,
+/// trimmed of their common prefix and suffix, are one item when cycling.
+#[gpui::test]
+fn items_with_the_same_trimmed_edit_cycle_as_one(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-semantic-id", "");
+    type_text(&workbench, cx, "foo");
+    let items = json!([
+        { "insertText": "foobar1", "range": range(1, 1, 1, 4), "idx": 0 },
+        { "insertText": "bar1", "range": range(1, 4, 1, 4), "idx": 1 },
+        { "insertText": "foobizz2", "range": range(1, 1, 1, 4), "idx": 2 },
+    ]);
+    provide(&receiver, items.clone(), cx);
+    let mut views = vec![view(&workbench, cx)];
+    for _ in 0..3 {
+        run(&workbench, cx, "editor.action.inlineSuggest.showNext");
+        provide(&receiver, items.clone(), cx);
+        views.push(view(&workbench, cx));
+    }
+    assert_eq!(views, ["foo[bar1]", "foo[bizz2]", "foo[bar1]", "foo[bizz2]"]);
+}
+
 /// "Calling the provider is debounced" and "Backspace is debounced": keys 40ms apart, or backspaces 5ms apart,
 /// ask once, 50ms after the last.
 #[gpui::test]

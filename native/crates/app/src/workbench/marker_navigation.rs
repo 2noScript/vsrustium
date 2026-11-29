@@ -150,6 +150,8 @@ fn marker_position(editor: &OpenEditor, position: Position) -> MarkerPosition {
 #[derive(Default)]
 pub(super) struct MarkerNavigation {
     session: Option<Session>,
+    /// The message's `ScrollableElement`.
+    pub(super) scroll: gpui::ScrollHandle,
 }
 
 struct Session {
@@ -452,7 +454,6 @@ impl Workbench {
 
     /// `MessageWidget.update`: the message lines in the editor font, the source and code after the last one, then the
     /// related information, scrolled inside the body.
-    // shortcut: the body scrolls without the 6px scrollbars of its ScrollableElement; add them with a scrollbar element.
     fn marker_message(&self, marker: &Marker, stale: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let link = self.color("textLink.activeForeground");
         let lines: Vec<&str> = marker.message.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
@@ -510,12 +511,14 @@ impl Workbench {
             }
             related_block = related_block.child(node);
         }
-        div()
+        let body = div()
             .id("marker-widget-message")
             .size_full()
             .overflow_scroll()
+            .track_scroll(&self.marker_navigation.scroll)
             .when(stale, |body| body.opacity(0.6).italic())
-            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(EDITOR_FONT).text_size(px(12.)).line_height(px(LINE_HEIGHT)).child(message).child(related_block))
+            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(EDITOR_FONT).text_size(px(12.)).line_height(px(LINE_HEIGHT)).child(message).child(related_block));
+        div().relative().size_full().child(body).child(self.list_scroll_layer(super::list_scroll::ListId::MarkerMessage, cx))
     }
 
     /// `onDidSelectRelatedInformation`: the resource opens pinned with the cursor at the related range's start and
@@ -665,5 +668,33 @@ mod tests {
         // The cursor at the end of `value` is inside the word, so going back selects the marker itself.
         list.move_to(false, "file:///a", &document(), &Languages::new(&[]), (1, 10));
         assert_eq!(list.selected().map(|(_, index, _)| index), Some(1));
+    }
+
+    /// gotoErrorWidget.ts `MessageWidget`: a message taller than the widget gets a 6px `ScrollableElement` scrollbar;
+    /// a press on its track below the slider scrolls the message.
+    #[gpui::test]
+    fn a_long_message_scrolls_with_its_6px_scrollbar(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "marker-scrollbar", "let value = 1;\n");
+        let message = (1..=40).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
+        workbench.update_in(cx, |workbench, window, cx| {
+            let uri = crate::editor::uri_string("file", &dir.join("a.txt"));
+            let marker = json!({ "severity": ERROR, "message": message, "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+            workbench.diagnostics.service.change_one("test", &uri, &[marker], false);
+            drop(workbench.execute_command("editor.action.marker.next", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let bounds = workbench.read_with(cx, |workbench, _| workbench.marker_navigation.scroll.bounds());
+        assert!(bounds.size.height > gpui::px(0.), "the message is laid out");
+        let offset = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.marker_navigation.scroll.offset().y);
+        let near_bottom = bounds.bottom() - gpui::px(20.);
+        // scrollbars.css `.invisible`: the track takes presses once the pointer over the message reveals it.
+        cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_click(gpui::point(bounds.right() - gpui::px(8.), near_bottom), gpui::Modifiers::none());
+        assert_eq!(offset(cx), gpui::px(0.), "a press left of the 6px track does not scroll");
+        cx.simulate_click(gpui::point(bounds.right() - gpui::px(3.), near_bottom), gpui::Modifiers::none());
+        assert!(offset(cx) < gpui::px(0.), "a press on the track scrolls the message");
     }
 }

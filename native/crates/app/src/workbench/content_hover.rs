@@ -16,7 +16,7 @@ use super::Workbench;
 use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, not_ambiguous_in_locales};
 use crate::editor::{OpenEditor, Position, utf16_column, visible_column};
 use crate::language_features::Candidate;
-use crate::markers::Marker;
+use crate::markers::{ERROR, INFO, Marker, WARNING};
 
 #[derive(Default)]
 pub(super) struct ContentHover {
@@ -57,8 +57,23 @@ pub(super) struct ContentHover {
     focus_on_show: bool,
     /// contentHoverRendered.ts `_createListenersForPart`: per rendered part (the status bar last), its `tabIndex = 0`.
     pub(super) part_focus: Vec<FocusHandle>,
+    /// The `tabIndex = 0` element inside the part at that index that has the focus the part's handle holds.
+    focused_stop: Option<(usize, PartStop)>,
     /// The scrollable element of the hover's contents.
     pub(super) scroll: ScrollHandle,
+}
+
+/// A `tabIndex = 0` element inside a rendered part: a verbosity action of its delta, the nth markdown link (`<a>`),
+/// the marker's code link and nth related information link, the copy button, the status bar's actions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum PartStop {
+    Verbosity(i64),
+    Link(usize),
+    MarkerCode,
+    MarkerRelated(usize),
+    Copy,
+    ViewProblem,
+    QuickFix,
 }
 
 /// `HoverRangeAnchor` on one model line: the chars `start..end`, or the empty range at a position.
@@ -470,29 +485,136 @@ impl Workbench {
     }
 
     /// contentHoverWidgetWrapper.ts `focus`: a hover of one rendered part focuses that part, else the container.
-    pub(super) fn focus_content_hover(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_content_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.content_hover.focused_stop = None;
         match self.content_hover.shown.as_ref().map(hover_parts_count) {
             Some(1) => window.focus(&self.content_hover.part_focus[0], cx),
             _ => window.focus(&self.content_hover_focus, cx),
         }
     }
 
-    /// Tab in the hover: the container, then the rendered parts in order (their `tabIndex = 0`).
-    /// shortcut: Tab skips the links, verbosity actions and copy buttons inside a part and stops at the hover's ends;
-    /// port those stops when a hover needs them from the keyboard.
-    pub(super) fn tab_in_content_hover(&self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tab in the hover, in DOM order: the container, then each rendered part (its `tabIndex = 0`) followed by the
+    /// focusable elements inside it.
+    /// shortcut: Tab stops at the hover's ends where the browser moves on to the page's next element; port that once
+    /// the editor's overflow widgets join the workbench's tab order.
+    pub(super) fn tab_in_content_hover(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.content_hover.shown.as_ref().map_or(0, hover_parts_count);
-        let next = match (self.focused_hover_part_index(window), backwards) {
-            (None, false) if count > 0 => Some(0),
-            (Some(0), true) => None,
-            (Some(index), true) => Some(index - 1),
-            (Some(index), false) if index + 1 < count => Some(index + 1),
-            _ => return,
+        let mut order = vec![None];
+        for index in 0..count {
+            order.push(Some((index, None)));
+            for stop in self.hover_part_stops(index) {
+                order.push(Some((index, Some(stop))));
+            }
+        }
+        let current = self.focused_hover_part_index(window).map(|index| (index, self.focused_hover_stop(window).map(|(_, stop)| stop)));
+        let Some(position) = order.iter().position(|element| *element == current) else { return };
+        let next = match backwards {
+            true => position.checked_sub(1),
+            false => Some(position + 1).filter(|&next| next < order.len()),
         };
-        match next {
-            Some(index) => window.focus(&self.content_hover.part_focus[index], cx),
+        let Some(next) = next else { return };
+        match order[next] {
+            Some((index, stop)) => {
+                self.content_hover.focused_stop = stop.map(|stop| (index, stop));
+                window.focus(&self.content_hover.part_focus[index], cx);
+            }
             None => window.focus(&self.content_hover_focus, cx),
         }
+        cx.notify();
+    }
+
+    /// The part holding the focus and the element inside it that has it.
+    pub(super) fn focused_hover_stop(&self, window: &Window) -> Option<(usize, PartStop)> {
+        let (index, stop) = self.content_hover.focused_stop?;
+        (self.focused_hover_part_index(window) == Some(index) && self.hover_part_stops(index).contains(&stop)).then_some((index, stop))
+    }
+
+    /// The focusable elements inside the rendered part at `index`, in DOM order: a markdown part's verbosity actions
+    /// (prepended), its links, a marker's code and related information links, then the copy button
+    /// (`HoverCopyButton`, appended); the status bar's actions.
+    pub(super) fn hover_part_stops(&self, index: usize) -> Vec<PartStop> {
+        let Some(shown) = &self.content_hover.shown else { return Vec::new() };
+        let mut parts: Vec<&Part> = shown.parts.iter().collect();
+        parts.sort_by_key(|part| (part.participant, part.ordinal));
+        let mut stops = Vec::new();
+        let Some(part) = parts.get(index) else {
+            // The status bar, of the first marker.
+            let Some(marker) = parts.iter().find_map(|part| part_marker(&part.content)) else { return stops };
+            if matches!(marker.severity, ERROR | WARNING | INFO) {
+                stops.push(PartStop::ViewProblem);
+            }
+            if self.active_editor_readonly().is_none() && matches!(self.marker_quick_fix_status(marker), super::code_actions::QuickFixStatus::QuickFix) {
+                stops.push(PartStop::QuickFix);
+            }
+            return stops;
+        };
+        match &part.content {
+            PartContent::Markdown(contents) => {
+                if part.source.as_ref().is_some_and(|source| source.supports(1) || source.supports(-1)) {
+                    stops.extend([PartStop::Verbosity(1), PartStop::Verbosity(-1)]);
+                }
+                stops.extend((0..markdown_link_targets(contents).len()).map(PartStop::Link));
+            }
+            PartContent::Marker(marker) => {
+                if marker.code.is_object() {
+                    stops.push(PartStop::MarkerCode);
+                }
+                stops.extend((0..marker.related_information.as_array().map_or(0, Vec::len)).map(PartStop::MarkerRelated));
+            }
+            PartContent::ColorPicker => return stops,
+        }
+        stops.push(PartStop::Copy);
+        stops
+    }
+
+    /// Enter or Space on the focused element inside a part: `KeyDownAction` of an enabled verbosity action and a
+    /// status bar action, the markdown renderer's link activation, `SimpleButton`'s trigger of the copy button.
+    /// True when handled.
+    pub(super) fn content_hover_stop_key_down(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(keystroke.key.as_str(), "enter" | "space") || keystroke.modifiers.modified() {
+            return false;
+        }
+        let Some((index, stop)) = self.focused_hover_stop(window) else { return false };
+        let Some(shown) = &self.content_hover.shown else { return false };
+        let mut parts: Vec<&Part> = shown.parts.iter().collect();
+        parts.sort_by_key(|part| (part.participant, part.ordinal));
+        let content = parts.get(index).map(|part| part.content.clone());
+        let marker = parts.iter().find_map(|part| part_marker(&part.content).cloned());
+        match (stop, content) {
+            (PartStop::Verbosity(delta), _) => {
+                if !parts[index].source.as_ref().is_some_and(|source| source.supports(delta)) {
+                    return false;
+                }
+                self.update_hover_verbosity_level(delta, Some(index), true, window, cx);
+            }
+            (PartStop::Link(link), Some(PartContent::Markdown(contents))) => {
+                let target = markdown_link_targets(&contents).swap_remove(link);
+                self.open_markdown_link(&target, window, cx);
+            }
+            (PartStop::MarkerCode, Some(PartContent::Marker(marker))) => self.open_marker_code(&marker.code["target"], window, cx),
+            (PartStop::MarkerRelated(related), Some(PartContent::Marker(marker))) => {
+                self.hide_content_hover(cx);
+                self.open_marker_related(&marker.related_information[related], window, cx);
+            }
+            (PartStop::Copy, _) => {
+                let text = self.hover_accessible_content(Some(index), window);
+                self.copy_hover_part(text, cx);
+            }
+            (PartStop::ViewProblem, _) => self.view_problem_from_hover(&marker.expect("the status bar's marker"), window, cx),
+            (PartStop::QuickFix, _) => self.show_marker_quick_fixes(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// hoverCopyButton.ts `_copyContent`.
+    pub(super) fn copy_hover_part(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.aria_status("Copied to clipboard");
+        cx.notify();
     }
 
     /// contentHoverRendered.ts `updateHoverVerbosityLevel`: asks each provider part at `index` (in the order the
@@ -514,6 +636,7 @@ impl Workbench {
         if !focus {
             return;
         }
+        self.content_hover.focused_stop = None;
         match index {
             Some(index) if index < self.content_hover.part_focus.len() => window.focus(&self.content_hover.part_focus[index], cx),
             Some(_) => {}
@@ -884,6 +1007,23 @@ impl Workbench {
 /// markerHoverParticipant.ts `computeSync` over contentHoverComputer.ts `_getLineDecorations`: marker
 /// decorations are `showIfCollapsed`, so they take an anchor one column beyond either end.
 /// contentHoverRendered.ts `hoverPartsCount`: the parts, and the status bar a marker part brings.
+/// The targets of the links of a markdown part's non-empty contents, in the order they draw.
+pub(super) fn markdown_link_targets(contents: &[Value]) -> Vec<String> {
+    let mut targets = Vec::new();
+    for content in contents.iter().filter(|content| !crate::markdown::is_empty(content)) {
+        let mut blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(content));
+        targets.extend(super::hover::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()));
+    }
+    targets
+}
+
+fn part_marker(content: &PartContent) -> Option<&Arc<Marker>> {
+    match content {
+        PartContent::Marker(marker) => Some(marker),
+        PartContent::Markdown(_) | PartContent::ColorPicker => None,
+    }
+}
+
 fn hover_parts_count(shown: &Shown) -> usize {
     let status_bar = shown.parts.iter().any(|part| matches!(part.content, PartContent::Marker(_)));
     shown.parts.len() + usize::from(status_bar)

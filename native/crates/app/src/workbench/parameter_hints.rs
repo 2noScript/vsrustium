@@ -42,7 +42,7 @@ pub(super) struct ParameterHints {
     model_id: Option<u32>,
     widget_bounds: Rc<Cell<Option<Bounds<f32>>>>,
     /// The body's `DomScrollableElement`, for docs taller than the widget.
-    body_scroll: ScrollHandle,
+    pub(super) body_scroll: ScrollHandle,
     /// `announcedLabel`: the last hint read out, so typing in the same parameter does not repeat it.
     announced_label: Option<String>,
 }
@@ -371,7 +371,6 @@ impl Workbench {
             .min_w_0()
             .flex()
             .flex_col()
-            // shortcut: the docs scroll without the 6px scrollbar of the DomScrollableElement, as in gotoError.
             .overflow_y_scroll()
             .track_scroll(&self.parameter_hints.body_scroll)
             .child(signature_row)
@@ -437,7 +436,7 @@ impl Workbench {
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(measure)
             .when(multiple, |widget| widget.child(controls).child(div().w(px(1.)).bg(border.opacity(0.5))))
-            .child(body);
+            .child(div().relative().flex_1().min_w_0().flex().child(body).child(self.list_scroll_layer(super::list_scroll::ListId::ParameterHints, cx)));
         Some(deferred(widget).with_priority(1).into_any_element())
     }
 

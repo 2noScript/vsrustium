@@ -201,6 +201,23 @@ fn user_snippets_show_and_insert_as_snippets(cx: &mut TestAppContext) {
     assert!(in_snippet(&workbench, cx));
 }
 
+/// suggest.ts `_executeCompletionItemProvider` asks the snippet support beside the providers and sorts the items as
+/// `SnippetSortOrder.Bottom`: sort text, then label, snippets last.
+#[gpui::test]
+fn execute_completion_item_provider_adds_the_snippets_last(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "zebra apple he");
+    let folder = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().user_home().join("snippets"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("plaintext.json"), r#"{ "Greet": { "prefix": "hello", "body": "hello ${1:name}" } }"#).unwrap();
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeCompletionItemProvider", vec![uri, json!({ "lineNumber": 1, "column": 15 })], window, cx));
+    cx.run_until_parked();
+    let crate::commands::Outcome::Pending(mut result) = outcome else { panic!("the providers answer later") };
+    let list = result.try_recv().unwrap().unwrap().unwrap();
+    let labels: Vec<&str> = list["suggestions"].as_array().unwrap().iter().map(|item| item["label"].as_str().or(item["label"]["label"].as_str()).unwrap()).collect();
+    assert_eq!(labels, ["apple", "zebra", "hello"]);
+}
+
 /// suggestMemory.ts `LRUMemory`: with `editor.suggestSelection: recentlyUsed` the item accepted last is focused the
 /// next time it is among the top-scored ones, and the memory is stored in the workspace's storage.
 #[gpui::test]
@@ -362,4 +379,84 @@ fn the_south_sash_resizes_and_persists_the_height(cx: &mut TestAppContext) {
     run(&workbench, cx, "editor.action.resetSuggestSize");
     type_text(&workbench, cx, " f");
     assert_eq!(height(cx), 12. * line_height + 2.);
+}
+
+/// suggestController.test.ts "resolve additionalTextEdits async when needed": `a.txt` holding `text` with the cursor
+/// at `cursor`, one completion provider that resolves, and its `let` item inserting `hello` accepted.
+fn accept_unresolved<'a>(cx: &'a mut TestAppContext, name: &str, text: &str, cursor: Position) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
+    let (workbench, cx, receiver, _) = crate::workbench::goto_symbol::tests::open(cx, name, text);
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.register("$registerCompletionsProvider", vec![json!(5), json!("*"), json!([]), json!(true)]);
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(cursor)]);
+    });
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    let (line, column) = (cursor.line + 1, cursor.column + 1);
+    let at = json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column });
+    for message in receiver.try_iter().filter(|message| message.method == "$provideCompletionItems") {
+        let list = json!({ "a": at, "b": [{ "a": "let", "b": crate::suggest::KIND_TEXT, "h": "hello", "j": at, "x": [1, 0] }], "x": 1 });
+        _ = message.reply.expect("a call").send(Ok(list));
+    }
+    cx.run_until_parked();
+    assert_eq!(shown(&workbench, cx), ["let"]);
+    run(&workbench, cx, "acceptSelectedSuggestion");
+    (workbench, cx, receiver)
+}
+
+/// Answers every `$resolveCompletionItem` call with `I came late` inserted at `at`.
+fn resolve_late(receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, at: Position, cx: &mut VisualTestContext) {
+    let (line, column) = (at.line + 1, at.column + 1);
+    let edit = json!({ "text": "I came late", "range": { "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column } });
+    for message in receiver.try_iter().filter(|message| message.method == "$resolveCompletionItem") {
+        _ = message.reply.expect("a call").send(Ok(json!({ "a": "let", "h": "hello", "l": [edit] })));
+    }
+    cx.run_until_parked();
+}
+
+fn head(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Position {
+    workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head)
+}
+
+#[gpui::test]
+fn resolve_additional_text_edits_async_when_needed(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = accept_unresolved(cx, "suggest-async", "hello\nhallo", Position::new(1, 5));
+    assert_eq!(text(&workbench, cx), "hello\nhallohello");
+    resolve_late(&receiver, Position::new(0, 0), cx);
+    assert_eq!(text(&workbench, cx), "I came latehello\nhallohello");
+    run(&workbench, cx, "undo");
+    assert_eq!(text(&workbench, cx), "hello\nhallo");
+}
+
+#[gpui::test]
+fn resolve_additional_text_edits_async_when_needed_typing(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = accept_unresolved(cx, "suggest-async-typing", "hello\nhallo", Position::new(1, 5));
+    assert_eq!(head(&workbench, cx), Position::new(1, 10));
+    type_text(&workbench, cx, "TYPING");
+    assert_eq!(text(&workbench, cx), "hello\nhallohelloTYPING");
+    resolve_late(&receiver, Position::new(0, 0), cx);
+    assert_eq!(text(&workbench, cx), "I came latehello\nhallohelloTYPING");
+    assert_eq!(head(&workbench, cx), Position::new(1, 16));
+}
+
+/// The late edit starts after the insert: dropped.
+#[gpui::test]
+fn resolve_additional_text_edits_async_when_needed_simple_conflict(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = accept_unresolved(cx, "suggest-async-simple-conflict", "", Position::new(0, 0));
+    assert_eq!(text(&workbench, cx), "hello");
+    resolve_late(&receiver, Position::new(0, 5), cx);
+    assert_eq!(text(&workbench, cx), "hello");
+}
+
+/// The late edit starts after where the user typed: dropped.
+#[gpui::test]
+fn resolve_additional_text_edits_async_when_needed_conflict(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = accept_unresolved(cx, "suggest-async-conflict", "hello\nhallo", Position::new(1, 5));
+    assert_eq!(text(&workbench, cx), "hello\nhallohello");
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(0, 0))]));
+    type_text(&workbench, cx, "TYPING");
+    assert_eq!(text(&workbench, cx), "TYPINGhello\nhallohello");
+    resolve_late(&receiver, Position::new(0, 1), cx);
+    assert_eq!(text(&workbench, cx), "TYPINGhello\nhallohello");
+    assert_eq!(head(&workbench, cx), Position::new(0, 6));
 }

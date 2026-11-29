@@ -39,6 +39,8 @@ fn terminals_move_between_the_editor_area_and_the_panel(cx: &mut TestAppContext)
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
         let id = workbench.active_terminal_editor().expect("the new terminal is the active editor");
         assert_eq!(workbench.editors.active().unwrap().document().scheme, TERMINAL_EDITOR_SCHEME);
+        // terminalUri.ts `getTerminalUri`: a window without backups is an extension development window.
+        assert_eq!(workbench.editors.active().unwrap().document().uri_string(), format!("vscode-terminal:/ext-dev/{id}"));
         assert!(workbench.terminal_view.groups.is_empty(), "an editor's terminal joins no panel group");
         assert_eq!(workbench.terminal_view.active_instance_id(), Some(id));
         id
@@ -83,8 +85,11 @@ fn a_panel_terminal_moves_into_a_new_editor_window(cx: &mut TestAppContext) {
 
     let id = workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.lifecycle.backups.home = Some(dir.join("Backups/1712000000123"));
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
         let id = workbench.active_terminal_editor().unwrap();
+        // terminalUri.ts `getTerminalUri`: the workspace id is the window's backup folder.
+        assert_eq!(workbench.editors.active().unwrap().document().uri_string(), format!("vscode-terminal:/1712000000123/{id}"));
         workbench.execute_command("workbench.action.terminal.moveToTerminalPanel", Vec::new(), window, cx);
         workbench.execute_command("workbench.action.terminal.moveIntoNewWindow", Vec::new(), window, cx);
         id

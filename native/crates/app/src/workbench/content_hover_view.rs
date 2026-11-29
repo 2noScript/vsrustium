@@ -1,16 +1,18 @@
 //! contentHoverWidget.ts and the participants' `renderHoverParts`: the hover box above or below its anchor, the
 //! marker, markdown and unicode rows, their copy buttons, the status bar, and the `hoverHighlight` decoration.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Animation, AnimationExt, AnyElement, Bounds, BoxShadow, ClickEvent, Context, CursorStyle, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Point, SharedString, Size, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
 use super::Workbench;
-use super::content_hover::{MouseTarget, Part, PartContent, ProviderHover, Shown};
+use super::content_hover::{MouseTarget, Part, PartContent, PartStop, ProviderHover, Shown};
 use super::hover::HoverOptions;
 use super::editor_message::horizontal_in_page;
 use super::markdown_view::MarkdownStyle;
@@ -187,27 +189,34 @@ impl Workbench {
         let mut parts: Vec<&Part> = shown.parts.iter().collect();
         parts.sort_by_key(|part| (part.participant, part.ordinal));
         let focused_part = self.focused_hover_part_index(window);
+        let focused_stop = self.focused_hover_stop(window);
+        let stop_in = |index: usize| focused_stop.filter(|(part, _)| *part == index).map(|(_, stop)| stop);
         let mut rows = Vec::new();
         for (index, part) in parts.iter().enumerate() {
+            let stop = stop_in(index);
             let (row, copy_text) = match &part.content {
-                PartContent::Marker(marker) => (self.marker_hover_row(marker, index, cx), marker_accessible_content(marker)),
+                PartContent::Marker(marker) => (self.marker_hover_row(marker, index, stop, cx), marker_accessible_content(marker)),
                 PartContent::Markdown(contents) => {
-                    let (row, text) = self.markdown_hover_row(contents, index, max_width, &editor.document().language_id, cx);
-                    (self.with_verbosity_actions(row, part.source.as_ref(), index, cx), text)
+                    let link = match stop {
+                        Some(PartStop::Link(link)) => Some(link),
+                        _ => None,
+                    };
+                    let (row, text) = self.markdown_hover_row(contents, index, link, max_width, &editor.document().language_id, cx);
+                    (self.with_verbosity_actions(row, part.source.as_ref(), index, stop, cx), text)
                 }
                 PartContent::ColorPicker => {
                     rows.push(div().child(self.color_picker_row(cx)));
                     continue;
                 }
             };
-            rows.push(self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), cx));
+            rows.push(self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), stop == Some(PartStop::Copy), cx));
         }
         let first_marker = parts.iter().find_map(|part| match &part.content {
             PartContent::Marker(marker) => Some(marker.clone()),
             PartContent::Markdown(_) | PartContent::ColorPicker => None,
         });
         if let Some(marker) = first_marker {
-            rows.push(self.marker_hover_status_bar(marker, window, cx));
+            rows.push(self.marker_hover_status_bar(marker, stop_in(rows.len()), window, cx));
         }
         let mut separator = self.color("editorHoverWidget.border");
         separator.a *= 0.5;
@@ -226,9 +235,8 @@ impl Workbench {
         .inset_0();
         let mut column = div().relative().flex().flex_col().child(measure);
         for (index, row) in rows.into_iter().enumerate() {
-            // workbench.css `[tabindex="0"]:focus`: the focused part's 1px focusBorder outline inside it.
-            let outline = div().absolute().inset_0().border_1().border_color(self.color("focusBorder"));
-            let row = row.relative().track_focus(&self.content_hover.part_focus[index]).when(focused_part == Some(index), |row| row.child(outline));
+            let focused = focused_part == Some(index) && stop_in(index).is_none();
+            let row = row.relative().track_focus(&self.content_hover.part_focus[index]).when(focused, |row| row.child(self.focus_outline()));
             // hoverContribution.ts: `.hover-row:not(:first-child):not(:empty)` has a top border at half alpha.
             column = column.child(row.when(index > 0, |row| row.border_t_1().border_color(separator)));
         }
@@ -354,7 +362,7 @@ impl Workbench {
 
     /// markerHoverParticipant.ts `_renderMarkerHover`: the severity icon, the message in the editor font, the source
     /// and code at 60% opacity, and the related information.
-    fn marker_hover_row(&self, marker: &Marker, index: usize, cx: &mut Context<Self>) -> Div {
+    fn marker_hover_row(&self, marker: &Marker, index: usize, stop: Option<PartStop>, cx: &mut Context<Self>) -> Div {
         let (icon, color) = match marker.severity {
             ERROR => ("error", self.color("problemsErrorIcon.foreground")),
             WARNING => ("warning", self.color("problemsWarningIcon.foreground")),
@@ -368,7 +376,10 @@ impl Workbench {
                 let target = code.get("target").cloned().unwrap_or(Value::Null);
                 let link = div()
                     .id(("marker-hover-code", index))
+                    .debug_selector(move || format!("marker-hover-code-{index}"))
+                    .relative()
                     .cursor_pointer()
+                    .when(stop == Some(PartStop::MarkerCode), |link| link.child(self.focus_outline()))
                     .flex()
                     .child("(")
                     .child(div().underline().child(value))
@@ -398,7 +409,7 @@ impl Workbench {
             message = message.child(
                 div()
                     .mt(px(8.))
-                    .child(div().id(("marker-hover-related", index * 1000 + related_index)).cursor_pointer().text_color(link).child(label).on_click(cx.listener(
+                    .child(div().id(("marker-hover-related", index * 1000 + related_index)).relative().cursor_pointer().text_color(link).child(label).when(stop == Some(PartStop::MarkerRelated(related_index)), |label| label.child(self.focus_outline())).on_click(cx.listener(
                         move |workbench, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             workbench.hide_content_hover(cx);
@@ -419,15 +430,22 @@ impl Workbench {
     }
 
     /// markdownHoverParticipant.ts `renderMarkdown`: each non-empty markdown string in its own `.hover-contents`.
-    fn markdown_hover_row(&self, contents: &[Value], index: usize, max_width: f32, model_language: &str, cx: &mut Context<Self>) -> (Div, String) {
+    fn markdown_hover_row(&self, contents: &[Value], index: usize, focused_link: Option<usize>, max_width: f32, model_language: &str, cx: &mut Context<Self>) -> (Div, String) {
         let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None };
         let mut row = div().min_w_0().flex().flex_col();
         let mut texts = Vec::new();
+        let mut links_before = 0;
         for (content_index, content) in contents.iter().enumerate() {
             if crate::markdown::is_empty(content) {
                 continue;
             }
-            let blocks = parse(&MarkdownString::from_value(content));
+            let mut blocks = parse(&MarkdownString::from_value(content));
+            let links = super::hover::link_spans(&mut blocks);
+            let count = links.len();
+            if let Some(spans) = focused_link.and_then(|link| link.checked_sub(links_before)).and_then(|link| links.into_iter().nth(link)) {
+                spans.into_iter().for_each(|span| span.focused = true);
+            }
+            links_before += count;
             texts.push(plain_text(&blocks));
             let blocks = self.markdown_blocks(&format!("content-hover-{index}-{content_index}"), &blocks, style, model_language, cx);
             row = row.child(div().px(px(8.)).py(px(4.)).max_w(px(max_width)).child(blocks));
@@ -437,17 +455,18 @@ impl Workbench {
 
     /// markdownHoverParticipant.ts `_renderHoverPart`: a provider's hover that can change its verbosity gets the
     /// `.verbosity-actions` column, its + and - at the bottom of the row's visible part (`handleScroll`).
-    fn with_verbosity_actions(&self, row: Div, source: Option<&ProviderHover>, index: usize, cx: &mut Context<Self>) -> Div {
+    fn with_verbosity_actions(&self, row: Div, source: Option<&ProviderHover>, index: usize, stop: Option<PartStop>, cx: &mut Context<Self>) -> Div {
         let Some(source) = source.filter(|source| source.supports(1) || source.supports(-1)) else { return row };
-        let mut icons = div().absolute().left(px(5.)).flex().flex_col();
+        // `.verbosity-actions-inner`, the target its actions' hovers place against.
+        let column_bounds = Rc::new(Cell::new(None));
+        let record_column = column_bounds.clone();
+        let mut icons = div().absolute().left_0().px(px(5.)).flex().flex_col().child(canvas(move |bounds, _, _| record_column.set(Some(bounds)), |_, _, _, _| ()).absolute().inset_0());
         for (delta, icon, title, command) in [
             (1, "hover-increase-verbosity", "Increase Hover Verbosity", "editor.action.increaseHoverVerbosityLevel"),
             (-1, "hover-decrease-verbosity", "Decrease Hover Verbosity", "editor.action.decreaseHoverVerbosityLevel"),
         ] {
             let enabled = source.supports(delta);
             let color = if enabled { self.color("textLink.foreground") } else { self.foreground_or("editorHoverWidget.foreground") };
-            // shortcut: the tooltip targets the icon, not the whole column with HoverPosition.LEFT; port the target
-            // override if the 5px offset matters.
             let action = div()
                 .id(SharedString::from(format!("content-hover-verbosity-{index}-{delta}")))
                 .debug_selector(move || format!("content-hover-verbosity-{index}-{delta}"))
@@ -455,7 +474,8 @@ impl Workbench {
                 .cursor_pointer()
                 .when(!enabled, |action| action.opacity(0.6))
                 .child(self.icon(icon, 11., 11., color))
-                .child(self.action_hover(title, command, HoverOptions::left()))
+                .when(stop == Some(PartStop::Verbosity(delta)), |action| action.child(self.focus_outline()))
+                .child(self.action_hover_placed_at(title, command, HoverOptions::left(), column_bounds.clone()))
                 .when(enabled, |action| {
                     action.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
@@ -485,7 +505,7 @@ impl Workbench {
     }
 
     /// hoverCopyButton.ts on every part: a copy button in the top right corner while the row is hovered.
-    fn hover_row_with_copy(&self, row: Div, index: usize, text: String, focused: bool, cx: &mut Context<Self>) -> Div {
+    fn hover_row_with_copy(&self, row: Div, index: usize, text: String, focused: bool, button_focused: bool, cx: &mut Context<Self>) -> Div {
         let group = format!("content-hover-row-{index}");
         let toolbar_hover = self.color("toolbar.hoverBackground");
         let button = div()
@@ -503,26 +523,25 @@ impl Workbench {
             .group_hover(group.clone(), |style| style.opacity(1.))
             .hover(move |style| style.bg(toolbar_hover).cursor_pointer())
             .child(self.icon("copy", 16., 16., self.foreground_or("foreground")))
+            // hover.css `.hover-copy-button:focus`.
+            .when(button_focused, |button| button.child(self.focus_outline().rounded(px(3.))))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    workbench.aria_status("Copied to clipboard");
-                    cx.notify();
-                }
+                workbench.copy_hover_part(text.clone(), cx);
             }));
         div().group(group).relative().flex().pr(px(20.)).child(row).child(button)
     }
 
     /// markerHoverParticipant.ts `_renderMarkerStatusbar` for the most severe marker: View Problem, then the quick fix
     /// placeholder of a writable editor.
-    fn marker_hover_status_bar(&self, marker: std::sync::Arc<Marker>, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn marker_hover_status_bar(&self, marker: std::sync::Arc<Marker>, stop: Option<PartStop>, window: &Window, cx: &mut Context<Self>) -> Div {
         let marker_for_fixes = marker.clone();
         let mut actions = div().w_full().flex().px(px(8.)).bg(self.color("editorHoverWidget.statusBarBackground"));
         if matches!(marker.severity, ERROR | WARNING | INFO) {
             let label = self.hover_action_label("View Problem", "editor.action.marker.next", window);
             let action = div()
                 .id("content-hover-view-problem")
+                .relative()
                 .mr(px(16.))
                 .cursor_pointer()
                 .whitespace_nowrap()
@@ -530,11 +549,10 @@ impl Workbench {
                 .text_ellipsis()
                 .text_color(self.color("textLink.foreground"))
                 .child(label)
+                .when(stop == Some(PartStop::ViewProblem), |action| action.child(self.focus_outline()))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.hide_content_hover(cx);
-                    workbench.show_marker_navigation_at(&marker, window, cx);
-                    window.focus(&workbench.editor_focus, cx);
+                    workbench.view_problem_from_hover(&marker, window, cx);
                 }));
             actions = actions.child(action);
         }
@@ -554,6 +572,7 @@ impl Workbench {
                         .text_color(self.color("textLink.foreground"))
                         .child(measure)
                         .child(label)
+                        .when(stop == Some(PartStop::QuickFix), |action| action.child(self.focus_outline()))
                         .on_click(cx.listener(|workbench, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             workbench.show_marker_quick_fixes(cx);
@@ -563,6 +582,18 @@ impl Workbench {
             };
         }
         div().flex().font_family(UI_FONT).text_size(px(12.)).line_height(px(22.)).child(actions)
+    }
+
+    /// markerHoverParticipant.ts View Problem: the hover goes and the marker navigation widget shows the marker.
+    pub(super) fn view_problem_from_hover(&mut self, marker: &Marker, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_content_hover(cx);
+        self.show_marker_navigation_at(marker, window, cx);
+        window.focus(&self.editor_focus, cx);
+    }
+
+    /// workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused element.
+    fn focus_outline(&self) -> Div {
+        div().absolute().inset_0().border_1().border_color(self.color("focusBorder"))
     }
 
     /// contentHoverRendered.ts `getAccessibleHoverContentAtIndex` for the status bar of `marker_hover_status_bar`.

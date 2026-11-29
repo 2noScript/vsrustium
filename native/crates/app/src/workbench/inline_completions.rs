@@ -37,7 +37,7 @@ pub(super) struct InlineCompletions {
     suggest_widget_items: Vec<Item>,
     /// The (handle, pid) of the lists the items came from, freed when replaced (`$freeInlineCompletionsList`).
     lists: Vec<(u64, u64)>,
-    /// `_selectedInlineCompletionId`: the edit Alt+] and Alt+[ moved to; the first visible item otherwise.
+    /// `_selectedInlineCompletionId`: the `semanticId` Alt+] and Alt+[ moved to; the first visible item otherwise.
     selected: Option<Replacement>,
     /// The model version both lists' edits are in; `createStateWithAppliedEdit` moves them through each edit since.
     version: u32,
@@ -417,17 +417,17 @@ impl Workbench {
         self.host.send("ExtHostLanguageFeatures", "$freeInlineCompletionsList", vec![json!(handle), json!(pid), json!({ "kind": reason })]);
     }
 
-    /// The items whose edit shows at the cursor (`inlineCompletionIsVisible`), without duplicates.
-    fn visible_items(&self) -> Vec<&Item> {
+    /// The items whose edit shows at the cursor (`inlineCompletionIsVisible`) with their `semanticId`, the edit without
+    /// its common prefix and suffix; one item per `semanticId` (inlineCompletionsSource.ts `distinctByKey`).
+    fn visible_items(&self) -> Vec<(Replacement, &Item)> {
         let Some(editor) = self.editors.active() else { return Vec::new() };
         let lines = &editor.document().lines;
         let head = editor.selection().head;
-        let mut visible: Vec<&Item> = Vec::new();
+        let mut visible: Vec<(Replacement, &Item)> = Vec::new();
         for item in &self.inline_completions.items {
-            // shortcut: the edit stands for `semanticId`, the edit without the common prefix and suffix; trim it when two
-            // ranges around the same change must count as one item.
-            if inline_completion_is_visible(&item.edit, Some(item.original.0), lines, head) && !visible.iter().any(|other| other.edit == item.edit) {
-                visible.push(item);
+            let semantic_id = remove_common_prefix_and_suffix(&item.edit, lines);
+            if inline_completion_is_visible(&item.edit, Some(item.original.0), lines, head) && !visible.iter().any(|(other, _)| *other == semantic_id) {
+                visible.push((semantic_id, item));
             }
         }
         visible
@@ -435,8 +435,8 @@ impl Workbench {
 
     fn selected_item(&self) -> Option<Item> {
         let visible = self.visible_items();
-        let selected = visible.iter().find(|item| Some(&item.edit) == self.inline_completions.selected.as_ref());
-        selected.or(visible.first()).map(|item| (*item).clone())
+        let selected = visible.iter().find(|(id, _)| Some(id) == self.inline_completions.selected.as_ref());
+        selected.or(visible.first()).map(|(_, item)| (*item).clone())
     }
 
     /// `state`: the selected item's ghost text in `editor.inlineSuggest` mode (`subwordSmart`) at each cursor its edit
@@ -444,7 +444,7 @@ impl Workbench {
     fn update_ghost_text(&mut self, cx: &mut Context<Self>) {
         // `selectedInlineCompletionIndex`: a selection no visible item has resets, so it does not jump back later.
         if let Some(selected) = &self.inline_completions.selected
-            && !self.visible_items().iter().any(|item| &item.edit == selected)
+            && !self.visible_items().iter().any(|(id, _)| id == selected)
         {
             self.inline_completions.selected = None;
         }
@@ -690,9 +690,9 @@ impl Workbench {
         if visible.is_empty() {
             return;
         }
-        let index = visible.iter().position(|item| Some(&item.edit) == self.inline_completions.selected.as_ref()).unwrap_or(0);
+        let index = visible.iter().position(|(id, _)| Some(id) == self.inline_completions.selected.as_ref()).unwrap_or(0);
         let next = (index as isize + delta).rem_euclid(visible.len() as isize) as usize;
-        self.inline_completions.selected = Some(visible[next].edit.clone());
+        self.inline_completions.selected = Some(visible[next].0.clone());
         self.update_ghost_text(cx);
     }
 

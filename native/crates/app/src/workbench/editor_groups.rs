@@ -107,6 +107,8 @@ pub(super) struct EditorGroups {
     pub(super) last_tab_wheel: Cell<Option<std::time::Instant>>,
     /// The group whose title `...` opened the context menu: its button keeps `.monaco-dropdown.active` while it shows.
     pub(super) title_menu_group: Option<u32>,
+    /// modalEditorPart.ts `previousMainWindowActiveElement`: the focus before the modal part opened, back when it closes.
+    pub(super) modal_previous_focus: Option<gpui::FocusHandle>,
 }
 
 impl EditorGroups {

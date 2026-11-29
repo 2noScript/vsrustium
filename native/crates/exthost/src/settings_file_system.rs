@@ -16,12 +16,7 @@ const SCHEMA_ASSOCIATIONS: &str = "vscode://schemas-associations/schemas-associa
 pub fn read_file(settings: &Settings, resource: &Resource, default_settings_content: Option<String>) -> files::Result<Vec<u8>> {
     let content = match resource.authority.as_str() {
         // `getSchemaContent`: an unregistered schema is the empty schema.
-        "schemas" => match referenced_schema(&settings.registry, &uri_string(resource)) {
-            Some(content) => content,
-            None if uri_string(resource) == KEYBINDINGS_SCHEMA_ID => keybindings_schema(&settings.registry).to_string(),
-            None if uri_string(resource) == INLINE_COMPLETION_PROVIDERS_SCHEMA_ID => serde_json::json!({ "enum": settings.registry.inline_completion_providers }).to_string(),
-            None => schema(settings, resource).map_or_else(|| "{}".to_string(), |schema| compressed_content(&schema)),
-        },
+        "schemas" => schema_content(settings, &uri_string(resource)),
         // Only chat registers schema associations, and the port has no chat.
         "schemas-associations" => r#"{"schemas":[]}"#.to_string(),
         "defaultsettings" => default_settings_content.ok_or_else(|| not_found(resource))?,
@@ -33,17 +28,50 @@ pub fn read_file(settings: &Settings, resource: &Resource, default_settings_cont
 pub fn stat(settings: &Settings, resource: &Resource, default_settings_content: Option<String>) -> files::Result<Stat> {
     let uri = uri_string(resource);
     let is_default_settings = resource.authority == "defaultsettings" && default_settings_content.is_some();
-    if !is_default_settings && !REFERENCED_SCHEMAS.iter().any(|(id, _)| *id == uri) && schema(settings, resource).is_none() && uri != SCHEMA_ASSOCIATIONS && uri != KEYBINDINGS_SCHEMA_ID && uri != INLINE_COMPLETION_PROVIDERS_SCHEMA_ID {
+    if !is_default_settings && !REFERENCED_SCHEMAS.iter().any(|(id, _)| *id == uri) && schema(settings, &uri).is_none() && uri != SCHEMA_ASSOCIATIONS && uri != KEYBINDINGS_SCHEMA_ID && uri != INLINE_COMPLETION_PROVIDERS_SCHEMA_ID {
         return Err(not_found(resource));
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_millis() as u64;
     Ok(Stat { file_type: FILE, ctime: now, mtime: now, size: 0, permissions: Some(READONLY) })
 }
 
-fn schema(settings: &Settings, resource: &Resource) -> Option<serde_json::Value> {
-    let uri = uri_string(resource);
-    let in_workspace = settings.workspace.as_ref().is_some_and(|workspace| workspace.file.is_some());
-    settings_schemas(&settings.registry, in_workspace).into_iter().find(|(id, _)| *id == uri).map(|(_, schema)| schema)
+/// `onDidChangeSchema` after the registry changed: the `$onFileEvent` of the schemas whose content differs, so
+/// json-language-features refetches them (jsonClient.ts `ensureFilesystemWatcherInstalled`).
+pub fn schema_changes(before: &[(String, String)], after: &[(String, String)]) -> Option<serde_json::Value> {
+    let mut changed = Vec::new();
+    for (id, content) in after {
+        if !before.contains(&(id.clone(), content.clone())) {
+            let path = id.strip_prefix("vscode://schemas").expect("a vscode://schemas id");
+            changed.push(serde_json::json!({ "$mid": 1, "scheme": "vscode", "authority": "schemas", "path": path, "query": "" }));
+        }
+    }
+    (!changed.is_empty()).then(|| serde_json::json!({ "created": [], "changed": changed, "deleted": [] }))
+}
+
+/// Every `vscode://schemas/*` id with its content.
+pub fn schema_contents(settings: &Settings) -> Vec<(String, String)> {
+    let mut ids: Vec<String> = REFERENCED_SCHEMAS.iter().map(|(id, _)| id.to_string()).collect();
+    ids.extend([KEYBINDINGS_SCHEMA_ID.to_string(), INLINE_COMPLETION_PROVIDERS_SCHEMA_ID.to_string()]);
+    ids.extend(settings_schemas(&settings.registry, in_workspace(settings)).into_iter().map(|(id, _)| id.to_string()));
+    ids.into_iter().map(|id| (id.clone(), schema_content(settings, &id))).collect()
+}
+
+/// `getSchemaContent`: an unregistered schema is the empty schema.
+fn schema_content(settings: &Settings, uri: &str) -> String {
+    match referenced_schema(&settings.registry, uri) {
+        Some(content) => content,
+        None if uri == KEYBINDINGS_SCHEMA_ID => keybindings_schema(&settings.registry).to_string(),
+        None if uri == INLINE_COMPLETION_PROVIDERS_SCHEMA_ID => serde_json::json!({ "enum": settings.registry.inline_completion_providers }).to_string(),
+        None => schema(settings, uri).map_or_else(|| "{}".to_string(), |schema| compressed_content(&schema)),
+    }
+}
+
+fn schema(settings: &Settings, uri: &str) -> Option<serde_json::Value> {
+    settings_schemas(&settings.registry, in_workspace(settings)).into_iter().find(|(id, _)| *id == uri).map(|(_, schema)| schema)
+}
+
+fn in_workspace(settings: &Settings) -> bool {
+    settings.workspace.as_ref().is_some_and(|workspace| workspace.file.is_some())
 }
 
 fn uri_string(resource: &Resource) -> String {
@@ -70,5 +98,21 @@ mod tests {
         assert_eq!(stat(&settings, &resource, Some("{}".into())).unwrap().file_type, FILE);
         assert_eq!(files::provider_code(&read_file(&settings, &resource, None).unwrap_err()), FILE_NOT_FOUND);
         assert_eq!(files::provider_code(&stat(&settings, &resource, None).unwrap_err()), FILE_NOT_FOUND);
+    }
+
+    #[test]
+    fn an_extension_s_contributions_change_the_schemas_it_extends() {
+        let mut settings = Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None);
+        let before = schema_contents(&settings);
+        assert_eq!(schema_changes(&before, &schema_contents(&settings)), None);
+        let package = serde_json::json!({ "contributes": {
+            "colors": [{ "id": "port.color", "description": "A color.", "defaults": { "dark": "#ffffff", "light": "#000000", "highContrast": null } }],
+            "configuration": { "properties": { "port.setting": { "type": "boolean", "default": false } } },
+        } });
+        settings.set_registry(Registry::with_extensions(&[("port.ext", &package)]));
+        let event = schema_changes(&before, &schema_contents(&settings)).unwrap();
+        let paths: Vec<&str> = event["changed"].as_array().unwrap().iter().map(|uri| uri["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["/workbench-colors", "/settings/default", "/settings/user", "/settings/profile", "/settings/machine", "/settings/workspace", "/settings/folder", "/settings/configurationDefaults"]);
+        assert_eq!(event["changed"][0]["authority"], "schemas");
     }
 }
