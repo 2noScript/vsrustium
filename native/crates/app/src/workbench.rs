@@ -1191,8 +1191,8 @@ impl Workbench {
             self.close_group_if_empty(self.editors.id);
         }
         self.editors.columns = if self.editors.has_several_groups() { self.groups_in_grid_order() } else { Vec::new() };
-        for (group, scheme, path, index) in std::mem::take(&mut self.editors.closed) {
-            self.remember_closed_editor(group, scheme, path, index);
+        for closed in std::mem::take(&mut self.editors.closed) {
+            self.remember_closed_editor(closed);
         }
         self.release_closed_wait_files();
         self.record_navigation(None);

@@ -415,6 +415,8 @@ impl HostSync {
     pub fn text_editors<'a>(&self, group: &'a EditorGroup) -> Vec<(Option<usize>, &'a OpenEditor, crate::editor::Viewport)> {
         let mut visible: Vec<(Option<usize>, &OpenEditor, crate::editor::Viewport)> = Vec::new();
         for (column, id) in group.column_ids().into_iter().enumerate() {
+            // The active group is a secondary side outside the grid: its column is its side by side editor's.
+            let id = group.side_group_owner(id).unwrap_or(id);
             let Some((editor, viewport)) = group.group_active(id) else { continue };
             // The cells whose code editor holds their model (notebook_cells), the focused one first.
             let mut cells = group.group_active_tab(id).map(|tab| crate::workbench::notebook_cells(&self.notebooks, group, tab)).unwrap_or_default();
@@ -427,6 +429,8 @@ impl HostSync {
                     visible.push((Some(column), editor, viewport));
                 }
             }
+            let secondary = group.group_active_tab(id).and_then(|tab| group.side_by_sides.get(&tab.model_id)).and_then(|side| group.group_active(*side));
+            visible.extend(secondary.filter(|(editor, _)| self.is_text(editor)).map(|(editor, viewport)| (None, editor, viewport)));
         }
         let panel = group.panel_editor_shown.then(|| group.group_active(crate::editor::PANEL_GROUP)).flatten().filter(|(editor, _)| self.is_text(editor));
         visible.extend(panel.map(|(editor, viewport)| (None, editor, viewport)));
@@ -1083,5 +1087,23 @@ mod tests {
         assert_eq!(tab["editorId"], type_id);
         assert_eq!(tab["input"], json!({ "kind": 0 }));
         assert_eq!(tab["id"], format!("0~{type_id}-{type_id}-file:///w/a.code-search "));
+    }
+
+    /// mainThreadDocumentsAndEditors.ts `_updateState` lists every code editor with a model: a side by side editor's
+    /// secondary side is a text editor too, without a column (`SideBySideEditor.getControl` is the primary's).
+    #[test]
+    fn both_sides_of_a_side_by_side_editor_are_visible_text_editors() {
+        let sync = HostSync::new(channel().0);
+        let mut group = EditorGroup::default();
+        group.open(document("/w/settings.json", "jsonc"), false);
+        let (primary, entry) = (group.id, group.active_tab().unwrap().model_id);
+        let side = group.add_side_group(entry);
+        group.activate_group(side);
+        group.open(document("/defaultsettings/settings.json", "jsonc"), false);
+        let editors = |group: &EditorGroup| sync.text_editors(group).iter().map(|(column, editor, _)| (*column, editor.document().path.clone())).collect::<Vec<_>>();
+        let expected = [(Some(0), PathBuf::from("/w/settings.json")), (None, PathBuf::from("/defaultsettings/settings.json"))];
+        assert_eq!(editors(&group), expected, "the secondary side active");
+        group.activate_group(primary);
+        assert_eq!(editors(&group), expected, "the primary side active");
     }
 }

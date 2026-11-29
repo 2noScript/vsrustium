@@ -906,6 +906,16 @@ pub enum PeekOwner {
     Hierarchy,
     QuickDiff,
 }
+
+/// `IRecentlyClosedEditor`: a closed file editor by its resource, group and tab index, and a side by side editor's
+/// secondary side (sideBySideEditorInput.ts `toUntyped` keeps both sides).
+pub struct ClosedEditor {
+    pub group: u32,
+    pub scheme: String,
+    pub path: PathBuf,
+    pub index: usize,
+    pub secondary: Option<PathBuf>,
+}
 /// The editor part's groups. The active group's editors and state are the fields below; the other groups wait
 /// in `other_groups`. Text models are shared by the editors of their resource in every group, so `models`,
 /// `diffs`, the disposed models and the view states are the part's.
@@ -922,8 +932,8 @@ pub struct EditorGroup {
     pub columns: Vec<u32>,
     /// The panel's code editor shows (the Output view is visible): the host sees it as a visible text editor.
     pub panel_editor_shown: bool,
-    /// Closed file editors as (group, scheme, path, tab index), for the workbench's Reopen Closed Editor.
-    pub closed: Vec<(u32, String, PathBuf, usize)>,
+    /// Closed file editors, for the workbench's Reopen Closed Editor.
+    pub closed: Vec<ClosedEditor>,
     /// The active group's last editor closed (`closeEmptyGroups` closes the group then).
     pub closed_last_editor: bool,
     pub editors: Vec<OpenEditor>,
@@ -948,6 +958,9 @@ pub struct EditorGroup {
     /// The side by side editors among `editors` (`SideBySideEditorInput`), by their entry's model id: the entry is
     /// the primary side, the secondary is the one editor of a group of its own, outside the grid and the group list.
     pub side_by_sides: HashMap<u32, u32>,
+    /// Side by side editors reopened from their untyped form: a plain `SideBySideEditorInput`, whose editor is the
+    /// text editor, where the one preferencesService.ts opens is a `SplitSettingsEditorInput`.
+    pub plain_side_by_sides: HashSet<u32>,
     /// For an editor among `editors` that stacks several live code editors (a notebook's cells), by its entry's
     /// model id: the model the group's code editor edits, the focused one (`INotebookEditor.activeCodeEditor`).
     /// The others draw as `embedded_code_editor`s without the focus.
@@ -1471,12 +1484,33 @@ impl EditorGroup {
         let id = self.next_group_id;
         let mut group = GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false };
         if let Some(copy) = copy_active.then(|| self.copy_active()).flatten() {
+            let source = self.active_tab().expect("copied from the active tab").model_id;
+            self.copy_side_by_side(source, copy.model_id);
             group.recent.push(copy.model_id);
             group.editors.push(copy);
             self.opened_first_editor = Some(id);
         }
         self.other_groups.push(group);
         id
+    }
+
+    /// A copy of the side by side editor `source` is one too (`SideBySideEditorInput` opens as is in another group):
+    /// `copy` gets a secondary group of its own with a copy of the secondary side's editor.
+    fn copy_side_by_side(&mut self, source: u32, copy: u32) {
+        let Some(side) = self.side_by_sides.get(&source).copied() else { return };
+        let (editors, active) = self.group_tabs(side);
+        let secondary = &editors[active.expect("a secondary side shows its editor")];
+        let (model, view_state) = (secondary.model.clone(), secondary.view_state(self.viewport));
+        self.next_model_id += 1;
+        let mut secondary = OpenEditor::of_model(model, false, self.next_model_id);
+        secondary.restore_view_state(&view_state, self.viewport);
+        let side = self.add_side_group(copy);
+        if self.plain_side_by_sides.contains(&source) {
+            self.plain_side_by_sides.insert(copy);
+        }
+        let group = self.other_groups.iter_mut().find(|group| group.id == side).expect("just added");
+        group.recent.push(secondary.model_id);
+        group.editors.push(secondary);
     }
 
     /// A copy of the active editor for another group, as `splitEditor` copies it: an editor of the same model with
@@ -1610,6 +1644,7 @@ impl EditorGroup {
 
     /// Makes the side by side editor `entry` its primary side's editor again: its secondary group closes.
     pub fn remove_side_by_side(&mut self, entry: u32) {
+        self.plain_side_by_sides.remove(&entry);
         let Some(side) = self.side_by_sides.remove(&entry) else { return };
         let index = self.other_groups.iter().position(|group| group.id == side).expect("the secondary side is not the active group when its editor closes");
         let group = self.other_groups.remove(index);
@@ -1774,7 +1809,9 @@ impl EditorGroup {
     pub fn close(&mut self, index: usize) {
         let closed = self.editors.remove(index);
         if on_disk(&closed.document().scheme) && !self.diffs.contains_key(&closed.model_id) {
-            self.closed.push((self.id, closed.document().scheme.clone(), closed.document().path.clone(), index));
+            let side = self.side_by_sides.get(&closed.model_id).map(|side| self.group_tabs(*side));
+            let secondary = side.and_then(|(editors, active)| Some(editors[active?].document().path.clone()));
+            self.closed.push(ClosedEditor { group: self.id, scheme: closed.document().scheme.clone(), path: closed.document().path.clone(), index, secondary });
         }
         self.remove_input(&closed.model_id);
         let shown = self.recent.first().copied();
