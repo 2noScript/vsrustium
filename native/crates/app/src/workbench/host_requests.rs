@@ -128,12 +128,11 @@ impl Workbench {
             ("MainThreadTextEditors", "$getDiffInformation") => self.editor_line_changes(arg(0).as_str().unwrap_or_default()),
             ("MainThreadTextEditors", method) => {
                 let id = arg(0).as_str().unwrap_or_default();
-                // Each group shows one editor at a time: a group's active editor is the only one the host can address.
+                // A group's active editor or the references peek's preview, the text editors the host knows.
                 let groups = self.groups_in_grid_order();
-                let Some(group) = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id)) else {
-                    return Err(serialized_error(&format!("Illegal argument: TextEditor({id})")));
-                };
-                self.with_group(group, |workbench| match method {
+                let group = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id));
+                let peek = self.editors.peek_editor.as_ref().filter(|editor| snapshot_id(editor) == id).map(|editor| editor.model_id);
+                let run = |workbench: &mut Self| match method {
                     "$trySetSelections" => workbench.set_host_selections(arg(1), cx),
                     "$tryRevealRange" => workbench.reveal_host_range(arg(1), arg(2), cx),
                     "$trySetOptions" => workbench.set_host_options(arg(1), cx),
@@ -152,7 +151,12 @@ impl Workbench {
                         Ok(Value::Null)
                     }
                     _ => unreachable!("not in HOST_REQUESTS: {method}"),
-                })
+                };
+                match (group, peek) {
+                    (Some(group), _) => self.with_group(group, run),
+                    (None, Some(peek)) => self.with_code_editor(peek, run),
+                    (None, None) => Err(serialized_error(&format!("Illegal argument: TextEditor({id})"))),
+                }
             }
             _ => unreachable!("not in HOST_REQUESTS: {proxy}.{method}"),
         }
@@ -619,7 +623,6 @@ impl Workbench {
     /// detect them again from the text), then the code editor's `cursorStyle` and `lineNumbers`.
     fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
         let editor = self.editors.active_mut().expect("checked by host_request");
-        let before = crate::host_sync::options(editor, &self.settings.lock().unwrap());
         if options["tabSize"] == json!("auto") || options["insertSpaces"] == json!("auto") {
             let created = creation_options(&self.settings.lock().unwrap().configuration, &editor.document().path, &editor.document().language_id);
             let insert_spaces = options["insertSpaces"].as_bool().unwrap_or(created.insert_spaces);
@@ -658,9 +661,9 @@ impl Workbench {
                 _ => "off",
             });
         }
-        let settings = self.settings.lock().unwrap();
-        if crate::host_sync::options(editor, &settings) != before {
-            self.host.send_options(editor, &settings);
+        let editor = self.editors.active().expect("checked by host_request");
+        let options = self.host_editor_options(editor);
+        if self.host.send_options(editor, options) {
             cx.notify();
         }
         Ok(Value::Null)

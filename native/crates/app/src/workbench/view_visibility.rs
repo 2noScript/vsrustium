@@ -42,7 +42,7 @@ impl Workbench {
         let entries = self.views_visibility_state(container);
         match entries.iter().find(|entry| entry["id"] == id).and_then(|entry| entry["isHidden"].as_bool()) {
             Some(hidden) => hidden,
-            None => id == OPEN_EDITORS_VIEW || self.tree_views.views.iter().any(|view| view.id == id && view.hide_by_default),
+            None => id == OPEN_EDITORS_VIEW || id == super::view_panes::SCM_REPOSITORIES_VIEW || self.tree_views.views.iter().any(|view| view.id == id && view.hide_by_default),
         }
     }
 

@@ -118,6 +118,7 @@ impl Workbench {
             let mut locations = Vec::new();
             for error in add_extension_snippet_files(&mut locations, name, &extension.location, contributions, |language| self.languages.is_registered(language)) {
                 eprintln!("[{}]: {error}", extension.id);
+                crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, error);
             }
             let bogus_warning = self.extension_development.then(|| format!("[{}]: One or more snippets from the extension '{name}' very likely confuse snippet-variables and snippet-placeholders (see https://code.visualstudio.com/docs/editor/userdefinedsnippets#_snippet-syntax for more details)", extension.id));
             sources.extend(locations.into_iter().map(|file| FileSource { location: file.location, source: SnippetSource::Extension, default_scopes: file.default_scopes, extension: Some((label.clone(), extension.location.clone())), bogus_warning: bogus_warning.clone() }));

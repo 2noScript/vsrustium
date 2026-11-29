@@ -17,8 +17,11 @@ impl Workbench {
     fn decoration_style(&self, decoration: &TextDecoration) -> Option<DecorationStyle> {
         // referencesWidget.css `.reference-decoration`, the references peek preview's own decoration type.
         let reference = serde_json::json!({ "backgroundColor": { "id": "peekViewEditor.matchHighlightBackground" }, "borderColor": { "id": "peekViewEditor.matchHighlightBorder" } });
+        // findWidget.ts theming: `.findMatch` and `.findMatchInline`.
+        let find_match = serde_json::json!({ "backgroundColor": { "id": "editor.findMatchHighlightBackground" }, "borderColor": { "id": "editor.findMatchHighlightBorder" }, "color": { "id": "editor.findMatchHighlightForeground" }, "overviewRulerColor": { "id": "editorOverviewRuler.findMatchForeground" }, "overviewRulerLane": 2 });
         let options = match decoration.key.as_str() {
             super::super::references_peek::REFERENCE_DECORATION => &reference,
+            super::super::output_view::FILTER_MATCH_DECORATION => &find_match,
             key => self.editors.decoration_types.get(key)?,
         };
         let dark = !self.theme.kind.is_light();

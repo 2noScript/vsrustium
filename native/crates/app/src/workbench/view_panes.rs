@@ -32,7 +32,8 @@ pub const EMPTY_VIEW: &str = "workbench.explorer.emptyView";
 pub(super) const OUTLINE_VIEW: &str = "outline";
 pub(super) const TIMELINE_VIEW: &str = "timeline";
 pub(super) const OPEN_EDITORS_VIEW: &str = "workbench.explorer.openEditorsView";
-/// scm.contribution.ts `VIEW_PANE_ID` and `HISTORY_VIEW_PANE_ID`.
+/// scm.contribution.ts `REPOSITORIES_VIEW_PANE_ID`, `VIEW_PANE_ID` and `HISTORY_VIEW_PANE_ID`.
+pub(super) const SCM_REPOSITORIES_VIEW: &str = "workbench.scm.repositories";
 pub(super) const SCM_CHANGES_VIEW: &str = "workbench.scm";
 pub(super) const SCM_HISTORY_VIEW: &str = "workbench.scm.history";
 
@@ -352,6 +353,10 @@ impl Workbench {
             self.layout_container(PaneContainer::Generated(container), height, Vec::new(), cx);
         }
         let mut scm = Vec::new();
+        // scm.contribution.ts: Repositories shows while `scm.providerCount` is not 0.
+        if !self.scm.model.providers.is_empty() && !self.view_hidden("scm", SCM_REPOSITORIES_VIEW) {
+            scm.push((SCM_REPOSITORIES_VIEW, false));
+        }
         if !self.view_hidden("scm", SCM_CHANGES_VIEW) {
             scm.push((SCM_CHANGES_VIEW, false));
         }
@@ -361,6 +366,7 @@ impl Workbench {
         }
         scm.extend(self.shown_views_of("scm").into_iter().map(|id| (id, true)));
         self.layout_container(PaneContainer::Scm, height, scm, cx);
+        self.limit_scm_repositories_pane();
         self.layout_container(PaneContainer::Search, height, vec![(SEARCH_VIEW, false)], cx);
         let mut debug = self.debug_views();
         debug.extend(self.shown_views_of("debug").into_iter().map(|id| (id, true)));
@@ -506,6 +512,7 @@ impl Workbench {
             let title = match pane.title.as_str() {
                 _ if id == SCM_CHANGES_VIEW => "Source Control".to_string(),
                 _ if id == SCM_HISTORY_VIEW => "Source Control Graph".to_string(),
+                _ if id == SCM_REPOSITORIES_VIEW => "Source Control Repositories".to_string(),
                 "" => title.to_string(),
                 pane_title if pane_title == title => title.to_string(),
                 pane_title => format!("{title}: {pane_title}"),

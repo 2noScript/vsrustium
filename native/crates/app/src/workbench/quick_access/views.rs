@@ -13,7 +13,7 @@ use crate::workbench::debug_commands::REPL_VIEW_ID;
 use crate::workbench::debug_view::{DEBUG_CONTAINER, DEBUG_WELCOME_VIEW};
 use crate::workbench::layout::Part;
 use crate::workbench::view_locations::{MovableView, is_generated_container};
-use crate::workbench::view_panes::{OPEN_EDITORS_VIEW, OUTLINE_VIEW, TIMELINE_VIEW};
+use crate::workbench::view_panes::{OPEN_EDITORS_VIEW, OUTLINE_VIEW, SCM_REPOSITORIES_VIEW, TIMELINE_VIEW};
 
 /// `ViewQuickAccessProvider.PREFIX`.
 pub const PREFIX: &str = "view ";
@@ -135,6 +135,7 @@ impl Workbench {
     pub(in crate::workbench) fn view_when_holds(&self, view: &MovableView) -> bool {
         match self.tree_views.views.iter().find(|tree_view| tree_view.id == view.id) {
             Some(tree_view) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)),
+            None if view.id == SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty(),
             None => matches!(view.id, OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW) || self.movable_view_shown(view),
         }
     }

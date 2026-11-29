@@ -1,4 +1,4 @@
-//! The modal editor part (modalEditorPart.ts) for text editors, the Settings and Keyboard Shortcuts editors and Images
+//! The modal editor part (modalEditorPart.ts) for text editors, the Settings, Keyboard Shortcuts, Profiles and Workspace Trust editors and Images
 //! Preview: preferencesService.ts opens those editors and the settings and keybindings JSON files, and image_carousel.rs its editor, in `MODAL_GROUP` unless `workbench.editor.useModal` is `off`. The group lives outside the grid
 //! like the panel's; the part shows its active editor without tabs, breadcrumbs or editor actions (`showTabs: none`,
 //! `editorActionsLocation: hidden`) under the header with the editor's label, and closes with its last editor.
@@ -17,10 +17,14 @@ use crate::theme::ThemeKind;
 mod tests;
 
 /// The resource of the Settings editor (preferencesEditorInput.ts `SettingsEditor2Input`); keybindingsEditorInput.ts
-/// has none, so the Keyboard Shortcuts editor's is the port's, in the same scheme.
+/// has none, so the Keyboard Shortcuts editor's is the port's, in the same scheme, as are the Profiles and Workspace
+/// Trust editors'.
 pub const PREFERENCES_EDITOR_SCHEME: &str = "vscode-settings";
 pub(super) const SETTINGS_EDITOR_PATH: &str = "/settingseditor";
 pub(super) const KEYBINDINGS_EDITOR_PATH: &str = "/keybindingseditor";
+pub(super) const PROFILES_EDITOR_PATH: &str = "/profileseditor";
+pub(super) const WORKSPACE_TRUST_EDITOR_PATH: &str = "/workspacetrusteditor";
+const PREFERENCES_EDITOR_PATHS: [&str; 4] = [SETTINGS_EDITOR_PATH, KEYBINDINGS_EDITOR_PATH, PROFILES_EDITOR_PATH, WORKSPACE_TRUST_EDITOR_PATH];
 
 impl Workbench {
     /// `getEditorGroupFromOptions`: the modal group unless `workbench.editor.useModal` is `off` or extension tests run.
@@ -28,14 +32,13 @@ impl Workbench {
         if !self.uses_modal_group() {
             return self.open_disk_resource(scheme, path, true, window, cx);
         }
-        self.close_profiles_editor(cx);
         self.enter_modal_group(window, cx);
         self.open_file_in_active_group(scheme, path, true, window, cx);
     }
 
-    /// The Settings or Keyboard Shortcuts editor (`path`) in the modal group, pinned, activated where it is already.
+    /// The Settings, Keyboard Shortcuts, Profiles or Workspace Trust editor (`path`) in the modal group, pinned,
+    /// activated where it is already.
     pub(super) fn open_preferences_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_profiles_editor(cx);
         self.enter_modal_group(window, cx);
         let path = Path::new(path);
         match self.editors.editors.iter().position(|editor| editor.document().is(PREFERENCES_EDITOR_SCHEME, path)) {
@@ -56,24 +59,11 @@ impl Workbench {
         self.activate_group(MODAL_GROUP);
     }
 
-    /// Closes the Settings and Keyboard Shortcuts editors, for an editor that replaces the modal part's.
-    pub(super) fn close_preferences_editors(&mut self, cx: &mut Context<Self>) {
-        if !self.modal_group_open() {
-            return;
-        }
-        self.with_group(MODAL_GROUP, |workbench| {
-            while let Some(index) = workbench.editors.editors.iter().position(|editor| editor.document().scheme == PREFERENCES_EDITOR_SCHEME) {
-                workbench.editors.close(index);
-            }
-        });
-        self.editors_changed(cx);
-    }
-
-    /// After a change of the editors: a closed Settings or Keyboard Shortcuts editor drops its state
-    /// (`EditorInput.dispose`), and the focus a closed one had goes to the modal's new active editor, or back to where it
-    /// was before the modal opened.
+    /// After a change of the editors: a closed Settings, Keyboard Shortcuts, Profiles or Workspace Trust editor drops
+    /// its state (`EditorInput.dispose`), and the focus a closed one had goes to the modal's new active editor, or back
+    /// to where it was before the modal opened.
     pub(super) fn sync_preferences_editors(&mut self, cx: &mut Context<Self>) {
-        let alive = self.settings_editor.open || self.keybindings_editor.open;
+        let alive = self.settings_editor.open || self.keybindings_editor.open || self.user_data_profiles.editor.open || self.trust_editor.open;
         let Some(main_window) = self.auxiliary_windows.main_window.filter(|_| alive) else { return };
         let workbench = cx.entity();
         cx.defer(move |cx| {
@@ -82,38 +72,54 @@ impl Workbench {
     }
 
     fn drop_closed_preferences_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings_focused = self.settings_editor_focused(window);
-        let keybindings_focused = self.keybindings_editor_focused(window);
+        let focused = PREFERENCES_EDITOR_PATHS.into_iter().find(|path| self.preferences_editor_focused(path, window));
         if self.settings_editor.open && !self.preferences_editor_open(SETTINGS_EDITOR_PATH) {
             self.dispose_settings_editor(cx);
         }
         if self.keybindings_editor.open && !self.preferences_editor_open(KEYBINDINGS_EDITOR_PATH) {
             self.dispose_keybindings_editor();
         }
+        if self.user_data_profiles.editor.open && !self.preferences_editor_open(PROFILES_EDITOR_PATH) {
+            self.dispose_profiles_editor(cx);
+        }
+        if self.trust_editor.open && !self.preferences_editor_open(WORKSPACE_TRUST_EDITOR_PATH) {
+            self.dispose_workspace_trust_editor(cx);
+        }
         let active = self.modal_active_editor().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
         let Some((scheme, path)) = active else {
             let previous = self.editor_groups.modal_previous_focus.take();
-            if let Some(focus) = previous.filter(|_| settings_focused || keybindings_focused) {
+            if let Some(focus) = previous.filter(|_| focused.is_some()) {
                 window.focus(&focus, cx);
             }
             return cx.notify();
         };
         let text_focused = self.editor_focus.is_focused(window);
-        match path.to_str() {
-            Some(SETTINGS_EDITOR_PATH) if scheme == PREFERENCES_EDITOR_SCHEME => {
-                if keybindings_focused || text_focused {
-                    self.focus_settings_search(false, window, cx);
-                }
-            }
-            Some(KEYBINDINGS_EDITOR_PATH) if scheme == PREFERENCES_EDITOR_SCHEME => {
-                if settings_focused || text_focused {
-                    self.focus_keybindings_search(window, cx);
-                }
-            }
-            _ if settings_focused || keybindings_focused => window.focus(&self.editor_focus, cx),
-            _ => {}
+        let preferences = PREFERENCES_EDITOR_PATHS.into_iter().find(|preferences| scheme == PREFERENCES_EDITOR_SCHEME && path.to_str() == Some(preferences));
+        match preferences {
+            Some(path) if text_focused || focused.is_some_and(|focused| focused != path) => self.focus_preferences_editor(path, window, cx),
+            Some(_) => {}
+            None if focused.is_some() => window.focus(&self.editor_focus, cx),
+            None => {}
         }
         cx.notify();
+    }
+
+    fn preferences_editor_focused(&self, path: &str, window: &Window) -> bool {
+        match path {
+            SETTINGS_EDITOR_PATH => self.settings_editor_focused(window),
+            KEYBINDINGS_EDITOR_PATH => self.keybindings_editor_focused(window),
+            PROFILES_EDITOR_PATH => self.profiles_editor_focused(window),
+            _ => self.workspace_trust_editor_focused(window),
+        }
+    }
+
+    fn focus_preferences_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match path {
+            SETTINGS_EDITOR_PATH => self.focus_settings_search(false, window, cx),
+            KEYBINDINGS_EDITOR_PATH => self.focus_keybindings_search(window, cx),
+            PROFILES_EDITOR_PATH => self.focus_profiles_editor(window, cx),
+            _ => self.focus_workspace_trust_editor(window, cx),
+        }
     }
 
     fn preferences_editor_open(&self, path: &str) -> bool {
@@ -133,13 +139,11 @@ impl Workbench {
         (self.editors.id == MODAL_GROUP || self.editors.group(MODAL_GROUP).is_some()) && !editors.is_empty()
     }
 
-    /// Focus in the modal part: its text or webview editor, or the Settings or Keyboard Shortcuts editor it shows.
+    /// Focus in the modal part: its text or webview editor, or the Settings, Keyboard Shortcuts, Profiles or Workspace
+    /// Trust editor it shows.
     pub(super) fn modal_group_focused(&self, window: &Window) -> bool {
-        if self.modal_shows(SETTINGS_EDITOR_PATH) {
-            return self.settings_editor_focused(window);
-        }
-        if self.modal_shows(KEYBINDINGS_EDITOR_PATH) {
-            return self.keybindings_editor_focused(window);
+        if let Some(path) = PREFERENCES_EDITOR_PATHS.into_iter().find(|path| self.modal_shows(path)) {
+            return self.preferences_editor_focused(path, window);
         }
         // A webview editor's keys come from its native view, which GPUI's focus does not see.
         self.editors.id == MODAL_GROUP && (self.editor_focus.is_focused(window) || self.editors.active().is_some_and(|editor| self.shows_webview(editor)))
@@ -196,10 +200,8 @@ impl Workbench {
         }
         self.focus_group(target, window, cx);
         let path = self.editors.active().filter(|editor| editor.document().scheme == PREFERENCES_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
-        match path.as_ref().and_then(|path| path.to_str()) {
-            Some(SETTINGS_EDITOR_PATH) => self.focus_settings_search(false, window, cx),
-            Some(KEYBINDINGS_EDITOR_PATH) => self.focus_keybindings_search(window, cx),
-            _ => {}
+        if let Some(path) = path.as_ref().and_then(|path| path.to_str()) {
+            self.focus_preferences_editor(path, window, cx);
         }
     }
 
@@ -223,6 +225,8 @@ impl Workbench {
         if let Some(path) = preferences {
             return match path.to_str() {
                 Some(SETTINGS_EDITOR_PATH) => Some(self.settings_editor_widget(window, cx)),
+                Some(PROFILES_EDITOR_PATH) => Some(self.profiles_editor_widget(window, cx)),
+                Some(WORKSPACE_TRUST_EDITOR_PATH) => Some(self.workspace_trust_editor_widget(window, cx)),
                 _ => Some(self.keybindings_editor_widget(window, cx)),
             };
         }
@@ -232,7 +236,7 @@ impl Workbench {
             let (json_title, json_command) = workbench.modal_editor_title_action(&path);
             (workbench.modal_resource_label(editor), json_title, json_command)
         });
-        let header = ModalHeader { icon: "", title: "", json_title, json_command, resource: Some(resource), can_move_to_main: true };
+        let header = ModalHeader { icon: "", title: "", json_title, json_command, resource: Some(resource) };
         let focus = self.editor_focus.clone();
         Some(self.modal_editor_part(header, &focus, window, cx, |workbench, _, _, window, cx| {
             let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {

@@ -177,9 +177,9 @@ impl Workbench {
     pub(super) fn show_output_filter_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.output.active_channel() else { return };
         let (channel_id, log) = (channel.id.clone(), channel.log);
-        let lines: Vec<String> = self.output_view.text.split('\n').map(str::to_owned).collect();
+        let Some(editor) = self.output_editor() else { return };
         let mut categories: Vec<String> = Vec::new();
-        for category in parse_log_entries(&lines).into_iter().filter_map(|entry| entry.category) {
+        for category in parse_log_entries(&editor.document().lines).into_iter().filter_map(|entry| entry.category) {
             if !categories.contains(&category) {
                 categories.push(category);
             }

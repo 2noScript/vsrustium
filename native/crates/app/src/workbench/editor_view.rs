@@ -1002,6 +1002,23 @@ impl Workbench {
         }
     }
 
+    /// host_sync.rs `options` of `editor`, with the `RenderLineNumbersType` it draws.
+    pub(super) fn host_editor_options(&self, editor: &OpenEditor) -> Value {
+        let line_numbers = match self.line_numbers(editor) {
+            LineNumbers::Off => 0,
+            LineNumbers::On => 1,
+            LineNumbers::Relative => 2,
+            LineNumbers::Interval => 3,
+        };
+        crate::host_sync::options(editor, &self.settings.lock().unwrap(), line_numbers)
+    }
+
+    /// `HostSync::send_changes` with the options each text editor draws.
+    pub(super) fn send_host_changes(&mut self) {
+        let options: HashMap<String, Value> = self.host.text_editors(&self.editors).into_iter().map(|(_, editor, _)| (crate::host_sync::snapshot_id(editor), self.host_editor_options(editor))).collect();
+        self.host.send_changes(&self.editors, &|editor| options[&crate::host_sync::snapshot_id(editor)].clone());
+    }
+
     /// One of several live code editors stacked in one scrolling view (`EditorGroup::stacked_editors`, a notebook's
     /// cells): the group's code editor for the model it edits, the lines of the others; sized by its caller.
     pub(super) fn embedded_code_editor(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1036,9 +1053,15 @@ impl Workbench {
         let mut rows = Vec::new();
         for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
             // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
-            // shortcut: the diagonal fill zones' `suppressMouseDown` (cursor to the zone's position) is left out, add it with a zone kind on multi diff zones.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
-                self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx).on_mouse_down(MouseButton::Left, |_, window, cx| {
+                let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
+                if self.suppresses_mouse_down(editor, zone.2) {
+                    // mouseTarget.ts `_getZoneAtCoord`: the upper half presses the end of the line above, the lower half the start of the line below.
+                    let line_below = zone.0;
+                    let (upper, lower) = if line_below > 0 { ((line_below - 1, f32::MAX), (line_below, 0.)) } else { ((line_below, 0.), (line_below, 0.)) };
+                    return body.child(self.zone_press_half(upper, cx).top_0()).child(self.zone_press_half(lower, cx).bottom_0());
+                }
+                body.on_mouse_down(MouseButton::Left, |_, window, cx| {
                     cx.stop_propagation();
                     window.blur(cx);
                 })
@@ -2346,6 +2369,20 @@ impl Workbench {
         self.dispatch_mouse(position, visible, modifiers, select, click_count, true, cx);
     }
 
+    /// Half of a `suppressMouseDown` view zone: a press there focuses the editor and starts a mouse-down operation at
+    /// `(line, visible)` (mouseHandler.ts `_onMouseDown`).
+    fn zone_press_half(&self, (line, visible): (usize, f32), cx: &mut Context<Self>) -> Div {
+        div().absolute().left_0().right_0().h_1_2().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.focus(&workbench.editor_focus, cx);
+                workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+                workbench.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
+            }),
+        )
+    }
+
     /// The position a press at visible column `visible` of `line` takes.
     pub(super) fn text_position(&self, line: usize, visible: f32) -> Position {
         let editor = self.editors.active().expect("text is clickable only with an editor open");
@@ -2487,7 +2524,7 @@ impl Workbench {
     /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && !editor.peek_preview && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
@@ -2538,7 +2575,7 @@ impl Workbench {
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
         // simpleCommentEditor.ts and referencesWidget.ts also set `scrollBeyondLastLine: false`.
-        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor) && !editor.peek_preview;
+        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor) && editor.peek_preview.is_none();
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;

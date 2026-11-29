@@ -339,6 +339,7 @@ impl Workbench {
             let uri = cell_key(&model.cells[model.index_of_handle(handle).expect("found above")].uri);
             let on = workbench.cell_line_numbers(&uri);
             workbench.notebook_views.cell_line_numbers.insert(uri, !on);
+            workbench.send_host_changes();
             cx.notify();
             Outcome::done()
         });
