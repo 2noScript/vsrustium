@@ -136,3 +136,20 @@ fn a_save_after_an_undo_is_an_undo_redo_entry(cx: &mut TestAppContext) {
     assert_eq!(sources, [None, Some("undoRedo.source".to_owned()), None]);
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+/// workingCopyHistoryTracker.ts `resolveSourceFromUndoRedo`: a save after a labelled bulk edit (rename.ts
+/// `undoredo.rename`, codeAction.ts `undoredo.codeAction`) or a plain one ("Workspace Edit") is named by its label.
+#[gpui::test]
+fn a_save_after_a_workspace_edit_is_named_by_its_label(cx: &mut TestAppContext) {
+    let (workbench, cx, file) = open(cx, "workspace-edit-source");
+    let uri = serde_json::json!({ "scheme": "file", "path": file.to_string_lossy() });
+    for label in [Some("Renaming saved to kept"), None] {
+        let edit = serde_json::json!([{ "resource": uri, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "x" } }]);
+        workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&edit, &serde_json::json!([]), files::operations::new_undo_group(), label, cx)).unwrap();
+        run(&workbench, cx, "workbench.action.files.save");
+    }
+    let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
+    let sources = local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
+    assert_eq!(sources, [Some("Renaming saved to kept".to_owned()), Some("Workspace Edit".to_owned())]);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}

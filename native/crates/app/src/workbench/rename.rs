@@ -297,7 +297,11 @@ impl Workbench {
                         workbench.notify(Notification::new(Severity::Info, rejects.join("\n")));
                     }
                     Some(Err(())) => workbench.notify_error("Rename failed to compute edits"),
-                    Some(Ok(edit)) => workbench.apply_rename_edit(edit, show_preview, widget.model_id, window, cx),
+                    Some(Ok(edit)) => {
+                        // rename.ts: the undo element's `quotableLabel`.
+                        let label = format!("Renaming {} to {new_name}", widget.current_name);
+                        workbench.apply_rename_edit(edit, show_preview, widget.model_id, label, window, cx)
+                    }
                 }
                 cx.notify();
             });
@@ -306,7 +310,7 @@ impl Workbench {
 
     /// `bulkEditService.apply(renameResult, { showPreview })`: an edit that needs confirmation shows the preview too;
     /// the preview answers the checked edits, none on Discard.
-    fn apply_rename_edit(&mut self, edit: Value, show_preview: bool, model_id: u32, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_rename_edit(&mut self, edit: Value, show_preview: bool, model_id: u32, label: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active_mut().filter(|editor| editor.model_id == model_id) else { return };
         let head = editor.selection().head;
         editor.set_selections(vec![crate::editor::Selection::caret(head)]);
@@ -322,7 +326,7 @@ impl Workbench {
                 },
                 Some(Outcome::Ready(Err(_))) => return,
             };
-            if let Err(error) = apply_workspace_edit(&workbench, cx, &edit).await {
+            if let Err(error) = apply_workspace_edit(&workbench, cx, &edit, Some(&label)).await {
                 eprintln!("rename: {error}");
                 let _ = workbench.update(cx, |workbench, _| workbench.notify_error("Rename failed to apply edits"));
             }
@@ -474,13 +478,14 @@ impl Workbench {
 
 /// `BulkEdit.perform` for an edit the workbench holds: consecutive edits of one kind run together in the workspace
 /// edit's order, all in one undo group; the file edits run on the host thread with the extension host's participants.
-pub(super) async fn apply_workspace_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, dto: &Value) -> Result<(), String> {
+/// The text edits' undo element is `label`, "Workspace Edit" without one.
+pub(super) async fn apply_workspace_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, dto: &Value, label: Option<&str>) -> Result<(), String> {
     let undo_group = files::operations::new_undo_group();
     let edits = dto["edits"].as_array().map(Vec::as_slice).unwrap_or_default();
     let message = |error: Value| error["message"].as_str().unwrap_or_default().to_owned();
     for group in edits.chunk_by(|a, b| kind(a) == kind(b)) {
         match kind(&group[0]) {
-            EditKind::Text => workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&json!(group), &Value::Null, undo_group, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
+            EditKind::Text => workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&json!(group), &Value::Null, undo_group, label, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
             EditKind::Cell => workbench.update(cx, |workbench, cx| workbench.apply_workspace_cell_edits(group, undo_group, cx)).map_err(|error| error.to_string())?.map(drop).map_err(message)?,
             EditKind::File => {
                 let file_edits = group.iter().map(file_edit).collect::<files::Result<Vec<_>>>().map_err(|error| error.message)?;

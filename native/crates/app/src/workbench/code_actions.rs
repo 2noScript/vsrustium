@@ -478,7 +478,7 @@ impl Workbench {
                 }
             }
             let applied = match action["edit"]["edits"].as_array().is_some_and(|edits| !edits.is_empty()) {
-                true => apply_code_action_edit(&workbench, action["edit"].clone(), preview, window, cx).await,
+                true => apply_code_action_edit(&workbench, action["edit"].clone(), action["title"].as_str().unwrap_or_default(), preview, window, cx).await,
                 false => true,
             };
             let command = window.update(cx, |_, window, cx| {
@@ -1069,8 +1069,8 @@ fn documentation_from_provider(documentation: &Value, actions: &[Value], only: O
 }
 
 /// bulkEditService.ts `apply` for a code action's edit: the Refactor Preview first with `preview` or an edit that
-/// needs confirmation; whether any edit applied (`isApplied`).
-async fn apply_code_action_edit(workbench: &gpui::WeakEntity<Workbench>, edit: Value, preview: bool, window: AnyWindowHandle, cx: &mut gpui::AsyncApp) -> bool {
+/// needs confirmation; whether any edit applied (`isApplied`). The undo element is the action's title.
+async fn apply_code_action_edit(workbench: &gpui::WeakEntity<Workbench>, edit: Value, title: &str, preview: bool, window: AnyWindowHandle, cx: &mut gpui::AsyncApp) -> bool {
     let needs_confirmation = edit["edits"].as_array().into_iter().flatten().any(|edit| edit["metadata"]["needsConfirmation"] == true);
     let edit = match preview || needs_confirmation {
         false => edit,
@@ -1086,7 +1086,7 @@ async fn apply_code_action_edit(workbench: &gpui::WeakEntity<Workbench>, edit: V
     if edit["edits"].as_array().is_none_or(Vec::is_empty) {
         return false;
     }
-    match super::rename::apply_workspace_edit(workbench, cx, &edit).await {
+    match super::rename::apply_workspace_edit(workbench, cx, &edit, Some(title)).await {
         Ok(()) => true,
         Err(error) => {
             eprintln!("code action: {error}");

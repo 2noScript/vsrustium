@@ -16,7 +16,7 @@ use super::text_files::SaveOptions;
 use serde_json::json;
 
 use crate::editor::save_participants::SaveParticipants;
-use crate::editor::edit_stack::UndoElement;
+use crate::editor::edit_stack::{TYPING_LABEL, UndoElement};
 use crate::editor::{ContentChanged, Position, uri_string, utf16_column};
 use crate::local_history;
 
@@ -171,9 +171,8 @@ impl Workbench {
             let undo_redo = undo_redo.borrow();
             let key = model.undo_key();
             match undo_redo.last_element_and_label(&key) {
-                // Typing and workspace text edits are `undoredo.textBufferEdit`: a plain save.
-                // shortcut: rename's and code actions' own codes and labels are not ported, so they save plainly too.
-                Some((UndoElement::Model(_) | UndoElement::MultiModel(_), _)) => None,
+                // Only typing's elements are `undoredo.textBufferEdit`: a plain save.
+                Some((UndoElement::Model(_), TYPING_LABEL)) => None,
                 Some((_, label)) => Some(label.to_owned()),
                 None if undo_redo.has_elements(&key) => Some("undoRedo.source".to_owned()),
                 None => None,

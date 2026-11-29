@@ -1075,7 +1075,7 @@ impl OpenEditor {
         }
         let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, selections_before);
         element.append(edits, version_id, self.selections.clone());
-        service.push("Typing".into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
+        service.push(super::edit_stack::TYPING_LABEL.into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
     }
 
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do
