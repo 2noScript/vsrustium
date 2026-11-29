@@ -1929,8 +1929,8 @@ impl Workbench {
     }
 
     /// The composite title bar: the view's name and its actions.
-    fn side_bar_title(&self, name: &'static str) -> Div {
-        self.side_bar_title_text(name.to_owned())
+    fn side_bar_title(&self, container: &str, name: &'static str) -> Div {
+        self.side_bar_title_text(crate::nls::localize_in(container, name).into_owned())
     }
 
     fn side_bar_title_text(&self, name: String) -> Div {
@@ -1948,7 +1948,7 @@ impl Workbench {
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.border_b_1().border_color(border))
             // The h2 keeps its 32px line under the HC border-bottom, so it is laid out from the top, not centered.
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
-            .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(crate::nls::localize(&name).into_owned()))
+            .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
     }
 
     /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo

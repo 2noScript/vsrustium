@@ -201,7 +201,7 @@ pub struct MenuItem {
 /// 1.147.0 by port/tools/ref-commands. `labels` is what the Keyboard Shortcuts editor shows for each command id.
 /// The dump's `productService.nameShort` (the update commands' category) and `applicationName` (the Shell Command
 /// titles) become the port's.
-static REFERENCE: LazyLock<Value> = LazyLock::new(|| {
+pub(crate) static REFERENCE: LazyLock<Value> = LazyLock::new(|| {
     let application_name = format!("'{}'", crate::product::get("applicationName").as_str().expect("product.json has applicationName"));
     let reference = include_str!("command_palette/reference-commands.json").replace("Code - OSS Dev", crate::product::name_short()).replace("'code-oss'", &application_name);
     serde_json::from_str(&reference).expect("valid JSON")

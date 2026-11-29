@@ -1042,6 +1042,11 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
     let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
+    // The main menu's titles name its menus: electron-main/menubar.ts labels them with its own `localize` calls.
+    let localize = |title: String| match menu {
+        MenuId::MenubarMainMenu => title,
+        _ => crate::nls::localize_in(&format!("{menu:?}"), &title).into_owned(),
+    };
     let mut actions = Vec::new();
     let mut group: Option<&str> = None;
     for item in items {
@@ -1050,7 +1055,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                 let toggled = toggled.as_ref().filter(|toggled| toggled.condition.evaluate(context));
                 let title = toggled.and_then(|toggled| toggled.title.clone()).unwrap_or_else(|| item.title.clone());
                 let alt = alt.as_ref().filter(|alt| holds(&alt.precondition)).map(|alt| (alt.id.clone(), alt.title.clone()));
-                MenuAction::Command { id: id.clone(), title, enabled: holds(precondition), checked: toggled.is_some(), alt }
+                MenuAction::Command { id: id.clone(), title: localize(title), enabled: holds(precondition), checked: toggled.is_some(), alt }
             }
             Entry::Submenu { submenu, toggled } => {
                 let submenu_actions = menu_actions(registry, *submenu, context);
@@ -1058,7 +1063,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
                     continue;
                 }
                 let checked = toggled.as_ref().is_some_and(|toggled| toggled.evaluate(context));
-                MenuAction::Submenu { title: item.title.clone(), actions: submenu_actions, checked }
+                MenuAction::Submenu { title: localize(item.title.clone()), actions: submenu_actions, checked }
             }
         };
         if group.is_some_and(|group| group != item.group) {

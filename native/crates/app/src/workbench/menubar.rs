@@ -61,7 +61,7 @@ pub struct Menubar {
     /// The Window menu's Always on Top check.
     pub always_on_top: bool,
     /// `getUpdateMenuItems`: the app menu's update item after About, its title, command and enablement.
-    pub update_item: Option<(&'static str, &'static str, bool)>,
+    pub update_item: Option<(String, &'static str, bool)>,
 }
 
 /// menubarControl.ts `MAX_MENU_RECENT_ENTRIES` and `MAX_MENU_RECENT_LABEL_LENGTH`.
@@ -145,11 +145,11 @@ impl Workbench {
         recent.extend(menu_entries(&self.recently_opened.files));
         let always_on_top = context.get("isWindowAlwaysOnTop") == Some(&Value::Bool(true));
         let update_item = match self.update_state {
-            State::Idle { .. } => Some(("Check for &&Updates...", "update.checkForUpdate", true)),
-            State::CheckingForUpdates { .. } => Some(("Checking for Updates...", "update.checking", false)),
-            State::AvailableForDownload { .. } => Some(("D&&ownload Available Update", "update.downloadNow", true)),
-            State::Downloading { .. } => Some(("Downloading Update...", "update.downloading", false)),
-            State::Ready { .. } => Some(("Restart to &&Update", "update.restartToUpdate", true)),
+            State::Idle { .. } => Some((main_label("miCheckForUpdates", "Check for &&Updates..."), "update.checkForUpdate", true)),
+            State::CheckingForUpdates { .. } => Some((main_label("miCheckingForUpdates", "Checking for Updates..."), "update.checking", false)),
+            State::AvailableForDownload { .. } => Some((main_label("miDownloadUpdate", "D&&ownload Available Update"), "update.downloadNow", true)),
+            State::Downloading { .. } => Some((main_label("miDownloadingUpdate", "Downloading Update..."), "update.downloading", false)),
+            State::Ready { .. } => Some((main_label("miRestartToUpdate", "Restart to &&Update"), "update.restartToUpdate", true)),
             State::Uninitialized | State::Disabled(_) | State::Downloaded { .. } | State::Restarting { .. } => None,
         };
         Menubar { menus, keybindings, recent, recent_workspaces, always_on_top, update_item }
@@ -211,31 +211,31 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
         KeyBinding::new("alt-cmd-h", HideOthers, Some(MENU_KEY_EQUIVALENT)),
     ];
     let name = crate::product::name_long();
-    let mut app_items = vec![native_command("workbench.action.showAboutDialog", &format!("About {name}"), true, false, menubar, &mut key_equivalents)];
-    if let Some((title, id, enabled)) = menubar.update_item {
-        app_items.push(native_command(id, title, enabled, false, menubar, &mut key_equivalents));
+    let mut app_items = vec![native_command("workbench.action.showAboutDialog", &main_label("mAbout", "About {0}").replace("{0}", name), true, false, menubar, &mut key_equivalents)];
+    if let Some((title, id, enabled)) = &menubar.update_item {
+        app_items.push(native_command(id, title, *enabled, false, menubar, &mut key_equivalents));
     }
     if let Some((_, preferences)) = menubar.menus.iter().find(|(title, _)| title == "Preferences") {
         app_items.push(MenuItem::separator());
-        app_items.push(MenuItem::submenu(Menu::new("Preferences").items(native_items(preferences, menubar, &mut key_equivalents))));
+        app_items.push(MenuItem::submenu(Menu::new(native_label(&main_label("miPreferences", "&&Preferences"))).items(native_items(preferences, menubar, &mut key_equivalents))));
         app_items.push(MenuItem::separator());
     }
     app_items.extend([
-        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::os_submenu(main_label("mServices", "Services"), SystemMenuType::Services),
         MenuItem::separator(),
-        MenuItem::action(format!("Hide {name}"), Hide),
-        MenuItem::action("Hide Others", HideOthers),
-        MenuItem::action("Show All", ShowAll),
+        MenuItem::action(main_label("mHide", "Hide {0}").replace("{0}", name), Hide),
+        MenuItem::action(main_label("mHideOthers", "Hide Others"), HideOthers),
+        MenuItem::action(main_label("mShowAll", "Show All"), ShowAll),
         MenuItem::separator(),
-        native_command("workbench.action.quit", &format!("Quit {name}"), true, false, menubar, &mut key_equivalents),
+        native_command("workbench.action.quit", &main_label("miQuit", "Quit {0}").replace("{0}", name), true, false, menubar, &mut key_equivalents),
     ]);
     let mut menus = vec![Menu::new(name).items(app_items)];
     // menubar.ts `setMacWindowMenu`: fix_up_app_kit_menus adds the AppKit role items around these.
     let window_menu = |key_equivalents: &mut Vec<KeyBinding>| {
-        Menu::new("Window").window_menu(true).items([
-            native_command("workbench.action.toggleWindowAlwaysOnTop", "Always on Top", true, menubar.always_on_top, menubar, key_equivalents),
+        Menu::new(main_label("mWindow", "Window")).window_menu(true).items([
+            native_command("workbench.action.toggleWindowAlwaysOnTop", &main_label("mAlwaysOnTop", "Always on Top"), true, menubar.always_on_top, menubar, key_equivalents),
             MenuItem::separator(),
-            native_command("workbench.action.switchWindow", "Switch &&Window...", true, false, menubar, key_equivalents),
+            native_command("workbench.action.switchWindow", &main_label("miSwitchWindow", "Switch &&Window..."), true, false, menubar, key_equivalents),
         ])
     };
     for (title, actions) in &menubar.menus {
@@ -244,7 +244,7 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
             "Help" => menus.push(window_menu(&mut key_equivalents)),
             _ => {}
         }
-        menus.push(Menu::new(title.clone()).items(native_items(actions, menubar, &mut key_equivalents)));
+        menus.push(Menu::new(top_level_label(title)).items(native_items(actions, menubar, &mut key_equivalents)));
     }
     if !menubar.menus.iter().any(|(title, _)| title == "Help") {
         menus.push(window_menu(&mut key_equivalents));
@@ -316,7 +316,28 @@ fn truncate_middle(value: &str, max_length: usize) -> String {
 
 /// The label Electron's Cocoa menu shows: mnemonics dropped and "..." drawn as "…".
 fn native_label(title: &str) -> String {
-    mnemonic_menu_label(&crate::nls::localize(title)).replace("...", "…")
+    mnemonic_menu_label(title).replace("...", "…")
+}
+
+/// The label electron-main/menubar.ts gives a top-level menu, by the menu's English title.
+fn top_level_label(title: &str) -> String {
+    let key = match title {
+        "File" => "mFile",
+        "Edit" => "mEdit",
+        "Selection" => "mSelection",
+        "View" => "mView",
+        "Go" => "mGoto",
+        "Run" => "mRun",
+        "Terminal" => "mTerminal",
+        "Help" => "mHelp",
+        _ => return title.to_string(),
+    };
+    native_label(&main_label(key, &format!("&&{title}")))
+}
+
+/// A label of electron-main/menubar.ts's own `localize` call `key`.
+fn main_label(key: &str, english: &str) -> String {
+    crate::nls::localize_key(Some(&format!("vs/platform/menubar/electron-main/menubar#{key}")), english).into_owned()
 }
 
 fn action_item<A: Action + Clone>(label: String, action: A, os_action: Option<OsAction>, key_equivalent: Option<String>, key_equivalents: &mut Vec<KeyBinding>) -> MenuItem {
@@ -339,15 +360,15 @@ fn fix_up_app_kit_menus() {
     if let Some(item) = preferences
         && item.submenu().is_some()
     {
-        item.setTitle(&NSString::from_str("Preferences"));
+        item.setTitle(&NSString::from_str(&native_label(&main_label("miPreferences", "&&Preferences"))));
     }
     // menubar.ts `setMacWindowMenu` roles. AppKit adds its Move & Resize and tiling items after `performZoom:`.
     let Some(window_menu) = app.windowsMenu() else { return };
     let item = |title: &str, action, key: &str| unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &NSString::from_str(title), Some(action), &NSString::from_str(key))
     };
-    window_menu.insertItem_atIndex(&item("Minimize", sel!(performMiniaturize:), "m"), 0);
-    window_menu.insertItem_atIndex(&item("Zoom", sel!(performZoom:), ""), 1);
+    window_menu.insertItem_atIndex(&item(&main_label("mMinimize", "Minimize"), sel!(performMiniaturize:), "m"), 0);
+    window_menu.insertItem_atIndex(&item(&main_label("mZoom", "Zoom"), sel!(performZoom:), ""), 1);
     window_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    window_menu.addItem(&item("Bring All to Front", sel!(arrangeInFront:), ""));
+    window_menu.addItem(&item(&main_label("mBringToFront", "Bring All to Front"), sel!(arrangeInFront:), ""));
 }

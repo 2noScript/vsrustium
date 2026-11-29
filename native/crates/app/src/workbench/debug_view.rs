@@ -102,7 +102,7 @@ impl Workbench {
     /// into the container.
     pub(super) fn debug_side_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("sideBar.foreground");
-        let mut title = self.side_bar_title("Run and Debug");
+        let mut title = self.side_bar_title(DEBUG_CONTAINER, "Run and Debug");
         if !self.debug_ux_simple() {
             title = title.child(self.start_debug_item(cx));
         }
