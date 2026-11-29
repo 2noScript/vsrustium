@@ -712,6 +712,11 @@ impl Workbench {
     /// debugSession.ts `handleStop` and debugService.ts's focus: threads, the top frame, focus, then the rest.
     fn session_stopped(&mut self, session_id: String, body: Value, window: &mut Window, cx: &mut Context<Self>) {
         self.remove_run_to_cursor_breakpoint(cx);
+        // Sent at once with `hitBreakpointIds`, as the dependent breakpoints may take a moment to set.
+        if let Some(hit) = body["hitBreakpointIds"].as_array() {
+            let hit: Vec<String> = self.debug.model.breakpoints.iter().filter(|breakpoint| breakpoint.base.id_from_adapter(&session_id).is_some_and(|id| hit.contains(&json!(id)))).map(|breakpoint| breakpoint.id().to_owned()).collect();
+            self.enable_dependent_breakpoints(&session_id, &hit, cx);
+        }
         let threads = self.dap_request(&session_id, "threads", Value::Null);
         cx.spawn_in(window, async move |this, cx| {
             let threads = answer(threads).await.unwrap_or_default();
@@ -733,6 +738,10 @@ impl Workbench {
                 let focus_now = index == 0;
                 let _ = on_workbench(&this, cx, |workbench, window, cx| {
                     workbench.accept_stack_trace(&session_id, id, &frames);
+                    if focus_now && Some(id) == thread_id && body["hitBreakpointIds"].is_null() && body["reason"] == "breakpoint" {
+                        let hit = workbench.breakpoints_at_top_frame(&session_id, id);
+                        workbench.enable_dependent_breakpoints(&session_id, &hit, cx);
+                    }
                     if focus_now {
                         workbench.focus_after_stop(&session_id, id, window, cx);
                     }
@@ -741,6 +750,38 @@ impl Workbench {
             }
         })
         .detach();
+    }
+
+    /// debugSession.ts `getBreakpointsAtPosition` for the thread's top frame.
+    fn breakpoints_at_top_frame(&self, session_id: &str, thread_id: i64) -> Vec<String> {
+        let Some(frame) = self.debug.session(session_id).and_then(|session| session.thread(thread_id)).and_then(|thread| thread.frames.first()) else { return Vec::new() };
+        let Some(path) = frame.path() else { return Vec::new() };
+        let in_file = self.debug.model.breakpoints.iter().filter(|breakpoint| breakpoint.uri["scheme"] == "file" && breakpoint.uri["path"] == path);
+        let at_frame = in_file.filter(|breakpoint| (frame.line..=frame.end_line).contains(&breakpoint.line_number()) && breakpoint.column().is_none_or(|column| (frame.column..=frame.end_column).contains(&column)));
+        at_frame.map(|breakpoint| breakpoint.id().to_owned()).collect()
+    }
+
+    /// debugSession.ts `enableDependentBreakpoints`: the enabled breakpoints a hit one triggers now trigger in this
+    /// session and their files are sent again; resuming waits for the sends (`_waitToResume`).
+    fn enable_dependent_breakpoints(&mut self, session_id: &str, hit: &[String], cx: &mut Context<Self>) {
+        let mut uris = Vec::new();
+        for breakpoint in &mut self.debug.model.breakpoints {
+            if breakpoint.base.enabled && breakpoint.triggered_by.as_ref().is_some_and(|id| hit.contains(id)) {
+                if !breakpoint.sessions_did_trigger.iter().any(|id| id == session_id) {
+                    breakpoint.sessions_did_trigger.push(session_id.to_owned());
+                }
+                uris.push(breakpoint.uri_string());
+            }
+        }
+        uris.sort_unstable();
+        uris.dedup();
+        let sends: Vec<Reply> = uris.iter().map(|uri| self.send_breakpoints(session_id, uri, false, cx)).collect();
+        let wait = cx.background_executor().spawn(async move {
+            futures::future::join_all(sends).await;
+        });
+        if let Some(session) = self.debug.session_mut(session_id) {
+            session.wait_to_resume = Some(futures::FutureExt::shared(wait));
+        }
     }
 
     /// callStackView.ts "Load More Stack Frames": the next 20 frames after those fetched.
@@ -770,12 +811,18 @@ impl Workbench {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|frame| StackFrame {
+            .map(|frame| {
+                let (line, column) = (frame["line"].as_u64().unwrap_or(1) as u32, frame["column"].as_u64().unwrap_or(1) as u32);
+                (frame, line, column)
+            })
+            .map(|(frame, line, column)| StackFrame {
                 id: frame["id"].as_i64().unwrap_or_default(),
                 name: frame["name"].as_str().unwrap_or_default().to_owned(),
                 source: frame["source"].clone(),
-                line: frame["line"].as_u64().unwrap_or(1) as u32,
-                column: frame["column"].as_u64().unwrap_or(1) as u32,
+                line,
+                column,
+                end_line: frame["endLine"].as_u64().map_or(line, |end| end as u32),
+                end_column: frame["endColumn"].as_u64().map_or(column, |end| end as u32),
                 presentation_hint: frame["presentationHint"].as_str().map(str::to_owned),
                 can_restart: frame["canRestart"] == true,
             })
@@ -1535,6 +1582,11 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     if save_before_restart == Some(true) {
         save_all_before_debug_start(this, cx).await?;
     }
+    on_workbench(this, cx, |workbench, _, _| {
+        for breakpoint in &mut workbench.debug.model.breakpoints {
+            breakpoint.sessions_did_trigger.retain(|id| id != session_id);
+        }
+    })?;
     let tasks = if restart_data.is_some() { DebugTasks::None } else { DebugTasks::Restart };
     let found = on_workbench(this, cx, |workbench, _, _| {
         let session = workbench.debug.session(session_id)?;
