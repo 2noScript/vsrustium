@@ -1313,6 +1313,7 @@ impl Workbench {
         let text_blur = cx.on_blur(&focus, window, |workbench, window, cx| {
             if window.is_window_active() {
                 workbench.multicursor_text_focus_changed(false, window, cx);
+                workbench.code_lens_text_focus_changed(false, cx);
             }
         });
         let text_focus = cx.on_focus(&focus, window, move |workbench, window, cx| {
@@ -1327,6 +1328,7 @@ impl Workbench {
             }
             if !reactivated {
                 workbench.multicursor_text_focus_changed(true, window, cx);
+                workbench.code_lens_text_focus_changed(true, cx);
                 // viewCursors.ts `onFocusChanged`: the blinking starts again with the cursors shown.
                 *workbench.cursor_blink.borrow_mut() = cursor_blink::CursorBlink::default();
             }

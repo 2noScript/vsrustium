@@ -1,8 +1,9 @@
-//! The text of a single-line input element (base/browser/ui/inputbox/inputBox.ts): the value, its selection
+//! The text of an input element (base/browser/ui/inputbox/inputBox.ts; the find widget's textareas hold lines): the value, its selection
 //! as the browser keeps it, and the element's own undo. The quick input and the Explorer's inline editor
 //! each own one; workbench/input_box_view.rs draws it and maps keys to these edits.
 
-/// Caret moves of a single-line text input (macOS: Option+arrow by word, Cmd+arrow to the ends).
+/// Caret moves of a text input (macOS: Option+arrow by word, Cmd+Left and Right to the line's ends, Cmd+Up and
+/// Down to the value's).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Motion {
     Left,
@@ -11,6 +12,8 @@ pub enum Motion {
     WordRight,
     Home,
     End,
+    ValueStart,
+    ValueEnd,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -128,8 +131,10 @@ impl InputBox {
         match motion {
             Motion::Left => caret.saturating_sub(1),
             Motion::Right => (caret + 1).min(chars.len()),
-            Motion::Home => 0,
-            Motion::End => chars.len(),
+            Motion::Home => chars[..caret].iter().rposition(|&c| c == '\n').map_or(0, |newline| newline + 1),
+            Motion::End => chars[caret..].iter().position(|&c| c == '\n').map_or(chars.len(), |newline| caret + newline),
+            Motion::ValueStart => 0,
+            Motion::ValueEnd => chars.len(),
             Motion::WordLeft => {
                 let mut at = caret;
                 while at > 0 && !is_word(chars[at - 1]) {

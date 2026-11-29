@@ -169,7 +169,7 @@ impl Workbench {
     }
 
     /// `createAndEnterWorkspace`: a new untitled workspace with `folders`, saved to `path` when given.
-    fn create_and_enter_workspace(&mut self, folders: Vec<FolderToAdd>, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_and_enter_workspace(&mut self, folders: Vec<FolderToAdd>, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = &path
             && !self.is_valid_target_workspace_path(path, window, cx)
         {
