@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use config::workspace::Workspace;
 use exthost::scan::scan_extension;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use serde_json::json;
 
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -323,6 +324,24 @@ fn open_with_opens_the_resource_with_the_picked_editor(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone()));
     assert_eq!(opened, Some(file));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerView.ts `setContextKeys`: the focused item's and its parent's `isReadonly`.
+#[gpui::test]
+fn readonly_keys_follow_the_focused_item_and_its_parent(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-readonly", cx);
+    workbench.update(cx, |workbench, _| workbench.readonly_overrides.insert(("file".into(), dir.join("sub")), true));
+    let mut keys = Vec::new();
+    for path in [dir.join("sub"), dir.join("a.txt")] {
+        select(&workbench, &path, cx);
+        let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+        keys.push((context["explorerResourceReadonly"].clone(), context["explorerResourceParentReadOnly"].clone()));
+    }
+    workbench.update(cx, |workbench, _| workbench.readonly_overrides.insert(("file".into(), dir.clone()), true));
+    let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    keys.push((context["explorerResourceReadonly"].clone(), context["explorerResourceParentReadOnly"].clone()));
+    assert_eq!(keys, [(json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(true))]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

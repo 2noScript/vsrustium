@@ -3,6 +3,7 @@
 //! executions), their dependencies, and problem matchers feeding the markers.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use exthost::session::ForwardedRequest;
@@ -22,6 +23,8 @@ use crate::terminal::{ShellLaunchConfig, TerminalStatus, format_message_for_term
 
 /// taskTerminalStatus.ts `TASK_TERMINAL_STATUS_ID`; its statuses' severities as `Severity` counts them.
 const TASK_STATUS: &str = "task_terminal_status";
+/// abstractTaskService.ts `OutputChannelId`.
+pub(super) const TASKS_OUTPUT_CHANNEL_ID: &str = "tasks";
 const STATUS_INFO: u8 = 1;
 const STATUS_WARNING: u8 = 2;
 const STATUS_ERROR: u8 = 3;
@@ -406,9 +409,14 @@ impl Workbench {
     }
 
     /// `_outputChannel.append`: configuration errors go to the Tasks output channel.
-    // shortcut: the Tasks output channel is not registered; the errors go to the Window log.
     fn log_task_error(&self, message: &str) {
-        eprintln!("[tasks] {message}");
+        let Some(channel) = self.output.channel(TASKS_OUTPUT_CHANNEL_ID) else { return };
+        let appended = std::fs::create_dir_all(channel.file.parent().expect("an output folder")).and_then(|()| {
+            std::fs::OpenOptions::new().create(true).append(true).open(&channel.file)?.write_all(format!("{message}\n").as_bytes())
+        });
+        if let Err(error) = appended {
+            eprintln!("[tasks] {message} ({error})");
+        }
     }
 
     /// `run`: dependencies first, then the task; the receiver gets its exit code once it ends.
@@ -614,7 +622,6 @@ impl Workbench {
 
     /// What `configurationResolverService.resolveAsync` reads: the folders, `folder` for `${workspaceFolder}`, the
     /// active editor's file and cursor.
-    // shortcut: `${selectedText}` stays unresolved, the editor model has no range text accessor here; add it with one.
     pub(super) fn variable_context(&self, folder: Option<PathBuf>) -> crate::variables::VariableContext {
         let folders: Vec<(String, PathBuf)> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.name.clone(), folder.path.clone())).collect()).unwrap_or_default();
         let active = self.editors.active().filter(|editor| editor.document().scheme == "file");
@@ -625,7 +632,7 @@ impl Workbench {
             file: active.map(|editor| editor.document().path.clone()),
             line_number: cursor.map(|position| position.line as u32 + 1),
             column_number: cursor.map(|position| position.column as u32 + 1),
-            selected_text: None,
+            selected_text: self.editors.active().map(|editor| crate::editor::text_between(&editor.document().lines, editor.selection().start(), editor.selection().end())),
             exec_path: std::env::current_exe().ok(),
             cwd: std::env::current_dir().unwrap_or_default(),
             env: std::env::vars().collect(),
@@ -1017,5 +1024,23 @@ mod tests {
         assert_eq!(tasks.take_terminal_to_reuse("b|0", PANEL_NEW, None), None);
         tasks.forget_terminal(2);
         assert_eq!(tasks.take_terminal_to_reuse("b|0", PANEL_SHARED, Some("build")), None);
+    }
+
+    #[gpui::test]
+    fn tasks_json_errors_go_to_the_tasks_output_channel(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-task-output-{}", std::process::id()));
+        let (sender, _host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let text = workbench.update(cx, |workbench, _| {
+            workbench.register_window_log(dir.join("renderer.log"));
+            workbench.parse_configured_tasks(&json!({ "version": "2.0.0", "tasks": [{ "type": "missing", "label": "a" }] }), &dir, dir.clone());
+            let channel = workbench.output.channel(TASKS_OUTPUT_CHANNEL_ID).expect("the Tasks channel");
+            (channel.label.clone(), std::fs::read_to_string(&channel.file).unwrap_or_default())
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(text.0, "Tasks");
+        assert!(text.1.starts_with("Error: there is no registered task type 'missing'."), "{}", text.1);
     }
 }

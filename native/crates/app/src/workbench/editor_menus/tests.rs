@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use exthost::scan::scan_extension;
-use gpui::{TestAppContext, VisualTestContext, point, px};
+use gpui::{MouseButton, TestAppContext, VisualTestContext, point, px};
 use serde_json::json;
 
 use crate::editor::{Position, Selection};
@@ -372,11 +372,105 @@ fn a_selecting_drag_below_the_editor_scrolls_and_selects_to_the_bottom_line(cx: 
         let editor = workbench.editors.active().unwrap();
         let bottom = editor.visible_lines(viewport).end - 1;
         assert!(editor.scroll.top > 0., "the drag scrolls down");
-        assert_eq!(editor.selections, [Selection { anchor: Position::new(0, 0), head: Position::new(bottom, 3) }], "to the pointer's column on the bottom line");
+        // The bottom line takes the pointer's column only when it shows above the horizontal scrollbar.
+        let shown = editor.view_line_at(editor.scroll.top + viewport.height - crate::editor::HORIZONTAL_SCROLLBAR_HEIGHT - 0.1, viewport) == bottom;
+        let column = if shown { 3 } else { format!("line {bottom}").len() };
+        assert_eq!(editor.selections, [Selection { anchor: Position::new(0, 0), head: Position::new(bottom, column) }], "to the bottom line");
     });
     workbench.update(cx, |workbench, cx| {
         workbench.selecting_text = None;
         assert!(!workbench.drag_scroll_frame(cx), "a release ends the scrolling");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_drag_into_the_vertical_scrollbar_without_the_minimap_scrolls_right(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("drag-scroll-right", &["a.txt"], cx);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    workbench.update(cx, |workbench, _| {
+        *workbench.settings.lock().unwrap() = settings;
+        workbench.update_setting("editor.minimap.enabled", json!(false));
+        let edit = (Position::new(0, 0), Position::new(1, 11), "x".repeat(2000), false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.text_area_bounds.get());
+    let y = px(bounds.top() + 5.);
+    cx.simulate_mouse_down(point(px(bounds.left() + 100.), y), MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    // mouseHandler.ts `_getPositionOutsideEditor`: past `width - verticalScrollbarWidth` is 'right' when the minimap is hidden.
+    cx.simulate_mouse_move(point(px(bounds.right() - 5.), y), Some(MouseButton::Left), gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.drag_scrolling.is_some()), "the first move into the scrollbar starts the drag scrolling");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.left) > 0., "it scrolls right");
+    cx.simulate_mouse_up(point(px(bounds.right() - 5.), y), MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_drag_below_a_comment_reply_editor_scrolls_it(cx: &mut TestAppContext) {
+    let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "drag-scroll-embedded", &text);
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 20, "startColumn": 1, "endLineNumber": 20, "endColumn": 8 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| workbench.expand_comment_reply(1, 7, window, cx));
+    cx.run_until_parked();
+    let reply = (1..=30).map(|line| format!("reply {line}")).collect::<Vec<_>>().join("\n");
+    let reply_id = workbench.update(cx, |workbench, cx| {
+        let editor = workbench.editors.active_mut().unwrap();
+        assert_eq!(editor.document().scheme, crate::workbench::comments::INPUT_SCHEME, "the reply editor has the focus");
+        editor.execute_edits(vec![(Position::new(0, 0), Position::new(0, 0), reply, false)], None, crate::editor::EditReason::Unknown("test"));
+        editor.selections = vec![Selection::caret(Position::new(0, 0))];
+        editor.scroll.top = 0.;
+        cx.notify();
+        editor.model_id
+    });
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds(Box::leak(format!("text-area-{reply_id}").into_boxed_str())).expect("the reply editor is drawn");
+    let x = bounds.left() + px(60.);
+    cx.simulate_mouse_down(point(x, bounds.top() + px(5.)), MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    // The move passes over the text editor's line 38, past the reply's 30 lines: its rows leave the gesture alone.
+    cx.simulate_mouse_move(point(x, bounds.bottom() + px(40.)), Some(MouseButton::Left), gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.drag_scrolling.is_some()), "mouseHandler.ts runs in every code editor");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "the reply editor scrolls");
+    cx.simulate_mouse_up(point(x, bounds.bottom() + px(40.)), MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_bottom_edge_hit_test_leaves_out_the_horizontal_scrollbar(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("drag-scroll-edge", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let text = (0..300).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
+        let edit = (Position::new(0, 0), Position::new(1, 11), text, false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        // The bottom line shows 5px, under the 12px of the horizontal scrollbar.
+        let top = 180. + (5. - viewport.height).rem_euclid(viewport.line_height);
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.set_scroll(top, 0., viewport);
+        let bottom = editor.visible_lines(viewport).end - 1;
+        // dragScrolling.ts hit tests `editorPos.height - horizontalScrollbarHeight - 0.1`, the line above the bottom one.
+        assert_eq!(workbench.vertical_drag_edge(false, 3.), (Position::new(bottom, format!("line {bottom}").len()), 3.));
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

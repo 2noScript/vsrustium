@@ -50,7 +50,8 @@ pub fn main(process_args: Vec<String>) -> i32 {
         let path = random_path("code-stdin", 3);
         match create_user_only_file(&path) {
             Ok(file) => {
-                stdin_reader = Some(std::thread::spawn(move || copy_stdin(file)));
+                let encoding = stdin_encoding(parsed.flag("verbose"));
+                stdin_reader = Some(std::thread::spawn(move || copy_stdin(std::io::stdin().lock(), file, &encoding)));
                 argv::add_arg(&mut argv, &[&path.to_string_lossy()]);
                 argv::add_arg(&mut argv, &["--skip-add-to-recently-opened"]);
                 println!("Reading from stdin via: {}", path.display());
@@ -163,15 +164,63 @@ fn create_user_only_file(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
-/// stdin.ts `readFromStdin`: each chunk appended as it arrives, so watchers see the file grow.
-// shortcut: the bytes are written as they come; upstream decodes them from the terminal encoding, UTF-8 on macOS.
-fn copy_stdin(mut file: std::fs::File) {
+/// stdin.ts `readFromStdin`: each chunk decoded from the terminal encoding and appended as it arrives, so watchers
+/// see the file grow.
+fn copy_stdin(mut stdin: impl Read, mut file: std::fs::File, encoding: &str) {
+    let mut decoder = files::encoding::StreamDecoder::new(encoding);
     let mut buffer = [0; 64 * 1024];
-    let mut stdin = std::io::stdin().lock();
     while let Ok(read) = stdin.read(&mut buffer) {
-        if read == 0 || file.write_all(&buffer[..read]).is_err() {
+        let text = decoder.decode(&buffer[..read], read == 0);
+        if file.write_all(text.as_bytes()).is_err() || read == 0 {
             return;
         }
+    }
+}
+
+/// stdin.ts `readFromStdin`: `resolveTerminalEncoding`, UTF-8 when iconv-lite does not know it.
+fn stdin_encoding(verbose: bool) -> String {
+    let encoding = terminal_encoding(verbose);
+    if files::encoding::exists(&encoding) {
+        return encoding;
+    }
+    println!("Unsupported terminal encoding: {encoding}, falling back to UTF-8.");
+    files::encoding::UTF8.to_string()
+}
+
+/// terminalEncoding.ts `resolveTerminalEncoding`: `VSCODE_CLI_ENCODING`, else `locale charmap`.
+fn terminal_encoding(verbose: bool) -> String {
+    let raw = match std::env::var("VSCODE_CLI_ENCODING").ok().filter(|encoding| !encoding.is_empty()) {
+        Some(encoding) => {
+            if verbose {
+                println!("Found VSCODE_CLI_ENCODING variable: {encoding}");
+            }
+            encoding
+        }
+        None => {
+            if verbose {
+                println!("Running \"locale charmap\" to detect terminal encoding...");
+            }
+            let output = Command::new("/bin/sh").args(["-c", "locale charmap"]).output();
+            output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default()
+        }
+    };
+    if verbose {
+        println!("Detected raw terminal encoding: {raw}");
+    }
+    to_iconv_lite_encoding(&raw)
+}
+
+/// `resolveTerminalEncoding`'s mapping of the raw name: empty and UTF-8 are `utf8`; others lose every character but
+/// letters and digits (`toIconvLiteEncoding`).
+fn to_iconv_lite_encoding(raw: &str) -> String {
+    if raw.is_empty() || raw.eq_ignore_ascii_case("utf-8") || raw.eq_ignore_ascii_case(files::encoding::UTF8) {
+        return files::encoding::UTF8.to_string();
+    }
+    let normalized = raw.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    match normalized.as_str() {
+        "ibm866" => "cp866".into(),
+        "big5" => "cp950".into(),
+        _ => normalized,
     }
 }
 
@@ -189,4 +238,25 @@ fn terminal_columns() -> usize {
     // SAFETY: TIOCGWINSZ writes one winsize to the pointer.
     let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
     if ok && size.ws_col > 0 && std::io::stdout().is_terminal() { usize::from(size.ws_col) } else { 80 }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn terminal_encodings_map_to_iconv_lite_names() {
+        assert_eq!(super::to_iconv_lite_encoding(""), "utf8");
+        assert_eq!(super::to_iconv_lite_encoding("UTF-8\n"), "utf8");
+        assert_eq!(super::to_iconv_lite_encoding("ISO-8859-1\n"), "iso88591");
+        assert_eq!(super::to_iconv_lite_encoding("IBM866"), "cp866");
+        assert_eq!(super::to_iconv_lite_encoding("BIG5"), "cp950");
+    }
+
+    #[test]
+    fn piped_input_is_written_as_text_of_the_terminal_encoding() {
+        let path = std::env::temp_dir().join(format!("vsrustium-cli-stdin-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        super::copy_stdin(&[b'G', 0xFC, b'n'][..], file, "iso88591");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Gün");
+        std::fs::remove_file(path).unwrap();
+    }
 }

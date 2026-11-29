@@ -46,7 +46,7 @@ impl Workbench {
             ("MainThreadOutputService" | "MainThreadLogger", _) => self.handle_output_request(request, window, cx),
             ("MainThreadConsole" | "MainThreadErrors" | "MainThreadExtensionService", _) => self.handle_observed_request(&request, cx),
             ("MainThreadDebugService", _) => self.handle_debug_request(request, window, cx),
-            ("MainThreadTesting", _) => self.handle_testing_request(request, cx),
+            ("MainThreadTesting", _) => self.handle_testing_request(request, window, cx),
             ("MainThreadTerminalService" | "MainThreadTerminalShellIntegration", _) => self.handle_terminal_request(request, window, cx),
             ("MainThreadTask", _) => self.handle_task_request(request, window, cx),
             ("MainThreadCommands", "$registerCommand") => {
@@ -116,6 +116,7 @@ impl Workbench {
             }
             ("MainThreadWorkspace", "$requestWorkspaceTrust") => self.request_workspace_trust(&arg(0), window, cx),
             ("MainThreadWorkspace", "$isResourceTrusted") => self.is_resource_trusted(&arg(0)),
+            ("MainThreadWorkspace", "$resolveDecoding" | "$validateDetectedEncoding" | "$resolveEncoding") => Outcome::Ready(Ok(self.resolve_text_file_encoding(&request.method, &arg(0), &arg(1), &arg(2)))),
             ("MainThreadWorkspace", "$loadCertificates") => self.load_certificates(cx),
             ("MainThreadWorkspace", "$lookupAuthorization") => self.lookup_authorization(&arg(0)),
             ("workbench", "previewWorkspaceEdit") => self.preview_workspace_edit(&arg(0), window, cx),

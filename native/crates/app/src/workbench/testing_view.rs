@@ -50,47 +50,47 @@ impl Workbench {
         });
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
-            self.commands.register(id, move |workbench, _, _, cx| {
+            self.commands.register(id, move |workbench, _, window, cx| {
                 let roots = workbench.testing.collection.roots.clone();
-                workbench.run_or_notify(&roots, group, cx);
+                workbench.run_or_notify(&roots, group, window, cx);
                 Outcome::done()
             });
         }
         for (id, group) in [("testing.runCurrentFile", GROUP_RUN), ("testing.debugCurrentFile", GROUP_DEBUG)] {
-            self.commands.register(id, move |workbench, _, _, cx| {
+            self.commands.register(id, move |workbench, _, window, cx| {
                 let Some(path) = workbench.editors.active().map(|editor| editor.document().path.to_string_lossy().into_owned()) else { return Outcome::done() };
                 let tests = workbench.top_tests_in_file(&path);
-                workbench.run_or_notify(&tests, group, cx);
+                workbench.run_or_notify(&tests, group, window, cx);
                 Outcome::done()
             });
         }
         for (id, group) in [("testing.runAtCursor", GROUP_RUN), ("testing.debugAtCursor", GROUP_DEBUG)] {
-            self.commands.register(id, move |workbench, _, _, cx| {
+            self.commands.register(id, move |workbench, _, window, cx| {
                 let Some(editor) = workbench.editors.active() else { return Outcome::done() };
                 let line = editor.selections[0].head.line as u32 + 1;
                 let tests = workbench.tests_at_line(&editor.document().path.to_string_lossy(), line);
-                workbench.run_or_notify(&tests, group, cx);
+                workbench.run_or_notify(&tests, group, window, cx);
                 Outcome::done()
             });
         }
         for (id, group) in [("testing.runTest", GROUP_RUN), ("testing.debugTest", GROUP_DEBUG)] {
-            self.commands.register(id, move |workbench, args, _, cx| {
+            self.commands.register(id, move |workbench, args, window, cx| {
                 let ids: Vec<String> = args.iter().filter_map(|arg| arg.as_str().or(arg["id"].as_str()).map(str::to_owned)).collect();
-                workbench.run_or_notify(&ids, group, cx);
+                workbench.run_or_notify(&ids, group, window, cx);
                 Outcome::done()
             });
         }
         // `vscode.runTestsById`-style entry testing.contribution.ts registers for `runTests` of a test id list.
-        self.commands.register("vscode.runTestsById", |workbench, args, _, cx| {
+        self.commands.register("vscode.runTestsById", |workbench, args, window, cx| {
             let group = args.first().and_then(Value::as_u64).unwrap_or(GROUP_RUN);
             let ids: Vec<String> = args.iter().skip(1).filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
-            Outcome::Ready(Ok(json!(workbench.run_tests(&ids, group, cx))))
+            Outcome::Ready(Ok(json!(workbench.run_tests(&ids, group, window, cx))))
         });
-        self.commands.register("testing.reRunLastRun", |workbench, _, _, cx| {
+        self.commands.register("testing.reRunLastRun", |workbench, _, window, cx| {
             let Some(last) = workbench.testing.results.first() else { return Outcome::done() };
             let ids: Vec<String> = last.request["targets"].as_array().into_iter().flatten().flat_map(|target| target["testIds"].as_array().into_iter().flatten()).filter_map(|id| id.as_str().map(str::to_owned)).collect();
             let group = last.request["group"].as_u64().unwrap_or(GROUP_RUN);
-            workbench.run_or_notify(&ids, group, cx);
+            workbench.run_or_notify(&ids, group, window, cx);
             Outcome::done()
         });
         self.commands.register("testing.cancelRun", |workbench, _, _, _| {
@@ -122,8 +122,8 @@ impl Workbench {
     }
 
     /// The command's tests, else testExplorerActions.ts's "No tests found here" notification.
-    fn run_or_notify(&mut self, ids: &[String], group: u64, cx: &mut Context<Self>) {
-        if self.run_tests(ids, group, cx).is_none() {
+    fn run_or_notify(&mut self, ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_tests(ids, group, window, cx).is_none() {
             self.notify_error("No tests found here");
         }
         cx.notify();
@@ -260,14 +260,14 @@ impl Workbench {
             .flex()
             .invisible()
             .group_hover("testing-row", |actions| actions.visible())
-            .child(self.icon("run", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("run:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+            .child(self.icon("run", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("run:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.run_or_notify(std::slice::from_ref(&run_id), GROUP_RUN, cx);
+                workbench.run_or_notify(std::slice::from_ref(&run_id), GROUP_RUN, window, cx);
             })))
             .when(has_debug, |actions| {
-                actions.child(self.icon("debug-alt-small", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("debug:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+                actions.child(self.icon("debug-alt-small", 22., 16., self.foreground_or("icon.foreground")).id(gpui::SharedString::from(format!("debug:{id}"))).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.run_or_notify(std::slice::from_ref(&debug_id), GROUP_DEBUG, cx);
+                    workbench.run_or_notify(std::slice::from_ref(&debug_id), GROUP_DEBUG, window, cx);
                 })))
             });
         let mut row = div()
@@ -364,9 +364,9 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .child(self.icon(icon, 16., 16., color))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.run_or_notify(&tests, group, cx);
+                    workbench.run_or_notify(&tests, group, window, cx);
                 }))
                 .into_any_element(),
         )

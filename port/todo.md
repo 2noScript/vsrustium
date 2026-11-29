@@ -25,6 +25,10 @@ Class 3, the port already has what the comment waits for:
 Class 3, behavior gaps:
 - [x] editor_view.rs:2147 drag select outside the lines, by word and line (editor/browser) M
 - [x] Mouse selection (mouseHandler.ts, editor/browser) M: four clicks select all; double click picks the word through WordOperations.word, not `word_at`; `editor.doubleClickSelectsBlock` (default true); Alt + double click drag selects the word under the pointer on each move.
+- [x] drag_scrolling.rs: without the minimap the rows under the horizontal scrollbar take a drag's first move before drag scrolling starts (mouseHandler.ts `_getPositionOutsideEditor`) S: class 1, the first move into the vertical scrollbar starts it (a_drag_into_the_vertical, fails with the right edge moved 14px out).
+- [x] drag_scrolling.rs: the top and bottom hit test leaves out the horizontal scrollbar height (mouseHandler.ts) S
+- [x] drag_scrolling.rs: RTL left and right swap (mouseHandler.ts) S: class 1, only a decoration's `textDirection` makes a line RTL (viewModelImpl.ts `_getTextDirection`) and nothing in the workbench sets it.
+- [x] drag_scrolling.rs: drag scrolling in embedded code editors (peek, comment, inline diff) M: class 1, the focused code editor draws the drag listener (a_drag_below_a_comment); the peek's embedded editor is peek_view.rs:352. The test found a crash, fixed: a move over another code editor's lines ran its row listeners on the focused editor with that editor's line index.
 - [ ] clipboard.rs:298, word_wrap.rs:138 wide chars as two columns, full-width advance (editor/common, editor/browser) L
 - [ ] text_input.rs:194 IME candidate window placement and multi-line; :262 caret in marked text (editor/browser) M
 - [ ] injected_text.rs:4 cursor stops after injections L; :35 tab stops S (editor/contrib/inlayHints)
@@ -33,7 +37,7 @@ Class 3, behavior gaps:
 - [ ] linked_editing.rs:274 empty range 1px (linkedEditing) S
 - [ ] semantic_tokens.rs:87 per-model tokens M; :89 reset on language change S; :136 setting vs theme split S
 - [ ] brackets.rs:423 unclosed pair range (bracketMatching) M
-- [ ] editor.rs:467 number branch of the default word pattern (editor/common) S
+- [x] editor.rs:467 number branch of the default word pattern (editor/common) S
 - [ ] smart_select.rs:188 50-char window (smartSelect) S
 - [ ] find/controller.rs:101 model EOL in the seed string (find) S
 - [ ] edit.rs:795 pushEOL on the undo stack (editor/common, platform/undoRedo) M
@@ -65,8 +69,8 @@ Scheduling (evidence rule above):
 - [ ] syntax.rs:266, :301, :328 (incremental bracket tree, background tokenizer); minimap.rs:87; minimap_view.rs:432; unicode_highlight.rs:63; indentation.rs:43; comment.rs:45; smart_select.rs:243
 
 Ledger wording:
-- [ ] editor/contrib/stickyScroll "one-line children left out": upstream behavior, reword.
-- [ ] workbench/contrib/codeEditor: notes.md:503 "files.insertFinalNewline not ported" looks stale (class 1).
+- [x] editor/contrib/stickyScroll "one-line children left out": upstream behavior, reword.
+- [x] workbench/contrib/codeEditor: notes.md:503 "files.insertFinalNewline not ported" looks stale (class 1): saveParticipant.test.ts cases in cargo test -p app save_participants.
 
 ## Gap audit: views
 
@@ -75,12 +79,8 @@ Ledger wording:
 - [ ] extensionHost launch type (contrib/debug) L
 - [ ] Debug hover and inline values: debugHover.ts (`$provideEvaluatableExpression`, evaluate on hover) and the `debug.inlineValues` decorations (`$provideInlineValues`) are not ported (contrib/debug) L
 - [ ] Testing view count badge: testingExplorerView.ts `renderActivityBadge` (`testing.countBadge` number, running spinner, continuous icon) is not ported (contrib/testing) M
-- [ ] testing_service.rs:235 workspace trust prompt (contrib/testing) S
-- [ ] task_service.rs:394 Tasks output channel; :601 `${selectedText}` (contrib/tasks, configurationResolver) S
-- [ ] timeline_view.rs:354 pageSize from view height (contrib/timeline) S
 - [ ] local_history_actions.rs:133 extension FS provider resources (contrib/localHistory) M
 - [ ] webview_views.rs:76 badge; :204 other view containers and `when`; workbench.rs:1545 webview views in view_panes (contrib/webviewView) L
-- [ ] explorer_actions.rs:322 explorerResourceReadonly from readonly.rs (contrib/files) S
 - [ ] Files m12: unreadable folder error in tree (also explorer.rs:664), non-file workspace folders, Finder file paste, reorder folders by drag, revert dirty editors on move (also files/operations.rs:111), screen reader compact check (contrib/files) M
 - [ ] Files m12: explorer errors as dialog, Add Folder error, readonly: likely class 1, prove
 - [ ] Sticky tab shrink with badge (contrib/files; editor tabs belong to the item-focus session)
@@ -107,7 +107,7 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 - [ ] workbench/services/workspaces: workspace_editing.rs:243 window reopens in place L; :379 S
 - [ ] workbench/contrib/url: opener.rs:268 fromWorkspace S
 - [ ] workbench/services/preferences: side-by-side editor type for custom editors and media, copied/reopened opens as primary, host sees primary only M
-- [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; walkthrough_part.rs:324; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; language_status.rs:525; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
+- [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
 - [ ] Large: modal_editor_group.rs:25 and keybindings_editor_view.rs:1009 editor pane registry; references_peek.rs:67 embedded editor preview; terminal_editor.rs:249 panel terminal persistence; extension_editor.rs:485 feature tables; proxy_auth.rs:48 proxy login dialog
 Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs:928, search_editor_view.rs:436 (dotted borders); context_menu.rs:406, quick_input_view.rs:420 (transforms); middle_scroll.rs:77 (all-scroll cursor); dialog_view.rs:285; settings_editor_view.rs:1451; search_editor_view.rs:487 (screen reader alert); localization.rs:260.
 Class 4: editor_group_watermark.rs:69 (chat); workspace_trust_view.rs:53 (branding); release_notes.rs:5 (GitHub release feed).
@@ -118,15 +118,12 @@ Session audit-platform (branch `port-audit-platform`). Classified and accepted b
 
 Class 3:
 - [ ] exthost/session.rs:755 generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe (seam/rpc) L
-- [ ] exthost/request.rs `http.proxyStrictSSL` not applied: needs an NSURLSession delegate accepting the server trust (platform/request) S
 - [ ] config/workspace.rs:101 folders of non-file schemes (platform/workspace), with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace (MainThreadExtensionService) L
 - [ ] exthost/settings_file_system.rs:3 `vscode://defaultsettings` only through openTextDocument (MainThreadFileSystem) M
-- [ ] files/encoding.rs:251 language-scoped `files.encoding` S; :286 cp950 table as data, 1:1 with iconv-lite M (workbench/services/textfile)
 - [ ] config/json_schema.rs:13 schema registries of installed extensions (platform/jsonschemas) L
 - [ ] host_sync.rs:179 notebook cells: only rendered ones (MainThreadTextEditors) M
 - [ ] nls.rs:29 per-module messages (workbench/services/localization) M
 - [ ] theme.rs:151 `.tmTheme` tokenColors M (workbench/services/themes)
-- [ ] cli.rs:167 stdin terminal encoding (platform/environment) S
 - [ ] keybindings_editor.rs:213 command args metadata (workbench/services/keybinding) M
 - [ ] settings_editor.rs:935 `@lang:` value M (workbench/contrib/preferences)
 - [ ] webview.rs:398 non-file resources (workbench/contrib/webview) M
