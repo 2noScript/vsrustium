@@ -111,7 +111,6 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 - [ ] Callers landed, port now: welcome_page.rs:1426 (`onView:` for panel and auxiliary bar views) S
 - [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; walkthrough_part.rs:324; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; language_status.rs:525; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; welcome_page.rs:207, :1469; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
 - [ ] Large: modal_editor_group.rs:25 and keybindings_editor_view.rs:1009 editor pane registry; references_peek.rs:67 embedded editor preview; terminal_editor.rs:249 panel terminal persistence; extension_editor.rs:485 feature tables; proxy_auth.rs:48 proxy login dialog
-- [ ] Need hover.rs: hover.rs:720
 Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs:928, search_editor_view.rs:436 (dotted borders); context_menu.rs:406, quick_input_view.rs:420 (transforms); middle_scroll.rs:77 (all-scroll cursor); dialog_view.rs:285; settings_editor_view.rs:1451; search_editor_view.rs:487 (screen reader alert); localization.rs:260.
 Class 4: editor_group_watermark.rs:69 (chat); workspace_trust_view.rs:53 (branding); release_notes.rs:5 (GitHub release feed).
 

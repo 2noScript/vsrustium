@@ -727,21 +727,17 @@ fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
 }
 
 /// The spans of each link (`<a>`) in the order markdown_view draws them; the styled parts of one link are adjacent
-/// spans with its href. shortcut: two links to one href with nothing between them count as one, split them by a link
-/// id in `Span` if a hover ever has such links.
+/// spans with its `link_index`.
 fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
     let mut links: Vec<Vec<&mut Span>> = Vec::new();
     for block in blocks {
         match block {
             Block::Paragraph(inline) | Block::Heading(_, inline) => {
-                let mut previous: Option<(String, usize)> = None;
                 for span in &mut inline.spans {
-                    let Some(href) = span.link.clone() else {
-                        previous = None;
+                    if span.link.is_none() {
                         continue;
-                    };
-                    let continues = previous.as_ref().is_some_and(|(previous_href, end)| *previous_href == href && *end == span.range.start);
-                    previous = Some((href, span.range.end));
+                    }
+                    let continues = links.last().is_some_and(|link| link[0].link_index == span.link_index);
                     match links.last_mut().filter(|_| continues) {
                         Some(link) => link.push(span),
                         None => links.push(vec![span]),
