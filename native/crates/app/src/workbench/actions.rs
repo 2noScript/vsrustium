@@ -1,6 +1,8 @@
 //! Workbench actions in the command registry under their upstream ids: close, save and revert of the
 //! editor group (editorActions.ts, fileActions.ts, fileCommands.ts).
 
+use std::collections::VecDeque;
+
 use futures::channel::oneshot;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -270,26 +272,48 @@ impl Workbench {
         })
     }
 
-    /// mainThreadEditorTabs.ts `$closeTab`: the tabs named by `tab_ids` close as `closeEditors` closes them, dirty
-    /// ones after the save prompt; true when every one of them closed.
+    /// mainThreadEditorTabs.ts `$closeTab`: the tabs named by `tab_ids` close group by group as `closeEditors` closes
+    /// them, dirty ones after the save prompt; true when every group closed all of its.
     pub(crate) fn close_tabs(&mut self, tab_ids: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let found: Vec<(u32, usize)> = tab_ids.iter().filter_map(|id| self.find_tab(id.as_str()?)).collect();
-        // shortcut: the tabs close in the first group that holds one of them; the host closes one group's tabs at a time.
-        let Some(&(group, _)) = found.first() else { return self.close_and_report(Vec::new(), window, cx) };
-        self.focus_group(group, window, cx);
-        let indices = found.into_iter().filter(|(found, _)| *found == group).map(|(_, index)| index).collect();
-        self.close_and_report(indices, window, cx)
+        let mut closes: Vec<(u32, Vec<usize>)> = Vec::new();
+        for (group, index) in tab_ids.iter().filter_map(|id| self.find_tab(id.as_str()?)) {
+            match closes.iter_mut().find(|(found, _)| *found == group) {
+                Some((_, indices)) => indices.push(index),
+                None => closes.push((group, vec![index])),
+            }
+        }
+        self.close_in_each_group(closes.into(), true, window, cx)
     }
 
-    /// mainThreadEditorTabs.ts `$closeGroup`: the group closes all its editors, then closes as an empty group does.
+    /// mainThreadEditorTabs.ts `$closeGroup`: each group closes all its editors, then closes as an empty group does.
     pub(crate) fn close_groups(&mut self, group_ids: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let groups = self.groups_in_grid_order();
-        // shortcut: the first named group closes; the host's closeGroups names one group per call in the API tests.
-        let Some(group) = group_ids.iter().filter_map(Value::as_u64).map(|id| id as u32).find(|id| groups.contains(id)) else {
-            return Outcome::Ready(Ok(Value::Bool(true)));
-        };
+        let closes = group_ids.iter().filter_map(Value::as_u64).map(|id| id as u32).filter(|id| groups.contains(id)).map(|group| (group, (0..self.editors.group_tabs(group).0.len()).collect()));
+        self.close_in_each_group(closes.collect(), true, window, cx)
+    }
+
+    /// The groups in `closes` one after another, each waiting for the previous one's save prompt.
+    fn close_in_each_group(&mut self, mut closes: VecDeque<(u32, Vec<usize>)>, all_closed: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some((group, indices)) = closes.pop_front() else { return Outcome::Ready(Ok(Value::Bool(all_closed))) };
         self.focus_group(group, window, cx);
-        self.close_and_report((0..self.editors.editors.len()).collect(), window, cx)
+        match self.close_and_report(indices, window, cx) {
+            Outcome::Ready(closed) => self.close_in_each_group(closes, all_closed && closed == Ok(Value::Bool(true)), window, cx),
+            Outcome::Pending(closing) => {
+                let (sender, receiver) = oneshot::channel();
+                cx.spawn_in(window, async move |workbench, cx| {
+                    let closed = closing.await == Ok(Ok(Value::Bool(true)));
+                    let rest = workbench.update_in(cx, |workbench, window, cx| workbench.close_in_each_group(closes, all_closed && closed, window, cx));
+                    let result = match rest {
+                        Ok(Outcome::Ready(result)) => result,
+                        Ok(Outcome::Pending(rest)) => rest.await.unwrap_or(Ok(Value::Bool(false))),
+                        Err(_) => Ok(Value::Bool(false)),
+                    };
+                    let _ = sender.send(result);
+                })
+                .detach();
+                Outcome::Pending(receiver)
+            }
+        }
     }
 
     /// `close_editors`, answering whether every editor at `indices` closed (a Cancel keeps them).
