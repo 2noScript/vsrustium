@@ -8,6 +8,7 @@ use gpui::{Context, Window};
 
 use super::Workbench;
 use crate::commands::Outcome;
+use crate::diagnostics::Machine;
 use crate::editor::TextDocument;
 
 pub const PERF_SCHEME: &str = "perf";
@@ -53,7 +54,7 @@ impl Workbench {
     fn perf_markdown(&self) -> String {
         let mut md = String::new();
         heading(&mut md, "System Info");
-        for line in system_info(super::accessibility::screen_reader_running(), self.workspace().is_none()) {
+        for line in system_info(&crate::diagnostics::machine(), super::accessibility::screen_reader_running(), self.workspace().is_none()) {
             md += &format!("* {line}\n");
         }
         md += "\n";
@@ -104,23 +105,17 @@ fn table(header: &[&str], rows: &[Vec<String>]) -> String {
     text
 }
 
-/// `_addSummary` from sysctl, vm_stat and ps, where upstream reads Node's `os` and Electron's process metrics.
-fn system_info(screen_reader: bool, empty_workspace: bool) -> Vec<String> {
+/// `_addSummary` with timerService.ts `_extendStartupInfo`, which leaves `meminfo` out in 1.147 (#344240).
+fn system_info(machine: &Machine, screen_reader: bool, empty_workspace: bool) -> Vec<String> {
     let product = |key: &str| crate::product::get(key).as_str().unwrap_or_default().to_owned();
     let commit = Some(product("commit")).filter(|commit| !commit.is_empty()).unwrap_or("0000000".into());
-    let sysctl = run("sysctl", &["-n", "kern.osrelease", "machdep.cpu.brand_string", "hw.ncpu", "hw.memsize"]);
-    let sysctl: Vec<&str> = sysctl.lines().collect();
-    let total_memory = sysctl.get(3).and_then(|bytes| bytes.parse::<f64>().ok()).unwrap_or_default();
-    let resident_kb = run("ps", &["-o", "rss=", "-p", &std::process::id().to_string()]).trim().parse::<f64>().unwrap_or_default();
     let gb = 1024. * 1024. * 1024.;
     vec![
         format!("{}: {} ({commit})", product("nameShort"), product("version")),
-        format!("OS: darwin({})", sysctl.first().unwrap_or(&"")),
-        // shortcut: speed 0 and no private/shared memory or VM likelihood: libuv reads the speed from IOKit and Electron
-        // the process metrics; add them if the view is used to compare machines.
-        format!("CPUs: {}({} x 0)", sysctl.get(1).unwrap_or(&""), sysctl.get(2).unwrap_or(&"")),
-        format!("Memory(System): {:.2} GB({:.2}GB free)", total_memory / gb, free_memory() / gb),
-        format!("Memory(Process): {:.2} MB working set", resident_kb / 1024.),
+        format!("OS: darwin({})", machine.release),
+        format!("CPUs: {}({} x {})", machine.cpu_model, machine.cpu_count, machine.cpu_speed),
+        format!("Memory(System): {:.2} GB({:.2}GB free)", machine.total_memory / gb, machine.free_memory / gb),
+        format!("VM(likelihood): {}%", (machine.vm_hint * 100.).round()),
         "Initial Startup: true".into(),
         "Has 0 other windows".into(),
         format!("Screen Reader Active: {screen_reader}"),
@@ -142,7 +137,14 @@ fn run(program: &str, args: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::table;
+    use super::{Machine, system_info, table};
+
+    #[test]
+    fn the_system_info_lists_the_cpu_speed_and_vm_likelihood_without_process_memory() {
+        let machine = Machine { os_type: "Darwin".into(), arch: "arm64".into(), release: "25.0.0".into(), cpu_model: "Apple M2".into(), cpu_count: 8, cpu_speed: 2400, total_memory: 16. * 1024. * 1024. * 1024., free_memory: 4. * 1024. * 1024. * 1024., load_average: [0.; 3], vm_hint: 0.5 };
+        let lines = system_info(&machine, false, true);
+        assert_eq!(lines[1..], ["OS: darwin(25.0.0)", "CPUs: Apple M2(8 x 2400)", "Memory(System): 16.00 GB(4.00GB free)", "VM(likelihood): 50%", "Initial Startup: true", "Has 0 other windows", "Screen Reader Active: false", "Empty Workspace: true"]);
+    }
 
     #[test]
     fn the_table_pads_each_column_to_its_widest_cell() {

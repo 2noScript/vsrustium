@@ -316,8 +316,8 @@ pub fn machine() -> Machine {
         release: sysctl("kern.osrelease"),
         cpu_model: sysctl("machdep.cpu.brand_string"),
         cpu_count: sysctl("hw.ncpu").parse().unwrap_or_default(),
-        // libuv reads hw.cpufrequency, which Apple silicon does not have; 0 is what Node reports there too.
-        cpu_speed: sysctl("hw.cpufrequency").parse::<u64>().map(|hz| hz / 1_000_000).unwrap_or_default(),
+        // libuv darwin.c `uv_cpu_info`: hw.cpufrequency, which Apple silicon lacks, else a hard-coded 2.4 GHz.
+        cpu_speed: sysctl("hw.cpufrequency").parse::<u64>().map_or(2400, |hz| hz / 1_000_000),
         total_memory: sysctl("hw.memsize").parse().unwrap_or_default(),
         free_memory: crate::workbench::perf_view::free_memory(),
         load_average,

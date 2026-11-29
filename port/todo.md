@@ -84,7 +84,6 @@ Ledger wording:
 - [ ] output_actions.rs:296 open `output:` resource; output_view.rs:278 "..." menu (contrib/output) S each
 - [ ] comment_thread_widget.rs:5 several forms; :29 body line height; comments_view.rs:4 thread menus, filter highlights and history, markdown body; comment_navigation.rs:3 focus and whole-line ranges (contrib/comments) M
 - [ ] scm_view.rs:80 headers as view_panes panes; :492 labels.ts shorten (contrib/scm) M
-- [ ] perf_view.rs:119 CPU speed and memory metrics (contrib/performance) S
 - [ ] notebook_outline.rs:95 sticky rows; folding.rs:122 levels above 1; dnd.rs:89 multi-range drag; m17d: stale cell toolbar actions, restored status bar items, unfocused cell hovers, breadcrumbs `...` (contrib/notebook) M
 - [ ] extension/ipynb "differences left" (notes m17 765/775/779/785): mostly class 1, prove; rest class 3
 - [ ] media_preview.rs:101 non-file resources; :127 several previews per file; :156 mediaCodecs.ts (contrib/mediaPreview) M
