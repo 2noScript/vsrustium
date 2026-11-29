@@ -119,6 +119,22 @@ fn the_timeline_lists_the_entries_and_their_commands_run(cx: &mut TestAppContext
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
+/// localHistoryTimeline.ts `provideTimeline`: a resource of an extension's file system provider shows the entries of
+/// the `file` resource of its path; a scheme with no provider shows none.
+#[gpui::test]
+fn a_file_system_provider_resource_shows_the_entries_of_its_file(cx: &mut TestAppContext) {
+    let (workbench, cx, file) = open(cx, "provider");
+    create_entry(&workbench, cx, &file, "First");
+    let uri = serde_json::json!({ "scheme": "memfs", "authority": "", "path": file.to_string_lossy() });
+    let labels = |workbench: &Workbench| workbench.local_history_timeline(&uri).items.into_iter().map(|item| item.label).collect::<Vec<_>>();
+    assert!(workbench.read_with(cx, |workbench, _| labels(workbench)).is_empty());
+
+    let request = exthost::session::ForwardedRequest { req: 1, proxy: "workbench", method: "fileSystemProviderChanged".into(), args: vec![serde_json::json!("memfs"), serde_json::json!(true)] };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_host_request(request, window, cx)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| labels(workbench)), ["First"]);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
 /// workingCopyHistoryTracker.ts `resolveSourceFromUndoRedo`: a save after typing is "File Saved" (two merge into one
 /// entry), a save with an undone edit still to redo is "Undo / Redo".
 #[gpui::test]

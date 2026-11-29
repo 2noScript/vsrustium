@@ -76,7 +76,7 @@ impl Workbench {
                 self.search_editor_edited(&path, change);
                 self.format_on_type_content_changed(change);
                 self.links_content_changed(change, cx);
-                self.semantic_tokens_content_changed(change, cx);
+                self.semantic_tokens_content_changed(&uri_string(&scheme, &path), cx);
             }
             // untitledTextEditorModel.ts `onDidChangeName`: the first line names the tab.
             if scheme == "untitled" {
@@ -133,7 +133,7 @@ impl Workbench {
     }
 
     /// saveParticipants.ts: the text participants of the model's language and resource, their changes sent to the host.
-    pub(super) fn run_save_participants(&mut self, scheme: &str, path: &Path, reason: SaveReason, phase: SavePhase) {
+    pub(super) fn run_save_participants(&mut self, scheme: &str, path: &Path, reason: SaveReason, phase: SavePhase, cx: &mut Context<Self>) {
         // `findEditor`: only the group's one code editor, showing the active model, has cursors.
         let shown = self.editors.active().is_some_and(|editor| editor.document().is(scheme, path));
         let model = self.editors.model_mut(scheme, path).expect("saving an open model");
@@ -155,7 +155,7 @@ impl Workbench {
         drop(settings);
         let changes = model.run_save_participants(&participants);
         for change in &changes {
-            self.send_model_edit(scheme, path, change);
+            self.send_model_edit(scheme, path, change, cx);
         }
         if !changes.is_empty() {
             self.host.send_visible_ranges(&self.editors);
