@@ -169,18 +169,18 @@ impl Workbench {
         };
         match view_type {
             Some(view_type) if self.is_notebook_type(&view_type) => {
-                self.detach_custom_editors(resource, None);
+                self.detach_custom_editors(resource);
                 self.open_notebook(resource.clone(), view_type, options, window, cx)
             }
             Some(view_type) => match media_kind(&view_type) {
                 Some(kind) => {
-                    self.detach_custom_editors(resource, None);
+                    self.detach_custom_editors(resource);
                     self.open_media_preview(kind, &view_type, resource, &options, window, cx)
                 }
                 None => self.open_custom_editor(view_type, resource.clone(), options, window, cx),
             },
             None => {
-                self.detach_custom_editors(resource, None);
+                self.detach_custom_editors(resource);
                 self.api_open_editor_resolving(vec![resource.clone(), json!([null, options])], window, cx)
             }
         }
@@ -379,7 +379,7 @@ impl Workbench {
             let path = editor.document().path.clone();
             return Some(self.undo_custom_document(&path, direction, window, cx));
         }
-        let custom_text = self.webview_panels.panels.iter().any(|panel| panel.custom.is_some() && panel.scheme != WEBVIEW_PANEL_SCHEME && editor.document().is(&panel.scheme, &panel.path));
+        let custom_text = self.custom_editor_over(editor).is_some();
         custom_text.then(|| self.run_on_active_editor(command, cx))
     }
 
@@ -407,7 +407,7 @@ impl Workbench {
         if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME {
             return None;
         }
-        match self.webview_panels.panels.iter().find(|panel| editor.document().is(&panel.scheme, &panel.path)) {
+        match self.webview_panels.panels.iter().find(|panel| panel.shows(editor)) {
             Some(panel) => panel.custom.as_ref().map(|custom| (custom.resource.clone(), panel.view_type.clone())),
             None => Some((editor.document().uri(), TEXT_EDITOR_ID.to_owned())),
         }
@@ -659,40 +659,37 @@ impl Workbench {
     /// A custom text editor attaches a webview to the resource's text editor, opened or shown as `$tryShowTextDocument`
     /// does; a custom document gets a webview panel's editor of its own, one per resource and view type.
     fn show_custom_editor(&mut self, view_type: &str, resource: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
-        let (scheme, path) = uri_parts(resource)?;
-        let scheme = scheme.to_owned();
+        let (_, path) = uri_parts(resource)?;
         let provider = &self.webview_panels.custom_editors.providers[view_type];
         let (text, extension, retain) = (provider.text, provider.extension.clone(), provider.options["retainContextWhenHidden"] == true);
         let find_enabled = provider.options["enableFindWidget"] == true;
         let multiple = provider.supports_multiple_editors;
         let title = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let backup_id = options["backupId"].as_str().map(str::to_owned);
-        let custom = Some(CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None });
-        let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
-        let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
-        // A custom document with several editors gets one more in the active group.
-        // shortcut: a custom text editor's panel is keyed by the text model, so its editors in two groups share one
-        // webview; upstream gives each its own (supportsMultipleEditorsPerDocument). Key panels by editor to fix.
-        let shows = |panel: &WebviewPanel| shows(panel) && (text || !multiple || in_active_group(panel));
-        let handle = match self.webview_panels.panels.iter().find(|panel| shows(panel)) {
-            Some(panel) => panel.handle.clone(),
-            None if text => {
-                self.detach_custom_editors(resource, Some(view_type));
-                let handle = self.next_custom_editor_handle();
-                self.webview_panels.panels.push(WebviewPanel::new(handle.clone(), scheme, path, view_type, title, &extension, Value::Null, retain, custom));
-                handle
-            }
-            None => self.add_custom_document_editor(view_type, title, &extension, retain, custom, options["pinned"] != true),
-        };
-        if let Some(panel) = self.webview_panel_mut(&handle) {
-            panel.find_enabled = find_enabled;
-        }
-        if text {
+        let custom = CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None };
+        let handle = if text {
             // The selection goes to the panel (`$revealCustomTextEditorRange`), not to the text model under it.
             let mut options = options.clone();
             options["selection"] = Value::Null;
             self.try_show_text_document(resource, &options, window, cx)?;
+            let tab = self.editors.active_tab().expect("just shown").model_id;
+            let handle = self.attach_custom_text_editor(tab, view_type, custom)?;
+            self.editors_changed(cx);
+            handle
         } else {
+            let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
+            let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
+            // A custom document with several editors gets one more in the active group.
+            let handle = match self.webview_panels.panels.iter().find(|panel| shows(panel) && (!multiple || in_active_group(panel))) {
+                Some(panel) => panel.handle.clone(),
+                None => self.add_custom_document_editor(view_type, title, &extension, retain, Some(custom), options["pinned"] != true),
+            };
+            if let Some(panel) = self.webview_panel_mut(&handle) {
+                panel.find_enabled = find_enabled;
+            }
+            handle
+        };
+        if !text {
             // editorResolverService.ts `moveExistingEditorForResource`: a singleton editor in another group moves here.
             let (group, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
             if group != self.editors.id {
@@ -730,16 +727,49 @@ impl Workbench {
         Some((provider.extension.clone(), provider.options["retainContextWhenHidden"] == true))
     }
 
-    /// Removes the custom text editors of `resource` other than `keep`, as reopening it with another editor does.
-    fn detach_custom_editors(&mut self, resource: &Value, keep: Option<&str>) {
+    /// Removes the active group's custom text editors of `resource`, as reopening it with another editor does.
+    fn detach_custom_editors(&mut self, resource: &Value) {
+        let tabs: Vec<u32> = self.editors.editors.iter().map(|editor| editor.model_id).collect();
+        self.detach_custom_text_editors(|panel| panel.editor.is_some_and(|tab| tabs.contains(&tab)) && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource));
+    }
+
+    /// Disposes the custom text editors' webviews `detached` picks: their tabs show the text editor again.
+    fn detach_custom_text_editors(&mut self, detached: impl Fn(&WebviewPanel) -> bool) {
         let panels = std::mem::take(&mut self.webview_panels.panels);
         for panel in panels {
-            let detached = panel.scheme != WEBVIEW_PANEL_SCHEME && Some(panel.view_type.as_str()) != keep && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
-            match detached {
+            match panel.editor.is_some() && detached(&panel) {
                 true => self.host.send("ExtHostWebviewPanels", "$onDidDisposeWebviewPanel", vec![json!(panel.handle)]),
                 false => self.webview_panels.panels.push(panel),
             }
         }
+    }
+
+    /// customEditorInput.ts for a text editor: each tab of the resource has a webview of its own. The tab keeps its
+    /// webview of `view_type`; one of another view type goes.
+    pub(super) fn attach_custom_text_editor(&mut self, tab: u32, view_type: &str, custom: CustomEditor) -> Result<String, Value> {
+        if let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(tab) && panel.view_type == view_type) {
+            return Ok(panel.handle.clone());
+        }
+        self.detach_custom_text_editors(|panel| panel.editor == Some(tab));
+        let (scheme, path) = uri_parts(&custom.resource)?;
+        let (scheme, title) = (scheme.to_owned(), path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+        let provider = &self.webview_panels.custom_editors.providers[view_type];
+        let (extension, retain, find_enabled) = (provider.extension.clone(), provider.options["retainContextWhenHidden"] == true, provider.options["enableFindWidget"] == true);
+        let handle = self.next_custom_editor_handle();
+        let mut panel = WebviewPanel::new(handle.clone(), scheme, path, view_type, title, &extension, Value::Null, retain, Some(custom));
+        panel.editor = Some(tab);
+        panel.find_enabled = find_enabled;
+        self.webview_panels.panels.push(panel);
+        Ok(handle)
+    }
+
+    /// customEditorInput.ts `copy`: the copy of a custom text editor's tab that a split makes gets a webview of its own.
+    pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32) {
+        let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(source)) else { return };
+        let resource = panel.custom.as_ref().expect("a custom text editor's panel").resource.clone();
+        let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None };
+        let view_type = panel.view_type.clone();
+        self.attach_custom_text_editor(copy, &view_type, custom).expect("the resource of an open panel");
     }
 
     pub(super) fn next_custom_editor_handle(&mut self) -> String {
@@ -751,7 +781,7 @@ impl Workbench {
     /// created first, once per resource and view type. The host has the text editor's document already, since
     /// `editors_changed` sent it on the same channel.
     pub(super) fn resolve_custom_editors(&mut self, cx: &mut Context<Self>) {
-        let active = self.webview_panels.panels.iter().position(|panel| self.editors.active().is_some_and(|editor| editor.document().is(&panel.scheme, &panel.path)));
+        let active = self.webview_panels.panels.iter().position(|panel| self.editors.active().is_some_and(|editor| panel.shows(editor)));
         let providers = &self.webview_panels.custom_editors.providers;
         let mut resolves = Vec::new();
         for index in 0..self.webview_panels.panels.len() {
