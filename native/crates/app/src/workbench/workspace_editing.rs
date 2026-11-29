@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
+use config::registry::Scope;
 use config::workspace::{UNTITLED_WORKSPACE_NAME, Workspace, is_untitled_workspace, rewrite_for_new_location, stored_folder, updated_folders};
 use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::backup_tracker::{BackupWorkspace, backup_home};
 use super::file_dialogs::WORKSPACE_FILTER;
 use super::lifecycle::ShutdownReason;
 use crate::commands::Outcome;
@@ -239,38 +241,56 @@ impl Workbench {
         Ok(())
     }
 
-    /// `enterWorkspace`: this window's editors are backed up and its workspace storage copied for the workspace,
-    /// then the window opens again on it in the same place.
-    // shortcut: the window reopens where upstream switches the storage, the backups and the extension host in place;
-    // the editors and view state come back from the copied storage and backups.
+    /// nativeWorkspaceEditingService.ts `enterWorkspace`: the extension host stops, the window's configuration,
+    /// backups and storage move to the workspace in place (`doEnterWorkspace`, workspacesManagementMainService.ts
+    /// `doEnterWorkspace`, `storageService.switch(workspace, true)`), then the host starts again on it.
     fn enter_workspace(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.backup_before_shutdown();
+        self.stop_extension_host(cx);
+        let old_workspace = self.workspace().cloned();
+        let workspace = Workspace::open(file.clone());
+        if old_workspace.as_ref().is_some_and(|workspace| workspace.file.is_none())
+            && let Err(error) = self.copy_workspace_settings(&file, |scope| scope == Scope::Window)
+        {
+            self.notify_error(error);
+        }
+        let before = self.model_creation_options();
+        let change = self.settings.lock().unwrap().set_workspace(workspace.clone());
+
         let user_data = cx.global::<crate::AppState>().user_data.clone();
-        let old_backups = self.lifecycle.backups.home.clone();
-        let storage = self.workspace_storage.clone();
-        let ended = self.lifecycle.session_ended.take();
-        let workspace = Workspace::open(file);
         let id = exthost::session::workspace_id(&workspace);
-        let request = WindowRequest { workspace: Some(workspace), ui: Some(crate::windows_state::ui_state(window, cx)), ..WindowRequest::default() };
-        self.lifecycle.window_closed = true;
-        window.remove_window();
-        cx.spawn(async move |_, cx| {
-            if let Some(ended) = ended {
-                let _ = ended.await;
+        self.backup_before_shutdown();
+        if let Some(old_backups) = self.lifecycle.backups.home.take() {
+            let new_backups = backup_home(&user_data, BackupWorkspace::Workspace { id: &id, config: &file });
+            if old_backups.exists()
+                && let Err(error) = move_backups(&user_data, &old_backups, &new_backups)
+            {
+                eprintln!("[workspaces] moving the backups to {}: {error}", new_backups.display());
             }
-            let target = user_data.join("User/workspaceStorage").join(&id);
-            if let Err(error) = copy_storage(&storage.lock().unwrap(), &target) {
-                eprintln!("[workspaces] copying the workspace storage to {}: {error}", target.display());
-            }
-            if let Some(old) = old_backups.filter(|old| old.exists()) {
-                let new = user_data.join("Backups").join(&id);
-                if let Err(error) = move_backups(&user_data, &old, &new) {
-                    eprintln!("[workspaces] moving the backups to {}: {error}", new.display());
-                }
-            }
-            let _ = cx.update(|cx| open_window_or_log(request, cx));
-        })
-        .detach();
+            self.lifecycle.backups.home = Some(new_backups);
+        }
+        if let Some(old_file) = old_workspace.and_then(|workspace| workspace.file) {
+            delete_untitled_workspace(&user_data, &old_file);
+        }
+        self.will_save_state();
+        let target = user_data.join("User/workspaceStorage").join(&id);
+        let switched = copy_storage(&self.workspace_storage.lock().unwrap(), &target);
+        match switched {
+            Ok(storage) => *self.workspace_storage.lock().unwrap() = storage,
+            Err(error) => eprintln!("[workspaces] copying the workspace storage to {}: {error}", target.display()),
+        }
+
+        // explorerView.ts `setTreeInput`: a new input without view state, its first five roots expanded.
+        self.folder = Some(crate::explorer::FileTree::new(workspace.clone(), self.settings.clone()));
+        self.workspace_folders_changed(&change, before, None, cx);
+        let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
+        if self.workspace_trust.set_workspace(&workspace, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted) {
+            let before = self.model_creation_options();
+            let change = self.settings.lock().unwrap().update_workspace_trust(self.workspace_trust.is_trusted());
+            self.configuration_changed(&change, before, cx);
+        }
+        // workspacesHistoryMainService.ts: entering a workspace adds it to the recently opened.
+        crate::add_recently_opened(&mut self.shared_storage.lock().unwrap(), Some(&workspace), std::iter::empty());
+        self.start_extension_hosts(window, cx);
     }
 
     /// DuplicateWorkspaceInNewWindowAction: an untitled workspace with this window's folders and its workspace
@@ -282,20 +302,20 @@ impl Workbench {
             Ok(file) => file,
             Err(error) => return self.notify_error(error.to_string()),
         };
-        if let Err(error) = self.copy_workspace_settings(&file) {
+        if let Err(error) = self.copy_workspace_settings(&file, |scope| !config::registry::APPLICATION_SCOPES.contains(&scope)) {
             self.notify_error(error);
         }
         let request = WindowRequest { workspace: Some(Workspace::open(file)), ..WindowRequest::default() };
         cx.defer(move |cx| open_window_or_log(request, cx));
     }
 
-    /// `copyWorkspaceSettings`: the workspace values of every registered setting that is not application scoped.
-    fn copy_workspace_settings(&self, file: &Path) -> Result<(), String> {
+    /// `doCopyWorkspaceSettings`: the workspace values of the registered settings whose scope `keep` takes.
+    fn copy_workspace_settings(&self, file: &Path, keep: impl Fn(Scope) -> bool) -> Result<(), String> {
         let settings = self.settings.lock().unwrap();
         let mut copied = serde_json::Map::new();
         for key in &settings.configuration.workspace.keys {
             let Some(property) = settings.registry.property(key) else { continue };
-            if config::registry::APPLICATION_SCOPES.contains(&property.scope) {
+            if !keep(property.scope) {
                 continue;
             }
             copied.insert(key.clone(), settings.configuration.workspace.get_value(Some(key)).unwrap_or(Value::Null));
@@ -491,13 +511,13 @@ fn is_own_untitled_workspace(user_data: &Path, file: &Path) -> bool {
 }
 
 /// `storageService.switch(workspace, preserveData)`: every item of this window's workspace storage in the new one.
-fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<()> {
+fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<storage::Storage> {
     std::fs::create_dir_all(folder)?;
     let mut target = storage::Storage::open(&folder.join("state.vscdb"));
     for (key, value) in from.items() {
         target.set(key, value.clone());
     }
-    Ok(())
+    Ok(target)
 }
 
 /// backupMainService.ts `moveBackupFolder`: the backups of the window's old workspace move to the new one; backups
