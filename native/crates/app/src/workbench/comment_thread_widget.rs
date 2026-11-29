@@ -16,7 +16,7 @@ use super::comment_thread_floating::{Floating, FloatingHost};
 use super::comments::{INPUT_SCHEME, Thread};
 use super::hover::{HoverContent, HoverOptions};
 use super::peek_view::UI_FONT;
-use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, visible_column};
+use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, column_x};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -395,7 +395,7 @@ impl Workbench {
         let line = &editor.document().lines[anchor.line];
         // zoneWidget.ts `show`: the arrow is not pretty at column 1 and moves to column 2.
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + visible_column(line, arrow_column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left;
+        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {

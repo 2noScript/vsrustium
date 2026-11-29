@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::quick_diff::{ChangeKind, QuickDiffChange};
 use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, visible_column};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId};
 use crate::workbench::hover::HoverOptions;
 
@@ -424,7 +424,7 @@ impl Workbench {
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = metrics.content_left() + visible_column(line, arrow_column, editor.document().indentation.tab_size) as f32 * metrics.char_width - editor.scroll.left;
+        let arrow_x = metrics.content_left() + column_x(line, arrow_column, editor.document().indentation.tab_size) * metrics.char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {

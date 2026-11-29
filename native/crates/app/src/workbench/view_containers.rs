@@ -101,7 +101,6 @@ impl Workbench {
         let containers = [
             ("workbench.view.search", "workbench.view.search"),
             ("workbench.scm", "workbench.view.scm"),
-            ("workbench.scm.repositories", "workbench.view.scm"),
             ("workbench.scm.history", "workbench.view.scm"),
             ("workbench.debug.welcome", "workbench.view.debug"),
             ("workbench.view.testing", "workbench.view.testing"),

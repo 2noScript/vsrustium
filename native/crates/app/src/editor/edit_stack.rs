@@ -50,6 +50,8 @@ pub struct SingleModelEditStackElement {
     pub(super) is_open: bool,
     pub(super) before_version_id: u32,
     pub(super) after_version_id: u32,
+    pub(super) before_eol: &'static str,
+    pub(super) after_eol: &'static str,
     pub(super) before_cursor_state: Vec<Selection>,
     pub(super) after_cursor_state: Vec<Selection>,
     pub(super) changes: Vec<AppliedEdit>,
@@ -62,8 +64,8 @@ pub struct MultiModelEditStackElement {
 }
 
 impl SingleModelEditStackElement {
-    /// `SingleModelEditStackData.create`: the model's alternative version and cursors before the first change.
-    pub fn new(key: String, scheme: &str, path: PathBuf, alternative_version_id: u32, before_cursor_state: Vec<Selection>) -> Self {
+    /// `SingleModelEditStackData.create`: the model's alternative version, EOL and cursors before the first change.
+    pub fn new(key: String, scheme: &str, path: PathBuf, alternative_version_id: u32, eol: &'static str, before_cursor_state: Vec<Selection>) -> Self {
         SingleModelEditStackElement {
             key,
             uri: super::uri_string(scheme, &path),
@@ -72,6 +74,8 @@ impl SingleModelEditStackElement {
             is_open: true,
             before_version_id: alternative_version_id,
             after_version_id: alternative_version_id,
+            before_eol: eol,
+            after_eol: eol,
             after_cursor_state: before_cursor_state.clone(),
             before_cursor_state,
             changes: Vec::new(),
@@ -83,8 +87,9 @@ impl SingleModelEditStackElement {
         (self.key.clone(), self.path.to_string_lossy().into_owned())
     }
 
-    pub(super) fn append(&mut self, changes: Vec<AppliedEdit>, after_version_id: u32, after_cursor_state: Vec<Selection>) {
+    pub(super) fn append(&mut self, changes: Vec<AppliedEdit>, after_eol: &'static str, after_version_id: u32, after_cursor_state: Vec<Selection>) {
         self.changes.extend(changes);
+        self.after_eol = after_eol;
         self.after_version_id = after_version_id;
         self.after_cursor_state = after_cursor_state;
     }

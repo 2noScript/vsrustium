@@ -1,14 +1,15 @@
 //! The extension decorations of a text editor (`createTextEditorDecorationType` and `setDecorations`), drawn as
 //! decorationRenderOptions.ts turns them into CSS: background, outline and border boxes per line (the whole line with
-//! `isWholeLine`), text color, font style and opacity over the range, the `before` and `after` content text, and
-//! overview ruler marks.
+//! `isWholeLine`), text color, font style and opacity over the range, the `before` and `after` content text as
+//! injected text, and overview ruler marks.
 
 use std::ops::Range;
 
-use gpui::{Div, FontStyle, FontWeight, HighlightStyle, Rgba, div, prelude::*, px};
+use gpui::{AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Rgba, div, prelude::*, px};
 
 use super::Workbench;
-use crate::editor::decoration_types::{DecorationColor, DecorationStyle, TextDecoration};
+use crate::editor::decoration_types::{DecorationColor, DecorationStyle, Stroke, TextDecoration};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, LineLayout};
 use crate::editor::{OpenEditor, expand_tabs};
 use crate::theme::parse_hex;
 
@@ -16,9 +17,13 @@ impl Workbench {
     /// The style of one decoration: its type's options with the decoration's own `renderOptions` over them.
     fn decoration_style(&self, decoration: &TextDecoration) -> Option<DecorationStyle> {
         // referencesWidget.css `.reference-decoration` and the hierarchy peeks' alike, their previews' own decoration types.
-        let reference = serde_json::json!({ "backgroundColor": { "id": "peekViewEditor.matchHighlightBackground" }, "borderColor": { "id": "peekViewEditor.matchHighlightBorder" } });
+        let reference = serde_json::json!({ "backgroundColor": { "id": "peekViewEditor.matchHighlightBackground" }, "border": "2px solid", "borderColor": { "id": "peekViewEditor.matchHighlightBorder" } });
+        // findWidget.ts theming: `.findMatch` and `.findMatchInline`.
+        let find_border = if self.theme.kind.is_high_contrast() { "1px dotted" } else { "1px solid" };
+        let find_match = serde_json::json!({ "backgroundColor": { "id": "editor.findMatchHighlightBackground" }, "border": find_border, "borderColor": { "id": "editor.findMatchHighlightBorder" }, "color": { "id": "editor.findMatchHighlightForeground" }, "overviewRulerColor": { "id": "editorOverviewRuler.findMatchForeground" }, "overviewRulerLane": 2 });
         let options = match decoration.key.as_str() {
             super::super::references_peek::REFERENCE_DECORATION | super::super::hierarchy_peek::HIERARCHY_DECORATION => &reference,
+            super::super::output_view::FILTER_MATCH_DECORATION => &find_match,
             key => self.editors.decoration_types.get(key)?,
         };
         let dark = !self.theme.kind.is_light();
@@ -38,8 +43,21 @@ impl Workbench {
         }
     }
 
-    /// The boxes and content text of the decorations on model line `line`, `x` giving a column's left edge.
-    pub(super) fn text_decoration_boxes(&self, editor: &OpenEditor, line: usize, scroll_left: f32, x: impl Fn(usize) -> f32) -> Vec<Div> {
+    /// A drawn stroke's width and color; `currentColor` is the decoration's text color, else the editor's.
+    fn stroke_color(&self, stroke: &Stroke, style: &DecorationStyle) -> Option<(f32, Rgba)> {
+        if !stroke.is_drawn() {
+            return None;
+        }
+        let color = match &stroke.color {
+            Some(color) => self.text_decoration_color(&Some(color.clone()))?,
+            None => self.text_decoration_color(&style.color).or_else(|| self.theme.color("editor.foreground"))?,
+        };
+        Some((stroke.width, color))
+    }
+
+    /// The boxes of the decorations on model line `line`: a range spans its chars, after the injected text at its
+    /// start and before the one at its end (`convertModelRangeToViewRange`).
+    pub(super) fn text_decoration_boxes(&self, editor: &OpenEditor, line: usize, scroll_left: f32, layout: &LineLayout, char_width: f32) -> Vec<Div> {
         let line_length = editor.document().lines[line].chars().count();
         let mut boxes = Vec::new();
         for decoration in editor.text_decorations.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
@@ -50,41 +68,72 @@ impl Workbench {
             if style.is_whole_line && line == decoration.end.line && to == 0 && decoration.end.line > decoration.start.line {
                 continue;
             }
-            let mut area = match style.is_whole_line {
-                true => div().absolute().inset_0().left(px(scroll_left)),
-                false => div().absolute().top_0().h_full().left(px(x(from))).w(px(x(to) - x(from))),
+            let (left, right) = match style.is_whole_line {
+                true => (scroll_left, None),
+                false => {
+                    let (start, end) = layout.range(from, to);
+                    (start * char_width, Some((end - start) * char_width))
+                }
             };
+            let place = |area: Div, grow: f32| {
+                let area = area.absolute().top(px(-grow)).bottom(px(-grow)).left(px(left - grow));
+                match right {
+                    Some(width) => area.w(px(width + 2. * grow)),
+                    None => area.right(px(-grow)),
+                }
+            };
+            // The border sits inside the box (`box-sizing: border-box`).
+            let mut area = place(div(), 0.);
             if let Some(background) = self.text_decoration_color(&style.background_color) {
                 area = area.bg(background);
             }
-            // shortcut: GPUI draws borders inside the box, where CSS outlines draw outside it; widths round to 1px.
-            if let Some(outline) = self.text_decoration_color(&style.outline_color).or_else(|| self.text_decoration_color(&style.border_color)) {
-                area = area.border_1().border_color(outline);
+            if let Some((width, color)) = self.stroke_color(&style.border, &style) {
+                area = area.border(px(width)).border_color(color).when(style.border.style != "solid", |area| area.border_dashed());
             }
             boxes.push(area);
-            for (attachment, column) in [(&style.before, from), (&style.after, to)] {
-                let Some(attachment) = attachment.as_ref().filter(|attachment| !attachment.content_text.is_empty()) else { continue };
-                if (column == from && line != decoration.start.line) || (column == to && line != decoration.end.line) {
-                    continue;
-                }
-                // shortcut: content text is drawn over the line after its column; upstream's inline span moves the text behind it.
-                let mut text = div().absolute().top_0().left(px(x(column))).whitespace_nowrap().child(attachment.content_text.clone());
-                if let Some(color) = self.text_decoration_color(&attachment.color) {
-                    text = text.text_color(color);
-                }
-                if let Some(background) = self.text_decoration_color(&attachment.background_color) {
-                    text = text.bg(background);
-                }
-                if attachment.font_style.as_deref() == Some("italic") {
-                    text = text.italic();
-                }
-                if attachment.font_weight.as_deref().is_some_and(|weight| weight == "bold" || weight.parse::<u16>().is_ok_and(|weight| weight >= 600)) {
-                    text = text.font_weight(FontWeight::BOLD);
-                }
-                boxes.push(text);
+            // The outline is drawn outside the box and takes no room.
+            if let Some((width, color)) = self.stroke_color(&style.outline, &style) {
+                let outline = place(div(), width).border(px(width)).border_color(color).when(style.outline.style != "solid", |outline| outline.border_dashed());
+                boxes.push(outline.debug_selector(move || format!("text-decoration-outline-{line}")));
             }
         }
         boxes
+    }
+
+    /// The `before` and `after` content text of `editor`'s decorations as injected text, `id` being twice the
+    /// decoration's index, plus one for `after`: upstream draws them as inline spans that move the text behind them.
+    // shortcut: the widths are taken when the decorations are set; a theme kind switch that changes a type's content text applies at the next set.
+    pub(in crate::workbench) fn decoration_content_text(&self, editor: &OpenEditor) -> Vec<InjectedText> {
+        let mut injections = Vec::new();
+        for (index, decoration) in editor.text_decorations.iter().enumerate() {
+            let Some(style) = self.decoration_style(decoration) else { continue };
+            for (side, attachment, position) in [(0, &style.before, decoration.start), (1, &style.after, decoration.end)] {
+                let Some(attachment) = attachment.as_ref().filter(|attachment| !attachment.content_text.is_empty()) else { continue };
+                let columns = attachment.content_text.chars().count() as f32;
+                injections.push(InjectedText { position, columns, owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
+            }
+        }
+        injections
+    }
+
+    /// One `before` or `after` content text, in the editor font with the attachment's colors and font style.
+    pub(super) fn decoration_content_element(&self, editor: &OpenEditor, id: usize, left: f32, line_height: f32) -> Option<AnyElement> {
+        let style = self.decoration_style(editor.text_decorations.get(id / 2)?)?;
+        let attachment = if id % 2 == 0 { style.before } else { style.after }?;
+        let mut text = div().absolute().top_0().h(px(line_height)).left(px(left)).whitespace_nowrap().child(attachment.content_text);
+        if let Some(color) = self.text_decoration_color(&attachment.color) {
+            text = text.text_color(color);
+        }
+        if let Some(background) = self.text_decoration_color(&attachment.background_color) {
+            text = text.bg(background);
+        }
+        if attachment.font_style.as_deref() == Some("italic") {
+            text = text.italic();
+        }
+        if attachment.font_weight.as_deref().is_some_and(|weight| weight == "bold" || weight.parse::<u16>().is_ok_and(|weight| weight >= 600)) {
+            text = text.font_weight(FontWeight::BOLD);
+        }
+        Some(text.debug_selector(move || format!("decoration-content-{id}")).into_any_element())
     }
 
     /// The text styles of the decorations on model line `line`, as byte ranges of its tab-expanded text.

@@ -120,7 +120,7 @@ impl Workbench {
         if self.editors.zone_editor.take().is_some() {
             self.code_editor_focus_moved();
             self.find_editor_changed();
-            self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+            self.send_host_changes();
         }
         window.focus(&self.references_peek.tree_focus, cx);
         cx.notify();
@@ -231,7 +231,7 @@ impl Workbench {
             self.read_peek_document(&location.uri, &location.resource, &mut documents);
             self.references_peek.widget.as_mut().expect("checked above").documents = documents;
             self.show_peek_preview(reference, body_height);
-            self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+            self.send_host_changes();
         }
         let rows = self.peek_rows();
         let widget = self.references_peek.widget.as_mut().expect("checked above");

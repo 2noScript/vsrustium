@@ -130,7 +130,8 @@ impl Workbench {
         let file = match uri_parts(uri) {
             Ok((scheme, path)) if on_disk(scheme) => Some((scheme.to_string(), path)),
             Ok((LOCAL_HISTORY_SCHEME, path)) => entry_parts(&path).map(|(_, file)| file),
-            // shortcut: resources of extension file system providers show no entries; upstream maps them to `file`.
+            // A provider's resource maps to the `file` resource of its path, the likely workspace file.
+            Ok((scheme, _)) if self.file_system_providers.contains(scheme) => uri["path"].as_str().map(|path| ("file".to_string(), PathBuf::from(path))),
             _ => None,
         };
         let items: Vec<Value> = file.map(|file| self.local_history_entries(&file).iter().map(|entry| self.local_history_timeline_item(&file, entry)).collect()).unwrap_or_default();
@@ -233,7 +234,7 @@ impl Workbench {
                     return;
                 }
                 if let Ok(bytes) = std::fs::read(path) {
-                    workbench.revert_model(scheme, path, &bytes);
+                    workbench.revert_model(scheme, path, &bytes, cx);
                 }
                 workbench.open_disk_resource(scheme, path.clone(), false, window, cx);
                 let settings = workbench.settings.lock().unwrap();

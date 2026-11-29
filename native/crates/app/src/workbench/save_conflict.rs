@@ -42,7 +42,7 @@ impl Workbench {
         if self.editors.model(scheme, path).is_none() {
             return Outcome::done();
         }
-        if let Err(error) = self.read_conflict_resolution_model(path) {
+        if let Err(error) = self.read_conflict_resolution_model(path, cx) {
             return Outcome::Ready(Err(exthost::main_thread::serialized_error(&error)));
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -55,14 +55,14 @@ impl Workbench {
 
     /// TextFileContentProvider `resolveEditorModel`: the conflict model holds the file's text in the model's
     /// encoding and language, and follows the file while it is open.
-    pub(super) fn read_conflict_resolution_model(&mut self, path: &Path) -> Result<(), String> {
+    pub(super) fn read_conflict_resolution_model(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
         let bytes = std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?;
         let model = self.editors.model("file", path).or_else(|| self.editors.model(files::user_data::SCHEME, path));
         let encoding = model.map_or_else(|| "utf8".to_string(), |model| model.document().encoding.clone());
         let language_id = model.map(|model| model.document().language_id.clone());
         let text = encoding::decode(&bytes, &encoding);
         if self.editors.model(CONFLICT_RESOLUTION_SCHEME, path).is_some() {
-            self.update_model(CONFLICT_RESOLUTION_SCHEME, path, &text, true);
+            self.update_model(CONFLICT_RESOLUTION_SCHEME, path, &text, true, cx);
             return Ok(());
         }
         let document = TextDocument::from_text(CONFLICT_RESOLUTION_SCHEME, path, &text, encoding, language_id.as_deref(), &self.languages, &self.settings.lock().unwrap());

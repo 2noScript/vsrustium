@@ -129,6 +129,15 @@ impl Workbench {
                 self.push_file_undo(serde_json::from_value(arg(0)).expect("main_thread_bulk_edits.rs sends a FileUndo"));
                 Outcome::done()
             }
+            ("workbench", "fileSystemProviderChanged") => {
+                let scheme = arg(0).as_str().unwrap_or_default().to_owned();
+                if arg(1) == true {
+                    self.file_system_providers.insert(scheme);
+                } else {
+                    self.file_system_providers.remove(&scheme);
+                }
+                Outcome::done()
+            }
             ("workbench", "didRunFileOperation") => {
                 self.models_after_file_operation(arg(0).as_u64().unwrap_or_default(), &arg(1), cx);
                 Outcome::done()

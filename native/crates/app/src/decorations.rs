@@ -40,6 +40,9 @@ type Entry = Option<Option<DecorationData>>;
 /// The handle of markersFileDecorations.ts `MarkersDecorationsProvider`, which answers synchronously.
 pub const MARKERS_PROVIDER: u64 = u64::MAX;
 
+/// The handle of explorerDecorationsProvider.ts `ExplorerDecorationsProvider`, which answers synchronously.
+pub const EXPLORER_PROVIDER: u64 = u64::MAX - 1;
+
 #[derive(Default)]
 pub struct Decorations {
     /// Provider handles, the newest first (`_provider.unshift`).

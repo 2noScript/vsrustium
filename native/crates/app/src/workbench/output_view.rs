@@ -14,9 +14,11 @@ use super::panel::PanelView;
 use super::bulk_text_edits::document_end;
 use super::input_box_view::{InputId, InputView};
 use super::view_filter::ViewFilter;
+use crate::editor::decoration_types::TextDecoration;
 use crate::editor::{EditReason, OpenEditor, PANEL_GROUP, TextDocument};
 use crate::input_box::InputBox;
 use crate::main_thread_status_bar::{StatusEntry, set_or_update_entry};
+use crate::output::filter::parse_log_entries;
 use crate::output::{Content, OUTPUT_SCHEME};
 
 #[cfg(test)]
@@ -25,6 +27,8 @@ mod tests;
 /// output.ts `OUTPUT_VIEW_ID`.
 pub const OUTPUT_VIEW_ID: &str = "workbench.panel.output";
 const SHOW_QUIETLY_STATUS_ID: &str = "status.view.showQuietly";
+/// findDecorations.ts `_FIND_MATCH_DECORATION`, the include pattern matches of the filter.
+pub(super) const FILTER_MATCH_DECORATION: &str = "findMatch";
 
 /// outputChannelModel.ts `FileContentProvider` polls its file every 500 ms (`ThrottledDelayer(500)`).
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -34,8 +38,6 @@ pub struct OutputView {
     polling: bool,
     /// The channel `$setVisibleChannel` last told the host about.
     visible_channel_sent: Option<String>,
-    /// The shown channel's text since its last reset, before the filters hide lines.
-    pub(super) text: String,
     /// `outputView.scrollLock`: the view stops following the end of the text.
     pub(super) scroll_lock: bool,
     pub(super) filter: InputBox,
@@ -57,7 +59,6 @@ impl OutputView {
         OutputView {
             polling: false,
             visible_channel_sent: None,
-            text: String::new(),
             scroll_lock: false,
             filter: InputBox::default(),
             filter_view: InputView::default(),
@@ -148,9 +149,7 @@ impl Workbench {
         let text = channel.read_all();
         let language = channel.language().to_owned();
         let path = Path::new(id);
-        let shown = self.output.filters.shown_text(&text, id);
-        let document = TextDocument::from_text(OUTPUT_SCHEME, path, &shown, "utf8".into(), Some(&language), &self.languages, &self.settings.lock().unwrap());
-        self.output_view.text = text;
+        let document = TextDocument::from_text(OUTPUT_SCHEME, path, &text, "utf8".into(), Some(&language), &self.languages, &self.settings.lock().unwrap());
         self.output.active = Some(id.to_owned());
         self.editors.ensure_panel_group();
         self.with_group(PANEL_GROUP, |workbench| match workbench.editors.editors.first() {
@@ -158,6 +157,7 @@ impl Workbench {
             Some(_) => workbench.editors.replace(0, document),
             None => workbench.editors.open(document, false),
         });
+        self.filter_output(id);
         self.reveal_output_end();
         self.open_panel_view(OUTPUT_VIEW_ID, cx);
         match preserve_focus {
@@ -249,52 +249,58 @@ impl Workbench {
 
     fn apply_output_content(&mut self, id: &str, content: Content, cx: &mut Context<Self>) {
         let path = Path::new(id);
-        let filters = &self.output.filters;
-        let filtered = !filters.include.is_empty() || !filters.exclude.is_empty() || filters.more_filters(Some(id));
         match content {
             Content::Append(text) if text.is_empty() => return,
-            Content::Append(text) if filtered => {
-                self.output_view.text.push_str(&text);
-                let shown = self.output.filters.shown_text(&self.output_view.text, id);
-                self.replace_model_text(OUTPUT_SCHEME, path, shown, true, cx);
-                self.output_links_reset(cx);
-            }
             Content::Append(text) => {
-                self.output_view.text.push_str(&text);
                 let model = self.editors.model_mut(OUTPUT_SCHEME, path).expect("the output editor shows the channel");
                 let end = document_end(&model.document().lines);
                 let change = model.execute_edits(vec![(end, end, text, false)], None, EditReason::ApplyEdits);
                 model.mark_saved();
                 if let Some(change) = change {
-                    self.send_model_edit(OUTPUT_SCHEME, path, &change);
+                    self.send_model_edit(OUTPUT_SCHEME, path, &change, cx);
                     if self.output_editor_active() {
                         self.links_content_changed(&change, cx);
                     }
                 }
             }
             Content::Reset(text) => {
-                let shown = self.output.filters.shown_text(&text, id);
-                self.output_view.text = text;
-                self.replace_model_text(OUTPUT_SCHEME, path, shown, true, cx);
+                self.replace_model_text(OUTPUT_SCHEME, path, text, true, cx);
                 self.output_links_reset(cx);
             }
         }
+        self.filter_output(id);
         if !self.output_view.scroll_lock {
             self.reveal_output_end();
         }
         cx.notify();
     }
 
-    /// `FilterController.filter` on `filters.onDidChange`: the shown text is the channel's text without the lines
-    /// the filters hide.
+    /// `FilterController.filter` on `filters.onDidChange`.
     pub(super) fn output_filters_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(id) = self.output.active.clone().filter(|id| self.output_editor_shows(id)) else { return };
-        let shown = self.output.filters.shown_text(&self.output_view.text, &id);
-        self.replace_model_text(OUTPUT_SCHEME, Path::new(&id), shown, true, cx);
+        self.filter_output(&id);
         if !self.output_view.scroll_lock {
             self.reveal_output_end();
         }
+    }
+
+    /// `FilterController.filter`: the lines the filters hide are the output editor's hidden areas.
+    fn filter_output(&mut self, id: &str) {
+        let filters = &self.output.filters;
+        let filtered = !filters.include.is_empty() || !filters.exclude.is_empty() || filters.more_filters(Some(id));
+        let editor = self.editors.model_mut(OUTPUT_SCHEME, Path::new(id)).expect("the output editor shows the channel");
+        let (hidden, matches) = match filtered {
+            true => {
+                let lines = &editor.document().lines;
+                filters.compute(lines, &parse_log_entries(lines), id)
+            }
+            false => Default::default(),
+        };
+        editor.folding.set_hidden_areas(hidden);
+        editor.text_decorations.retain(|decoration| decoration.key != FILTER_MATCH_DECORATION);
+        let decorations = matches.into_iter().map(|range| TextDecoration { key: FILTER_MATCH_DECORATION.into(), start: range.start, end: range.end, render_options: None });
+        editor.text_decorations.extend(decorations);
     }
 
     /// The view's title actions in the panel title: the filter, the channel dropdown, Clear

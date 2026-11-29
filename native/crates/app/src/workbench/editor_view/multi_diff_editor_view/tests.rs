@@ -165,6 +165,34 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// scmMultiDiffSourceResolver.ts `goToFileEditorTitle`: Open File names the editor of a history item's file
+/// "{name} ({display id})" (fileEditorInput.ts `preferredName`), and its title puts the name before the path.
+#[gpui::test]
+fn open_file_of_a_history_item_names_the_editor_after_the_item(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("multi-diff-history-title", cx);
+    let path = dir.join("b.txt").to_string_lossy().to_string();
+    let (original, modified) = (json!({ "scheme": "git", "path": path, "query": "def" }), json!({ "scheme": "git", "path": path, "query": "abc" }));
+    let query = json!({ "repositoryId": "scm3", "historyItemId": "abc", "historyItemParentId": "def", "historyItemDisplayId": "abc1" }).to_string();
+    let options = json!({ "title": "abc - subject", "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo", "query": query } });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let call = receiver.try_iter().find(|message| message.method == "$provideHistoryItemChanges").unwrap();
+    drop(call.reply.unwrap().send(Ok(json!([{ "uri": modified, "originalUri": original, "modifiedUri": modified }]))));
+    cx.run_until_parked();
+    for call in receiver.try_iter().filter(|message| message.method == "resolveTextContent") {
+        drop(call.reply.unwrap().send(Ok(json!("one"))));
+    }
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.goToFile", vec![modified.clone()], window, cx)));
+    cx.run_until_parked();
+    let (name, scheme) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (workbench.editor_name(editor), editor.document().scheme.clone())
+    });
+    assert_eq!((name.as_str(), scheme.as_str()), ("b.txt (abc1)", "git"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// actions.ts `FocusFileListAction` moves the keyboard focus into the list; its keys move the list's focus and Enter
 /// opens the focused file, which takes the focus (multiDiffEditorFileList.ts `_open`).
 #[gpui::test]
@@ -448,6 +476,35 @@ fn a_press_on_the_inline_deleted_lines_leaves_the_cursor(cx: &mut TestAppContext
     assert_eq!(selection(cx), before, "a press on a view zone is not a press below the last line");
     let focused = workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window));
     assert!(!focused, "the press blurs the editor");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// diffEditorViewZones.ts fills are `suppressMouseDown` zones: a press in the upper half takes the end of the line
+/// above, in the lower half the start of the line below (mouseTarget.ts `_getZoneAtCoord`).
+#[gpui::test]
+fn a_press_on_a_side_by_side_fill_places_the_cursor_around_it(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-fill-press", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (original, line_height) = workbench.read_with(cx, |workbench, _| (workbench.editors.active_multi_diff().unwrap().files[0].original_editor.as_ref().unwrap().model_id, workbench.multi_diff_line_height()));
+    let area = cx.debug_bounds(format!("text-area-{original}").leak()).expect("the original side draws as a code editor");
+    let mut press = |y: f32| {
+        // The original's fill for the inserted line 4 sits below its line 3.
+        let position = point(area.right() - px(40.), area.top() + px(line_height * y));
+        cx.simulate_click(position, Modifiers::none());
+        workbench.update_in(cx, |workbench, window, _| {
+            let file = &workbench.editors.active_multi_diff().unwrap().files[0];
+            (file.original_editor.as_ref().unwrap().selections[0].end(), workbench.editor_focus.is_focused(window))
+        })
+    };
+    assert_eq!(press(3.25), (crate::editor::Position::new(2, 5), true));
+    assert_eq!(press(3.75), (crate::editor::Position::new(3, 0), true));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

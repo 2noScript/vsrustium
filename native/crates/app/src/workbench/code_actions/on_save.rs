@@ -22,7 +22,7 @@ impl Workbench {
         if kinds.is_empty() {
             return None;
         }
-        self.run_save_participants(scheme, path, reason, SavePhase::BeforeFormat);
+        self.run_save_participants(scheme, path, reason, SavePhase::BeforeFormat, cx);
         Some(self.apply_on_save_actions(scheme, path, kinds, excludes, window, cx))
     }
 

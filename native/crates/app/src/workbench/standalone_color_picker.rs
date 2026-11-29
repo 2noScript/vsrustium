@@ -1,12 +1,9 @@
 //! standaloneColorPickerActions.ts, standaloneColorPickerController.ts, standaloneColorPickerWidget.ts and
 //! standaloneColorPickerParticipant.ts: Show or Focus Standalone Color Picker opens the picker at the cursor, on
 //! the document color the selection is in (Replace) or on black with the default presentations (Insert).
-// shortcut: the widget takes no keyboard focus; "focus" only sets `standaloneColorPickerFocused`, so typed text
-// still goes to the editor (and hides the picker, as an edit would); give the widget a focus handle with the
-// editor's other overlay inputs.
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, Context, deferred, div, prelude::*, px};
+use gpui::{AnyElement, Context, Window, deferred, div, prelude::*, px};
 use serde_json::json;
 
 use super::Workbench;
@@ -20,7 +17,8 @@ pub(super) struct StandalonePicker {
     pub picker: HoverColorPicker,
     pub found_in_editor: bool,
     pub position: Position,
-    pub focused: bool,
+    /// The widget had the focus when the workbench last drew, for `focusTracker.onDidBlur`.
+    focused: bool,
     /// `_selectionSetInEditor`: the next cursor change is the picker's own selection.
     selection_set: bool,
     selections: Vec<(Position, Position)>,
@@ -28,8 +26,8 @@ pub(super) struct StandalonePicker {
 
 impl Workbench {
     pub(super) fn register_standalone_color_picker(&mut self) {
-        self.commands.register("editor.action.showOrFocusStandaloneColorPicker", |workbench, _, _, cx| {
-            workbench.show_or_focus_standalone_color_picker(cx);
+        self.commands.register("editor.action.showOrFocusStandaloneColorPicker", |workbench, _, window, cx| {
+            workbench.show_or_focus_standalone_color_picker(window, cx);
             Outcome::done()
         });
         self.commands.register("editor.action.hideColorPicker", |workbench, _, _, cx| {
@@ -43,17 +41,16 @@ impl Workbench {
     }
 
     /// `standaloneColorPickerVisible` and `standaloneColorPickerFocused`.
-    pub(super) fn standalone_color_picker_context(&self, context: &mut std::collections::HashMap<String, serde_json::Value>) {
-        let standalone = self.color_detector.standalone.as_ref();
-        context.insert("standaloneColorPickerVisible".into(), json!(standalone.is_some()));
-        context.insert("standaloneColorPickerFocused".into(), json!(standalone.is_some_and(|standalone| standalone.focused)));
+    pub(super) fn standalone_color_picker_context(&self, context: &mut std::collections::HashMap<String, serde_json::Value>, window: &Window) {
+        let visible = self.color_detector.standalone.is_some();
+        context.insert("standaloneColorPickerVisible".into(), json!(visible));
+        context.insert("standaloneColorPickerFocused".into(), json!(visible && self.standalone_color_picker_focus.is_focused(window)));
     }
 
     /// `showOrFocus`: a new widget when none shows, else the focus.
-    fn show_or_focus_standalone_color_picker(&mut self, cx: &mut Context<Self>) {
-        if let Some(standalone) = self.color_detector.standalone.as_mut() {
-            standalone.focused = true;
-            cx.notify();
+    fn show_or_focus_standalone_color_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.color_detector.standalone.is_some() {
+            window.focus(&self.standalone_color_picker_focus, cx);
             return;
         }
         let Some(editor) = self.editors.active() else { return };
@@ -86,6 +83,23 @@ impl Workbench {
         if self.color_detector.standalone.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// Run on every render: the focus leaving the widget hides it (`focusTracker.onDidBlur`), and a hidden widget
+    /// gives the focus it held back to the editor (`hide`).
+    pub(super) fn follow_standalone_color_picker_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.standalone_color_picker_focus.is_focused(window);
+        let Some(standalone) = self.color_detector.standalone.as_mut() else {
+            if focused {
+                window.focus(&self.editor_focus, cx);
+            }
+            return;
+        };
+        if standalone.focused && !focused {
+            self.hide_standalone_color_picker(cx);
+            return;
+        }
+        standalone.focused = focused;
     }
 
     /// `insertColor`: `updateEditor` at every selection the editor had, then hide.
@@ -125,6 +139,7 @@ impl Workbench {
         let top = if above { anchor_top - height } else { anchor_top + self.editors.viewport.line_height };
         let widget = div()
             .id("standalone-color-picker")
+            .track_focus(&self.standalone_color_picker_focus)
             .absolute()
             .left(px(left))
             .top(px(top))
@@ -134,13 +149,14 @@ impl Workbench {
             .text_color(self.foreground_or("editorHoverWidget.foreground"))
             .cursor_default()
             .occlude()
-            .on_any_mouse_down(cx.listener(|workbench, _, _, cx| {
+            .on_any_mouse_down(cx.listener(|workbench, _, window, cx| {
                 cx.stop_propagation();
-                if let Some(standalone) = workbench.color_detector.standalone.as_mut() {
-                    standalone.focused = true;
-                }
+                window.focus(&workbench.standalone_color_picker_focus, cx);
             }))
             .child(self.color_picker_row(cx));
         Some(deferred(widget).with_priority(1).into_any_element())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -11,7 +11,7 @@ use super::layout::Part;
 use super::search_view::SideBarView;
 use super::tree_view::static_id;
 use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, DEBUG_WELCOME_VIEW, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
-use super::view_panes::{EMPTY_VIEW, FILE_VIEW, OPEN_EDITORS_VIEW, OUTLINE_VIEW, PaneContainer, SCM_CHANGES_VIEW, SCM_HISTORY_VIEW, TIMELINE_VIEW, ViewPane};
+use super::view_panes::{EMPTY_VIEW, FILE_VIEW, OPEN_EDITORS_VIEW, OUTLINE_VIEW, PaneContainer, SCM_CHANGES_VIEW, SCM_HISTORY_VIEW, SCM_REPOSITORIES_VIEW, TIMELINE_VIEW, ViewPane};
 use crate::commands::Outcome;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 
@@ -105,6 +105,7 @@ impl Workbench {
             view(OUTLINE_VIEW, "Outline", EXPLORER_CONTAINER, "symbol-class"),
             view(TIMELINE_VIEW, "Timeline", EXPLORER_CONTAINER, "history"),
             view(SEARCH_VIEW, "Search", SEARCH_CONTAINER, "search-large"),
+            view(SCM_REPOSITORIES_VIEW, "Repositories", SCM_CONTAINER, "source-control"),
             view(SCM_CHANGES_VIEW, "Changes", SCM_CONTAINER, "source-control"),
             view(SCM_HISTORY_VIEW, "Graph", SCM_CONTAINER, "source-control"),
             view(VARIABLES_VIEW, "Variables", DEBUG_CONTAINER, "debug-alt"),
@@ -359,6 +360,7 @@ impl Workbench {
             OUTLINE_VIEW => self.outline_view_pane(window, cx),
             TIMELINE_VIEW => self.timeline_pane(window, cx),
             SEARCH_VIEW => self.search_view_pane(window, cx),
+            SCM_REPOSITORIES_VIEW => self.scm_repositories_pane(window, cx),
             SCM_CHANGES_VIEW => self.scm_changes_pane(window, cx),
             SCM_HISTORY_VIEW => {
                 let provider = self.active_scm_provider().expect("Graph shows with a history provider");
@@ -409,6 +411,9 @@ impl Workbench {
         }
         if self.scm.input_focus.is_focused(window) || self.scm.list_focus.is_focused(window) {
             return Some(SCM_CHANGES_VIEW);
+        }
+        if self.scm.repositories.focus.is_focused(window) {
+            return Some(SCM_REPOSITORIES_VIEW);
         }
         if let Some((id, _)) = self.tree_views.focus.iter().find(|(_, focus)| focus.is_focused(window)) {
             return Some(static_id(id));
@@ -525,6 +530,7 @@ impl Workbench {
             // shortcut: their hidden state stays under the Explorer's key after a move, upstream keys it by the container.
             OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW => !self.view_hidden("explorer", view.id),
             SCM_HISTORY_VIEW => self.active_scm_provider().is_some_and(|provider| provider.has_history_provider),
+            SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty() && !self.view_hidden("scm", view.id),
             VARIABLES_VIEW | WATCH_VIEW | CALL_STACK_VIEW | LOADED_SCRIPTS_VIEW | BREAKPOINTS_VIEW => self.debug_views().iter().any(|(id, _)| *id == view.id),
             id => match (self.panel.views.iter().find(|panel_view| panel_view.view_id == id), self.tree_views.views.iter().find(|tree_view| tree_view.id == id)) {
                 (Some(panel_view), _) => (panel_view.visible)(self),

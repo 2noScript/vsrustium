@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, PathBuilder, S
 use serde_json::{Value, json};
 
 use super::Workbench;
-use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, visible_column};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, column_x};
 
 /// zoneWidget.ts: the arrow is a third of a line high; peekView.ts: the head is 1.2 lines.
 pub(super) const ARROW_HEIGHT: f32 = 6.;
@@ -124,7 +124,7 @@ impl Workbench {
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + visible_column(line, arrow_column, editor.document().indentation.tab_size) as f32 * char_width - editor.scroll.left;
+        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -363,7 +363,7 @@ impl Workbench {
         }
         self.drop_code_editor(editor.model_id);
         self.find_editor_changed();
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.send_host_changes();
     }
 }
 

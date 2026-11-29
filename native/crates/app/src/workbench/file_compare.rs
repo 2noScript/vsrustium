@@ -26,7 +26,7 @@ impl Workbench {
             let saved = Side { scheme: COMPARE_WITH_SAVED_SCHEME.into(), path: resource.path.clone() };
             // TextFileContentProvider: the side shows the file as it is on disk now.
             match workbench.editors.model(&saved.scheme, &saved.path).is_some() {
-                true => drop(workbench.update_model(&saved.scheme, &saved.path, &content, true)),
+                true => drop(workbench.update_model(&saved.scheme, &saved.path, &content, true, cx)),
                 false => {
                     if let Err(error) = workbench.try_open_document(&uri_value(&saved.scheme, &saved.path), &Value::Null, &json!(content), false, cx) {
                         return Outcome::Ready(Err(error));

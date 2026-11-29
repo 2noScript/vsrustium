@@ -164,6 +164,7 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
             let (handle, scheme, capabilities) = (json(0).as_u64().unwrap_or_default(), json(1).as_str().unwrap_or_default().to_owned(), json(2).as_u64().unwrap_or_default() as u32);
             files(fs.session).providers.insert(scheme.clone(), ExtensionProvider { handle, capabilities });
             fs.session.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(capabilities)]);
+            _ = fs.session.ask_workbench("workbench", "fileSystemProviderChanged", vec![json!(scheme), json!(true)]);
             Ok(Reply::Empty)
         }
         "$unregisterProvider" => {
@@ -173,6 +174,7 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
             for scheme in schemes {
                 files(fs.session).providers.remove(&scheme);
                 fs.session.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), Value::Null]);
+                _ = fs.session.ask_workbench("workbench", "fileSystemProviderChanged", vec![json!(scheme), json!(false)]);
             }
             Ok(Reply::Empty)
         }
@@ -474,10 +476,10 @@ impl WorkingCopyFiles for Providers<'_> {
     }
 
     fn did_run(&mut self, operation: FileOperation, files: &[SourceTarget]) {
-        // TextFileEditorModelManager listens first: a moved model continues at its target, a created file's model reverts to
-        // its new contents, which the session reads since the GPUI thread cannot call a provider.
+        // TextFileEditorModelManager listens first: a moved model continues at its target, a created or copied file's model
+        // reverts to its new contents, which the session reads since the GPUI thread cannot call a provider.
         let mut pairs = source_targets(files);
-        if operation == FileOperation::Create {
+        if matches!(operation, FileOperation::Create | FileOperation::Copy) {
             for (pair, file) in pairs.as_array_mut().expect("source_targets is an array").iter_mut().zip(files) {
                 if let Ok(bytes) = files::read_file(self, &file.target) {
                     pair["bytes"] = json!(bytes);

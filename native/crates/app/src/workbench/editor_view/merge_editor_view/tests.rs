@@ -6,7 +6,9 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use crate::host_sync::{HostMessage, HostSync};
+use crate::editor::Position;
 use crate::languages::Languages;
+use crate::merge_editor::Input;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
@@ -174,6 +176,32 @@ fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
     assert_eq!(focus(cx), ([false, true], json!(false)));
     cx.simulate_keystrokes("shift-cmd-t");
     assert_eq!(focus(cx), ([true, false], json!(false)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_press_in_an_input_moves_its_cursor_and_the_active_range_follows_it(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-input-press", cx);
+    std::fs::write(dir.join("base.txt"), "a\nb\nc\nd\ne").unwrap();
+    std::fs::write(dir.join("incoming.txt"), "a\nB1\nc\nD1\ne").unwrap();
+    std::fs::write(dir.join("current.txt"), "a\nB2\nc\nD2\ne").unwrap();
+    std::fs::write(dir.join("result.txt"), "a\nb\nc\nd\ne").unwrap();
+    let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&dir.join("result.txt")) });
+    run(&workbench, cx, "_open.mergeEditor", vec![args]);
+    let state = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let input1 = workbench.editors.active_merge().unwrap().input1.side.clone();
+            let head = workbench.editors.model(&input1.scheme, &input1.path).unwrap().selection().head;
+            (head, workbench.merge_input_focus[0].is_focused(window), workbench.active_merge_range())
+        })
+    };
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 0))]));
+    assert_eq!(state(cx), (Position::new(0, 0), false, Some(0)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let x = workbench.merge_input_left[0].get() + 1.2 * workbench.editors.viewport.char_width;
+        workbench.press_merge_input(Input::One, 3, x, window, cx);
+    });
+    assert_eq!(state(cx), (Position::new(3, 1), true, Some(1)), "the input's cursor picks the range, not the result's");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

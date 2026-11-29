@@ -416,7 +416,7 @@ impl Workbench {
         // The sticky lines, the hover, the find widget and the code action widget are part of the editor's DOM, so their focus is the editor's but not its text's.
         let (find_focused, replace_focused) = (self.find.find_focus.is_focused(window), self.find.replace_focus.is_focused(window));
         let button_focused = self.find.button_focus.values().any(|focus| focus.is_focused(window));
-        context.insert("editorFocus".into(), json!(editor_focused || self.sticky_scroll.is_focused(window) || self.content_hover_focused(window) || find_focused || replace_focused || button_focused || self.rename_input_focused(window) || self.action_widget_in_editor_focused(window)));
+        context.insert("editorFocus".into(), json!(editor_focused || self.sticky_scroll.is_focused(window) || self.content_hover_focused(window) || self.standalone_color_picker_focus.is_focused(window) || find_focused || replace_focused || button_focused || self.rename_input_focused(window) || self.action_widget_in_editor_focused(window)));
         context.insert("editorTextFocus".into(), json!(editor_focused));
         context.insert("textInputFocus".into(), json!(editor_focused));
         // simpleCommentEditor.ts `ctxCommentEditorFocused`.
@@ -530,7 +530,7 @@ impl Workbench {
             self.paste_edits_context(&mut context);
             self.commenting_context(&mut context);
             self.code_lens_context(&mut context);
-            self.standalone_color_picker_context(&mut context);
+            self.standalone_color_picker_context(&mut context, window);
             self.inline_completions_context(&mut context);
             self.inlay_hints_accessibility_context(&mut context);
             self.rename_context(&mut context);

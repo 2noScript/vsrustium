@@ -22,6 +22,7 @@ use crate::editor::{
     on_disk, selections_after, text_between, uri_string,
 };
 use crate::commands::Outcome;
+use crate::editor::injected_text::InjectionOwner;
 use crate::languages::Languages;
 use crate::host_sync::snapshot_id;
 
@@ -91,7 +92,7 @@ impl Workbench {
             ("MainThreadLanguages", "$changeLanguage") => self.change_host_language(arg(0), arg(1), cx),
             ("MainThreadLanguages", "$tokensAtPosition") => uri_parts(arg(0)).map(|(scheme, path)| self.tokens_at_position(scheme, &path, arg(1))),
             ("MainThreadLanguages", "$computeFullSyntaxHighlighting") => Ok(self.full_syntax_highlighting(arg(0).as_str().unwrap_or_default(), arg(1).as_str().unwrap_or_default())),
-            ("workbench", "providerSaveText") => self.provider_save_bytes(arg(0)),
+            ("workbench", "providerSaveText") => self.provider_save_bytes(arg(0), cx),
             ("workbench", "providerSaved") => self.provider_saved(arg(0), cx),
             ("MainThreadTextEditors", "$tryShowTextDocument") => self.try_show_text_document(arg(0), arg(1), window, cx),
             ("MainThreadTextEditors", "$registerTextEditorDecorationType") => {
@@ -105,6 +106,11 @@ impl Workbench {
                 let others = self.editors.other_groups.iter_mut().flat_map(|group| &mut group.editors);
                 for editor in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others) {
                     editor.text_decorations.retain(|decoration| decoration.key != key);
+                }
+                let content: Vec<_> = self.editors.all_editors().map(|editor| self.decoration_content_text(editor)).collect();
+                let others = self.editors.other_groups.iter_mut().flat_map(|group| &mut group.editors);
+                for (editor, injections) in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others).zip(content) {
+                    editor.set_injected_text(InjectionOwner::DecorationContent, injections);
                 }
                 cx.notify();
                 Ok(null)
@@ -147,6 +153,8 @@ impl Workbench {
                         let editor = workbench.editors.active_mut().expect("the group's active editor has the id");
                         editor.text_decorations.retain(|decoration| decoration.key != key);
                         editor.text_decorations.extend(decorations);
+                        let injections = workbench.decoration_content_text(workbench.editors.active().expect("found above"));
+                        workbench.editors.active_mut().expect("found above").set_injected_text(InjectionOwner::DecorationContent, injections);
                         cx.notify();
                         Ok(Value::Null)
                     }
@@ -429,7 +437,7 @@ impl Workbench {
             model.mark_saved();
         }
         if let Some(change) = change {
-            self.send_model_edit(scheme, path, &change);
+            self.send_model_edit(scheme, path, &change, cx);
             // links.ts `onDidChangeModelContent` of the active editor's model, whatever edited it (a search editor's results).
             if self.editors.active().is_some_and(|editor| editor.document().is(scheme, path)) {
                 self.links_content_changed(&change, cx);
@@ -451,12 +459,12 @@ impl Workbench {
     }
 
     /// First half of `$trySaveDocument` through a provider: false without a model, true when clean, else the bytes to write.
-    fn provider_save_bytes(&mut self, uri: &Value) -> HostResult {
+    fn provider_save_bytes(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         match self.editors.model(scheme, path) {
             None => return Ok(json!(false)),
             Some(model) if !model.is_dirty() => return Ok(json!(true)),
-            Some(_) => self.run_save_participants(scheme, path, SaveReason::Explicit, super::text_input::SavePhase::All),
+            Some(_) => self.run_save_participants(scheme, path, SaveReason::Explicit, super::text_input::SavePhase::All, cx),
         }
         Ok(json!(self.editors.model(scheme, path).expect("participants keep the model").saved_bytes()))
     }
@@ -623,7 +631,6 @@ impl Workbench {
     /// detect them again from the text), then the code editor's `cursorStyle` and `lineNumbers`.
     fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
         let editor = self.editors.active_mut().expect("checked by host_request");
-        let before = crate::host_sync::options(editor, &self.settings.lock().unwrap());
         if options["tabSize"] == json!("auto") || options["insertSpaces"] == json!("auto") {
             let created = creation_options(&self.settings.lock().unwrap().configuration, &editor.document().path, &editor.document().language_id);
             let insert_spaces = options["insertSpaces"].as_bool().unwrap_or(created.insert_spaces);
@@ -662,9 +669,9 @@ impl Workbench {
                 _ => "off",
             });
         }
-        let settings = self.settings.lock().unwrap();
-        if crate::host_sync::options(editor, &settings) != before {
-            self.host.send_options(editor, &settings);
+        let editor = self.editors.active().expect("checked by host_request");
+        let options = self.host_editor_options(editor);
+        if self.host.send_options(editor, options) {
             cx.notify();
         }
         Ok(Value::Null)

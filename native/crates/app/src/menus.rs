@@ -75,8 +75,18 @@ pub enum MenuId {
     ScmInputBox,
     /// `MenuId.SCMSourceControl`: a repository row's context menu.
     ScmSourceControl,
+    /// `MenuId.SCMSourceControlTitle`: the Repositories view's title.
+    ScmSourceControlTitle,
+    /// `MenuId.SCMSourceControlInline`: a Repositories view row's actions.
+    ScmSourceControlInline,
+    /// `MenuId.SCMArtifactGroupContext`: an artifact group row's actions in the Repositories view.
+    ScmArtifactGroupContext,
+    /// `MenuId.SCMArtifactContext`: an artifact row's actions and context menu.
+    ScmArtifactContext,
     /// scmViewPane.ts `Menus.ViewSort`: the View & Sort submenu.
     ScmViewSort,
+    /// scmViewPane.ts `Menus.Repositories`: the View & Sort submenu's Repositories submenu.
+    ScmRepositories,
     ScmHistoryTitle,
     ScmHistoryItemContext,
     ScmHistoryItemChangeContext,
@@ -104,6 +114,8 @@ pub enum MenuId {
     InteractiveCellDelete,
     TimelineTitle,
     TimelineItemContext,
+    /// `MenuId.TestItem`: a test row's inline actions and context menu in the Testing view.
+    TestItem,
     /// timeline.contribution.ts "Filter Timeline": a toggle per timeline source.
     TimelineFilterSubMenu,
     ViewTitle,
@@ -825,7 +837,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 35] = [
+const API_MENUS: [(&str, MenuId); 40] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -844,10 +856,15 @@ const API_MENUS: [(&str, MenuId); 35] = [
     ("notebook/cell/title", MenuId::NotebookCellTitle),
     ("interactive/cell/title", MenuId::InteractiveCellTitle),
     ("scm/sourceControl", MenuId::ScmSourceControl),
+    ("scm/repositories/title", MenuId::ScmSourceControlTitle),
+    ("scm/repository", MenuId::ScmSourceControlInline),
+    ("scm/artifactGroup/context", MenuId::ScmArtifactGroupContext),
+    ("scm/artifact/context", MenuId::ScmArtifactContext),
     ("scm/history/title", MenuId::ScmHistoryTitle),
     ("scm/historyItem/context", MenuId::ScmHistoryItemContext),
     ("timeline/title", MenuId::TimelineTitle),
     ("timeline/item/context", MenuId::TimelineItemContext),
+    ("testing/item/context", MenuId::TestItem),
     ("view/title", MenuId::ViewTitle),
     ("view/item/context", MenuId::ViewItemContext),
     ("editor/context/copy", MenuId::EditorContextCopy),

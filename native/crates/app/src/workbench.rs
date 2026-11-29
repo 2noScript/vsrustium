@@ -36,6 +36,7 @@ pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
 mod testing_continuous;
+mod testing_item_menu;
 pub(crate) mod testing_service;
 mod testing_view;
 mod define_keybinding;
@@ -244,6 +245,7 @@ mod unicode_highlight;
 mod unusual_line_terminators;
 pub(crate) mod scm_actions;
 pub mod scm_graph_view;
+mod scm_repositories_view;
 mod scm_tree;
 mod scm_view;
 mod tree_view;
@@ -263,7 +265,7 @@ mod workspace_trust_editor;
 mod workspace_trust_view;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -428,9 +430,13 @@ pub struct Workbench {
     /// localHistoryCommands.ts `itemSelectedForCompare`: the timeline item of Select for Compare.
     local_history_selected_for_compare: Option<Value>,
     pub(crate) urls: url_handler::Urls,
+    /// fileService.ts `hasProvider`: the schemes extensions registered file system providers for.
+    pub(crate) file_system_providers: HashSet<String>,
     pub editor_focus: FocusHandle,
     /// inputCodeEditorView.ts: the merge editor's two input code editors, which take the focus apart from the result.
     merge_input_focus: [FocusHandle; 2],
+    /// The window x of each merge input pane's lines, for a press's column.
+    merge_input_left: [Rc<Cell<f32>>; 2],
     /// multiDiffEditorFileList.ts: the multi diff editor's changed files list.
     multi_diff_file_list_focus: FocusHandle,
     /// multiEditorTabsControl.ts: the active group's active tab, the only tab with `tabIndex = 0`.
@@ -440,6 +446,8 @@ pub struct Workbench {
     status_bar_focus: FocusHandle,
     /// contentHoverWidget.ts: the hover's container is focusable (`tabIndex = 0`) inside the editor's DOM node.
     content_hover_focus: FocusHandle,
+    /// standaloneColorPickerWidget.ts: the standalone color picker's body is focusable (`tabIndex = 0`) inside the editor's DOM node.
+    standalone_color_picker_focus: FocusHandle,
     /// hoverWidget.ts: the workbench hover's container is focusable (`tabIndex = 0`).
     workbench_hover_focus: FocusHandle,
     /// `editor.tabFocusMode` when Toggle Tab Key Moves Focus last ran, and the mode it set.
@@ -596,6 +604,7 @@ impl Render for Workbench {
         self.delete_saved_wait_markers();
         self.send_notebook_visible_ranges();
         self.follow_content_hover_editor(window, cx);
+        self.follow_standalone_color_picker_focus(window, cx);
         self.follow_hover_accessible_view(window, cx);
         self.follow_rename_editor_state(window, cx);
         self.folding_model_changed(cx);
@@ -789,14 +798,17 @@ impl Workbench {
             local_history_labels: HashMap::new(),
             local_history_selected_for_compare: None,
             urls: url_handler::Urls::default(),
+            file_system_providers: HashSet::new(),
             editor_focus: cx.focus_handle(),
             merge_input_focus: [cx.focus_handle(), cx.focus_handle()],
+            merge_input_left: Default::default(),
             multi_diff_file_list_focus: cx.focus_handle(),
             editor_tab_focus: cx.focus_handle(),
             unicode_banner_focus: cx.focus_handle(),
             banner: banner::Banner::new(cx),
             status_bar_focus: cx.focus_handle(),
             content_hover_focus: cx.focus_handle(),
+            standalone_color_picker_focus: cx.focus_handle(),
             workbench_hover_focus: cx.focus_handle(),
             tab_focus_toggle: None,
             overtype: false,
@@ -905,6 +917,7 @@ impl Workbench {
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
         workbench.register_scm_commands();
+        workbench.register_scm_repositories_commands();
         workbench.register_scm_actions();
         workbench.register_text_file_commands();
         workbench.register_save_conflict_commands();
@@ -1189,7 +1202,7 @@ impl Workbench {
         self.close_auxiliary_windows_of_closed_parts(cx);
         self.show_editor_if_hidden(cx);
         self.send_notebook_changes();
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.send_host_changes();
         self.problems_quick_fix_model_opened(cx);
         self.track_locked_scroll_panes();
         cx.notify();
@@ -1669,6 +1682,16 @@ impl Workbench {
         // explorerViewer.ts `onDragOver`: over a compact row's folder other than its last, that name alone is the
         // drop target, without feedback on the rows.
         let segment_drop_target = drop_target.filter(|target| tree_rows.iter().any(|row| row.compressed.iter().rev().skip(1).any(|(path, _)| path == *target)));
+        // listWidget.ts `drop-target-before` and `drop-target-after`: a dragged root's place is a 1px
+        // list.dropBetweenBackground line above or below a root, or below the last row for the end.
+        let last_row = tree_rows.len().saturating_sub(1);
+        let between_color = self.theme.color("list.dropBetweenBackground");
+        let root_drop = self.explorer.root_drop.clone().filter(|_| cx.has_active_drag() && self.explorer.drop_target.is_none());
+        let drop_line = |index: usize, path: &std::path::Path| match &root_drop {
+            Some(drop) if drop.target.as_deref() == Some(path) => Some(!drop.after),
+            Some(drop) if drop.target.is_none() && index == last_row => Some(false),
+            _ => None,
+        };
         // listWidget.ts: a selected row gets a 1px dotted listSelectionOutline (activeContrastBorder) inside it.
         let selection_outline = self.theme.color("contrastActiveBorder");
         let folder_name = tree.workspace.label();
@@ -1791,6 +1814,10 @@ impl Workbench {
                     row.relative().bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)).children(outline)
                 })
                 .when(is_drop_target, |row| row.bg(drop_background))
+                .when_some(drop_line(index, &path).filter(|_| !sticky).zip(between_color), |row, (top, color)| {
+                    let line = div().absolute().left_0().w_full().h(px(1.)).bg(color);
+                    row.relative().child(if top { line.top_0() } else { line.bottom_0() })
+                })
                 .when_some(focus_outline.filter(|_| is_focused && !is_edited), |row, color| {
                     row.relative().child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color))
                 })
@@ -1801,7 +1828,8 @@ impl Workbench {
                     row.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedItems>, window, cx| {
                         if event.bounds.contains(&event.event.position) {
                             let items = event.drag(cx).clone();
-                            workbench.explorer_drag_over(Some(&over), &items, window, cx);
+                            let after = event.event.position.y >= event.bounds.center().y;
+                            workbench.explorer_drag_over(Some(&over), after, &items, window, cx);
                         }
                     }))
                     .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, window, cx| {

@@ -68,7 +68,7 @@ impl Workbench {
             return;
         }
         if setting == "auto" {
-            self.remove_unusual_line_terminators(&resource);
+            self.remove_unusual_line_terminators(&resource, cx);
             return cx.notify();
         }
         if self.unusual_line_terminators.presenting_dialog {
@@ -91,7 +91,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.unusual_line_terminators.presenting_dialog = false;
                 match confirmed {
-                    true => workbench.remove_unusual_line_terminators(&resource),
+                    true => workbench.remove_unusual_line_terminators(&resource, cx),
                     false => _ = workbench.unusual_line_terminators.ignored.insert(resource),
                 }
                 cx.notify();
@@ -101,10 +101,10 @@ impl Workbench {
     }
 
     /// `model.removeUnusualLineTerminators`, then the host hears of the change.
-    fn remove_unusual_line_terminators(&mut self, (scheme, path): &(String, PathBuf)) {
+    fn remove_unusual_line_terminators(&mut self, (scheme, path): &(String, PathBuf), cx: &mut Context<Self>) {
         let Some(model) = self.editors.model_mut(scheme, path) else { return };
         if let Some(change) = model.remove_unusual_line_terminators() {
-            self.send_model_edit(scheme, path, &change);
+            self.send_model_edit(scheme, path, &change, cx);
         }
     }
 }

@@ -4,6 +4,7 @@ use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+use crate::editor::injected_text::{InjectedText, InjectionOwner};
 use crate::editor::{Position, Selection};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -80,12 +81,40 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     request("$trySetDecorationsFast", vec![json!(id), json!("TextEditorDecorationType1"), json!([2, 1, 2, 4])], cx).unwrap();
     let decorations = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_decorations.clone());
     assert_eq!((decorations.len(), decorations[0].start, decorations[0].end), (1, Position::new(1, 0), Position::new(1, 3)));
+    // The `after` text is an inline span: it takes room after "two" instead of being drawn over the line.
+    let content = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text_on(1).to_vec());
+    let after = InjectedText { position: Position::new(1, 3), columns: 17., owner: InjectionOwner::DecorationContent, id: 1, at_range_start: false };
+    assert_eq!(content, [after]);
     // A second set replaces the type's decorations; removing the type clears them.
     request("$trySetDecorations", vec![json!(id), json!("TextEditorDecorationType1"), json!([])], cx).unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_decorations.is_empty()));
     request("$trySetDecorationsFast", vec![json!(id), json!("TextEditorDecorationType1"), json!([1, 1, 1, 2])], cx).unwrap();
     request("$removeTextEditorDecorationType", vec![json!("TextEditorDecorationType1")], cx).unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_decorations.is_empty()));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text.is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// abstractCodeEditorService.ts `_collectOutlineSettingsCSSText`: a CSS outline is drawn outside the range's box,
+/// `outlineWidth` wide on each side, where a border would sit inside it.
+#[gpui::test]
+fn a_decoration_outline_is_drawn_outside_its_range(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-outline", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", method, &args, window, cx));
+    let options = json!({ "outlineColor": "#ff0000", "outlineStyle": "solid", "outlineWidth": "2px" });
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("TextEditorDecorationType1"), options], cx).unwrap();
+    request("$trySetDecorationsFast", vec![json!(id), json!("TextEditorDecorationType1"), json!([3, 2, 3, 5])], cx).unwrap();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (line_height, char_width) = workbench.update_in(cx, |workbench, window, _| {
+        let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
+        (metrics.line_height, metrics.char_width)
+    });
+    let outline = cx.debug_bounds("text-decoration-outline-2").expect("the outline is drawn");
+    // GPUI rounds the layout to whole pixels.
+    assert_eq!((f32::from(outline.size.width), f32::from(outline.size.height)), ((3. * char_width + 4.).round(), line_height + 4.));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -117,6 +146,14 @@ fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) 
     // An unchanged configuration sends nothing.
     set(json!({ "cursorStyle": 2, "lineNumbers": 2 }), cx).unwrap();
     assert_eq!(messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").count(), 0);
+
+    // `zenMode.hideLineNumbers` turns the drawn line numbers off, and the host hears it.
+    let zen_line_numbers = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.toggle_zen_mode(false, window, cx));
+        messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").map(|message| message.args[1]["options"]["lineNumbers"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(zen_line_numbers(cx), [json!(0)]);
+    assert_eq!(zen_line_numbers(cx), [json!(2)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

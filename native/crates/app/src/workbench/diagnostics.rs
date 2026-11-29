@@ -149,7 +149,8 @@ impl Workbench {
                 HINT if marker.has_tag(DEPRECATED) => continue,
                 HINT if marker.has_tag(UNNECESSARY) => {
                     let border = self.theme.color("editorUnnecessaryCode.border").filter(|_| self.setting("editor.showUnused") != false);
-                    // shortcut: GPUI has no dashed bottom border alone, so .squiggly-unnecessary's 2px dashed border is solid.
+                    // Accepted platform difference: .squiggly-unnecessary's 2px dashed bottom border is solid: GPUI's quad shader
+                    // leaves a single dashed border wrong at its ends (TODO in gpui_apple shaders.metal).
                     border.map(|border| div().absolute().top(px(LINE_HEIGHT)).h(px(2.)).left(px(left)).w(px(width)).bg(border).into_any_element())
                 }
                 HINT => Some(hint_decoration(left, width, self.theme.color("editorHint.foreground"), self.theme.color("editorHint.border"))),
@@ -316,7 +317,7 @@ fn hint_decoration(left: f32, width: f32, foreground: Option<Rgba>, border: Opti
     .size_full();
     let mut decoration = div().absolute().top_0().h_full().left(px(left)).w(px(width)).child(div().absolute().inset_0().overflow_hidden().child(dots));
     if let Some(border) = border {
-        // shortcut: GPUI has no dotted border, so the 2px dotted border is solid.
+        // Accepted platform difference: GPUI has no dotted border, so the 2px dotted border is solid.
         decoration = decoration.child(div().absolute().top(px(LINE_HEIGHT)).h(px(2.)).w_full().bg(border));
     }
     decoration.into_any_element()

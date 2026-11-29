@@ -16,7 +16,7 @@ use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
 use crate::diff_editor::{ComputedDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
-use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, visible_column};
+use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, column_x};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{selection_range, uri_parts};
 
@@ -126,7 +126,6 @@ impl Workbench {
             Some(Value::Object(labels)) => labels.get("label").and_then(Value::as_str).map(str::to_string),
             _ => None,
         };
-        // shortcut: models key on scheme and path, so two `git:` refs of one file (index, HEAD) share a model; until text models keep the URI query.
         // localHistoryFileSystemProvider.ts: the file service reads an entry's side from the history folder.
         for side in [&sides.0, &sides.1] {
             if side.scheme == crate::workbench::local_history_actions::LOCAL_HISTORY_SCHEME && self.editors.model(&side.scheme, &side.path).is_none() {
@@ -688,6 +687,24 @@ impl Workbench {
         }
     }
 
+    /// diffEditorViewZones.ts: the alignment fills of `editor`'s side are `suppressMouseDown` zones, its deleted lines not.
+    pub(super) fn suppresses_mouse_down(&self, editor: &OpenEditor, id: u32) -> bool {
+        if let Some((index, side)) = self.editors.multi_diff_side(editor.model_id) {
+            // Side by side, a file side's placed zones are fills; inline, the modified side's are its deleted lines.
+            let file = &self.editors.active_multi_diff().expect("a multi diff side is of the active one").files[index];
+            let placed = if side == ZoneSide::Original { &file.placed_zones.0 } else { &file.placed_zones.1 };
+            return self.diff_side_by_side() && placed.contains(&id);
+        }
+        let Some((input, side)) = self.diff_side_of(editor) else {
+            return false;
+        };
+        let placed_zones = match side {
+            ZoneSide::Modified => &input.placed_zones,
+            ZoneSide::Original => &input.placed_original_zones,
+        };
+        placed_zones.iter().any(|(placed, zone)| *placed == id && zone.content == ZoneContent::Fill)
+    }
+
     /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
     pub(super) fn deleted_lines(&self, original: &OpenEditor, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, line_height: f32, content_left: f32) -> Div {
         let tab_size = original.document().indentation.tab_size;
@@ -974,7 +991,7 @@ pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_
     if !fill_line_break && line_length == 0 {
         return Vec::new();
     }
-    let x = |column: usize| visible_column(text, column.min(line_length), tab_size) as f32 * char_width;
+    let x = |column: usize| column_x(text, column.min(line_length), tab_size) * char_width;
     let mut ranges = Vec::new();
     for inner in change.inner_changes.iter().flatten() {
         let range = if side == ZoneSide::Modified { inner.modified } else { inner.original };

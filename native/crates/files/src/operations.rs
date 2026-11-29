@@ -108,7 +108,6 @@ pub fn move_or_copy(fs: &mut impl WorkingCopyFiles, operations: &[MoveOrCopy], m
     let files: Vec<SourceTarget> = operations.iter().map(|operation| SourceTarget { source: Some(operation.source.clone()), target: operation.target.clone() }).collect();
     let kind = if mode == Mode::Move { FileOperation::Move } else { FileOperation::Copy };
     run_participants(fs, kind, &files, undo);
-    // shortcut: dirty editors of the source and target are not reverted first; the working copies are milestone 8's.
     for operation in operations {
         crate::move_or_copy(fs, &operation.source, &operation.target, mode, operation.overwrite)?;
     }

@@ -47,6 +47,8 @@ pub struct FileTree {
     /// explorerViewer.ts `ExplorerFindProvider` filter session: only the items `markItemAndParentsAsFiltered` marked
     /// show, and the view state of the session's start comes back when it ends.
     filter: Option<Filter>,
+    /// `IAccessibilityService.isScreenReaderOptimized`, kept by the workbench each frame.
+    pub screen_reader_optimized: bool,
 }
 
 struct Filter {
@@ -168,6 +170,7 @@ impl FileTree {
             new_item: None,
             compressed_index: HashMap::new(),
             filter: None,
+            screen_reader_optimized: false,
         }
     }
 
@@ -399,6 +402,15 @@ impl FileTree {
         self.workspace.folders.iter().any(|folder| folder.path == path)
     }
 
+    /// explorerModel.ts `fetchChildren`: the error of a workspace root that `fileService.resolve` fails on, such as a
+    /// folder deleted since it was opened. An unreadable folder resolves without children.
+    pub fn root_error(&self, path: &Path) -> Option<String> {
+        if !self.is_root(path) {
+            return None;
+        }
+        files::resolve(&mut files::disk::Disk, &files::Resource::file(path.to_string_lossy())).err().map(|error| error.message)
+    }
+
     /// Where a new or pasted item goes for the item it was invoked on: the folder itself, else its parent.
     pub fn folder_for(&self, path: &Path) -> PathBuf {
         match path.is_dir() {
@@ -468,9 +480,9 @@ impl FileTree {
         }
     }
 
-    /// `explorer.compactFolders`; explorerView.ts also turns it off for screen readers, which the port does not detect.
+    /// explorerView.ts `isCompressionEnabled`: `explorer.compactFolders`, off while optimized for a screen reader.
     fn compact_folders(&self) -> bool {
-        self.settings.lock().unwrap().get_value(Some("explorer.compactFolders"), &Overrides::default()) == Some(Value::Bool(true))
+        !self.screen_reader_optimized && self.settings.lock().unwrap().get_value(Some("explorer.compactFolders"), &Overrides::default()) == Some(Value::Bool(true))
     }
 
     fn nest_expanded(&self, path: &Path) -> bool {
@@ -508,7 +520,13 @@ impl FileTree {
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         if !self.shows_roots() {
-            self.push_children(&self.workspace.folders[0].path, 1, &mut rows);
+            let folder = &self.workspace.folders[0];
+            // explorerViewer.ts `getChildren`: a single folder that fails to resolve shows a file item of its own resource.
+            if self.root_error(&folder.path).is_some() {
+                rows.push(Row { path: folder.path.clone(), name: folder.name.clone(), depth: 1, is_dir: false, has_nests: false, expanded: false, is_new: false, compressed: Vec::new() });
+                return rows;
+            }
+            self.push_children(&folder.path, 1, &mut rows);
             return rows;
         }
         for folder in &self.workspace.folders {
@@ -669,8 +687,6 @@ struct Child {
 
 /// The items of `folder` in no order, excluded names too.
 fn read_children(folder: &Path) -> Vec<Child> {
-    // shortcut: a workspace root that cannot be read shows no children; the reference shows a placeholder with the
-    // error in a single folder workspace and the root's "!" decoration in a multi-root one (explorerViewer.ts).
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut children = Vec::new();
     for entry in entries.flatten() {
@@ -937,6 +953,9 @@ mod tests {
         std::fs::write(root.join("a/b/side.txt"), "").unwrap();
         assert_eq!(names(&tree)[..3], [row("b", 1), row("c", 2), row("deep.txt", 3)], "a second child ends the chain");
 
+        tree.screen_reader_optimized = true;
+        assert_eq!(names(&tree)[..2], [row("a", 1), row("b", 2)], "a screen reader gets one row per folder");
+        tree.screen_reader_optimized = false;
         settings.lock().unwrap().update_value_derived("explorer.compactFolders", Some(&json!(false))).unwrap();
         assert_eq!(names(&tree)[..2], [row("a", 1), row("b", 2)]);
         std::fs::remove_dir_all(root).unwrap();

@@ -306,7 +306,7 @@ impl Workbench {
         if let Some((start, end)) = full_range {
             preview.reveal_range(start, end, VerticalReveal::Center, viewport);
         }
-        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
+        self.send_host_changes();
     }
 
     /// `endCallHierarchy` on the peek's close: the layout and the direction stored, the session released.
