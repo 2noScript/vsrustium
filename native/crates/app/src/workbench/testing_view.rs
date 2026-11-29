@@ -26,6 +26,8 @@ pub struct TestingView {
     /// The result and test the results editor shows the output of.
     pub selected_result: Option<String>,
     pub selected_test: Option<String>,
+    /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
+    pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
 /// testingStates icons (icons.ts `testingStatesToIcons`) and their colors (theme.ts `testStatesToIconColors`).
@@ -219,6 +221,9 @@ impl Workbench {
                     true => self.search_action("eye-closed", "testing.stopContinuousRun", true, cx),
                     false => self.search_action("eye", "testing.startContinuousRun", true, cx),
                 });
+                if self.testing.continuous_dropdown_profiles().len() > 1 {
+                    actions = actions.child(self.continuous_run_chevron(cx));
+                }
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
         }
@@ -349,6 +354,25 @@ impl Workbench {
                 self.test_rows(child, depth + 1, rows, cx);
             }
         }
+    }
+
+    /// dropdownWithPrimaryActionViewItem.ts's chevron beside the continuous run action, overlapping it by 3px.
+    fn continuous_run_chevron(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let hover = self.color("toolbar.hoverBackground");
+        let bounds = self.testing_view.continuous_dropdown_bounds.clone();
+        self.icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
+            .h(px(22.))
+            .ml(px(-3.))
+            .id("testing-continuous-run-dropdown")
+            .relative()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|action| action.bg(hover))
+            .child(super::output_view::bounds_tracker(bounds.clone()))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_continuous_run_dropdown(bounds.get(), window, cx);
+            }))
     }
 
     /// testExplorerActions.ts `ContinuousRunTestAction`, the row's last action: shown without hover while the test
