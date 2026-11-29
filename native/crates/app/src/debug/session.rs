@@ -132,8 +132,25 @@ impl Variable {
         }
     }
 
+    /// debugModel.ts `hasChildren`: a lazy row has a reference but no children until it is evaluated.
     pub fn has_children(&self) -> bool {
-        self.variables_reference > 0
+        self.variables_reference > 0 && !self.is_lazy()
+    }
+
+    pub fn is_lazy(&self) -> bool {
+        self.presentation_hint["lazy"] == true
+    }
+
+    /// debugModel.ts `evaluateLazy`: the one variable the `variables` request of a lazy row answers with, under the
+    /// row's name and type.
+    pub fn adopt_lazy(&mut self, resolved: &Value) {
+        let resolved = Variable::from_dap(resolved);
+        self.value = resolved.value;
+        self.variables_reference = resolved.variables_reference;
+        self.named_variables = resolved.named_variables;
+        self.indexed_variables = resolved.indexed_variables;
+        self.presentation_hint = resolved.presentation_hint;
+        self.evaluate_name = resolved.evaluate_name.or(self.evaluate_name.take());
     }
 }
 

@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::Workbench;
 use super::content_hover::{Anchor, HoverSource, MouseTarget, anchor_at};
-use super::debug_service::{answer, on_workbench};
+use super::debug_service::{answer, evaluate_lazy, on_workbench};
 use crate::debug::session::{State, Variable};
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position, column_x, utf16_column};
 use crate::language_features::Candidate;
@@ -49,7 +49,7 @@ pub(super) struct DebugHover {
     alt_pressed: bool,
     pub(super) widget_bounds: Rc<Cell<Option<Bounds<f32>>>>,
     /// The tree's expanded rows by their path; `setInput` starts each value collapsed.
-    expanded: HashSet<String>,
+    pub(super) expanded: HashSet<String>,
     /// The tree's focused and selected rows by their path.
     focused: Option<String>,
     selected: Option<String>,
@@ -75,6 +75,7 @@ struct TreeRow<'a> {
     /// The names from the shown value down, joined by `/`.
     key: String,
     depth: usize,
+    parent_reference: i64,
     variable: &'a Variable,
     expanded: bool,
 }
@@ -450,7 +451,7 @@ impl Workbench {
         for variable in children {
             let key = format!("{parent}/{}", variable.name);
             let expanded = variable.has_children() && self.debug_hover.expanded.contains(&key);
-            rows.push(TreeRow { key: key.clone(), depth, variable, expanded });
+            rows.push(TreeRow { key: key.clone(), depth, parent_reference: reference, variable, expanded });
             if expanded {
                 self.collect_debug_hover_rows(session, variable.variables_reference, &key, depth + 1, rows);
             }
@@ -467,7 +468,8 @@ impl Workbench {
         });
         // abstractTree.ts `TreeRenderer.DefaultIndent` (8px) plus `workbench.tree.indent` per level.
         let indent = 8. + INDENT * row.depth as f32;
-        let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable));
+        let lazy_button = row.variable.is_lazy().then(|| self.lazy_button(session, row.parent_reference, row.variable, &row.key, cx));
+        let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable, lazy_button));
         if expandable {
             let (key, session, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
             element = element.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.set_debug_hover_row_expanded(&key, &session, reference, !expanded, window, cx)));
@@ -674,7 +676,12 @@ async fn evaluate_hover(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowC
         let arguments = json!({ "expression": expression, "frameId": frame.id, "context": "hover", "line": range.line + 1, "column": column, "source": frame.source });
         let reply = on_workbench(workbench, cx, |workbench, _, _| workbench.dap_request(session_id, "evaluate", arguments)).ok()?;
         let body = answer(reply).await.ok().filter(|body| !body.is_null())?;
-        return Some(Variable { name: expression.to_owned(), ..Variable::from_dap(&body) });
+        let mut value = Variable { name: expression.to_owned(), ..Variable::from_dap(&body) };
+        // debugModel.ts `evaluateExpression` without `keepLazyVars`.
+        if value.is_lazy() {
+            evaluate_lazy(workbench, cx, session_id, &mut value).await;
+        }
+        return Some(value);
     }
     let names: Vec<&str> = expression.split('.').map(str::trim).filter(|name| !name.is_empty()).collect();
     find_expression_in_frame(workbench, cx, session_id, frame.id, &names).await

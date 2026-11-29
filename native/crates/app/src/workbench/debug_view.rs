@@ -380,8 +380,8 @@ impl Workbench {
         self.color("debugTokenExpression.value")
     }
 
-    /// `name: value` of a variable, watch or REPL result row.
-    pub(super) fn expression_label(&self, variable: &Variable) -> Div {
+    /// `name: value` of a variable, watch or REPL result row; a lazy row's button sits between them.
+    pub(super) fn expression_label(&self, variable: &Variable, lazy_button: Option<gpui::AnyElement>) -> Div {
         let mut label = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
         if !variable.name.is_empty() {
             // debugExpressionRenderer.ts `renderVariable`: the name label is `name =`; debug.contribution.css puts the value 6px after it.
@@ -392,7 +392,26 @@ impl Workbench {
                 false => format!("{} =", variable.name),
             }));
         }
-        label.child(div().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
+        label.children(lazy_button).child(div().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
+    }
+
+    /// baseDebugView.ts `lazyButton`: `$(eye)` 3px after the name, debug.contribution.css's 5px corners and
+    /// debugColors.ts's `toolbar.hoverBackground` under the mouse.
+    pub(super) fn lazy_button(&self, session: &str, parent_reference: i64, variable: &Variable, key: &str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (session, name, row_key) = (session.to_owned(), variable.name.clone(), key.to_owned());
+        self.icon("eye", 16., 16., self.foreground_or("icon.foreground"))
+            .id(gpui::SharedString::from(format!("{key}/lazy")))
+            .flex_none()
+            .self_center()
+            .ml(px(3.))
+            .rounded(px(5.))
+            .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.evaluate_lazy_row(&session, parent_reference, &name, &row_key, window, cx);
+            }))
+            .child(self.hover_target(gpui::SharedString::from(format!("{key}/lazy-hover")), super::hover::HoverContent::Text("Click to expand".into()), super::hover::HoverOptions::mouse()))
+            .into_any_element()
     }
 
     fn variables_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -425,7 +444,8 @@ impl Workbench {
             let expandable = variable.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, child_reference) = (key.clone(), session.to_owned(), variable.variables_reference);
-            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded)).child(self.expression_label(variable));
+            let lazy_button = variable.is_lazy().then(|| self.lazy_button(session, reference, variable, &key, cx));
+            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded)).child(self.expression_label(variable, lazy_button));
             if expandable {
                 row = row.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, child_reference, window, cx)));
             }
@@ -469,7 +489,7 @@ impl Workbench {
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
-            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded)).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }));
+            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded)).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, None));
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     workbench.start_debug_view_edit(Editing::Watch(id.clone()), window, cx);

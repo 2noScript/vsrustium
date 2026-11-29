@@ -272,3 +272,32 @@ fn the_focused_tree_moves_with_the_list_keys(cx: &mut TestAppContext) {
     assert!(shown(&workbench, cx).is_none());
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+/// A `presentationHint.lazy` child is not expandable until its eye button evaluates it: the `variables` request of
+/// its reference answers with the one variable it stands for, which takes the row and expands (baseDebugView.ts
+/// `lazyButton`, debugModel.ts `evaluateLazy`).
+#[gpui::test]
+fn a_lazy_row_takes_its_value_from_the_eye_button(cx: &mut TestAppContext) {
+    let file = temp_file("lazy", "function f(obj) {\n  return obj;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 10))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
+    let lazy = json!({ "name": "size", "value": "(...)", "variablesReference": 8, "presentationHint": { "lazy": true } });
+    respond(&workbench, &host, &[("variables", json!({ "variables": [lazy] }))], cx);
+    let row = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.debug.children[&("s".to_owned(), 7)][0].clone());
+    assert!(!row(cx).has_children(), "a lazy row has no twistie");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.evaluate_lazy_row("s", 7, "size", "hover/size", window, cx));
+    cx.run_until_parked();
+    let requests = respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "size", "value": "Map(1)", "variablesReference": 9 }] }))], cx);
+    assert_eq!(requests[0]["arguments"]["variablesReference"], 8);
+    assert_eq!((row(cx).value, row(cx).variables_reference, row(cx).has_children()), ("Map(1)".to_owned(), 9, true));
+    let requests = respond(&workbench, &host, &[], cx);
+    assert_eq!(requests[0]["arguments"]["variablesReference"], 9, "the evaluated row expands");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.expanded.contains("hover/size")));
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
