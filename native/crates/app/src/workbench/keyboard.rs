@@ -252,6 +252,10 @@ impl Workbench {
         }
         if self.editor_focus.is_focused(window) {
             self.content_hover_key_down(&resolution, cx);
+            self.debug_hover_key_down(window, cx);
+        }
+        if keystroke.key == "escape" && self.debug_hover_focus.contains_focused(window, cx) {
+            self.hide_debug_hover(window, cx);
         }
         // contentHoverWidgetWrapper.ts: the widget's own keydown listener hides it on Escape.
         if keystroke.key == "escape" && self.content_hover_focused(window) {
