@@ -638,7 +638,7 @@ impl Workbench {
                 span.focused = true;
             }
         }
-        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link) };
+        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None };
         let measured = hover.measured.clone();
         let measure = canvas(
             move |bounds, window, _| {

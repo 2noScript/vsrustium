@@ -1,8 +1,7 @@
 //! The Comments panel: commentsView.ts and commentsTreeViewer.ts. Each resource with comments, then each thread
 //! with its first comment (icon, author, time, the text's first line, `[Ln n]`) and, with replies, a second line
 //! naming the count and the last author. The title has the filter box with its Show Resolved, Show Unresolved and
-//! Sort By menu, and Collapse All. shortcut: no thread menus, no filter highlights or history, and a markdown body
-//! shows its source.
+//! Sort By menu, and Collapse All. shortcut: no thread menus, no filter highlights or history.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -14,12 +13,15 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::comments::Thread;
+use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputView};
+use super::markdown_view::MarkdownStyle;
 use super::panel::PanelView;
 use super::view_filter::ViewFilter;
 use crate::commands::Outcome;
 use crate::filters::matches_fuzzy;
 use crate::input_box::InputBox;
+use crate::markdown::{Block, MarkdownString, parse, plain_text};
 use crate::markers_filter::matches_fuzzy2;
 use crate::menus::MenuAction;
 
@@ -476,7 +478,7 @@ impl Workbench {
             .child(div().flex_none().pr(px(5.)).child(first["userName"].as_str().unwrap_or_default().to_owned()))
             .children(timestamp(first, now).map(|time| div().flex_none().pr(px(5.)).text_size(px(11.7)).opacity(0.8).child(time)))
             .child(div().flex_none().pr(px(5.)).opacity(0.8).child("\u{b7}"))
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(preview(&first["body"])))
+            .child(self.comment_preview(&format!("comments-preview-{controller}-{}", thread.handle), &first["body"], cx))
             .children(range.map(|range| div().flex_none().pr(px(5.)).opacity(0.8).child(range)));
         let replies = (thread.comments.len() > 1).then(|| {
             let last = &thread.comments[thread.comments.len() - 1];
@@ -508,6 +510,35 @@ impl Workbench {
             }))
             .into_any_element()
     }
+
+    /// `renderElement`'s comment preview: a string body as it is; a markdown body rendered (`getRenderedComment`), its
+    /// leading rules dropped, a heading as plain text, then only its first block, with the block's text as the hover.
+    fn comment_preview(&self, id: &str, body: &Value, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let preview = div().relative().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap();
+        if body.is_string() {
+            return preview.child(preview_text(body)).into_any_element();
+        }
+        let blocks = preview_blocks(body);
+        let hover = plain_text(&blocks);
+        let style = MarkdownStyle { font_size: 13., line_height: ROW_HEIGHT, foreground: self.foreground_or("foreground"), action_handler: None, code_foreground: Some(self.color("textPreformat.foreground")) };
+        let rendered = match blocks.first() {
+            None => div().into_any_element(),
+            Some(Block::Heading(_, inline)) => div().child(inline.text.clone()).into_any_element(),
+            Some(Block::Paragraph(inline)) => self.markdown_inline(id, inline, style, cx),
+            Some(_) => self.markdown_blocks(id, &blocks, style, "", cx).into_any_element(),
+        };
+        preview.h(px(ROW_HEIGHT)).pr(px(5.)).child(rendered).child(self.hover_target(gpui::SharedString::from(format!("{id}-hover")), HoverContent::Text(hover), HoverOptions::mouse())).into_any_element()
+    }
+}
+
+/// `getRenderedComment` then `renderElement`: a markdown body's blocks without its leading rules, cut to the first.
+fn preview_blocks(body: &Value) -> Vec<Block> {
+    let mut blocks = parse(&MarkdownString::from_value(body));
+    while blocks.len() > 1 && blocks[0] == Block::Rule {
+        blocks.remove(0);
+    }
+    blocks.truncate(1);
+    blocks
 }
 
 fn start_line(thread: &Thread) -> u64 {
@@ -523,8 +554,8 @@ fn body_text(body: &Value) -> &str {
     body.as_str().or(body["value"].as_str()).unwrap_or_default()
 }
 
-/// The comment body's first line: a string as it is, a markdown string's source.
-fn preview(body: &Value) -> String {
+/// A string body's first line.
+fn preview_text(body: &Value) -> String {
     body_text(body).lines().find(|line| !line.trim().is_empty()).unwrap_or_default().to_owned()
 }
 /// timestamp.ts with `comments.useRelativeTime`: `fromNow(date, true, true)`.
@@ -557,7 +588,16 @@ mod tests {
         assert_eq!(from_now_full_words(now - 3_600_000, now), "1 hour ago");
         assert_eq!(from_now_full_words(now - 2 * 86_400_000, now), "2 days ago");
         assert_eq!(from_now_full_words(now, now), "now");
-        assert_eq!(preview(&serde_json::json!({ "value": "\n**Bold** start\nmore" })), "**Bold** start");
+        assert_eq!(preview_text(&serde_json::json!("\nPlain start\nmore")), "Plain start");
+    }
+
+    /// commentsTreeViewer.ts `getRenderedComment`: a markdown body shows rendered, from its first block after the
+    /// leading rules, a heading as its text.
+    #[test]
+    fn a_markdown_comment_previews_its_first_rendered_block() {
+        let preview = |value: &str| plain_text(&preview_blocks(&json!({ "value": value })));
+        assert_eq!(preview("---\n\n# **Bold** title\n\nmore"), "Bold title");
+        assert_eq!(preview("Some `code` and [a link](https://example.com)\n\n- item"), "Some code and a link");
     }
 
     /// commentsTreeViewer.ts `Filter`: the resolved state first, then the text on bodies and authors, `!` negating

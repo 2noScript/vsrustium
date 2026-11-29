@@ -19,6 +19,8 @@ pub(super) struct MarkdownStyle {
     pub foreground: Rgba,
     /// `MarkdownRenderOptions.actionHandler`: what a link click does in place of `open_markdown_link`.
     pub action_handler: Option<fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>)>,
+    /// A `code` span's color on no background, where the hover's draws on `textCodeBlock.background`.
+    pub code_foreground: Option<Rgba>,
 }
 
 impl Workbench {
@@ -94,7 +96,7 @@ impl Workbench {
 
     /// A paragraph's text with its `$(icon)`s (`supportThemeIcons`) drawn as 16px codicons; the text goes word by word
     /// so the row wraps between words as the browser's inline flow does.
-    fn markdown_inline(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn markdown_inline(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> gpui::AnyElement {
         if inline.icons.is_empty() {
             return self.markdown_text(id, inline, style, cx).into_any_element();
         }
@@ -138,7 +140,10 @@ impl Workbench {
             let Some(span) = span else { return run };
             if span.code {
                 font = gpui::font(EDITOR_FONT);
-                run.background_color = Some(code_background.into());
+                match style.code_foreground {
+                    Some(color) => run.color = color.into(),
+                    None => run.background_color = Some(code_background.into()),
+                }
             }
             if span.bold {
                 font.weight = FontWeight::BOLD;
