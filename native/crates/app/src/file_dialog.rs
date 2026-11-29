@@ -48,9 +48,11 @@ pub fn show_save_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Optio
 /// GPUI's path prompts, which tests answer with `simulate_new_path_selection`; AppKit panels need the main thread.
 fn gpui_prompt<P: 'static, T: 'static>(picked: oneshot::Receiver<anyhow::Result<Option<P>>>, cx: &App, map: impl FnOnce(Option<P>) -> T + 'static) -> oneshot::Receiver<T> {
     let (sender, receiver) = oneshot::channel();
+    let open = crate::dialog::OpenDialog::new();
     cx.foreground_executor()
         .spawn(async move {
             let picked = picked.await.ok().and_then(Result::ok).flatten();
+            drop(open);
             let _ = sender.send(map(picked));
         })
         .detach();

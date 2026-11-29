@@ -189,10 +189,12 @@ fn api_menu_keys_reach_their_menus() {
         ("debug/variables/context", MenuId::DebugVariablesContext),
         ("debug/watch/context", MenuId::DebugWatchContext),
         ("scm/historyItemRef/context", MenuId::ScmHistoryItemRefContext),
+        ("viewContainer/title", MenuId::ViewContainerTitle),
     ];
     for (key, menu) in keys {
-        let mut contributor = extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [{ "command": "k.run" }] } }));
-        contributor.description["enabledApiProposals"] = json!(["contribSourceControlHistoryItemMenu"]);
+        let item = json!({ "command": "k.run", "when": "viewContainer == workbench.view.debug" });
+        let mut contributor = extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [item] } }));
+        contributor.description["enabledApiProposals"] = json!(["contribSourceControlHistoryItemMenu", "contribViewContainerTitle"]);
         let items = extension_menus(&[contributor]);
         let reached: Vec<_> = items.iter().map(|item| item.menu).collect();
         assert_eq!(reached, [menu], "{key}");
@@ -281,6 +283,25 @@ fn skipped_menu_contributions_are_extension_messages() {
             "Error: editor/content is a proposed menu identifier. It requires 'package.json#enabledApiProposals: [\"contribEditorContentMenu\"]' and is only available when running out of dev or with the following command line switch: --enable-proposed-api menu-messages",
         ]
     );
+}
+
+/// menusExtensionPoint.ts: a `viewContainer/title` item whose `when` does not check the Run and Debug container is
+/// left out with an error; the others stay.
+#[test]
+fn view_container_title_items_must_check_the_debug_container() {
+    let mut contributor = extension(
+        "container-title",
+        json!({
+            "commands": [{ "command": "c.run", "title": "Run" }],
+            "menus": { "viewContainer/title": [{ "command": "c.run", "when": "viewContainer == workbench.view.explorer" }, { "command": "c.run", "group": "navigation", "when": "viewContainer == workbench.view.debug" }] }
+        }),
+    );
+    contributor.description["enabledApiProposals"] = json!(["contribViewContainerTitle"]);
+    let items = extension_menus(&[contributor]);
+    let reached: Vec<_> = items.iter().map(|item| (item.menu, item.group.as_str())).collect();
+    assert_eq!(reached, [(MenuId::ViewContainerTitle, "navigation")]);
+    let messages: Vec<_> = crate::perf::messages("container-title").into_iter().map(|(severity, message)| format!("{severity:?}: {message}")).collect();
+    assert_eq!(messages, ["Error: The `viewContainer/title` menu contribution must check `viewContainer == workbench.view.debug` in its \"when\" clause."]);
 }
 
 /// clipboard.ts and menusExtensionPoint.ts: the github extension's share items fill the Share submenus of the

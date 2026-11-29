@@ -5,13 +5,15 @@
 // Not ported yet: the ViewContainerTitleContext and ViewTitleContext menus (right click on the title and on pane
 // headers) with `<view id>.removeView`, workspace-scoped visibility (`visibleWorkspace`).
 
+use std::collections::HashMap;
+
 use gpui::{Context, Div, MouseButton, MouseDownEvent, Stateful, Window, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::view_panes::{FILE_VIEW, OPEN_EDITORS_VIEW, PaneContainer};
 use crate::commands::Outcome;
-use crate::menus::MenuAction;
+use crate::menus::{MenuAction, MenuId};
 
 #[cfg(test)]
 mod tests;
@@ -71,16 +73,35 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `activeViewDescriptors` of the container in their order, hidden ones included.
-    fn container_view_entries(&self, container: &str) -> Vec<ViewEntry> {
-        let container_id = match container {
+    /// The view container id of a pane container key.
+    fn container_id<'a>(&'a self, container: &'a str) -> &'a str {
+        match container {
             "explorer" => super::view_locations::EXPLORER_CONTAINER,
             "scm" => super::view_locations::SCM_CONTAINER,
             "search" => super::view_locations::SEARCH_CONTAINER,
             "debug" => super::debug_view::DEBUG_CONTAINER,
             "test" => super::view_locations::TESTING_CONTAINER,
             other => self.tree_views.containers.iter().find(|contributed| contributed.key == other).map_or(other, |contributed| contributed.id),
-        };
+        }
+    }
+
+    /// viewMenuActions.ts `ViewContainerMenuActions`: the key context its `MenuId.ViewContainerTitle` is read with.
+    pub(super) fn view_container_context(&self, container: &str, window: &Window) -> HashMap<String, Value> {
+        let container_id = self.container_id(container);
+        let mut context = self.key_context(window);
+        context.insert("viewContainerLocation".into(), json!(super::view_locations::location_name(self.container_location(container_id))));
+        context.insert("viewContainer".into(), json!(container_id));
+        context
+    }
+
+    /// The container's `MenuId.ViewContainerTitle` items outside `navigation`, as its `...` lists them.
+    pub(super) fn view_container_secondary_menu(&self, context: &HashMap<String, Value>) -> Vec<MenuAction> {
+        crate::menus::menu_group_actions(&self.menus, MenuId::ViewContainerTitle, context, |group| group != "navigation")
+    }
+
+    /// `activeViewDescriptors` of the container in their order, hidden ones included.
+    fn container_view_entries(&self, container: &str) -> Vec<ViewEntry> {
+        let container_id = self.container_id(container);
         let mut entries = Vec::new();
         for view in self.views_in(container_id) {
             // A view lists while its `when` holds, hidden or not.
@@ -148,17 +169,22 @@ impl Workbench {
 
     /// panecomposite.ts `getSecondaryActions`: the Views submenu while one of its toggles is enabled, flat when the
     /// container's "..." has nothing else, else before a separator and the merged view's own actions.
-    fn container_secondary_actions(&mut self, container: &'static str, view_actions: Vec<MenuAction>) -> Vec<MenuAction> {
+    fn container_secondary_actions(&mut self, container: &'static str, mut menu_actions: Vec<MenuAction>, view_actions: Vec<MenuAction>) -> Vec<MenuAction> {
         let views = self.views_submenu(container);
-        if !views.iter().any(|action| matches!(action, MenuAction::Command { enabled: true, .. })) {
+        if views.iter().any(|action| matches!(action, MenuAction::Command { enabled: true, .. })) {
+            if menu_actions.is_empty() && view_actions.is_empty() {
+                return views;
+            }
+            menu_actions.insert(0, MenuAction::Submenu { title: "Views".into(), actions: views, checked: false });
+        }
+        if menu_actions.is_empty() {
             return view_actions;
         }
-        if view_actions.is_empty() {
-            return views;
+        if !view_actions.is_empty() {
+            menu_actions.push(MenuAction::Separator);
+            menu_actions.extend(view_actions);
         }
-        let mut actions = vec![MenuAction::Submenu { title: "Views".into(), actions: views, checked: false }, MenuAction::Separator];
-        actions.extend(view_actions);
-        actions
+        menu_actions
     }
 
     /// The "..." actions of `view`'s title: with the Views submenu while the view is merged with its container
@@ -168,14 +194,16 @@ impl Workbench {
         containers.extend(self.generated_panes.keys().map(|&container| super::view_locations::pane_container(container)));
         let merged = containers.into_iter().find(|&container| self.panes(container).view.as_ref().is_some_and(|panes| panes.ids() == [view]));
         match merged {
-            Some(container) => self.container_secondary_actions(container.key(), actions),
+            Some(container) => self.container_secondary_actions(container.key(), Vec::new(), actions),
             None => actions,
         }
     }
 
     fn show_views_submenu(&mut self, container: &'static str, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let actions = self.container_secondary_actions(container, Vec::new());
-        self.show_context_menu_actions(actions, &Default::default(), gpui::Bounds::new(position, gpui::size(px(0.), px(0.))), Vec::new(), window, cx);
+        let context = self.view_container_context(container, window);
+        let menu_actions = self.view_container_secondary_menu(&context);
+        let actions = self.container_secondary_actions(container, menu_actions, Vec::new());
+        self.show_context_menu_actions(actions, &context, gpui::Bounds::new(position, gpui::size(px(0.), px(0.))), Vec::new(), window, cx);
     }
 }
 

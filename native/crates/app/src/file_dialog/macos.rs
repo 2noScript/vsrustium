@@ -70,12 +70,12 @@ fn show<T: 'static>(dialog: &FileDialog, panel: &NSSavePanel, format: Option<Ret
         let _ = sender.send(refused);
         return receiver;
     }
-    let sender = Cell::new(Some(sender));
+    let sender = Cell::new(Some((sender, crate::dialog::OpenDialog::new())));
     let handler = RcBlock::new(move |response: NSModalResponse| {
         LOCKS.with_borrow_mut(|locks| locks.remove(&lock));
         // The Format pop-up's target lives as long as its sheet.
         let _target = &format;
-        if let Some(sender) = sender.take() {
+        if let Some((sender, _open)) = sender.take() {
             let _ = sender.send(read(response == NSModalResponseOK));
         }
     });

@@ -15,7 +15,7 @@ use super::input_box_view::{InputId, InputLook};
 use super::variable_menu::VariableMenuRow;
 use crate::debug::session::{Session, StackFrame, State, Variable};
 use crate::input_box::InputBox;
-use crate::menus::MenuId;
+use crate::menus::{Entry, MenuId};
 
 pub(super) const DEBUG_CONTAINER: &str = "workbench.view.debug";
 /// debug.ts view ids and welcomeView.ts `WelcomeView.ID`.
@@ -111,10 +111,7 @@ impl Workbench {
     /// into the container.
     pub(super) fn debug_side_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("sideBar.foreground");
-        let mut title = self.side_bar_title(DEBUG_CONTAINER, "Run and Debug");
-        if !self.debug_ux_simple() {
-            title = title.child(self.start_debug_item(cx));
-        }
+        let title = self.side_bar_title(DEBUG_CONTAINER, "Run and Debug").child(self.debug_container_actions(window, cx));
         let frame = self.side_bar_frame().text_color(foreground).child(title);
         let container = super::view_panes::PaneContainer::Debug;
         let ids = self.panes(container).view.as_ref().expect("panes are laid out before they draw").ids().to_vec();
@@ -233,11 +230,9 @@ impl Workbench {
         let name = selected.unwrap_or_else(|| "No Configurations".into());
         let start_color = self.color("debugIcon.startForeground");
         let hover = self.color("toolbar.hoverBackground");
-        let foreground = self.foreground_or("icon.foreground");
         div()
             .flex()
             .items_center()
-            .gap(px(4.))
             .child(
                 div()
                     .flex()
@@ -268,7 +263,27 @@ impl Workbench {
                             })),
                     ),
             )
-            .child(self.search_action("gear", "workbench.action.debug.configure", self.folder.is_some(), cx).text_color(foreground))
+    }
+
+    /// The container's `MenuId.ViewContainerTitle` (viewMenuActions.ts `ViewContainerMenuActions`): its `navigation`
+    /// items, Start Debugging as the launch picker (debugViewlet.ts `getActionViewItem`), then the `...`.
+    fn debug_container_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let context = self.view_container_context("debug", window);
+        let holds = |expr: &Option<crate::contextkey::Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(&context));
+        let foreground = self.foreground_or("icon.foreground");
+        let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == MenuId::ViewContainerTitle && item.group == "navigation" && holds(&item.when)).collect();
+        items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
+        let mut actions = div().flex().items_center().gap(px(4.));
+        for item in items {
+            actions = actions.child(match &item.entry {
+                Entry::Command { id, .. } if id == "workbench.action.debug.start" => self.start_debug_item(cx).into_any_element(),
+                Entry::Command { id, precondition, .. } if id == "workbench.action.debug.configure" => self.search_action("gear", "workbench.action.debug.configure", holds(precondition), cx).into_any_element(),
+                Entry::Command { id, .. } => self.command_button(id, item.title.clone(), Vec::new(), foreground, cx).into_any_element(),
+                Entry::Submenu { submenu, .. } => self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), Vec::new(), foreground, cx).into_any_element(),
+            });
+        }
+        let more = self.has_view_toggle("debug") || !self.view_container_secondary_menu(&context).is_empty();
+        actions.when(more, |actions| actions.child(self.view_container_more_actions("debug", cx)))
     }
 
     /// A view of the container as a pane: its name, its title actions and its rows.

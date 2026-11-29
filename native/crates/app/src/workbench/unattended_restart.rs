@@ -369,6 +369,9 @@ impl UnattendedRestart {
         if windows.is_empty() {
             blockers.push(("window.none", None));
         }
+        if crate::dialog::has_open_dialogs() {
+            blockers.push(("app.dialogOpen", None));
+        }
         let mut enabled = !windows.is_empty();
         let mut displays_with_full_screen_window = BTreeSet::new();
         for handle in windows {
@@ -453,7 +456,7 @@ mod tests {
     }
 
     /// The host feeds the lock to the scheduler and runs its first evaluation, which keeps the machine awake while
-    /// every window could be restored; the unlock lets it sleep again.
+    /// every window could be restored and no native dialog shows; the unlock lets it sleep again.
     #[gpui::test]
     fn a_locked_screen_keeps_the_machine_awake_until_it_is_unlocked(cx: &mut gpui::TestAppContext) {
         let (workbench, cx) = workbench(cx);
@@ -474,6 +477,20 @@ mod tests {
         assert!(keeps_awake(cx));
         host.update(cx, |host, cx| host.power_event("$onDidUnlockScreen", &[], cx));
         assert!(!keeps_awake(cx));
+
+        // unattendedRestartScheduler.ts `app.dialogOpen`: a file panel showing blocks until it is answered.
+        let picked = cx.update(|_, cx| crate::file_dialog::show_save_dialog(crate::file_dialog::FileDialog::default(), cx));
+        cx.run_until_parked();
+        host.update(cx, |host, cx| host.power_event("$onDidLockScreen", &[], cx));
+        cx.run_until_parked();
+        assert!(!keeps_awake(cx));
+        host.update(cx, |host, cx| host.power_event("$onDidUnlockScreen", &[], cx));
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        drop(picked);
+        host.update(cx, |host, cx| host.power_event("$onDidLockScreen", &[], cx));
+        cx.run_until_parked();
+        assert!(keeps_awake(cx));
     }
 
     #[gpui::test]
