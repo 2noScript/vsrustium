@@ -544,7 +544,7 @@ pub struct Workbench {
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
-    part_views: HashMap<layout::Part, gpui::Entity<part_view::PartView>>,
+    part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
     centered_layout: centered_layout::CenteredLayout,
@@ -654,7 +654,7 @@ impl Render for Workbench {
         // The title and the status bar's editor items follow the main part's active editor (windowTitle.ts and
         // editorStatus.ts are scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
-        let status_bar = self.is_status_bar_visible().then(|| self.with_group(main_group, |workbench| workbench.status_bar(window, cx)));
+        let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
         let grid = div()
             .absolute()
             .left(px(inset))
