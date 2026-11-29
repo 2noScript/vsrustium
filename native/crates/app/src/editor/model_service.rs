@@ -48,7 +48,7 @@ impl DisposedModels {
         let key = model.document().uri_string();
         let model = model.text_model();
         let mut heap_size = None;
-        if self.should_restore_undo_stack() && matches!(model.document.scheme.as_str(), "file" | "fake-fs") {
+        if self.should_restore_undo_stack() && matches!(model.document.scheme.as_str(), "file" | files::user_data::SCHEME | "fake-fs") {
             let service = model.undo_redo.borrow();
             let (past, future) = service.elements(&key);
             for size in past.into_iter().chain(future).filter_map(|element| element.edit_stack_heap_size(&key)) {

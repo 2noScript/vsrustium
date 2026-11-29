@@ -67,6 +67,14 @@ impl Workbench {
             }
             return service.borrow_mut().finish(running);
         }
+        if let UndoElement::MergeHandled { scheme, path, index, input, handled } = &running.work {
+            let merge = self.editors.merges.values_mut().find(|merge| merge.result.scheme == *scheme && merge.result.path == *path);
+            if let Some(model) = merge.and_then(|merge| merge.model.as_mut()) {
+                model.set_input_handled(*index, *input, *handled == (direction == Direction::Redo));
+            }
+            cx.notify();
+            return service.borrow_mut().finish(running);
+        }
         let mut elements = running.work.model_elements(direction == Direction::Undo);
         // `SingleModelEditStackElement.undo` throws for a model that went without invalidating its elements.
         if elements.iter().any(|element| self.editors.model(&element.scheme, &element.path).is_none()) {
@@ -93,15 +101,16 @@ impl Workbench {
 
     /// `ModelUndoRedoParticipant.prepareUndoRedo`: the closed files' models open again; one that cannot be read
     /// stays closed.
-    // shortcut: only `file` models load again, the other kept scheme (`fake-fs`) is the tests'.
     fn load_missing_models(&mut self, missing: &[(String, String)], cx: &mut Context<Self>) {
         let mut opened = false;
-        for (_, path) in missing {
+        for (key, path) in missing {
             let path = Path::new(path);
-            if self.editors.model("file", path).is_some() {
+            // The kept schemes the workbench reads itself; `fake-fs` has no provider here.
+            let Some(scheme) = ["file", files::user_data::SCHEME].into_iter().find(|scheme| crate::editor::uri_string(scheme, path) == *key) else { continue };
+            if self.editors.model(scheme, path).is_some() {
                 continue;
             }
-            let Ok(document) = self.resolve_document("file", path, &Value::Null) else { continue };
+            let Ok(document) = self.resolve_document(scheme, path, &Value::Null) else { continue };
             self.editors.open_model(document);
             opened = true;
         }

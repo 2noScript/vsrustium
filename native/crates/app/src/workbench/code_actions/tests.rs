@@ -151,6 +151,44 @@ fn an_automatic_request_shows_the_light_bulb_and_cmd_period_applies_from_the_men
     assert!(released.contains(&json!(1)), "the replaced automatic list is released: {released:?}");
 }
 
+/// actionWidget.ts: the list takes the focus, so typed keys navigate it (listWidget.ts `TypeNavigationController`)
+/// rather than edit the text, and the widget hides when the focus leaves it.
+#[gpui::test]
+fn the_action_widget_takes_the_keys_and_hides_on_blur(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    cx.update(|window, _| window.activate_window());
+    answer(&receiver, json!([]), cx);
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
+        _ = workbench.execute_command("editor.action.quickFix", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    answer(&receiver, json!([edit_action("Add a", "a"), edit_action("Remove b", "b")]), cx);
+    cx.simulate_keystrokes("r");
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.action_widget_visible());
+        assert_eq!(workbench.action_widget_focused_action().map(|action| action["title"].clone()), Some(json!("Remove b")));
+        assert_eq!(workbench.editors.active().unwrap().document().lines[0], "let x", "the key does not reach the text");
+        let context = workbench.key_context(window);
+        assert_eq!((&context["editorFocus"], &context["editorTextFocus"]), (&json!(true), &json!(false)));
+    });
+    cx.simulate_keystrokes("escape");
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(!workbench.action_widget_visible());
+        assert!(workbench.editor_focus.is_focused(window), "escape gives the focus back to the editor");
+        _ = workbench.execute_command("editor.action.quickFix", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    answer(&receiver, json!([edit_action("Add a", "a"), edit_action("Remove b", "b")]), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.action_widget_visible());
+        window.focus(&workbench.explorer.focus.clone(), cx);
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.action_widget_visible(), "the widget hides on blur"));
+}
+
 #[gpui::test]
 fn preview_selected_code_action_waits_in_the_refactor_preview(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);

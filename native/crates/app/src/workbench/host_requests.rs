@@ -83,7 +83,6 @@ impl Workbench {
             ("MainThreadWindow", "$getInitialState") => Ok(self.window_initial_state(window)),
             ("MainThreadPower", method) => crate::power::request(method, args).map_err(|error| serialized_error(&error)),
             ("MainThreadDocuments", "$tryOpenDocument") => self.try_open_document(arg(0), arg(1), arg(2), arg(3) == true, cx),
-            ("MainThreadDocuments", "$trySaveDocument") => self.try_save_document(arg(0), cx),
             ("MainThreadDocuments", "$tryCreateDocument") => self.try_create_document(arg(0), cx),
             ("workbench", "isDirty") => uri_parts(arg(0)).map(|(scheme, path)| json!(self.editors.model(scheme, &path).is_some_and(|model| model.is_dirty()))),
             ("workbench", "hasModel") => uri_parts(arg(0)).map(|(scheme, path)| json!(self.editors.model(scheme, &path).is_some())),
@@ -194,7 +193,8 @@ impl Workbench {
         if let Some(model) = self.editors.model_mut(scheme, path) {
             model.text_model_mut().host_reference = Some(Instant::now());
             if let Some(requested) = requested {
-                self.set_model_encoding(uri, scheme, path, requested, cx)
+                let provider_bytes = provider_content.is_array().then(|| serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs"));
+                self.set_model_encoding(uri, scheme, path, requested, provider_bytes, cx)
                     .map_err(|detail| serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path))))?;
             }
             return Ok(uri.clone());
@@ -244,8 +244,9 @@ impl Workbench {
     }
 
     /// `setEncoding(encoding, EncodingMode.Decode)` of an open model: an untitled model takes the encoding, a clean
-    /// file model is read again in it (`forceResolveFromFile`) and takes the encoding the read settled on.
-    pub(super) fn set_model_encoding(&mut self, uri: &Value, scheme: &str, path: &Path, requested: &str, cx: &mut Context<Self>) -> Result<(), String> {
+    /// file model is read again in it (`forceResolveFromFile`) and takes the encoding the read settled on. A model of an
+    /// extension's file system provider is decoded from `provider_bytes`, which the session thread read through it.
+    pub(super) fn set_model_encoding(&mut self, uri: &Value, scheme: &str, path: &Path, requested: &str, provider_bytes: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<(), String> {
         let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
         if model.document().encoding == requested {
             return Ok(());
@@ -258,10 +259,9 @@ impl Workbench {
         if model.is_dirty() {
             return Err("Cannot re-open a dirty text document with different encoding. Save it first.".into());
         }
-        // shortcut: a model of an extension's file system provider keeps its text, as the GPUI thread cannot read through the provider; it takes the encoding.
         let bytes = match on_disk(scheme) {
             true => Some(std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
-            false => None,
+            false => provider_bytes,
         };
         let settings = self.settings.lock().unwrap();
         let resource = on_disk(scheme).then_some(path);
@@ -398,22 +398,29 @@ impl Workbench {
         Ok(uri)
     }
 
-    /// `$onVirtualDocumentChange`: a content provider's new text replaces the model's.
+    /// `$onVirtualDocumentChange`: a content provider's new text replaces the model's through `computeMoreMinimalEdits`,
+    /// so the change events carry only the changed chars.
     fn virtual_document_change(&mut self, uri: &Value, value: &Value, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
-        if self.editors.model(scheme, path).is_some() {
-            self.replace_model_text(scheme, path, value.as_str().unwrap_or_default().to_string(), true, cx);
-        }
+        let Some(model) = self.editors.model(scheme, path) else { return Ok(Value::Null) };
+        let document = model.document();
+        let whole = vec![(Position::new(0, 0), document_end(&document.lines), value.as_str().unwrap_or_default().to_string())];
+        let edits = super::format::more_minimal_edits(&document.lines, whole).into_iter().map(|(start, end, text)| (start, end, text, false)).collect();
+        drop(document);
+        self.apply_model_edits(scheme, path, edits, true, cx);
         Ok(Value::Null)
     }
 
     /// New text for a model in one edit, after which the model is clean with `clean`: a content provider's model is
     /// no text file model, and a file read again matches the disk.
-    // shortcut: one edit over the whole model where upstream applies computeMoreMinimalEdits; port the diff worker when an extension needs the smaller events.
     pub(super) fn replace_model_text(&mut self, scheme: &str, path: &Path, text: String, clean: bool, cx: &mut Context<Self>) {
+        let end = document_end(&self.editors.model(scheme, path).expect("the caller found the model").document().lines);
+        self.apply_model_edits(scheme, path, vec![(Position::new(0, 0), end, text, false)], clean, cx);
+    }
+
+    fn apply_model_edits(&mut self, scheme: &str, path: &Path, edits: Vec<(Position, Position, String, bool)>, clean: bool, cx: &mut Context<Self>) {
         let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
-        let end = document_end(&model.document().lines);
-        let change = model.execute_edits(vec![(Position::new(0, 0), end, text, false)], None, EditReason::ApplyEdits);
+        let change = model.execute_edits(edits, None, EditReason::ApplyEdits);
         if clean {
             model.mark_saved();
         }
@@ -427,22 +434,16 @@ impl Workbench {
         }
     }
 
-    /// `$trySaveDocument`: `textFileService.save`, true once the model is saved; a clean model is not written.
-    fn try_save_document(&mut self, uri: &Value, cx: &mut Context<Self>) -> HostResult {
+    /// `$trySaveDocument`: `textFileService.save`, true once the model is saved, after its dialogs; a clean model is not
+    /// written. extension_host_restart.rs `serve_main_thread_requests` awaits the answer.
+    pub(crate) fn try_save_document(&mut self, uri: &Value, cx: &mut Context<Self>) -> Result<futures::channel::oneshot::Receiver<bool>, Value> {
         let (scheme, ref path) = uri_parts(uri)?;
-        let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(json!(false)) };
+        let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(saved_already(false)) };
         // textFileService.ts `save`: an untitled model saves as its associated file, or as the path the save dialog picks.
-        if scheme == "untitled" {
-            if model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
-                return Ok(json!(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
-            }
-            // shortcut: this request answers on the session thread's wait, which cannot outlast a dialog; the save goes
-            // on after the dialogs and the answer is false. Move the request to the forwarded ones to await it.
-            drop(self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx));
-            return Ok(json!(false));
+        if scheme == "untitled" && model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
+            return Ok(saved_already(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
         }
-        let saved = self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx);
-        Ok(json!(super::text_files::saved_now(saved) == Some(true)))
+        Ok(self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx))
     }
 
     /// First half of `$trySaveDocument` through a provider: false without a model, true when clean, else the bytes to write.
@@ -614,18 +615,18 @@ impl Workbench {
         Ok(Value::Null)
     }
 
-    /// `_setIndentConfiguration`: tab size, indent size and spaces, or "auto" to detect them again from the text.
-    // shortcut: cursorStyle and lineNumbers are not applied; the editor draws a line cursor and line numbers only.
+    /// mainThreadEditor.ts `setConfiguration`: `_setIndentConfiguration` (tab size, indent size and spaces, or "auto" to
+    /// detect them again from the text), then the code editor's `cursorStyle` and `lineNumbers`.
     fn set_host_options(&mut self, options: &Value, cx: &mut Context<Self>) -> HostResult {
         let editor = self.editors.active_mut().expect("checked by host_request");
-        let before = editor.document().indentation;
+        let before = crate::host_sync::options(editor, &self.settings.lock().unwrap());
         if options["tabSize"] == json!("auto") || options["insertSpaces"] == json!("auto") {
             let created = creation_options(&self.settings.lock().unwrap().configuration, &editor.document().path, &editor.document().language_id);
             let insert_spaces = options["insertSpaces"].as_bool().unwrap_or(created.insert_spaces);
             let tab_size = options["tabSize"].as_u64().map_or(created.tab_size, |size| size as usize);
             editor.detect_indentation(insert_spaces, tab_size);
         } else {
-            let mut indentation = before;
+            let mut indentation = editor.document().indentation;
             if let Some(insert_spaces) = options["insertSpaces"].as_bool() {
                 indentation.insert_spaces = insert_spaces;
             }
@@ -639,8 +640,27 @@ impl Workbench {
             }
             editor.set_indentation(indentation);
         }
-        if editor.document().indentation != before {
-            self.host.send_options(editor);
+        // `cursorStyleToString`
+        match options["cursorStyle"].as_u64() {
+            Some(1) => editor.cursor_style_override = Some("line"),
+            Some(2) => editor.cursor_style_override = Some("block"),
+            Some(3) => editor.cursor_style_override = Some("underline"),
+            Some(4) => editor.cursor_style_override = Some("line-thin"),
+            Some(5) => editor.cursor_style_override = Some("block-outline"),
+            Some(6) => editor.cursor_style_override = Some("underline-thin"),
+            _ => {}
+        }
+        if !options["lineNumbers"].is_null() {
+            editor.line_numbers_override = Some(match options["lineNumbers"].as_u64() {
+                Some(1) => "on",
+                Some(2) => "relative",
+                Some(3) => "interval",
+                _ => "off",
+            });
+        }
+        let settings = self.settings.lock().unwrap();
+        if crate::host_sync::options(editor, &settings) != before {
+            self.host.send_options(editor, &settings);
             cx.notify();
         }
         Ok(Value::Null)
@@ -744,6 +764,12 @@ fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, star
         "TM_FILEPATH" => Some(path.to_string_lossy().into_owned()),
         _ => None,
     }
+}
+
+fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    _ = sender.send(saved);
+    receiver
 }
 
 /// The scheme and path a model is keyed by; the authority of a non-file URI leads its path as `//authority`,

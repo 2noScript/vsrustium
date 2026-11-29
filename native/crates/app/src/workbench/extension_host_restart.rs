@@ -16,7 +16,7 @@ use exthost::Runtime;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{Context, Window};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
@@ -123,7 +123,7 @@ impl Workbench {
         host.send_color_theme(self.theme.kind);
         host.send_language_ids(&self.languages);
         self.host = host;
-        self.host.send_changes(&self.editors);
+        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
 
         let runtime = if std::env::args().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
         let app_root = self.app_root.clone();
@@ -203,6 +203,17 @@ pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, re
 pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
+            // The host awaits a save through its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
+            if (request.proxy.as_str(), request.method.as_str()) == ("MainThreadDocuments", "$trySaveDocument") {
+                let saved = workbench.update(cx, |workbench, cx| workbench.try_save_document(&request.args[0], cx));
+                let result = match saved {
+                    Ok(Ok(saved)) => Ok(json!(saved.await == Ok(true))),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(exthost::main_thread::serialized_error("Canceled")),
+                };
+                let _ = request.reply.send(result);
+                continue;
+            }
             let result = workbench.update_in(cx, |workbench, window, cx| workbench.host_request(&request.proxy, &request.method, &request.args, window, cx));
             let _ = request.reply.send(result.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))));
         }

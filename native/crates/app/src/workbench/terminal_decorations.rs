@@ -360,10 +360,10 @@ impl Workbench {
             .top(origin.y + px(row as f32 * cell_height))
             .bg(background)
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 let at = gpui::point(f32::from(event.position.x), f32::from(event.position.y));
-                workbench.show_terminal_quick_fixes(Some(at), window, cx);
+                workbench.show_terminal_quick_fixes(Some(at), cx);
             }));
         Some(element.into_any_element())
     }

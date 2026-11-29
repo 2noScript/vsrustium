@@ -46,8 +46,8 @@ struct Selector {
 
 impl Workbench {
     pub(super) fn register_terminal_quick_fix_actions(&mut self) {
-        self.commands.register("workbench.action.terminal.showQuickFixes", |workbench, _, window, cx| {
-            workbench.show_terminal_quick_fixes(None, window, cx);
+        self.commands.register("workbench.action.terminal.showQuickFixes", |workbench, _, _, cx| {
+            workbench.show_terminal_quick_fixes(None, cx);
             Outcome::done()
         });
     }
@@ -147,7 +147,7 @@ impl Workbench {
 
     /// `showMenu`: the action widget with a Quick Fix header and each fix, at the light bulb or (from the keyboard)
     /// at the cursor.
-    pub(super) fn show_terminal_quick_fixes(&mut self, at: Option<gpui::Point<f32>>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_terminal_quick_fixes(&mut self, at: Option<gpui::Point<f32>>, cx: &mut Context<Self>) {
         let Some(id) = self.terminal_view.active_instance_id() else { return };
         let Some(shown) = self.terminal_view.quick_fixes.shown.get(&id) else { return };
         let fixes = shown.fixes.clone();
@@ -159,7 +159,6 @@ impl Workbench {
             looks.push(super::code_actions::RowLook { icon: fix.icon(), color: None, keybinding: None });
         }
         self.show_terminal_quick_fix_widget(items, looks, Anchor::Point(anchor), id, fixes, cx);
-        window.focus(&self.terminal_view.focus, cx);
     }
 
     /// The light bulb's window point: the left of the pane at the line's row.

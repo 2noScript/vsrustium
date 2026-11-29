@@ -265,10 +265,7 @@ impl Workbench {
 
     /// `onDidChangeCursorPosition`: an automatic request 250ms after the last move. The light bulb goes when its line
     /// is removed (`onDidChangeModelContent`).
-    // shortcut: the action widget does not take the focus, so a cursor move or an edit closes it; move the focus to
-    // the widget's list once GPUI's editor input can be routed past a focused overlay.
     pub(super) fn code_actions_cursor_changed(&mut self, content_changed: bool, cx: &mut Context<Self>) {
-        self.hide_action_widget(cx);
         if content_changed
             && let Some(lightbulb) = &self.code_actions.lightbulb
             && let Some(editor) = self.editors.active()
@@ -284,11 +281,6 @@ impl Workbench {
         if self.editors.active().is_some_and(|editor| resources.contains(&editor.document().uri_string())) {
             self.try_auto_trigger_code_actions(cx);
         }
-    }
-
-    /// The editor lost the focus: the widget closes (`onDidBlur` of its list).
-    pub(super) fn code_actions_editor_blurred(&mut self, cx: &mut Context<Self>) {
-        self.hide_action_widget(cx);
     }
 
     fn try_auto_trigger_code_actions(&mut self, cx: &mut Context<Self>) {
@@ -892,7 +884,8 @@ impl Workbench {
     }
 
     /// The status bar's quick fix entry for `marker`: "Quick Fix..." once fixes came, else a placeholder.
-    // shortcut: no AI code action entry and no menu-contributed hover actions; neither has a provider in the port.
+    // No AI code action entry (proposed `codeActionAI`) and no MarkerHoverStatusBar actions (only inline chat adds
+    // one): both are AI features, removed by decision (port/notes.md "Copilot Chat").
     pub(super) fn marker_quick_fix_status(&self, marker: &Marker) -> QuickFixStatus {
         let fixes = &self.code_actions.marker_fixes;
         if fixes.marker.as_deref() != Some(marker) {

@@ -7,31 +7,31 @@ Not a fork of VS Code's TypeScript: this repository holds the port only. Upstrea
 ## Coverage
 
 <!-- coverage:start -->
-Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (587 rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.
+Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (586 rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.
 
 ```mermaid
 pie showData
-    "verified" : 389
-    "ported" : 44
+    "verified" : 391
+    "ported" : 41
     "removed" : 126
     "n/a" : 28
 ```
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| workbench contribution | 50 | 20 | 30 | 3 | `██████████████░░░░░░ 71%` |
+| workbench contribution | 51 | 19 | 30 | 3 | `███████████████░░░░░ 73%` |
 | src/vs/platform | 66 | 3 | 30 | 13 | `███████████████████░ 96%` |
 | built-in extension | 89 | 0 | 6 | 0 | `████████████████████ 100%` |
-| MainThread* shape (Rust side) | 56 | 3 | 30 | 0 | `███████████████████░ 95%` |
+| MainThread* shape (Rust side) | 57 | 2 | 30 | 0 | `███████████████████░ 97%` |
 | workbench service | 58 | 7 | 23 | 7 | `██████████████████░░ 89%` |
-| src/vs/editor/contrib | 47 | 8 | 2 | 1 | `█████████████████░░░ 85%` |
+| src/vs/editor/contrib | 47 | 7 | 2 | 1 | `█████████████████░░░ 87%` |
 | workbench part | 10 | 1 | 2 | 0 | `██████████████████░░ 91%` |
 | extension host seam | 7 | 0 | 0 | 0 | `████████████████████ 100%` |
 | cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **389** | **44** | **126** | **28** | `██████████████████░░ 90%` |
+| **all** | **391** | **41** | **126** | **28** | `██████████████████░░ 91%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.

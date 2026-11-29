@@ -545,10 +545,10 @@ impl MergeModel {
     }
 
     /// `setInputHandled` (Ignore).
-    pub fn set_input_handled(&mut self, index: usize, input: Input) {
+    pub fn set_input_handled(&mut self, index: usize, input: Input, handled: bool) {
         match input {
-            Input::One => self.handled[index].0 = true,
-            Input::Two => self.handled[index].1 = true,
+            Input::One => self.handled[index].0 = handled,
+            Input::Two => self.handled[index].1 = handled,
         }
     }
 

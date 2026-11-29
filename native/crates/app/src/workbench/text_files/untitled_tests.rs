@@ -105,7 +105,7 @@ impl Untitled<'_> {
 
     fn set_encoding(&mut self, path: &str, encoding: &str) {
         let uri = json!({ "scheme": "untitled", "path": path });
-        self.workbench.update(self.cx, |workbench, cx| workbench.set_model_encoding(&uri, "untitled", Path::new(path), encoding, cx)).unwrap();
+        self.workbench.update(self.cx, |workbench, cx| workbench.set_model_encoding(&uri, "untitled", Path::new(path), encoding, None, cx)).unwrap();
     }
 
     /// The methods of the host messages since the last call.

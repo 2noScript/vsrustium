@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, ScrollHandle, TextRun, Window, div, point, prelude::*, px, rgba};
+use gpui::{AnyElement, BoxShadow, Context, FocusHandle, FontWeight, Subscription, MouseButton, ScrollHandle, TextRun, Window, div, point, prelude::*, px, rgba};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -47,6 +47,10 @@ pub(super) struct ActionWidget {
     scroll: ScrollHandle,
     /// The editor's content left the last render laid out, for anchors at a model position.
     pub(super) content_left: Rc<Cell<f32>>,
+    /// The list's focus, which `show` takes at the next render (`contextView.focus`); losing it hides the widget.
+    focus: Option<FocusHandle>,
+    take_focus: bool,
+    blur: Option<Subscription>,
 }
 
 struct Shown {
@@ -120,6 +124,25 @@ impl Workbench {
         context.insert("codeActionMenuFilterFocused".into(), json!(self.action_widget.shown.as_ref().is_some_and(|shown| shown.list.filter_focused)));
     }
 
+    pub(super) fn action_widget_focused(&self, window: &Window) -> bool {
+        self.action_widget.focus.as_ref().is_some_and(|focus| focus.is_focused(window))
+    }
+
+    /// codeActionController.ts and postEditWidget.ts show the widget in the editor's DOM, quickFixAddon.ts in the terminal's.
+    pub(super) fn action_widget_in_editor_focused(&self, window: &Window) -> bool {
+        self.action_widget_focused(window) && self.action_widget.shown.as_ref().is_some_and(|shown| !matches!(shown.owner, Owner::TerminalQuickFixes(..)))
+    }
+
+    /// The list's type navigation: `word` typed so far, `idle` when it is a new word.
+    pub(super) fn action_widget_type_navigation(&mut self, word: &str, idle: bool, cx: &mut Context<Self>) {
+        let Some(shown) = self.action_widget.shown.as_mut() else { return };
+        if shown.list.focus_by_label(word, idle) {
+            shown.mouse_navigation = false;
+            self.action_widget.scroll.scroll_to_item(shown.list.focused.expect("focus_by_label set it"));
+            cx.notify();
+        }
+    }
+
     pub(super) fn action_widget_visible(&self) -> bool {
         self.action_widget.shown.is_some()
     }
@@ -142,13 +165,14 @@ impl Workbench {
         set.all.iter().chain(&set.valid).nth(index).map(|item| &item.action)
     }
 
-    /// `ActionWidgetService.show`: the rows with the first focusable one focused.
+    /// `ActionWidgetService.show`: the rows with the first focusable one focused, the list taking the keyboard focus.
     pub(super) fn show_action_widget(&mut self, items: Vec<Item<usize>>, looks: Vec<RowLook>, anchor: Anchor, bar: Vec<(String, Option<Value>)>, owner: Owner, cx: &mut Context<Self>) {
         self.hide_action_widget(cx);
         let mut list = ActionList::new(items, Options::default());
         list.focus();
         self.action_widget.shown = Some(Shown { list, looks, anchor, bar, owner, show_above: None, mouse_navigation: false });
         self.action_widget.scroll = ScrollHandle::new();
+        self.action_widget.take_focus = true;
         cx.notify();
     }
 
@@ -203,7 +227,7 @@ impl Workbench {
                 self.accept_code_action(item, set, preview, window, cx);
             }
             Owner::PasteEdits => {
-                self.hide_action_widget(cx);
+                self.hide_action_widget_to_owner(window, cx);
                 self.select_paste_edit(item, window, cx);
             }
             Owner::TerminalQuickFixes(instance, fixes) => {
@@ -237,7 +261,20 @@ impl Workbench {
     /// The widget at its anchor, below it when it fits in the window, else above; with the block that closes it on a
     /// press anywhere else.
     // shortcut: the menu opens without the frosted glass scale animation (GPUI has no element transforms).
-    pub(super) fn action_widget(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn action_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.action_widget.shown.as_ref()?;
+        let focus = self.action_widget.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        if std::mem::take(&mut self.action_widget.take_focus) {
+            window.focus(&focus, cx);
+        }
+        if self.action_widget.blur.is_none() {
+            // actionWidget.ts `focusTracker.onDidBlur`; a deactivated window keeps the DOM focus where it was.
+            self.action_widget.blur = Some(cx.on_blur(&focus, window, |workbench, window, cx| {
+                if window.is_window_active() {
+                    workbench.hide_action_widget(cx);
+                }
+            }));
+        }
         let content_left = self.action_widget.content_left.get();
         let window_size = window.viewport_size().map(f32::from);
         let anchor = match self.action_widget.shown.as_ref()?.anchor {
@@ -302,6 +339,7 @@ impl Workbench {
         });
         let widget = div()
             .id("action-widget")
+            .track_focus(&focus)
             .absolute()
             .left(px(left))
             .top(px(top))

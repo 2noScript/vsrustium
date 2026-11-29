@@ -1,5 +1,5 @@
-//! listWidget.ts `TypeNavigationController` in the lists that give a `keyboardNavigationLabelProvider`: the Explorer
-//! and the Keyboard Shortcuts table. Typed characters move the focus to the next row whose label starts with them,
+//! listWidget.ts `TypeNavigationController` in the lists that give a `keyboardNavigationLabelProvider`: the Explorer,
+//! the Keyboard Shortcuts table and the action widget. Typed characters move the focus to the next row whose label starts with them,
 //! for 800ms after the last one. The Search results tree gives none, so typing there does nothing.
 
 use std::time::Duration;
@@ -30,7 +30,8 @@ impl Workbench {
     pub(super) fn list_type_navigation(&mut self, keystroke: &Keystroke, unbound: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let explorer = self.explorer.focus.is_focused(window) && self.folder.is_some();
         let table = self.keybindings_editor.table_focus.is_focused(window);
-        if !explorer && !table {
+        let action_widget = self.action_widget_focused(window);
+        if !explorer && !table && !action_widget {
             return false;
         }
         let modifiers = &keystroke.modifiers;
@@ -39,7 +40,8 @@ impl Workbench {
             return false;
         }
         let Some(character) = keystroke.key_char.as_deref().filter(|text| text.chars().count() == 1 && !text.chars().any(char::is_control)) else { return false };
-        let automatic = self.setting("workbench.list.typeNavigationMode") != "trigger";
+        // The action list is a plain List, which `workbench.list.typeNavigationMode` does not reach.
+        let automatic = action_widget || self.setting("workbench.list.typeNavigationMode") != "trigger";
         let navigation = &mut self.explorer.type_navigation;
         let idle = navigation.word.is_empty();
         if !(automatic || navigation.triggered) || !(unbound || !idle) {
@@ -55,6 +57,10 @@ impl Workbench {
                 navigation.triggered = false;
             });
         }));
+        if action_widget {
+            self.action_widget_type_navigation(&word, idle, cx);
+            return true;
+        }
         if table {
             let (labels, focus) = self.keybindings_table_navigation_labels();
             if let Some(index) = type_navigation_target(&labels, focus, &word, idle) {

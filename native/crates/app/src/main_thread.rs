@@ -1,7 +1,7 @@
 //! The workbench's side of `exthost::main_thread::MainThread`: a request the workbench answers goes to the GPUI
 //! thread while the session thread waits, and what the workbench queued for the host goes out before the reply.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 use base64::Engine;
@@ -99,6 +99,7 @@ impl MainThread for WorkbenchMainThread {
                 Err(error) => Err(serialized_error(&format!("cannot open {}. Detail: {error}", uri_text(&args[0])))),
             },
             ("$trySaveDocument", true) => self.save_through_provider(session, &args[0]),
+            ("$trySaveDocument", false) => self.ask_while_pumping(session, proxy, method, args),
             ("$tryOpenDocument", false) if self.has_content_provider(&args[0]) && self.ask("workbench", "hasModel", vec![args[0].clone()]) == Ok(json!(false)) => {
                 match self.provide_text_content(session, &args[0]) {
                     Ok(text) => {
@@ -190,6 +191,27 @@ impl WorkbenchMainThread {
             return Err(serialized_error("Canceled"));
         }
         receiver.recv().unwrap_or_else(|_| Err(serialized_error("Canceled")))
+    }
+
+    /// `ask` for an answer that waits on the workbench's dialogs and host calls (a save's dialogs and format on save):
+    /// the workbench's calls go out and their answers come in meanwhile; the host's own requests wait, as in `serve`.
+    fn ask_while_pumping(&mut self, session: &mut Session, proxy: &str, method: &str, args: Vec<Value>) -> Result<Value, Value> {
+        let (reply, receiver) = channel();
+        let request = HostRequest { proxy: proxy.to_string(), method: method.to_string(), args, reply };
+        if self.requests.unbounded_send(request).is_err() {
+            return Err(serialized_error("Canceled"));
+        }
+        loop {
+            match receiver.try_recv() {
+                Ok(result) => return result,
+                Err(TryRecvError::Disconnected) => return Err(serialized_error("Canceled")),
+                Err(TryRecvError::Empty) => {}
+            }
+            self.flush(session);
+            if !matches!(session.pump(Duration::from_millis(20)), Ok(true)) {
+                return Err(serialized_error("Canceled"));
+            }
+        }
     }
 
     fn has_content_provider(&self, uri: &Value) -> bool {

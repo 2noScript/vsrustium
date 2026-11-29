@@ -191,3 +191,47 @@ fn undo_across_files_loads_the_closed_files_model_again(cx: &mut TestAppContext)
     assert_eq!([text(&a, cx), text(&b, cx)], [Some("alpha".into()), Some("beta".into())]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// modelService.ts `_schemaShouldMaintainUndoRedoElements` keeps `vscode-userdata` stacks too, and
+/// modelUndoRedoParticipant.ts loads that model again for the undo.
+#[gpui::test]
+fn undo_across_files_loads_a_closed_user_data_model_again(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-prepare-undo-user-data-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (a, b) = (dir.join("a.txt"), dir.join("User/b.txt"));
+    std::fs::write(&a, "alpha").unwrap();
+    std::fs::write(&b, "beta").unwrap();
+    let user_data = files::user_data::SCHEME;
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.open_disk_resource(user_data, b.clone(), true, window, cx);
+        workbench.open_file(a.clone(), true, window, cx);
+        window.focus(&workbench.editor_focus, cx);
+        workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    let edit = |scheme: &str, path: &Path, text: &str| json!({ "resource": { "scheme": scheme, "path": path.to_string_lossy() }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } });
+    let edits = json!([edit("file", &a, "1"), edit(user_data, &b, "2")]);
+    workbench.update(cx, |workbench, cx| {
+        workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), cx).unwrap();
+        std::fs::write(&b, "2beta").unwrap();
+        workbench.editors.model_mut(user_data, &b).unwrap().mark_saved();
+        let index = workbench.editors.editors.iter().position(|editor| editor.document().is(user_data, &b)).unwrap();
+        workbench.editors.close(index);
+        assert!(workbench.editors.model(user_data, &b).is_none(), "b's model is disposed");
+    });
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("undo", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    let text = |scheme: &str, path: &Path, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model(scheme, path).map(|model| model.document().lines[0].clone()));
+    assert_eq!([text("file", &a, cx), text(user_data, &b, cx)], [Some("alpha".into()), Some("beta".into())]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

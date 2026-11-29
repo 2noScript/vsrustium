@@ -1,8 +1,6 @@
 //! languageDetectionWorkerServiceImpl.ts `LanguageDetectionService` with its worker in Bun, textEditorModel.ts
 //! `autoDetectLanguage`, and languageDetection.contribution.ts: the status bar's "Accept Detected Language" light bulb
 //! and `editor.detectLanguage` (Shift+Alt+D).
-// shortcut: only edits of the active editor and the active model's change trigger the automatic detection; upstream
-// listens to every untitled model's content.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -11,7 +9,8 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::channel::oneshot;
+use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
 use gpui::{AnyElement, Context, Rgba, Task, div, prelude::*, px};
 use serde_json::{Value, json};
 
@@ -32,10 +31,20 @@ pub(super) struct LanguageDetection {
     worker: Option<Worker>,
     /// `_loadFailed`: the worker could not start, so detection answers nothing from now on.
     failed: bool,
-    auto_detect: Option<Task<()>>,
+    /// textEditorModel.ts `autoDetectLanguageThrottler`: one per model.
+    auto_detect: HashMap<(String, PathBuf), Task<()>>,
     status: Option<Task<()>>,
     /// The detected language the status bar offers for the active untitled model.
     offered: Option<String>,
+    /// The models edited where no `Context` reaches (`send_model_edit`), for `language_detection_content_changed`.
+    edited: Option<mpsc::UnboundedSender<(String, PathBuf)>>,
+}
+
+impl LanguageDetection {
+    pub(super) fn content_changed(&self, scheme: &str, path: &Path) {
+        let edited = self.edited.as_ref().expect("register_language_detection ran");
+        drop(edited.unbounded_send((scheme.to_owned(), path.to_owned())));
+    }
 }
 
 pub(super) enum Detection {
@@ -50,7 +59,17 @@ struct Worker {
 }
 
 impl Workbench {
-    pub(super) fn register_language_detection(&mut self) {
+    pub(super) fn register_language_detection(&mut self, cx: &mut Context<Self>) {
+        let (edited, mut edits) = mpsc::unbounded();
+        self.language_detection.edited = Some(edited);
+        cx.spawn(async move |workbench, cx| {
+            while let Some((scheme, path)) = edits.next().await {
+                if workbench.update(cx, |workbench, cx| workbench.language_detection_content_changed(&scheme, &path, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         self.commands.register(DETECT_COMMAND, |workbench, _, window, cx| {
             let Some(editor) = workbench.editors.active() else { return Outcome::done() };
             let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
@@ -130,26 +149,30 @@ impl Workbench {
         Some(receiver)
     }
 
-    /// The active model changed or was edited: the throttled `autoDetectLanguage`, and the status bar's offer.
+    /// The active model changed: the throttled `autoDetectLanguage`, and the status bar's offer.
     pub(super) fn language_detection_model_changed(&mut self, cx: &mut Context<Self>) {
         self.language_detection.offered = None;
-        self.schedule_auto_detect(cx);
+        if let Some(editor) = self.editors.active() {
+            let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
+            self.schedule_auto_detect(scheme, path, cx);
+        }
         self.schedule_detection_status(cx);
     }
 
-    /// An edit of the active model detects again and updates the offer, which stays until the answer.
-    pub(super) fn language_detection_content_changed(&mut self, cx: &mut Context<Self>) {
-        self.schedule_auto_detect(cx);
-        self.schedule_detection_status(cx);
+    /// An edit of any model detects its language again (`onDidChangeContent`); one of the active model updates the
+    /// offer, which stays until the answer.
+    pub(super) fn language_detection_content_changed(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
+        self.schedule_auto_detect(scheme.to_owned(), path.to_owned(), cx);
+        if self.editors.active().is_some_and(|editor| editor.document().is(scheme, path)) {
+            self.schedule_detection_status(cx);
+        }
     }
 
-    /// `doAutoDetectLanguage` for the active model: untitled models, and files without an extension in plain text,
-    /// unless the user or an extension picked the language or `workbench.editor.languageDetection` is off for it.
-    fn schedule_auto_detect(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        let document = editor.document();
-        let (scheme, path, language) = (document.scheme.clone(), document.path.clone(), document.language_id.clone());
-        drop(document);
+    /// `doAutoDetectLanguage`: untitled models, and files without an extension in plain text, unless the user or an
+    /// extension picked the language or `workbench.editor.languageDetection` is off for it.
+    fn schedule_auto_detect(&mut self, scheme: String, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(model) = self.editors.model(&scheme, &path) else { return };
+        let language = model.document().language_id.clone();
         let eligible = match scheme.as_str() {
             "untitled" => true,
             "file" => language == crate::languages::PLAINTEXT && path.extension().is_none(),
@@ -158,7 +181,9 @@ impl Workbench {
         if !eligible || self.text_files.preferred_languages.contains(&(scheme.clone(), path.clone())) || !self.language_detection_enabled(&path, &language) {
             return;
         }
-        self.language_detection.auto_detect = Some(cx.spawn(async move |workbench, cx| {
+        self.language_detection.auto_detect.retain(|(scheme, path), _| self.editors.model(scheme, path).is_some());
+        let key = (scheme.clone(), path.clone());
+        self.language_detection.auto_detect.insert(key, cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(AUTO_DETECT_DELAY).await;
             let Ok(detection) = workbench.update(cx, |workbench, _| workbench.detect_language(&scheme, &path)) else { return };
             let detection = detection.await;
@@ -262,5 +287,21 @@ mod tests {
         worker.stdin.write_all((json!({ "id": 7, "content": content }).to_string() + "\n").as_bytes()).unwrap();
         let results = futures::executor::block_on(receiver).unwrap();
         assert_eq!(detected_languages(&results), ["py"]);
+    }
+
+    /// textEditorModel.ts: every untitled model's `onDidChangeContent` runs `autoDetectLanguage`, shown or not.
+    #[gpui::test]
+    fn an_edit_of_an_untitled_model_without_an_editor_detects_its_language(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, _) = crate::workbench::goto_symbol::tests::open(cx, "detect-hidden-untitled", "alpha");
+        let untitled = PathBuf::from("Untitled-1");
+        workbench.update(cx, |workbench, cx| {
+            let document = crate::editor::TextDocument::untitled(&untitled, "", None, &workbench.languages, &workbench.settings.lock().unwrap());
+            workbench.editors.open_model(document);
+            let edit = json!({ "resource": { "scheme": "untitled", "path": "Untitled-1" }, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "import os\n" } });
+            workbench.apply_workspace_text_edits(&json!([edit]), &json!([]), files::operations::new_undo_group(), cx).unwrap();
+        });
+        cx.run_until_parked();
+        let scheduled = workbench.read_with(cx, |workbench, _| workbench.language_detection.auto_detect.contains_key(&("untitled".to_owned(), untitled.clone())));
+        assert!(scheduled, "the hidden untitled model's edit schedules its detection");
     }
 }

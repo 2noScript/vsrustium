@@ -89,6 +89,37 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// mainThreadEditor.ts `setConfiguration`: the code editor takes the extension's cursorStyle and lineNumbers
+/// (`updateOptions`), and `_updatePropertiesNow` sends the changed options back once.
+#[gpui::test]
+fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-set-options-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("far.js"), "one\ntwo").unwrap();
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let added: Vec<Value> = messages.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| message.args[0]["addedEditors"][0]["options"].clone()).collect();
+    assert_eq!((&added[0]["cursorStyle"], &added[0]["lineNumbers"]), (&json!(1), &json!(1)));
+
+    let set = |options: Value, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", "$trySetOptions", &[json!(id), options], window, cx));
+    assert_eq!(set(json!({ "cursorStyle": 2, "lineNumbers": 2 }), cx), Ok(Value::Null));
+    let line_numbers = workbench.read_with(cx, |workbench, _| workbench.line_numbers(workbench.editors.active().unwrap()));
+    assert_eq!(line_numbers, crate::workbench::editor_view::LineNumbers::Relative);
+    let sent: Vec<Value> = messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").map(|message| message.args[1]["options"].clone()).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((&sent[0]["cursorStyle"], &sent[0]["lineNumbers"]), (&json!(2), &json!(2)));
+    // An unchanged configuration sends nothing.
+    set(json!({ "cursorStyle": 2, "lineNumbers": 2 }), cx).unwrap();
+    assert_eq!(messages.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn text_editor_show_and_hide_open_and_close_the_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("show-hide-editor", cx);
@@ -138,12 +169,21 @@ fn workbench_open_reads_a_provider_resource_through_the_host(cx: &mut TestAppCon
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![uri.clone()], window, cx));
     let crate::commands::Outcome::Pending(mut opened) = outcome else { panic!("the open waits for the provider") };
     let asked = messages.try_iter().find(|message| message.method == "resolveTextContent").expect("asked the host");
-    assert_eq!(asked.args, [uri]);
+    assert_eq!(asked.args, [uri.clone()]);
     let _ = asked.reply.expect("a call").send(Ok(json!(b"from the provider".to_vec())));
     cx.run_until_parked();
     assert_eq!(opened.try_recv().unwrap(), Some(Ok(Value::Null)));
     let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().lines.join("\n")));
     assert_eq!(text.as_deref(), Some("from the provider"));
+
+    // mainThreadDocumentContentProviders.ts `$onVirtualDocumentChange`: computeMoreMinimalEdits keeps "from the " untouched.
+    _ = messages.try_iter().count();
+    workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocumentContentProviders", "$onVirtualDocumentChange", &[uri.clone(), json!("from the server")], window, cx)).unwrap();
+    let changed = messages.try_iter().find(|message| message.method == "$acceptModelChanged").expect("the host hears the change");
+    let offsets: Vec<u64> = changed.args[1]["changes"].as_array().unwrap().iter().map(|change| change["rangeOffset"].as_u64().unwrap()).collect();
+    assert!(!offsets.is_empty() && offsets.iter().all(|&offset| offset >= 9), "changes at {offsets:?}");
+    let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().lines.join("\n")));
+    assert_eq!(text.as_deref(), Some("from the server"));
 }
 
 #[gpui::test]
@@ -228,4 +268,51 @@ fn the_extension_host_reads_default_settings_from_the_workbench(cx: &mut TestApp
     assert!(ask("/defaultSettings.jsonc", cx).as_str().unwrap().starts_with('{'));
     assert!(ask("/keybindings.json", cx).as_str().unwrap().starts_with("// Override key bindings"));
     assert_eq!(ask("/missing.json", cx), Value::Null);
+}
+
+/// mainThreadDocuments.ts \`$trySaveDocument\` awaits \`textFileService.save\`: an untitled document's answer comes once
+/// the save dialog picked its file and the text is written.
+#[gpui::test]
+fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-save-after-dialog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    drop(settings.lock().unwrap().update_value("files.simpleDialog.enable", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let (requests, received) = futures::channel::mpsc::unbounded();
+    workbench.update_in(cx, |_, window, cx| crate::workbench::extension_host_restart::serve_main_thread_requests(received, window, cx));
+    let uri = workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocuments", "$tryCreateDocument", &[json!({ "content": "hello" })], window, cx)).unwrap();
+
+    let (reply, answer) = std::sync::mpsc::channel();
+    requests.unbounded_send(crate::main_thread::HostRequest { proxy: "MainThreadDocuments".into(), method: "$trySaveDocument".into(), args: vec![uri], reply }).unwrap();
+    cx.run_until_parked();
+    assert!(answer.try_recv().is_err(), "no answer while the save dialog is open");
+    let target = dir.join("saved.txt");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.with_current_quick_input(window, cx, |input| input.edit_input(|input_box| input_box.set_value(target.to_string_lossy().into_owned())));
+        _ = workbench.execute_command("workbench.action.acceptSelectedQuickOpenItem", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv().unwrap(), Ok(json!(true)));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadDocuments.ts `_handleAsResourceInput`: `openTextDocument(uri, { encoding })` of an open, clean model of
+/// an extension's file system provider decodes the bytes the provider reads again (textFileEditorModel.ts `setEncodingInternal`).
+#[gpui::test]
+fn open_document_with_an_encoding_decodes_a_provider_model_again(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("provider-encoding", cx);
+    let uri = json!({ "scheme": "fake-fs", "path": "/a/latin.txt" });
+    let bytes = json!(b"caf\xe9".to_vec());
+    let open = |encoding: Value, cx: &mut VisualTestContext| workbench.update(cx, |workbench, cx| workbench.try_open_document(&uri, &json!({ "encoding": encoding }), &bytes, false, cx));
+    open(json!("utf8"), cx).unwrap();
+    open(json!("iso88591"), cx).unwrap();
+    let document = workbench.read_with(cx, |workbench, _| workbench.editors.model("fake-fs", Path::new("/a/latin.txt")).map(|model| (model.document().lines.join("\n"), model.document().encoding.clone())));
+    assert_eq!(document, Some(("café".to_string(), "iso88591".to_string())));
+    std::fs::remove_dir_all(dir).unwrap();
 }

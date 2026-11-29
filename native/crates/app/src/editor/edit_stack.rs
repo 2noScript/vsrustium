@@ -25,6 +25,8 @@ pub enum UndoElement {
     Cells { notebook: Value, undo: Vec<Value>, redo: Vec<Value> },
     /// mainThreadCustomEditors.ts `pushEdit`: the custom document's current edit goes back or forth.
     CustomEdit { resource: Value, view_type: String },
+    /// mergeEditorModel.ts `setInputHandled`: an input of a merge editor's range marked handled, on its result's stack.
+    MergeHandled { scheme: String, path: PathBuf, index: usize, input: crate::merge_editor::Input, handled: bool },
 }
 
 /// One replace an element took back: where it starts in the text after it, the text it removed and the text it
@@ -114,6 +116,7 @@ impl UndoElement {
             UndoElement::MultiModel(multi) => multi.resources(),
             UndoElement::File(undo) => undo.resources().into_iter().map(|resource| (super::uri_string("file", std::path::Path::new(&resource.path)), resource.path)).collect(),
             UndoElement::Cells { notebook: uri, .. } | UndoElement::CustomEdit { resource: uri, .. } => vec![(crate::notebook::uri_string(uri), uri["path"].as_str().unwrap_or_default().to_owned())],
+            UndoElement::MergeHandled { scheme, path, .. } => vec![(super::uri_string(scheme, path), path.to_string_lossy().into_owned())],
         }
     }
 
@@ -131,7 +134,7 @@ impl UndoElement {
         match self {
             UndoElement::Model(element) => element.is_open = false,
             UndoElement::MultiModel(multi) => multi.is_open = false,
-            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } => {}
+            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } | UndoElement::MergeHandled { .. } => {}
         }
     }
 
@@ -152,7 +155,7 @@ impl UndoElement {
         match self {
             UndoElement::Model(element) => (element.uri == uri).then(|| element.heap_size()),
             UndoElement::MultiModel(multi) => multi.elements.iter().find(|element| element.uri == uri).map(SingleModelEditStackElement::heap_size),
-            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } => None,
+            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } | UndoElement::MergeHandled { .. } => None,
         }
     }
 
@@ -166,7 +169,7 @@ impl UndoElement {
                 }
                 multi.elements.iter_mut().collect()
             }
-            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } => Vec::new(),
+            UndoElement::File(_) | UndoElement::Cells { .. } | UndoElement::CustomEdit { .. } | UndoElement::MergeHandled { .. } => Vec::new(),
         }
     }
 }

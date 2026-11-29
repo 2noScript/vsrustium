@@ -147,7 +147,7 @@ impl Workbench {
     fn send_indentation_if_changed(&self, before: Option<Indentation>) {
         let Some(editor) = self.editors.active() else { return };
         if before.is_some_and(|before| before != editor.document().indentation) {
-            self.host.send_options(editor);
+            self.host.send_options(editor, &self.settings.lock().unwrap());
         }
     }
 
@@ -513,9 +513,31 @@ impl Workbench {
         let (uri, scheme, path) = (document.uri(), document.scheme.clone(), document.path.clone());
         if reopen {
             drop(document);
-            if let Err(error) = self.set_model_encoding(&uri, &scheme, &path, encoding, cx) {
-                show_failure("Change File Encoding".into(), Outcome::error(error), window, cx);
+            if scheme == "untitled" || crate::editor::on_disk(&scheme) {
+                if let Err(error) = self.set_model_encoding(&uri, &scheme, &path, encoding, None, cx) {
+                    show_failure("Change File Encoding".into(), Outcome::error(error), window, cx);
+                }
+                return;
             }
+            // An extension's file system provider is read on the session thread.
+            let read = self.host.call("workbench", "resolveTextContent", vec![uri.clone()]);
+            let encoding = encoding.to_string();
+            cx.spawn_in(window, async move |workbench, cx| {
+                let Ok(read) = read.await else { return };
+                let _ = workbench.update_in(cx, |workbench, window, cx| {
+                    if workbench.editors.model(&scheme, &path).is_none() {
+                        return;
+                    }
+                    let result = match read {
+                        Ok(bytes) => workbench.set_model_encoding(&uri, &scheme, &path, &encoding, serde_json::from_value(bytes).ok(), cx),
+                        Err(error) => Err(error["message"].as_str().unwrap_or_default().to_string()),
+                    };
+                    if let Err(error) = result {
+                        show_failure("Change File Encoding".into(), Outcome::error(error), window, cx);
+                    }
+                });
+            })
+            .detach();
             return;
         }
         drop(document);

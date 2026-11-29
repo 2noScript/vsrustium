@@ -15,9 +15,11 @@ use super::diff_editor_view::{char_ranges, diagonal_fill};
 use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::diff_editor::{Side, ZoneSide};
+use crate::editor::edit_stack::UndoElement;
 use crate::editor::{EditReason, OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs};
 use crate::menus::MenuAction;
 use crate::merge_editor::{DocumentRangeMap, Input, InputData, LAYOUT_KEY, Layout, LineEdit, MERGE_EDITOR_SCHEME, MergeInput, MergeModel, SHOW_NON_CONFLICTING_KEY, State, ViewZones, Zone, ZoneKind, ZoneOptions, text_edit, text_of};
+use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::workbench::host_requests::uri_parts;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 
@@ -177,21 +179,29 @@ impl Workbench {
         });
         self.commands.register("merge.dev.openContentsJson", |workbench, args, window, cx| {
             let options = args.first().cloned().unwrap_or(Value::Null);
-            let data = match &options["data"] {
-                Value::Null => {
-                    // shortcut: the JSON comes from the clipboard as is; upstream shows it in an input box first.
-                    let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-                    match text.as_str() {
+            let result_state = options["resultState"].as_str().map(str::to_string);
+            if !options["data"].is_null() {
+                workbench.open_merge_contents(options["data"].clone(), result_state, window, cx);
+                return Outcome::done();
+            }
+            let mut input = QuickInput::new(0, Kind::InputBox);
+            input.prompt = Some("Enter JSON".into());
+            input.set_value(cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default());
+            let answer = workbench.ask_input(input, window, cx);
+            cx.spawn_in(window, async move |workbench, cx| {
+                let Ok(Ok(Value::String(text))) = answer.await else { return };
+                drop(workbench.update_in(cx, |workbench, window, cx| {
+                    let data = match text.as_str() {
                         "" => json!({ "base": "", "input1": "", "input2": "", "result": "", "languageId": "plaintext" }),
                         text => match serde_json::from_str(text) {
                             Ok(data) => data,
-                            Err(error) => return Outcome::error(error.to_string()),
+                            Err(error) => return workbench.notify_error(error.to_string()),
                         },
-                    }
-                }
-                data => data.clone(),
-            };
-            workbench.open_merge_contents(data, options["resultState"].as_str().map(str::to_string), window, cx);
+                    };
+                    workbench.open_merge_contents(data, result_state, window, cx);
+                }));
+            })
+            .detach();
             Outcome::done()
         });
         self.commands.register("merge.dev.openSelectionInTemporaryMergeEditor", |workbench, _, window, cx| {
@@ -247,18 +257,18 @@ impl Workbench {
 
     /// electron-browser/devCommands.ts `MergeEditorOpenContentsFromJSON`: the contents written to a temporary folder
     /// and opened in a merge editor.
-    // shortcut: the files get no extension of the language (the port's language registry lists no extensions by id).
     fn open_merge_contents(&mut self, data: Value, result_state: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let extension = data["languageId"].as_str().and_then(|id| self.languages.extensions(id).first().map(|extension| extension.to_string())).unwrap_or_default();
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
         let folder = std::env::temp_dir().join(format!("merge-editor-{nanos:x}"));
         cx.spawn_in(window, async move |workbench, cx| {
             let open_initial = open_initial_result(&workbench, cx, result_state.as_deref()).await;
             let text = |key: &str| data[key].as_str().unwrap_or_default().to_string();
             let files = [("base", text("base")), ("input1", text("input1")), ("input2", text("input2")), ("result", if open_initial { text("initialResult") } else { text("result") }), ("initialResult", text("initialResult"))];
-            let written = std::fs::create_dir_all(&folder).and_then(|()| files.iter().try_for_each(|(name, text)| std::fs::write(folder.join(name), text)));
+            let written = std::fs::create_dir_all(&folder).and_then(|()| files.iter().try_for_each(|(name, text)| std::fs::write(folder.join(format!("{name}{extension}")), text)));
             drop(workbench.update_in(cx, |workbench, window, cx| match written {
                 Ok(()) => {
-                    let uri = |name: &str| file_uri(&folder.join(name));
+                    let uri = |name: &str| file_uri(&folder.join(format!("{name}{extension}")));
                     drop(workbench.execute_command("_open.mergeEditor", vec![merge_args(uri("base"), uri("input1"), uri("input2"), uri("result"), "(from JSON)")], window, cx));
                 }
                 Err(error) => workbench.notify_error(error.to_string()),
@@ -468,17 +478,25 @@ impl Workbench {
         }
     }
 
-    // shortcut: Ignore is not undoable; upstream pushes it on the result's undo stack, which carries text edits only here.
     fn run_merge_action(&mut self, action: MergeAction, cx: &mut Context<Self>) {
         match action {
             MergeAction::SetState(index, state) => self.set_merge_state(index, state, cx),
-            MergeAction::Ignore(index, input) => {
-                if let Some(model) = self.active_merge_model_mut() {
-                    model.set_input_handled(index, input);
-                }
-                cx.notify();
-            }
+            MergeAction::Ignore(index, input) => self.set_merge_input_handled(index, input, cx),
         }
+    }
+
+    /// mergeEditorModel.ts `setInputHandled`: an undo element on the result's stack marks the input handled.
+    fn set_merge_input_handled(&mut self, index: usize, input: Input, cx: &mut Context<Self>) {
+        let Some(merge) = self.editors.active_merge() else { return };
+        let Some(model) = merge.model.as_ref() else { return };
+        let (handled1, handled2) = model.handled[index];
+        if (input == Input::One && handled1) || (input == Input::Two && handled2) {
+            return;
+        }
+        let element = UndoElement::MergeHandled { scheme: merge.result.scheme.clone(), path: merge.result.path.clone(), index, input, handled: true };
+        self.editors.undo_redo.borrow_mut().push("Set Input Handled".into(), element.resources(), files::operations::new_undo_group(), 0, false, element);
+        self.active_merge_model_mut().expect("checked above").set_input_handled(index, input, true);
+        cx.notify();
     }
 
     /// `acceptAll`: every range takes `input` too.
@@ -1085,18 +1103,18 @@ fn merge_args(base: Value, input1: Value, input2: Value, result: Value, detail: 
 
 /// devCommands.ts `promptOpenInitial`: the `resultState` argument, else the user's pick of the current or the initial
 /// result.
-// shortcut: a dialog with both choices stands in for upstream's quick pick; the port has no awaitable quick pick.
 async fn open_initial_result(workbench: &gpui::WeakEntity<Workbench>, cx: &mut gpui::AsyncWindowContext, result_state: Option<&str>) -> bool {
     if let Some(state) = result_state {
         return state == "initial";
     }
-    let answer = workbench.update_in(cx, |workbench, window, cx| match workbench.skip_dialogs {
-        true => None,
-        false => Some(window.prompt(gpui::PromptLevel::Info, "Open the result or the initial result?", None, &["result", "initial result"], cx)),
+    let picked = workbench.update_in(cx, |workbench, window, cx| {
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.set_items(vec![Entry::Item(Item { handle: 0, label: "result".into(), ..Item::default() }), Entry::Item(Item { handle: 1, label: "initial result".into(), ..Item::default() })]);
+        workbench.choose(input, window, cx)
     });
-    match answer {
-        Ok(Some(answer)) => answer.await == Ok(1),
-        _ => false,
+    match picked {
+        Ok(picked) => picked.await == Ok(Ok(json!(1))),
+        Err(_) => false,
     }
 }
 

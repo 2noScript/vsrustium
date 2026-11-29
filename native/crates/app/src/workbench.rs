@@ -947,7 +947,7 @@ impl Workbench {
         workbench.register_color_detector();
         workbench.register_standalone_color_picker();
         workbench.register_inline_completions();
-        workbench.register_language_detection();
+        workbench.register_language_detection(cx);
         workbench.register_rename();
         workbench.register_links();
         workbench.register_linked_editing();
@@ -1174,7 +1174,7 @@ impl Workbench {
         self.close_auxiliary_windows_of_closed_parts(cx);
         self.show_editor_if_hidden(cx);
         self.send_notebook_changes();
-        self.host.send_changes(&self.editors);
+        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
         self.problems_quick_fix_model_opened(cx);
         cx.notify();
     }

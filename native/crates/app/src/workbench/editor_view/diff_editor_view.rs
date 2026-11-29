@@ -257,7 +257,7 @@ impl Workbench {
                 let updated = input.update(original, modified, options);
                 // diffEditorHelper.ts: a diff the algorithm stopped early is announced with each update.
                 quit_early |= updated && input.diff.as_ref().is_some_and(|computed| computed.diff.hit_timeout);
-                input.update_unchanged(original.document().lines.len(), modified.document().lines.len(), self.hide_unchanged_regions());
+                input.update_unchanged(&original.text_model(), &modified.text_model(), self.hide_unchanged_regions());
                 input.inline_now = !side_by_side;
                 let computed = input.diff.as_ref().expect("just computed");
                 let line_height = self.editors.viewport.line_height;

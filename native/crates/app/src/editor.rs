@@ -32,6 +32,8 @@ mod comment;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;
+#[cfg(test)]
+pub(crate) use edit::tests::editor as test_editor;
 pub mod edit_stack;
 pub mod find;
 pub mod folding;
@@ -742,6 +744,10 @@ pub struct OpenEditor {
     pub word_wrap: word_wrap::WordWrap,
     /// The text this editor injects between the model's chars (inlay hints, color boxes), by position.
     pub injected_text: Vec<injected_text::InjectedText>,
+    /// The `cursorStyle` and `lineNumbers` an extension set with `TextEditor.options` (`codeEditor.updateOptions`),
+    /// in the settings' form; upstream keeps them on the group's code editor, here on the editor of one model.
+    pub cursor_style_override: Option<&'static str>,
+    pub line_numbers_override: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -767,7 +773,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new() };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1136,14 +1142,29 @@ impl EditorGroup {
     /// editor placeholder resolving its file again), and activates it.
     pub fn reload(&mut self, index: usize, document: TextDocument) {
         self.next_model_id += 1;
-        let mut editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
+        let editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
+        self.swap_editor(index, editor);
+        self.activate(index);
+    }
+
+    /// `replaceEditors`: the editor at `index` shows `model`, in the old editor's place in the tabs and the recency order.
+    pub fn replace_model(&mut self, index: usize, model: SharedModel) {
+        self.next_model_id += 1;
+        let editor = OpenEditor::of_model(model, self.editors[index].preview, self.next_model_id);
+        let (old, new) = (self.editors[index].model_id, editor.model_id);
+        let shown = self.recent.first().copied();
+        self.recent.iter_mut().filter(|id| **id == old).for_each(|id| *id = new);
+        self.swap_editor(index, editor);
+        self.shown_model_changed(shown);
+    }
+
+    fn swap_editor(&mut self, index: usize, mut editor: OpenEditor) {
         editor.sticky = self.editors[index].sticky;
         self.restore_view_state(&mut editor);
         let replaced = std::mem::replace(&mut self.editors[index], editor);
         self.recent.retain(|id| *id != replaced.model_id);
         self.remove_input(&replaced.model_id);
         self.keep_or_dispose(replaced);
-        self.activate(index);
     }
 
     /// Creates a text model with no editor, as `$tryOpenDocument` does; returns its index in `models`.
