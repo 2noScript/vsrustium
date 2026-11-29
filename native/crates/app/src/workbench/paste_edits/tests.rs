@@ -62,6 +62,24 @@ fn without_a_matching_provider_the_paste_is_the_default_one(cx: &mut TestAppCont
     answer(&receiver, "$providePasteEdits", json!([]), cx);
 }
 
+/// inlineProgress.ts `inlineProgressDecoration`: while the providers run past 500 ms, 1em of room at the paste position.
+#[gpui::test]
+fn the_paste_progress_makes_room_for_its_spinner(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, _) = open(cx, "paste-progress", "foo");
+    let metadata = json!({ "supportsPaste": true, "pasteMimeTypes": ["text/plain"], "providedPasteEditKinds": ["markdown.link"] });
+    workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(5), json!("*"), metadata]));
+    cx.write_to_clipboard(ClipboardItem::new_string("bar".into()));
+    run(&workbench, cx, "cursorEnd");
+    run(&workbench, cx, "editor.action.clipboardPasteAction");
+    let room = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text_on(0).iter().map(|injection| (injection.owner, injection.position, injection.columns)).collect::<Vec<_>>());
+    assert_eq!(room(cx), []);
+    cx.executor().advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    assert_eq!(room(cx), [(crate::editor::injected_text::InjectionOwner::InlineProgress, Position::new(0, 3), 1. / super::super::inlay_hints::EDITOR_CHAR_EM)]);
+    answer(&receiver, "$providePasteEdits", json!([]), cx);
+    assert_eq!(room(cx), [], "the room goes with the spinner");
+}
+
 #[test]
 fn yield_to_puts_an_edit_after_the_ones_it_yields_to() {
     let edit = |title: &str, kind: &str, yield_to: Value| paste_edit(Some(1), &json!({ "title": title, "kind": { "value": kind }, "insertText": "", "yieldTo": yield_to }));

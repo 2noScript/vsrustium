@@ -26,7 +26,7 @@ mod debug_commands;
 mod debug_console;
 mod problems_quick_fix;
 mod problems_table;
-mod modal_editor_group;
+pub(crate) mod modal_editor_group;
 mod problems_view;
 mod refactor_preview;
 mod view_containers;
@@ -621,7 +621,7 @@ impl Render for Workbench {
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, editor, window, cx))
             .children(status_bar);
-        let modal_editor = self.keybindings_editor_widget(window, cx).or_else(|| self.settings_editor_widget(window, cx)).or_else(|| self.profiles_editor_widget(window, cx)).or_else(|| self.workspace_trust_editor_widget(window, cx)).or_else(|| self.modal_group_widget(window, cx));
+        let modal_editor = self.profiles_editor_widget(window, cx).or_else(|| self.workspace_trust_editor_widget(window, cx)).or_else(|| self.modal_group_widget(window, cx));
         // The overlays show in the active window of the workbench, this one unless an editor window is.
         let overlays_here = self.auxiliary_windows.active().is_none();
         let quick_input = if overlays_here { self.quick_input_widget(window, cx) } else { None };
@@ -640,6 +640,7 @@ impl Render for Workbench {
             .bg(self.shell_background(window.is_window_active()))
             .text_color(self.color("foreground"))
             .text_size(px(13.))
+            .capture_key_up(cx.listener(|workbench, _: &gpui::KeyUpEvent, _, cx| workbench.reset_keybinding_hold_mode(cx)))
             .child(grid)
             .children(self.debug_toolbar(window, cx))
             .when(self.debug_view.toolbar_drag.is_some(), |root| {
@@ -1146,6 +1147,7 @@ impl Workbench {
         self.drop_closed_search_editors();
         self.drop_closed_playground();
         self.sync_terminal_editors(cx);
+        self.sync_preferences_editors(cx);
         self.load_search_editor_widget();
         self.find_editor_changed();
         self.schedule_keybinding_marks(cx);
@@ -1173,6 +1175,7 @@ impl Workbench {
         self.show_editor_if_hidden(cx);
         self.send_notebook_changes();
         self.host.send_changes(&self.editors);
+        self.problems_quick_fix_model_opened(cx);
         cx.notify();
     }
 
@@ -1627,7 +1630,7 @@ impl Workbench {
     pub(in crate::workbench) fn folder_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> view_panes::ViewPane {
         // explorerViewlet.ts: the empty view shows while `workspaceFolderCount` is 0, in an empty workspace too.
         let Some(tree) = self.folder.as_ref().filter(|tree| !tree.workspace.folders.is_empty()) else {
-            return view_panes::ViewPane { id: view_panes::EMPTY_VIEW, title: "No Folder Opened".into(), description: None, actions: None, show_actions: false, body: self.empty_view(window, cx).into_any_element() };
+            return view_panes::ViewPane { id: view_panes::EMPTY_VIEW, title: "No Folder Opened".into(), description: None, actions: None, draws_more: false, show_actions: false, body: self.empty_view(window, cx).into_any_element() };
         };
         let foreground = self.foreground_or("sideBar.foreground");
         // explorerviewlet.css: in high contrast an explorer item has a 20px line from the row top, 1px above center.
@@ -1838,7 +1841,7 @@ impl Workbench {
         // explorerView.ts `setEditable`: no horizontal scrolling while a name is edited.
         let horizontal = self.horizontal_scrolling(list_scroll::ListId::Explorer) && self.explorer.edit.is_none();
         let explorer_focused = self.explorer.focus.is_focused(window);
-        view_panes::ViewPane { id: view_panes::FILE_VIEW, title: folder_name, description: None, actions: None, show_actions: explorer_focused, body:
+        view_panes::ViewPane { id: view_panes::FILE_VIEW, title: folder_name, description: None, actions: None, draws_more: false, show_actions: explorer_focused, body:
                 div().id("explorer-pane").relative().flex_1().min_h_0().flex().flex_col()
                 .child(
                 div()

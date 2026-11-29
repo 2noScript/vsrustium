@@ -32,21 +32,34 @@ pub(super) enum EditorTarget {
     NewWindow,
 }
 
-/// shortcut: the path is `/{instanceId}` without terminalUri.ts's workspace id segment and title fragment, enough
-/// while nothing reads terminal editor resources back (the editor memento stores the id); add both when something does.
-fn terminal_editor_path(id: u32) -> PathBuf {
-    PathBuf::from(format!("/{id}"))
-}
-
 pub(super) fn terminal_editor_id(editor: &OpenEditor) -> Option<u32> {
     let document = editor.document();
     if document.scheme != TERMINAL_EDITOR_SCHEME {
         return None;
     }
-    document.path.to_str()?.strip_prefix('/')?.parse().ok()
+    instance_id(&document.path)
+}
+
+/// The `{instanceId}` of terminalUri.ts's `/{workspaceId}/{instanceId}`.
+fn instance_id(path: &Path) -> Option<u32> {
+    path.file_name()?.to_str()?.parse().ok()
 }
 
 impl Workbench {
+    /// terminalUri.ts `getTerminalUri` as terminalInstance.ts calls it, before the instance has a title: no fragment.
+    fn terminal_editor_path(&self, id: u32) -> PathBuf {
+        PathBuf::from(format!("/{}/{id}", self.workspace_id()))
+    }
+
+    /// `IWorkspace.id`: the name of the window's backup folder (`Backups/<workspace id>`); without one, an extension
+    /// development window, the workspace's id or `EXTENSION_DEVELOPMENT_EMPTY_WINDOW_WORKSPACE`'s `ext-dev`.
+    fn workspace_id(&self) -> String {
+        if let Some(name) = self.lifecycle.backups.home.as_ref().and_then(|home| home.file_name()) {
+            return name.to_string_lossy().into_owned();
+        }
+        self.workspace().map_or_else(|| "ext-dev".to_owned(), exthost::session::workspace_id)
+    }
+
     pub(super) fn register_terminal_editor_actions(&mut self) {
         self.commands.register("workbench.action.createTerminalEditor", |workbench, _, window, cx| {
             workbench.create_terminal_editor(None, EditorTarget::Active, window, cx);
@@ -119,7 +132,7 @@ impl Workbench {
 
     /// terminalEditorService.ts `openEditor`.
     pub(super) fn open_terminal_editor(&mut self, id: u32, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let path = terminal_editor_path(id);
+        let path = self.terminal_editor_path(id);
         match target {
             EditorTarget::Active => self.leave_locked_group(TERMINAL_EDITOR_SCHEME, &path),
             EditorTarget::SameGroup => {}
@@ -142,7 +155,7 @@ impl Workbench {
 
     /// Closes every editor of `id`'s terminal, as `detachInstance` and the instance's disposal do.
     pub(super) fn close_terminal_editor(&mut self, id: u32, cx: &mut Context<Self>) {
-        let path = terminal_editor_path(id);
+        let path = self.terminal_editor_path(id);
         for group in self.editors.group_ids_mru() {
             self.with_group(group, |workbench| {
                 while let Some(index) = workbench.editors.editors.iter().position(|editor| editor.document().is(TERMINAL_EDITOR_SCHEME, &path)) {
@@ -162,7 +175,7 @@ impl Workbench {
         }
         let others = self.editors.other_groups.iter().flat_map(|group| &group.editors);
         let open: Vec<u32> = self.editors.editors.iter().chain(others).filter_map(terminal_editor_id).collect();
-        self.host.terminal_tabs = open.iter().map(|id| (terminal_editor_path(*id), self.terminal_editor_name(&terminal_editor_path(*id)))).collect();
+        self.host.terminal_tabs = open.iter().map(|id| (self.terminal_editor_path(*id), self.terminal_editor_name(&self.terminal_editor_path(*id)))).collect();
         let closed: Vec<u32> = self.terminal_view.editor_instances.iter().copied().filter(|id| !open.contains(id)).collect();
         let Some(main_window) = self.auxiliary_windows.main_window.filter(|_| !closed.is_empty()) else { return };
         let workbench = cx.entity();
@@ -179,8 +192,7 @@ impl Workbench {
 
     /// `TerminalEditorInput.getName`: the instance's title.
     pub(super) fn terminal_editor_name(&self, path: &Path) -> String {
-        let id = path.to_str().and_then(|path| path.strip_prefix('/')).and_then(|id| id.parse().ok());
-        id.and_then(|id| self.terminal_view.instance(id)).map(|instance| instance.title()).unwrap_or_default()
+        instance_id(path).and_then(|id| self.terminal_view.instance(id)).map(|instance| instance.title()).unwrap_or_default()
     }
 
     /// `TerminalEditorInput.getIcon`: the instance's icon.
@@ -296,7 +308,7 @@ impl Workbench {
         let initial_text = format!("{}{}\r\n", replay["data"].as_str().unwrap_or_default(), format_loud_message_for_terminal("History restored"));
         let id = self.terminal_view.reserve_id();
         self.terminal_view.revives.push(TerminalRevive { id, launch, size, initial_text });
-        Some(TextDocument::from_text(TERMINAL_EDITOR_SCHEME, &terminal_editor_path(id), "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()))
+        Some(TextDocument::from_text(TERMINAL_EDITOR_SCHEME, &self.terminal_editor_path(id), "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()))
     }
 
     /// localTerminalBackend.ts `getTerminalLayoutInfo`: the restored editors' shells start, each after its replayed

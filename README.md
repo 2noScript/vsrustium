@@ -7,31 +7,31 @@ Not a fork of VS Code's TypeScript: this repository holds the port only. Upstrea
 ## Coverage
 
 <!-- coverage:start -->
-Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (591 rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.
+Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (588 rows). Verified means 1:1 with a named check; ported means written, with its open gaps in the same row.
 
 ```mermaid
 pie showData
-    "verified" : 380
-    "ported" : 57
+    "verified" : 385
+    "ported" : 49
     "removed" : 126
     "n/a" : 28
 ```
 
 | area | verified | ported | removed | n/a | verified of in scope |
 |---|---:|---:|---:|---:|---|
-| workbench contribution | 48 | 24 | 30 | 3 | `█████████████░░░░░░░ 67%` |
-| src/vs/platform | 65 | 4 | 30 | 13 | `███████████████████░ 94%` |
+| workbench contribution | 48 | 23 | 30 | 3 | `██████████████░░░░░░ 68%` |
+| src/vs/platform | 66 | 3 | 30 | 13 | `███████████████████░ 96%` |
 | built-in extension | 89 | 0 | 6 | 0 | `████████████████████ 100%` |
 | MainThread* shape (Rust side) | 56 | 3 | 30 | 0 | `███████████████████░ 95%` |
 | workbench service | 58 | 7 | 23 | 7 | `██████████████████░░ 89%` |
-| src/vs/editor/contrib | 41 | 15 | 2 | 1 | `███████████████░░░░░ 73%` |
-| workbench part | 10 | 2 | 2 | 0 | `█████████████████░░░ 83%` |
+| src/vs/editor/contrib | 45 | 10 | 2 | 1 | `████████████████░░░░ 82%` |
+| workbench part | 10 | 1 | 2 | 0 | `██████████████████░░ 91%` |
 | extension host seam | 7 | 0 | 0 | 0 | `████████████████████ 100%` |
 | cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **380** | **57** | **126** | **28** | `█████████████████░░░ 87%` |
+| **all** | **385** | **49** | **126** | **28** | `██████████████████░░ 89%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.

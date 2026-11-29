@@ -138,7 +138,7 @@ impl HostSync {
     pub fn send_changes(&mut self, group: &EditorGroup) {
         // An editor placeholder resolved no text model (textFileEditor.ts `handleSetInputError`).
         let is_entry = |editor: &&OpenEditor| {
-            matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME) || editor.document().open_error.is_some()
+            matches!(editor.document().scheme.as_str(), DIFF_EDITOR_SCHEME | MULTI_DIFF_EDITOR_SCHEME | crate::merge_editor::MERGE_EDITOR_SCHEME | NOTEBOOK_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME | crate::workbench::modal_editor_group::PREFERENCES_EDITOR_SCHEME) || editor.document().open_error.is_some()
         };
         let is_text = |editor: &&OpenEditor| !self.webview_tabs.contains_key(&editor.document().path) && !is_entry(editor) && !is_comment_input(editor);
         // A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts).

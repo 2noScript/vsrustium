@@ -97,3 +97,62 @@ fn open_default_keybindings_opens_keybindings_json_beside_the_defaults(cx: &mut 
         assert_eq!(defaults[active.unwrap()].document().path, Path::new("//defaultsettings/keybindings.json"));
     });
 }
+
+fn preferences_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-modal-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
+    let keybindings = dir.join("keybindings.json");
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings);
+        workbench
+    });
+    (workbench, cx, dir)
+}
+
+fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut gpui::VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+    cx.run_until_parked();
+}
+
+/// preferencesService.ts opens settings.json in the modal group the Settings editor is in: closing the file shows the
+/// Settings editor again with the focus, and the part closes with its last editor.
+#[gpui::test]
+fn settings_json_joins_the_settings_editor_in_the_modal_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "settings");
+    run(&workbench, "workbench.action.openSettings2", cx);
+    assert!(cx.debug_bounds("settings-sash").is_some());
+    run(&workbench, "workbench.action.openSettingsJson", cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("settings.json")));
+    assert!(cx.debug_bounds("settings-sash").is_none());
+
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-sash").is_some(), "the Settings editor shows again");
+    workbench.update_in(cx, |workbench, window, _| assert!(workbench.settings_editor.search_focus.is_focused(window)));
+
+    run(&workbench, "workbench.action.closeModalEditor", cx);
+    assert!(cx.debug_bounds("settings-sash").is_none());
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open() && !workbench.settings_editor.open));
+}
+
+/// The Keyboard Shortcuts and Settings editors share the modal group: opening one keeps the other behind it.
+#[gpui::test]
+fn the_settings_editor_joins_the_keyboard_shortcuts_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, _dir) = preferences_window(cx, "keybindings");
+    run(&workbench, "workbench.action.openGlobalKeybindings", cx);
+    run(&workbench, "workbench.action.openSettings2", cx);
+    assert!(cx.debug_bounds("settings-sash").is_some());
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-sash").is_none());
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.keybindings_editor.open && !workbench.settings_editor.open);
+        assert!(workbench.keybindings_editor.search_focus.is_focused(window));
+    });
+}

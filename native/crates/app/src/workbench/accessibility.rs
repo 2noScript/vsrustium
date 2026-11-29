@@ -58,12 +58,19 @@ impl AccessibilityState {
     }
 }
 
-/// A `TextProperty`: its line signal, its position signal, and the marker severity it looks for (none for folding).
+/// A `TextProperty`: its line signal, its position signal, and what it looks for.
 #[derive(Clone, Copy)]
 struct TextProperty {
     line_signal: &'static str,
     position_signal: Option<&'static str>,
-    severity: Option<u8>,
+    source: TextPropertySource,
+}
+
+#[derive(Clone, Copy)]
+enum TextPropertySource {
+    Marker(u8),
+    FoldedArea,
+    Breakpoint,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,12 +79,12 @@ enum SignalMode {
     Position,
 }
 
-/// `MarkerTextProperty` for errors and warnings and `FoldedAreaTextProperty`, in upstream's order. shortcut:
-/// `BreakpointTextProperty` waits for the debugger's breakpoints (milestone 16).
-const TEXT_PROPERTIES: [TextProperty; 3] = [
-    TextProperty { line_signal: "accessibility.signals.lineHasError", position_signal: Some("accessibility.signals.positionHasError"), severity: Some(ERROR) },
-    TextProperty { line_signal: "accessibility.signals.lineHasWarning", position_signal: Some("accessibility.signals.positionHasWarning"), severity: Some(WARNING) },
-    TextProperty { line_signal: "accessibility.signals.lineHasFoldedArea", position_signal: None, severity: None },
+/// `MarkerTextProperty` for errors and warnings, `FoldedAreaTextProperty` and `BreakpointTextProperty`, in upstream's order.
+const TEXT_PROPERTIES: [TextProperty; 4] = [
+    TextProperty { line_signal: "accessibility.signals.lineHasError", position_signal: Some("accessibility.signals.positionHasError"), source: TextPropertySource::Marker(ERROR) },
+    TextProperty { line_signal: "accessibility.signals.lineHasWarning", position_signal: Some("accessibility.signals.positionHasWarning"), source: TextPropertySource::Marker(WARNING) },
+    TextProperty { line_signal: "accessibility.signals.lineHasFoldedArea", position_signal: None, source: TextPropertySource::FoldedArea },
+    TextProperty { line_signal: "accessibility.signals.lineHasBreakpoint", position_signal: None, source: TextPropertySource::Breakpoint },
 ];
 
 impl Workbench {
@@ -387,11 +394,15 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return false };
         let position = editor.selections[0].head;
         let (line_number, column) = (position.line + 1, position.column + 1);
-        let Some(severity) = property.severity else {
-            let folding = &editor.folding;
-            return mode == SignalMode::Line && folding.region_at_line(line_number).is_some_and(|index| folding.regions.is_collapsed(index) && folding.regions.get(index).start == line_number);
-        };
         let resource = crate::editor::uri_string(&editor.document().scheme, &editor.document().path);
+        let severity = match property.source {
+            TextPropertySource::Marker(severity) => severity,
+            TextPropertySource::FoldedArea => {
+                let folding = &editor.folding;
+                return mode == SignalMode::Line && folding.region_at_line(line_number).is_some_and(|index| folding.regions.is_collapsed(index) && folding.regions.get(index).start == line_number);
+            }
+            TextPropertySource::Breakpoint => return mode == SignalMode::Line && self.debug.model.breakpoints_in(&resource).any(|breakpoint| breakpoint.line_number() as usize == line_number),
+        };
         self.diagnostics.service.read(ReadOptions { resource: Some(&resource), ..ReadOptions::default() }).iter().any(|marker| {
             let on_line = marker.severity == severity && marker.start_line <= line_number && line_number <= marker.end_line;
             match mode {
@@ -725,7 +736,7 @@ mod tests {
             workbench.watch_editor_focus(window, cx);
             let mut settings = workbench.settings.lock().unwrap();
             settings.update_value_derived("editor.accessibilitySupport", Some(&json!("on"))).unwrap();
-            for key in ["lineHasError", "positionHasError", "lineHasWarning", "positionHasWarning"] {
+            for key in ["lineHasError", "positionHasError", "lineHasWarning", "positionHasWarning", "lineHasBreakpoint"] {
                 settings.update_value_derived(&format!("accessibility.signals.{key}"), Some(&json!({ "sound": "off", "announcement": "auto" }))).unwrap();
             }
             drop(settings);
@@ -757,6 +768,15 @@ mod tests {
         // A warning appearing at the cursor plays its position signal, which also stands for the line's.
         set_markers(vec![marker(ERROR, 5, 6), marker(WARNING, 1, 2)], cx);
         assert_eq!(alert(cx).unwrap(), ("Warning".to_owned(), count + 2));
+        // BreakpointTextProperty: a breakpoint set on the cursor's line plays its line signal.
+        workbench.update(cx, |workbench, cx| {
+            let uri = workbench.editors.active().unwrap().document().uri();
+            let change = workbench.debug.model.add_breakpoints(&uri, vec![crate::debug::BreakpointData::at(2)]);
+            workbench.breakpoints_changed(change, false, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(alert(cx).unwrap(), ("Breakpoint".to_owned(), count + 3));
 
         // gotoErrorWidget.ts `MessageWidget.update`: the marker reaches the polite live region.
         set_markers(vec![marker(ERROR, 5, 6)], cx);

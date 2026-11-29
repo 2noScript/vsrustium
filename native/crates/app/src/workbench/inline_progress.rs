@@ -1,6 +1,5 @@
 //! inlineProgress.ts `InlineProgressManager`: a spinner at a model position while an operation runs past 500 ms; a
-//! click cancels it. shortcut: the widget draws over the text, where upstream's `after` decoration also makes 1em of
-//! room for it; upgrade with an injected text owner.
+//! click cancels it; its `after` decoration makes 1em of room for it as injected text.
 
 use std::time::Duration;
 
@@ -8,6 +7,8 @@ use gpui::{Animation, AnimationExt, AnyElement, Context, MouseButton, Task, Tran
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
+use super::inlay_hints::EDITOR_CHAR_EM;
+use crate::editor::injected_text::{InjectedText, InjectionOwner};
 use crate::editor::{OpenEditor, Position};
 
 /// `_showDelay`.
@@ -24,22 +25,29 @@ pub(super) struct InlineProgress {
 impl Workbench {
     /// `showWhile`: the spinner shows after the delay until `clear_inline_progress`.
     pub(super) fn show_inline_progress(&mut self, model_id: u32, position: Position, title: String, cx: &mut Context<Self>) {
+        self.clear_inline_progress(cx);
         let timer = cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(SHOW_DELAY).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                if let Some(progress) = workbench.paste_edits.progress.as_mut() {
-                    progress.shown = true;
-                    cx.notify();
+                let Some(progress) = workbench.paste_edits.progress.as_mut() else { return };
+                progress.shown = true;
+                // `inlineProgressDecoration`: `widthInEm: 1`, NeverGrowsWhenTypingAtEdges.
+                let room = InjectedText { position: progress.position, columns: 1. / EDITOR_CHAR_EM, owner: InjectionOwner::InlineProgress, id: 0, at_range_start: true };
+                if let Some(editor) = workbench.editors.code_editor_mut(progress.model_id) {
+                    editor.set_injected_text(InjectionOwner::InlineProgress, vec![room]);
                 }
+                cx.notify();
             });
         });
         self.paste_edits.progress = Some(InlineProgress { model_id, position, title, shown: false, _timer: timer });
     }
 
     pub(super) fn clear_inline_progress(&mut self, cx: &mut Context<Self>) {
-        if self.paste_edits.progress.take().is_some_and(|progress| progress.shown) {
-            cx.notify();
+        let Some(progress) = self.paste_edits.progress.take().filter(|progress| progress.shown) else { return };
+        if let Some(editor) = self.editors.code_editor_mut(progress.model_id) {
+            editor.set_injected_text(InjectionOwner::InlineProgress, Vec::new());
         }
+        cx.notify();
     }
 
     /// `InlineProgressWidget`: the `loading~spin` codicon at 80% size in a box 0.8 lines wide, `x` while hovered.

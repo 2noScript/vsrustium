@@ -270,6 +270,9 @@ pub(super) struct ViewPane {
     pub description: Option<String>,
     /// The `view/title` actions, shown while the expanded pane is hovered (paneview.css).
     pub actions: Option<AnyElement>,
+    /// Whether `actions` end with the view's own "..." (its secondary actions), which takes the Views submenu while
+    /// the view is merged with its container.
+    pub draws_more: bool,
     /// Whether the expanded pane's actions show without a hover: focus in its body (paneview.css `:focus-within`) or
     /// `ViewPaneShowActions.WhenExpanded`.
     pub show_actions: bool,
@@ -507,9 +510,7 @@ impl Workbench {
                 pane_title if pane_title == title => title.to_string(),
                 pane_title => format!("{title}: {pane_title}"),
             };
-            // shortcut: a view with its own actions keeps only its "..." (panecomposite.ts puts the Views submenu before
-            // the view's secondary actions); merge the menus when a merged view's Views submenu has an enabled toggle.
-            let more = pane.actions.is_none().then(|| self.container_title_more(container, id, cx));
+            let more = (!pane.draws_more && self.has_view_toggle(container.key())).then(|| self.container_title_more(container, id, cx));
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
             let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, Default::default(), div().flex().flex_none().child(actions), cx))).children(more);
             // The title's actions are the tab stop before the view's content.

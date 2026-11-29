@@ -41,3 +41,36 @@ fn a_view_with_hidden_visibility_stays_out_until_toggled_from_the_views_submenu(
         assert_eq!(stored.as_deref(), Some(r#"[{"id":"npm","isHidden":false}]"#));
     });
 }
+
+/// panecomposite.ts `getSecondaryActions`: the container's "..." with only the Views submenu lists its toggles flat.
+#[gpui::test]
+fn a_merged_view_without_actions_lists_the_view_toggles_flat(cx: &mut TestAppContext) {
+    use crate::workbench::view_panes::{EMPTY_VIEW, OUTLINE_VIEW, TIMELINE_VIEW};
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.toggle_view_visibility("explorer", OUTLINE_VIEW, cx);
+        workbench.toggle_view_visibility("explorer", TIMELINE_VIEW, cx);
+        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.panes(crate::workbench::view_panes::PaneContainer::Explorer).view.as_ref().unwrap().ids(), [EMPTY_VIEW]);
+        let more = workbench.action_bar_focus(EMPTY_VIEW, "more", cx);
+        assert!(workbench.drawn_action_bar_items(EMPTY_VIEW).contains(&more), "the container's \"...\" draws");
+        window.focus(&more, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].actions.clone());
+    let titles: Vec<(String, bool)> = menu.iter().filter_map(|action| match action {
+        MenuAction::Command { title, checked, .. } => Some((title.clone(), *checked)),
+        _ => None,
+    }).collect();
+    assert_eq!(titles.len(), menu.len(), "no Views submenu: {menu:?}");
+    assert!(titles.contains(&("Outline".to_string(), false)), "{titles:?}");
+}
