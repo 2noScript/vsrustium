@@ -139,7 +139,6 @@ Class 3:
 - [ ] webview.rs:398 non-file resources (workbench/contrib/webview) M
 - [ ] output.rs:265 logger group and `when` (workbench/services/output) M
 - [ ] snippets.rs:29 SnippetBodyInsights (workbench/contrib/snippets) M
-- [ ] main_thread_commands.rs:111 two MainThreadUrls modules, cleanup (MainThreadUrls) S
 - [ ] output/filter.rs:100 hidden areas (workbench/contrib/output) M: last, after the editor audit lands hidden areas; report if it never does
 
 

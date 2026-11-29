@@ -24,12 +24,12 @@ const BUFFER_LIFETIME: Duration = Duration::from_secs(5 * 60);
 #[derive(Default)]
 pub struct Urls {
     pub openers: Vec<UriOpener>,
-    handlers: Vec<UriHandler>,
+    pub(super) handlers: Vec<UriHandler>,
     /// Urls for extensions that were activated to register their handler.
     buffer: Vec<(String, Instant, Uri)>,
 }
 
-struct UriHandler {
+pub(super) struct UriHandler {
     handle: u64,
     /// `ExtensionIdentifier.toKey`.
     extension: String,
@@ -282,6 +282,27 @@ mod tests {
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
         assert_eq!(opened, Some((file, 1)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_webview_link_reaches_the_handler_the_extension_registered(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-webview-url-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.register_uri_handler(7, "Pub.Ext", "Pub Ext");
+            workbench.confirm_extension("pub.ext");
+            workbench.open_webview_link(&format!("{URL_PROTOCOL}://pub.ext/callback?code=1"), &json!(false), window, cx);
+        });
+        cx.run_until_parked();
+        let handled: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$handleExternalUri").map(|message| message.args[0].clone()).collect();
+        assert_eq!(handled, [json!(7)]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
