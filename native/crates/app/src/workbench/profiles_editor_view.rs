@@ -98,24 +98,34 @@ impl Workbench {
         self.register_icon_select_box_commands();
     }
 
+    /// userDataProfilesEditor.ts `UserDataProfilesEditorInput` is `RequiresModal`: it opens in the modal group.
     pub(super) fn open_profiles_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_preferences_editors(cx);
-        let editor = &mut self.user_data_profiles.editor;
-        if editor.open {
-            return;
+        self.open_preferences_editor(super::modal_editor_group::PROFILES_EDITOR_PATH, window, cx);
+        if !self.user_data_profiles.editor.open {
+            let current = self.user_data_profiles.state.as_ref().map(|state| state.current.clone());
+            let editor = &mut self.user_data_profiles.editor;
+            editor.open = true;
+            editor.selected = current.as_ref().map(|profile| profile.id.clone());
+            editor.name = InputBox::new(current.map(|profile| profile.name).unwrap_or_default());
+            editor.focus.get_or_insert_with(|| cx.focus_handle());
+            editor.name_focus.get_or_insert_with(|| cx.focus_handle());
         }
-        editor.open = true;
-        let current = self.user_data_profiles.state.as_ref().map(|state| state.current.clone());
-        let editor = &mut self.user_data_profiles.editor;
-        editor.selected = current.as_ref().map(|profile| profile.id.clone());
-        editor.name = InputBox::new(current.map(|profile| profile.name).unwrap_or_default());
-        let focus = editor.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        editor.name_focus.get_or_insert_with(|| cx.focus_handle());
+        self.focus_profiles_editor(window, cx);
+    }
+
+    pub(super) fn focus_profiles_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.user_data_profiles.editor.focus.clone().expect("the editor is open");
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    pub(super) fn close_profiles_editor(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn profiles_editor_focused(&self, window: &Window) -> bool {
+        let editor = &self.user_data_profiles.editor;
+        editor.open && [&editor.focus, &editor.name_focus].into_iter().flatten().any(|focus| focus.is_focused(window))
+    }
+
+    /// `EditorInput.dispose`: the editor closed in every group.
+    pub(super) fn dispose_profiles_editor(&mut self, cx: &mut Context<Self>) {
         let editor = &mut self.user_data_profiles.editor;
         editor.open = false;
         editor.new_profile = None;
@@ -662,15 +672,21 @@ impl Workbench {
         .detach();
     }
 
-    pub(super) fn profiles_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.user_data_profiles.editor.open {
-            return None;
-        }
-        let header = ModalHeader { icon: "settings", title: "Profiles", json_title: "", json_command: "", resource: None, can_move_to_main: false };
-        let focus = self.user_data_profiles.editor.focus.clone()?;
-        let modal = self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.profiles_editor_pane(width, height, window, cx));
-        let picker = self.icon_select_box_widget(self.user_data_profiles.editor.icon_bounds.get(), window, cx);
-        Some(div().absolute().inset_0().child(modal).children(picker).into_any_element())
+    pub(super) fn profiles_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let header = ModalHeader { icon: "settings", title: "Profiles", json_title: "", json_command: "", resource: None };
+        let focus = self.user_data_profiles.editor.focus.clone().expect("the editor is open");
+        self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.profiles_editor_pane(width, height, window, cx))
+    }
+
+    /// The editor in a group of the editor area, and the focus its part tracks.
+    pub(super) fn profiles_editor_part(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> (FocusHandle, AnyElement) {
+        let focus = self.user_data_profiles.editor.focus.clone().expect("the editor is open");
+        (focus, self.profiles_editor_pane(width, height, window, cx))
+    }
+
+    /// The Icon row's picker, over the editor in the modal part or in a group.
+    pub(super) fn profile_icon_picker(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.icon_select_box_widget(self.user_data_profiles.editor.icon_bounds.get(), window, cx)
     }
 
     fn profiles_editor_pane(&mut self, width: f32, _height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -631,7 +631,8 @@ impl Render for Workbench {
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, editor, window, cx))
             .children(status_bar);
-        let modal_editor = self.profiles_editor_widget(window, cx).or_else(|| self.workspace_trust_editor_widget(window, cx)).or_else(|| self.modal_group_widget(window, cx));
+        let modal_editor = self.modal_group_widget(window, cx);
+        let profile_icon_picker = self.profile_icon_picker(window, cx);
         // The overlays show in the active window of the workbench, this one unless an editor window is.
         let overlays_here = self.auxiliary_windows.active().is_none();
         let quick_input = if overlays_here { self.quick_input_widget(window, cx) } else { None };
@@ -658,6 +659,7 @@ impl Render for Workbench {
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|workbench, _, _, _| workbench.end_debug_toolbar_drag()))
             })
             .children(modal_editor)
+            .children(profile_icon_picker)
             // The quick input lives in the workbench container, inside the window border as the grid.
             .children(quick_input.map(|widget| div().absolute().left(px(inset)).top(px(inset)).child(widget)))
             .children(notifications)

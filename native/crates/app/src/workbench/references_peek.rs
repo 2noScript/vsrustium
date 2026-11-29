@@ -112,7 +112,7 @@ impl Workbench {
 
     /// referencesWidget.ts `isPreviewEditorFocused`: the preview's `hasTextFocus`.
     fn peek_preview_focused(&self, window: &Window) -> bool {
-        self.editor_focus.is_focused(window) && self.editors.active().is_some_and(|editor| editor.peek_preview)
+        self.editor_focus.is_focused(window) && self.editors.active().is_some_and(|editor| editor.peek_preview.is_some())
     }
 
     /// `focusOnReferenceTree`: the preview, if it had the focus, gives it up to the tree.
@@ -120,6 +120,7 @@ impl Workbench {
         if self.editors.zone_editor.take().is_some() {
             self.code_editor_focus_moved();
             self.find_editor_changed();
+            self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
         }
         window.focus(&self.references_peek.tree_focus, cx);
         cx.notify();
@@ -214,6 +215,7 @@ impl Workbench {
         }
         self.drop_code_editor(preview.model_id);
         self.find_editor_changed();
+        self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
     }
 
     fn focused_reference_row(&self) -> Option<usize> {
@@ -236,6 +238,7 @@ impl Workbench {
             self.read_peek_document(&location.uri, &location.resource, &mut documents);
             self.references_peek.widget.as_mut().expect("checked above").documents = documents;
             self.show_peek_preview(reference, body_height);
+            self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
         }
         let rows = self.peek_rows();
         let widget = self.references_peek.widget.as_mut().expect("checked above");
@@ -261,6 +264,7 @@ impl Workbench {
         self.editors.show_in_peek_editor(&scheme, &path, || TextDocument::from_text("inmemory", std::path::Path::new("/model"), "no preview available", "utf8".into(), Some("plaintext"), languages, &settings.lock().unwrap()));
         let preview = self.editors.peek_editor.as_ref().expect("just shown").model_id;
         let viewport = Viewport { height: body_height, ..self.code_editor_viewport(preview) };
+        self.editors.peek_viewport = viewport;
         let preview = self.editors.peek_editor.as_mut().expect("just shown");
         if !preview.document().is(&scheme, &path) {
             return preview.text_decorations.clear();

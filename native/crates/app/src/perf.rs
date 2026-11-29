@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use crate::notifications::Severity;
+
 /// A mark's name and its time in milliseconds since the epoch, as `PerformanceMark.startTime`.
 pub type Mark = (String, f64);
 
@@ -25,6 +27,9 @@ pub struct Activation {
 static MARKS: Mutex<Vec<Mark>> = Mutex::new(Vec::new());
 static EXT_HOST_MARKS: Mutex<Vec<Mark>> = Mutex::new(Vec::new());
 static ACTIVATIONS: Mutex<Vec<Activation>> = Mutex::new(Vec::new());
+/// `ExtensionStatus.runtimeErrors` as (extension id, `getErrorMessage`) and `messages` as (extension id, severity, message).
+static RUNTIME_ERRORS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static MESSAGES: Mutex<Vec<(String, Severity, String)>> = Mutex::new(Vec::new());
 /// timerService.ts `editorIds`: the editor ids visible once the startup editors were restored.
 static STARTUP_EDITORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -81,6 +86,36 @@ pub fn extension_activated(args: &[Value]) {
 /// `IExtensionsStatus.activationTimes` of the extension.
 pub fn activation(id: &str) -> Option<Activation> {
     ACTIVATIONS.lock().unwrap().iter().find(|activation| activation.id.eq_ignore_ascii_case(id)).cloned()
+}
+
+/// `$onExtensionRuntimeError(extensionId, error)`: `addRuntimeError` with errors.ts `getErrorMessage`.
+pub fn extension_runtime_error(args: &[Value]) {
+    let error = &args[1];
+    let message = match (error["message"].as_str().filter(|message| !message.is_empty()), error["stack"].as_str().filter(|stack| !stack.is_empty())) {
+        (Some(message), _) => message.to_owned(),
+        (None, Some(stack)) => stack.lines().next().unwrap_or_default().to_owned(),
+        (None, None) => "Error".to_owned(),
+    };
+    RUNTIME_ERRORS.lock().unwrap().push((args[0]["value"].as_str().unwrap_or_default().to_owned(), message));
+}
+
+/// `_handleExtensionPointMessage`: an extension point's message about the extension (`ExtensionStatus.addMessage`).
+pub fn extension_point_message(id: &str, severity: Severity, message: String) {
+    let mut messages = MESSAGES.lock().unwrap();
+    // Upstream handles a point once per extension delta; the port reads the snippet files again on every refresh.
+    if !messages.iter().any(|(extension, kind, text)| extension == id && *kind == severity && *text == message) {
+        messages.push((id.to_owned(), severity, message));
+    }
+}
+
+/// `IExtensionsStatus.runtimeErrors` of the extension.
+pub fn runtime_errors(id: &str) -> Vec<String> {
+    RUNTIME_ERRORS.lock().unwrap().iter().filter(|(extension, _)| extension.eq_ignore_ascii_case(id)).map(|(_, error)| error.clone()).collect()
+}
+
+/// `IExtensionsStatus.messages` of the extension.
+pub fn messages(id: &str) -> Vec<(Severity, String)> {
+    MESSAGES.lock().unwrap().iter().filter(|(extension, ..)| extension.eq_ignore_ascii_case(id)).map(|(_, severity, message)| (*severity, message.clone())).collect()
 }
 
 /// perfviewEditor.ts `_addExtensionsTable` rows: eager activations first.

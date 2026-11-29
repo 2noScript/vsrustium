@@ -108,8 +108,6 @@ pub(super) struct ModalHeader {
     pub json_command: &'static str,
     /// A text editor's file icon, name and description, drawn in place of `icon` and `title`.
     pub resource: Option<AnyElement>,
-    /// `EditorPartModalCanMoveToEditorArea`: Open Modal Editor in Main Window is enabled.
-    pub can_move_to_main: bool,
 }
 
 pub struct KeybindingsEditor {
@@ -885,17 +883,20 @@ impl Workbench {
 
     /// The modal editor part: the dimmed window, the dialog with its header, and the Keyboard Shortcuts editor.
     pub(super) fn keybindings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None, can_move_to_main: true };
+        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None };
         let focus = self.keybindings_editor.modal_focus.clone();
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.keybindings_editor_pane(width, height, window, cx).into_any_element())
     }
 
-    /// The Settings or Keyboard Shortcuts editor (`path`) in a group of the editor area, below its tabs.
+    /// The Settings, Keyboard Shortcuts, Profiles or Workspace Trust editor (`path`) in a group of the editor area, below
+    /// its tabs.
     pub(super) fn preferences_group_body(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let size = self.keybindings_editor.group_pane_size.clone();
         let (width, height) = size.get();
         let (focus, pane) = match path.to_str() {
             Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => (self.settings_editor.modal_focus.clone(), self.settings_editor_pane(width, height, window, cx)),
+            Some(super::modal_editor_group::PROFILES_EDITOR_PATH) => self.profiles_editor_part(width, height, window, cx),
+            Some(super::modal_editor_group::WORKSPACE_TRUST_EDITOR_PATH) => self.workspace_trust_editor_part(window, cx),
             _ => (self.keybindings_editor.modal_focus.clone(), self.keybindings_editor_pane(width, height, window, cx).into_any_element()),
         };
         let measure = canvas(
@@ -970,8 +971,6 @@ impl Workbench {
 
     /// `workbench.action.closeModalEditor`: the modal part closes with the editor it shows.
     pub(super) fn close_modal_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_profiles_editor(cx);
-        self.close_workspace_trust_editor(cx);
         self.close_modal_group(window, cx);
     }
 
@@ -1021,11 +1020,7 @@ impl Workbench {
             .when(!header.json_command.is_empty(), |row| {
                 row.child(action("go-to-file", header.json_title, header.json_command)).child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3))
             })
-            .map(|row| match header.can_move_to_main {
-                true => row.child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain")),
-                // shortcut: the Profiles and Workspace Trust editors are no group editors, so they cannot move to the main window; upgrade when they open in the modal group.
-                false => row.child(self.icon("open-in-product", 22., 16., foreground).opacity(0.4)),
-            })
+            .child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain"))
             .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized").ml(px(4.)))
             .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND).ml(px(4.)))
     }
