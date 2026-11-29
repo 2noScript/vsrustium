@@ -8,6 +8,7 @@ use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::debug_task_runner::DebugTasks;
 use super::search_view::SideBarView;
 use crate::commands::Outcome;
 use crate::debug::BreakpointData;
@@ -23,7 +24,7 @@ impl Workbench {
             move |workbench: &mut Workbench, _: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| {
                 let (folder, name) = workbench.selected_launch();
                 let target = name.map_or(Value::Null, Value::String);
-                Outcome::Pending(workbench.start_debugging(folder, target, json!({ "noDebug": no_debug, "startedByUser": true }), window, cx))
+                Outcome::Pending(workbench.start_debugging(folder, target, json!({ "noDebug": no_debug, "startedByUser": true }), DebugTasks::PreLaunch, window, cx))
             }
         };
         self.commands.register("workbench.action.debug.start", start(false));
@@ -52,7 +53,7 @@ impl Workbench {
             let stop = workbench.stop_session(Some(session), false, window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let _ = stop.await;
-                let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.start_debugging(folder, configuration, options, window, cx)));
+                let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.start_debugging(folder, configuration, options, DebugTasks::Restart, window, cx)));
             })
             .detach();
             Outcome::done()
@@ -348,7 +349,7 @@ impl Workbench {
             let _ = this.update_in(cx, |workbench, window, cx| {
                 workbench.debug.selected = Some((folder.clone(), name.clone()));
                 workbench.store_selected_configuration();
-                drop(workbench.start_debugging(folder, json!(name), json!({ "startedByUser": true }), window, cx));
+                drop(workbench.start_debugging(folder, json!(name), json!({ "startedByUser": true }), DebugTasks::PreLaunch, window, cx));
             });
         })
         .detach();

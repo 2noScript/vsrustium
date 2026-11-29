@@ -569,7 +569,7 @@ impl Workbench {
         }
     }
 
-    fn terminate_task(&mut self, task: &Task, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn terminate_task(&mut self, task: &Task, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(terminal) = self.task_terminal(task) {
             self.kill_terminal(terminal, window, cx);
         }
