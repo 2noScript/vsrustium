@@ -618,6 +618,14 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "statusBarItem.warningBackground" => (Darken(&Key("editorWarning.foreground"), 0.4), Darken(&Key("editorWarning.foreground"), 0.4), None),
         "statusBarItem.errorForeground" | "statusBarItem.warningForeground" => (Hex("#FFFFFF"), Hex("#FFFFFF"), Hex("#FFFFFF")),
         "statusBarItem.prominentBackground" => (Hex("#00000080"), Hex("#00000080"), Hex("#00000080")),
+        "statusBarItem.hoverBackground" | "statusBarItem.compactHoverBackground" => (Hex("#FFFFFF1F"), Hex("#0000001F"), Hex("#000000")),
+        "statusBarItem.hoverForeground" => (Key("statusBar.foreground"), Key("statusBar.foreground"), Key("statusBar.foreground")),
+        "statusBarItem.prominentHoverBackground" | "statusBarItem.errorHoverBackground" | "statusBarItem.warningHoverBackground" => {
+            (Key("statusBarItem.hoverBackground"), Key("statusBarItem.hoverBackground"), Key("statusBarItem.hoverBackground"))
+        }
+        "statusBarItem.prominentHoverForeground" | "statusBarItem.errorHoverForeground" | "statusBarItem.warningHoverForeground" => {
+            (Key("statusBarItem.hoverForeground"), Key("statusBarItem.hoverForeground"), Key("statusBarItem.hoverForeground"))
+        }
         "statusBar.noFolderBackground" => (Hex("#68217A"), Hex("#68217A"), None),
         "statusBar.background" => (Hex("#007ACC"), Hex("#007ACC"), None),
         "statusBar.focusBorder" => (Key("statusBar.foreground"), Key("statusBar.foreground"), None),
@@ -1009,6 +1017,10 @@ fn hc_light_default(key: &str) -> ColorValue {
         "statusBarItem.warningBackground" => Hex("#895503"),
         "statusBarItem.errorForeground" | "statusBarItem.warningForeground" => Hex("#FFFFFF"),
         "statusBarItem.prominentBackground" => Hex("#00000080"),
+        "statusBarItem.hoverBackground" | "statusBarItem.compactHoverBackground" => Hex("#FFFFFF"),
+        "statusBarItem.hoverForeground" => Key("statusBar.foreground"),
+        "statusBarItem.prominentHoverBackground" | "statusBarItem.errorHoverBackground" | "statusBarItem.warningHoverBackground" => Key("statusBarItem.hoverBackground"),
+        "statusBarItem.prominentHoverForeground" | "statusBarItem.errorHoverForeground" | "statusBarItem.warningHoverForeground" => Key("statusBarItem.hoverForeground"),
         "statusBar.noFolderForeground" => Key("statusBar.foreground"),
         "focusBorder" => Hex("#006BBD"),
         "editorBracketMatch.background" => Hex("#0000"),

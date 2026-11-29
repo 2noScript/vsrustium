@@ -252,7 +252,7 @@ impl Workbench {
             let separator = if index + 1 < counts.len() { " " } else { "" };
             item = item.child(self.icon(icon, 16., 16., foreground)).child(format!(" {}{separator}", pack_number(*count)));
         }
-        item.child(self.hover_target("status.problems", HoverContent::Text(markers_tooltip(stats)), HoverOptions::status_bar()))
+        self.status_item_hover(item, None).child(self.hover_target("status.problems", HoverContent::Text(markers_tooltip(stats)), HoverOptions::status_bar()))
     }
 }
 

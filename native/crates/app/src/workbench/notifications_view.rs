@@ -937,7 +937,7 @@ impl Workbench {
                 drop(workbench.execute_command(command, Vec::new(), window, cx));
             }))
             .child(self.hover_target("status.notifications", HoverContent::Text(tooltip), HoverOptions::status_bar()));
-        Some(item)
+        Some(self.status_item_hover(item, None))
     }
 
     /// notificationsCommands.ts's `MenuId.TitleBar` bell, shown for the top right position.

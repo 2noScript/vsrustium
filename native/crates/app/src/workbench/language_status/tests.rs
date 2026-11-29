@@ -318,6 +318,37 @@ fn the_pin_shows_its_title_over_the_hover(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("title-tooltip").is_some(), "Add to Status Bar shows");
 }
 
+/// hoverWidget.css `.markdown-hover .hover-contents .codicon` takes the hover's 12px font: the pin's action label is
+/// 12px plus its 3px padding (ref-hover: `.action-label.codicon-pin` 18px wide), and the label's icon 12px.
+#[gpui::test]
+fn the_hover_codicons_take_its_font_size(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "hover-codicons");
+    set(&workbench, cx, 1, status("info", 1, "S", json!("*")));
+    cx.run_until_parked();
+    let (size, label) = workbench.update_in(cx, |workbench, window, cx| (workbench.language_status_hover(window, cx).0, text_width(" info", false, window)));
+    assert_eq!(size.width, 12. + label + RIGHT_PADDING + 18.);
+    let entry = workbench.read_with(cx, |workbench, _| workbench.language_status.bounds.get());
+    cx.simulate_mouse_move(entry.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("language-status-pin-0").expect("the hover's pin").size.width, gpui::px(18.));
+}
+
+/// modernUI statusBar.css: the hovered `{}` stacks the default compactHoverBackground #FFFFFF1F over Dark Modern's
+/// hoverBackground #F1F1F133; on the #181818 status bar the reference shows #5A5A5A.
+#[gpui::test]
+fn hovering_the_compact_pair_marks_the_hovered_entry(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "compact-hover");
+    set(&workbench, cx, 1, status("info", 1, "S", json!("*")));
+    cx.run_until_parked();
+    let entry = workbench.read_with(cx, |workbench, _| workbench.language_status.bounds.get());
+    cx.simulate_mouse_move(entry.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.language_status.compact_hover), Some(ID));
+    let painted = gpui::rgb(0x181818).blend(over(gpui::rgba(0xFFFFFF1F), gpui::rgba(0xF1F1F133)));
+    assert_eq!((painted.r * 255.).round(), 90.);
+}
+
 /// languageStatus.css `wiggle` with the default `ease` timing: halfway through the first keyframe the icon has turned
 /// ease(0.5) of 0.04, not half of it.
 #[test]

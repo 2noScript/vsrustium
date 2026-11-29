@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, AnyElement, Bounds, Context, Pixels, Rgba, Size, Transformation, Window, canvas, div, percentage, prelude::*, px, size, svg};
+use gpui::{Animation, AnimationExt, AnyElement, Bounds, Context, Div, Pixels, Rgba, Size, Stateful, Transformation, Window, canvas, div, percentage, prelude::*, px, size, svg};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -31,8 +31,10 @@ const BUSY: &str = "$(loading~spin)";
 /// base/common/severity.ts.
 const WARNING: u64 = 2;
 const ERROR: u64 = 3;
-/// actionbar.css: a 16px codicon in a 3px padded `.action-label`.
-const PIN_BOX: f32 = 22.;
+/// hoverWidget.css `.markdown-hover .hover-contents .codicon`: codicons in the hover take its font size.
+const CODICON: f32 = super::hover::FONT_SIZE;
+/// actionbar.css: the codicon in a 3px padded `.action-label`.
+const PIN_BOX: f32 = CODICON + 6.;
 /// The hover's 19px line; the pin's box overflows it (ui-pair: rows 20px apart with the border in the reference).
 const ROW_HEIGHT: f32 = super::hover::LINE_HEIGHT;
 /// `.right:not(:empty)`.
@@ -51,6 +53,8 @@ pub(super) struct LanguageStatus {
     /// The serial whose hover already counted as an interaction.
     counted: usize,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The id of the hovered entry of the compact pair: this one or the language entry.
+    compact_hover: Option<&'static str>,
 }
 
 /// `ILanguageStatus`.
@@ -211,6 +215,7 @@ impl Workbench {
         let state = &self.language_status;
         let serial = state.serial;
         let path = self.app_root.join("node_modules/@vscode/codicons/src/icons").join(format!("{}.svg", codicon_file(text)));
+        let foreground = if state.compact_hover == Some(ID) { self.color("statusBarItem.hoverForeground") } else { foreground };
         let icon = svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)).flex_none().text_color(foreground);
         let icon = if text == BUSY {
             // codicon-animations.css: `codicon-modifier-spin` turns once in 1.5s in 30 steps.
@@ -227,8 +232,9 @@ impl Workbench {
         // statusbarpart.css `.compact-right`: `compact: true` next to the language entry; modernUI statusBar.css in
         // compact density: 2px margin and 4px padding.
         let (margin, padding) = if self.compact_density() { self.status_item_spacing() } else { (5., 3.) };
-        let item = div()
-            .id(ID)
+        let item = div().id(ID);
+        let item = self
+            .compact_status_hover(item, ID, cx)
             .relative()
             .h_full()
             .flex_none()
@@ -255,6 +261,30 @@ impl Workbench {
         Some(item.into_any_element())
     }
 
+    /// statusbarPart.ts compact entries: hovering one of the pair gives both `statusBarItem.hoverBackground`; modernUI
+    /// statusBar.css stacks compactHoverBackground on the hovered one and rounds only the pair's outer corners.
+    pub(super) fn compact_status_hover(&self, item: Stateful<Div>, id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        if self.theme.kind.is_high_contrast() {
+            return self.status_item_hover(item, None);
+        }
+        let hover = self.color("statusBarItem.hoverBackground");
+        let item = if id == ID { item.rounded_l(px(4.)) } else { item.rounded_r(px(4.)) };
+        let item = match self.language_status.compact_hover {
+            Some(hovered) if hovered == id => item.bg(over(self.color("statusBarItem.compactHoverBackground"), hover)).text_color(self.color("statusBarItem.hoverForeground")),
+            Some(_) => item.bg(hover),
+            None => item,
+        };
+        item.on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
+            let compact_hover = &mut workbench.language_status.compact_hover;
+            if *hovered {
+                *compact_hover = Some(id);
+            } else if *compact_hover == Some(id) {
+                *compact_hover = None;
+            }
+            cx.notify();
+        }))
+    }
+
     /// The hover's text, for the empty check: the labels.
     pub(super) fn language_status_hover_text(&self) -> String {
         self.language_status.view.combined.iter().map(|status| status.label.as_str()).collect::<Vec<_>>().join("\n")
@@ -274,12 +304,12 @@ impl Workbench {
             let mut element = div().h(px(ROW_HEIGHT)).flex().items_center().when(index + 1 < count, |element| element.border_b_1().border_color(border));
             if let Some((icon, color)) = row.severity {
                 let color = color.map_or(foreground, |key| self.color(key));
-                element = element.child(div().pr(px(8.)).flex_none().child(self.icon(icon, 16., 16., color)));
-                row_width += 16. + 8.;
+                element = element.child(div().pr(px(8.)).flex_none().child(self.icon(icon, CODICON, CODICON, color)));
+                row_width += CODICON + 8.;
             }
-            let mut left = div().flex().items_center().min_w_0().child(self.highlighted_label(&row.label, &[], foreground, 16., foreground));
+            let mut left = div().flex().items_center().min_w_0().child(self.highlighted_label(&row.label, &[], foreground, CODICON, foreground));
             if !row.detail.is_empty() {
-                left = left.child(div().px(px(2.)).opacity(0.6).child("\u{2013}")).child(self.highlighted_label(&row.detail, &[], foreground, 16., foreground));
+                left = left.child(div().px(px(2.)).opacity(0.6).child("\u{2013}")).child(self.highlighted_label(&row.detail, &[], foreground, CODICON, foreground));
                 row_width += text_width("\u{2013}", false, window) + 4. + label_width(&row.detail, window);
             }
             let mut right = div().pl(px(RIGHT_PADDING)).flex().flex_none().items_center();
@@ -306,7 +336,7 @@ impl Workbench {
                 .hover(|pin| pin.bg(toolbar_hover))
                 .debug_selector(move || format!("language-status-pin-{index}"))
                 .tooltip(self.title_tooltip(pin_title.to_owned()))
-                .child(self.icon(icon, 16., 16., foreground))
+                .child(self.icon(icon, CODICON, CODICON, foreground))
                 .on_click(cx.listener(move |workbench, _, window, cx| _ = workbench.execute_command(command, vec![json!(id)], window, cx)));
             right = right.child(pin);
             element = element.child(div().flex_1().min_w_0().flex().justify_between().items_center().child(left).child(right));
@@ -487,7 +517,17 @@ fn linked_text_label(text: &str) -> String {
     label
 }
 
-/// The width of a `$(icon)` label: its text plus 16px per icon.
+/// CSS source-over of two translucent colors.
+fn over(top: Rgba, bottom: Rgba) -> Rgba {
+    let a = top.a + bottom.a * (1. - top.a);
+    if a == 0. {
+        return top;
+    }
+    let channel = |top_channel: f32, bottom_channel: f32| (top_channel * top.a + bottom_channel * bottom.a * (1. - top.a)) / a;
+    Rgba { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b), a }
+}
+
+/// The width of a `$(icon)` label in the hover: its text plus one codicon per icon.
 fn label_width(label: &str, window: &Window) -> f32 {
     let chars: Vec<char> = label.chars().collect();
     let (mut text, mut icons, mut index) = (String::new(), 0, 0);
@@ -500,7 +540,7 @@ fn label_width(label: &str, window: &Window) -> f32 {
         text.push(chars[index]);
         index += 1;
     }
-    text_width(&text, false, window) + 16. * icons as f32
+    text_width(&text, false, window) + CODICON * icons as f32
 }
 
 /// `computeText`.
