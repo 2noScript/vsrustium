@@ -589,6 +589,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.watch_window_close(window, cx);
                 workbench.set_installed_extensions(builtins.clone(), user_extensions.clone_for_profile(), developed.clone(), cx);
                 workbench.set_user_data_profiles(profile, cx);
+                workbench.install_template_extensions(window, cx);
                 workbench.offer_settings_import(window, cx);
                 workbench.start_terminal_host();
                 workbench.watch_editor_focus(window, cx);

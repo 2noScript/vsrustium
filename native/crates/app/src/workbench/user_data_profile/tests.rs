@@ -56,6 +56,27 @@ fn profile_windows_open_in_this_process(cx: &mut TestAppContext) {
     assert!(current.is_transient && current.name == "Temp 1", "{current:?}");
 }
 
+/// extensionsResource.ts `apply` through `installGalleryExtensions`: a template's extensions of two untrusted
+/// publishers ask for trust once, in one dialog that names both.
+#[gpui::test]
+fn template_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
+    profiles_service("template-trust", cx);
+    let gallery_url = crate::workbench::settings_import::tests::two_publisher_gallery();
+    let handle = cx.update(|cx| open_window(WindowRequest::default(), cx));
+    handle
+        .update(cx, |workbench, window, cx| {
+            workbench.gallery_url = gallery_url;
+            let profile_id = workbench.user_data_profiles.state.as_ref().unwrap().current.id.clone();
+            let ids = vec!["redhat.vscode-yaml".to_owned(), "beta.vscode-yaml".to_owned()];
+            cx.global_mut::<UserDataProfilesService>().pending_installs.insert(profile_id, ids);
+            workbench.install_template_extensions(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let messages = handle.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(messages, ["Do you trust publishers \"Red Hat\" and \"Beta\"?"]);
+}
+
 /// userDataProfile.ts `onDidChangeProfiles`: a profile one window creates is in every window's Profiles menus and
 /// commands, and one it removes leaves them.
 #[gpui::test]
