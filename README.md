@@ -11,8 +11,8 @@ Coverage of VS Code 1.147.0, from [port/ledger.md](port/ledger.md) (593 rows). V
 
 ```mermaid
 pie showData
-    "verified" : 377
-    "ported" : 62
+    "verified" : 378
+    "ported" : 61
     "removed" : 126
     "n/a" : 28
 ```
@@ -24,21 +24,28 @@ pie showData
 | built-in extension | 89 | 0 | 6 | 0 | `████████████████████ 100%` |
 | MainThread* shape (Rust side) | 53 | 6 | 30 | 0 | `██████████████████░░ 90%` |
 | workbench service | 59 | 7 | 23 | 7 | `██████████████████░░ 89%` |
-| src/vs/editor/contrib | 40 | 17 | 2 | 1 | `██████████████░░░░░░ 70%` |
+| src/vs/editor/contrib | 41 | 16 | 2 | 1 | `██████████████░░░░░░ 72%` |
 | workbench part | 11 | 1 | 2 | 0 | `██████████████████░░ 92%` |
 | extension host seam | 7 | 0 | 0 | 0 | `████████████████████ 100%` |
 | cross-cutting check | 5 | 0 | 0 | 0 | `████████████████████ 100%` |
 | src/vs/editor | 0 | 2 | 1 | 1 | `░░░░░░░░░░░░░░░░░░░░ 0%` |
 | src/vs/base | 0 | 0 | 2 | 3 | `████████████████████ 100%` |
 | port feature | 1 | 0 | 0 | 0 | `████████████████████ 100%` |
-| **all** | **377** | **62** | **126** | **28** | `█████████████████░░░ 86%` |
+| **all** | **378** | **61** | **126** | **28** | `█████████████████░░░ 86%` |
 <!-- coverage:end -->
 
 `removed` are parts left out by decision: AI features, Microsoft services, telemetry, remote and tunnels ([port/notes.md](port/notes.md)). `n/a` are upstream test infrastructure and the Electron process, IPC and DOM layers the native architecture replaces.
 
 ## Download
 
-Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, for Apple silicon. The app updates itself from there:
+Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, one zip per Mac:
+
+| Mac | file |
+|---|---|
+| Apple silicon (arm64), M1 and later | `VSRustium-<version>-darwin-arm64.zip` |
+| Intel (x64) | `VSRustium-<version>-darwin-x64.zip` |
+
+The app updates itself from there, with the build for its Mac:
 
 | channel | builds | setting |
 |---|---|---|

@@ -176,3 +176,63 @@ fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppC
     assert_eq!(right_matches, 2, "the right editor's widget found the typed dog");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn open_find<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, text).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    (workbench, cx, dir)
+}
+
+/// findWidget.ts: Ctrl+Enter breaks the find input's line (`_onFindInputKeyDown`), the input and the widget grow
+/// (`flexibleHeight`, `_getHeight`), and Up in a multi-line input moves its caret, not through the history.
+#[gpui::test]
+fn the_find_input_takes_several_lines(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open_find(cx, "find-multiline", "ab\ncd\nab\ncd\n");
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("actions.find", vec![], window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("ab");
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.simulate_input("cd");
+    let state = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let find = &workbench.find;
+            (find.controller.state.search_string.clone(), find.controller.state.matches_count, find.find_input.selection, workbench.find_widget_height(), workbench.editors.viewport.top_whitespace)
+        })
+    };
+    assert_eq!(state(cx), ("ab\ncd".into(), 2, (5, 5), 52., 52.));
+    cx.simulate_keystrokes("up");
+    assert_eq!(state(cx).2, (2, 2), "the caret goes to the line above");
+    for _ in 0..7 {
+        cx.simulate_keystrokes("ctrl-enter");
+    }
+    assert_eq!(state(cx).3, 4. + 118. + 2. + 4., "the input stops growing at `flexibleMaxHeight`");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Cmd+E over two lines of a CRLF file: the state keeps the model's "\r\n", the input shows the textarea's "\n"
+/// (`_onStateChanged` sets `textarea.value`).
+#[gpui::test]
+fn the_find_input_shows_a_crlf_seed_with_lf(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open_find(cx, "find-crlf", "ab\r\ncd\r\nab\r\ncd\r\n");
+    let selection = crate::editor::Selection { anchor: crate::editor::Position::new(2, 0), head: crate::editor::Position::new(3, 2) };
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![selection]));
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("actions.findWithSelection", vec![], window, cx));
+    cx.run_until_parked();
+    let find = workbench.read_with(cx, |workbench, _| (workbench.find.controller.state.search_string.clone(), workbench.find.find_input.value.clone()));
+    assert_eq!(find, ("ab\r\ncd".into(), "ab\ncd".into()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
