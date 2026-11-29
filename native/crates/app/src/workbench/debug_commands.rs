@@ -29,6 +29,10 @@ impl Workbench {
         };
         self.commands.register("workbench.action.debug.start", start(false));
         self.commands.register("workbench.action.debug.run", start(true));
+        self.commands.register("debug.startFromConfig", |workbench, args, window, cx| {
+            let config = args.into_iter().next().unwrap_or_default();
+            Outcome::Pending(workbench.start_debugging(None, config, json!({}), DebugTasks::PreLaunch, window, cx))
+        });
         self.commands.register("debug.openView", |workbench, _, _, cx| {
             workbench.show_debug_view(cx);
             Outcome::done()

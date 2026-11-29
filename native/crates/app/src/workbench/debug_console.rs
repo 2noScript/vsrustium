@@ -8,6 +8,7 @@ use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Pixels, Task, Window, 
 use serde_json::json;
 
 use super::Workbench;
+use super::debug_commands::REPL_VIEW_ID;
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::debug::ansi::AnsiColor;
@@ -19,7 +20,6 @@ use crate::input_box::InputBox;
 
 /// debug.ts `DEBUG_PANEL_ID`, the panel container of the Debug Console view.
 pub const DEBUG_PANEL_ID: &str = "workbench.panel.repl";
-const REPL_VIEW_ID: &str = "workbench.panel.repl.view";
 
 /// repl.ts workspace storage keys.
 const HISTORY_STORAGE_KEY: &str = "debug.repl.history";

@@ -76,7 +76,6 @@ Ledger wording:
 - [ ] debug_service.rs session_ended removes the session at once; debugModel.ts `addSession` keeps it inactive until a session with the same configuration starts, so the Debug Console picker still lists it with its output and Clear Console hides it (`sessionsToIgnore`) (contrib/debug) M
 - [ ] Disassembly view (contrib/debug) L
 - [ ] extensionHost launch type (contrib/debug) L
-- [ ] processExplorer: Debug entry (`debug.startFromConfig`) (contrib/processExplorer) S
 - [ ] Debug notes: configurationResolver "not merged", hover/inline values "wait m13", Testing badge "waits m11": likely class 1, prove
 - [ ] testing_service.rs:235 workspace trust prompt (contrib/testing) S
 - [ ] task_service.rs:394 Tasks output channel; :601 `${selectedText}` (contrib/tasks, configurationResolver) S
