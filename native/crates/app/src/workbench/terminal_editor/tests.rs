@@ -369,3 +369,30 @@ fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppC
         assert_eq!(workbench.terminal_view.instance(id).unwrap().launch.ext_host_terminal_id.as_deref(), Some("ext-1"));
     });
 }
+
+/// terminalActions.ts `NewWithProfile` with `{ profileName, location }`: the named profile opens where asked, no
+/// picker; an unknown name is an error.
+#[gpui::test]
+fn new_with_profile_creates_the_named_profile(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let dir = std::env::temp_dir().join(format!("code-gpui-new-with-profile-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let profiles = serde_json::json!({ "Named": { "path": "/bin/cat", "color": "terminal.ansiRed" } });
+        workbench.settings.lock().unwrap().update_value_derived("terminal.integrated.profiles.osx", Some(&profiles)).unwrap();
+
+        let outcome = workbench.execute_command("workbench.action.terminal.newWithProfile", vec![serde_json::json!({ "profileName": "Missing" })], window, cx);
+        assert!(matches!(&outcome, crate::commands::Outcome::Ready(Err(error)) if error.to_string().contains("Could not find terminal profile")));
+
+        workbench.execute_command("workbench.action.terminal.newWithProfile", vec![serde_json::json!({ "profileName": "Named", "location": "editor" })], window, cx);
+        assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Terminal(TerminalInput::Profiles { .. }))).is_none(), "no picker");
+        let id = workbench.active_terminal_editor().expect("location editor opens a terminal editor");
+        let launch = &workbench.terminal_view.instance(id).unwrap().launch;
+        assert_eq!((launch.executable.as_path(), launch.color.as_deref()), (Path::new("/bin/cat"), Some("terminal.ansiRed")));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
