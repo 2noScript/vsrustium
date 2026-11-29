@@ -18,7 +18,7 @@ use crate::diff_editor::unchanged_regions::UnchangedRegion;
 use crate::diff_editor::{ComputedDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
 use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, visible_column};
 use crate::notifications::{Action, Notification, Run, Severity};
-use crate::workbench::host_requests::{range, uri_parts};
+use crate::workbench::host_requests::{selection_range, uri_parts};
 
 /// textDiffEditor.ts `lineDecorationsWidth: '2ch'`, in whole pixels as `EditorIntOption.clampedInt` rounds it.
 pub(crate) fn diff_decorations_width(char_width: f32) -> f32 {
@@ -200,7 +200,7 @@ impl Workbench {
         if !options["selection"].is_null() {
             let viewport = self.editors.viewport;
             let editor = self.editors.active_diff_modified_mut().expect("the diff editor's modified model");
-            let (start, end) = range(editor, &options["selection"]);
+            let (start, end) = selection_range(editor, &options["selection"]);
             editor.move_to(start, false);
             editor.move_to(end, true);
             editor.reveal_range(start, end, VerticalReveal::Center, viewport);

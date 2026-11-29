@@ -479,7 +479,7 @@ impl Workbench {
         if !options["selection"].is_null() {
             let viewport = self.editors.viewport;
             let editor = self.editors.active_mut().expect("just shown");
-            let (start, end) = range(editor, &options["selection"]);
+            let (start, end) = selection_range(editor, &options["selection"]);
             editor.move_to(start, false);
             editor.move_to(end, true);
             // editorOptions.ts applyTextEditorOptions: `TextEditorSelectionRevealType`, the center without one.
@@ -749,6 +749,15 @@ pub(super) fn uri_parts(uri: &Value) -> Result<(&str, PathBuf), Value> {
 pub(super) fn range(editor: &OpenEditor, range: &Value) -> (Position, Position) {
     let start = position(editor, &range["startLineNumber"], &range["startColumn"]);
     let end = position(editor, &range["endLineNumber"], &range["endColumn"]);
+    if end < start { (end, start) } else { (start, end) }
+}
+
+/// editorOptions.ts `applyTextEditorOptions`: a selection without its end is the caret at its start.
+pub(super) fn selection_range(editor: &OpenEditor, selection: &Value) -> (Position, Position) {
+    let start = position(editor, &selection["startLineNumber"], &selection["startColumn"]);
+    let end_line = selection.get("endLineNumber").filter(|line| !line.is_null()).unwrap_or(&selection["startLineNumber"]);
+    let end_column = selection.get("endColumn").filter(|column| !column.is_null()).unwrap_or(&selection["startColumn"]);
+    let end = position(editor, end_line, end_column);
     if end < start { (end, start) } else { (start, end) }
 }
 

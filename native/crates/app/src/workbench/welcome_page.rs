@@ -835,7 +835,7 @@ impl Workbench {
                             .child(name.clone())
                             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                                 workbench.keep_welcome_page(window, cx);
-                                workbench.open_window(vec![openable.clone()], event.modifiers().platform || event.modifiers().control, window, cx);
+                                workbench.open_window(vec![openable.clone()], None, event.modifiers().platform || event.modifiers().control, window, cx);
                             })),
                     )
                     .child(div().flex_1().min_w_0().pl(px(13.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(self.color("descriptionForeground")).child(parent))

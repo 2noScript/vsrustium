@@ -7,8 +7,10 @@ use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;
 
 use super::Workbench;
+use super::command_line::{FileToOpen, FilesToOpen};
 use super::file_dialogs::Pick;
 use super::lifecycle::ShutdownReason;
+use crate::CliProfile;
 use crate::commands::Outcome;
 use crate::dialog;
 use crate::file_dialog::FileDialog;
@@ -92,27 +94,27 @@ impl Workbench {
     /// opens with `forceNewWindow: false`.
     fn pick_and_open(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let picked = self.pick_to_open(pick, cx);
-        // `window.openFoldersInNewWindow`: `on` opens what the dialog picked in a new window, `default` and `off` here.
-        let force_new_window = self.setting("window.openFoldersInNewWindow") == "on";
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(paths) = picked.await else { return };
             if paths.is_empty() {
                 return;
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| {
-                workbench.open_window(paths.into_iter().map(Openable::of).collect(), force_new_window, window, cx);
+                workbench.open_window(paths.into_iter().map(Openable::of).collect(), None, false, window, cx);
             });
         })
         .detach();
         Outcome::done()
     }
 
-    /// windowsMainService.ts `open` from this window: files open as editors here, the first workspace replaces
-    /// this window unless files opened in it too, the others get windows of their own. Paths that do not exist
-    /// show the "Path does not exist" box; returns whether anything opened.
-    pub(super) fn open_window(&mut self, openables: Vec<Openable>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// windowsMainService.ts `open` from this window (`shouldOpenNewWindow`, `doOpen`): without workspaces the files
+    /// open here, or in a new window with `forceNewWindow` or `window.openFilesInNewWindow` `on`. With workspaces the
+    /// files open in the first one's window, which replaces this window unless `forceNewWindow` or
+    /// `window.openFoldersInNewWindow` `on`; the others get windows of their own. `at` is the files' line and column.
+    /// Paths that do not exist show the "Path does not exist" box; returns whether anything opened.
+    pub(super) fn open_window(&mut self, openables: Vec<Openable>, at: Option<(u32, u32)>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut opened = false;
-        let mut files = Vec::new();
+        let mut files = FilesToOpen::default();
         let mut workspaces = Vec::new();
         for openable in openables {
             if !openable.path().exists() {
@@ -122,32 +124,39 @@ impl Workbench {
             }
             opened = true;
             match openable {
-                Openable::File(path) => files.push(path),
+                Openable::File(path) => files.open.push(FileToOpen { path, line: at.map(|at| at.0), column: at.map(|at| at.1) }),
                 Openable::Workspace(path) => workspaces.push(path),
             }
         }
-        // shortcut: a file always opens in this window, even with `forceNewWindow`; open_new_window takes one path.
         if !files.is_empty() {
-            let entries = files.iter().map(|path| recently_opened::entry(RecentKind::File, path, None)).collect();
+            let entries = files.open.iter().map(|file| recently_opened::entry(RecentKind::File, &file.path, None)).collect();
             recently_opened::add(&mut self.shared_storage.lock().unwrap(), entries);
             self.recently_opened_changed(window, cx);
         }
-        let mut reuse_window = !force_new_window && files.is_empty();
-        for path in files {
-            self.open_file(path, true, window, cx);
+        let mut files = Some(files).filter(|files| !files.is_empty());
+        let mut folder_in_new_window = force_new_window || self.setting("window.openFoldersInNewWindow") == "on";
+        let files_in_new_window = force_new_window || self.setting("window.openFilesInNewWindow") == "on";
+        if workspaces.is_empty()
+            && let Some(files) = files.take()
+        {
+            match files_in_new_window {
+                true => super::host::open_command_line_window(None, files, CliProfile::default(), cx),
+                false => self.open_command_line_files(files, None, window, cx),
+            }
         }
         let current = self.workspace_location();
         for path in workspaces {
             // A workspace already open in this window is focused, not opened again.
             if Some(&path) == current.as_ref() {
-                continue;
-            }
-            if reuse_window {
-                reuse_window = false;
-                self.relaunch(ShutdownReason::Load, Some(path), Default::default(), window, cx);
+                if let Some(files) = files.take() {
+                    self.open_command_line_files(files, None, window, cx);
+                }
+            } else if folder_in_new_window {
+                super::host::open_command_line_window(Some(path), files.take().unwrap_or_default(), CliProfile::default(), cx);
             } else {
-                super::host::open_new_window(Some(path), cx);
+                self.relaunch(ShutdownReason::Load, Some(path), files.take().unwrap_or_default(), window, cx);
             }
+            folder_in_new_window = true;
         }
         cx.notify();
         opened
@@ -194,7 +203,7 @@ impl Workbench {
                 let openable = recent_openable(&picks[handle as usize]);
                 let force_new_window = window.modifiers().platform;
                 self.hide_quick_input_by_id(id, window, cx);
-                self.open_window(vec![openable], force_new_window, window, cx);
+                self.open_window(vec![openable], None, force_new_window, window, cx);
             }
             // The button of the window's own workspace only tells it is open here; the others remove their entry.
             Event::TriggerItemButton(handle, _, _) => {
