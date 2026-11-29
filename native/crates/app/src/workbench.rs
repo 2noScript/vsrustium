@@ -53,6 +53,7 @@ mod editor_commands;
 mod editor_menus;
 mod side_by_side_editor;
 mod editor_type_picker;
+mod breadcrumbs;
 mod editor_message;
 pub mod editor_status;
 mod editor_view;
@@ -531,6 +532,7 @@ pub struct Workbench {
     centered_layout: centered_layout::CenteredLayout,
     side_by_side_splits: side_by_side_editor::SideBySideSplits,
     editor_type_picker: editor_type_picker::EditorTypePicker,
+    breadcrumbs: breadcrumbs::Breadcrumbs,
     edit_setting: preferences::edit_setting::EditSetting,
     editor_groups: editor_groups::EditorGroups,
     auxiliary_windows: auxiliary_windows::AuxiliaryWindows,
@@ -879,6 +881,7 @@ impl Workbench {
             centered_layout: Default::default(),
             side_by_side_splits: Default::default(),
             editor_type_picker: Default::default(),
+            breadcrumbs: breadcrumbs::Breadcrumbs::new(cx),
             edit_setting: Default::default(),
             editor_groups: Default::default(),
             auxiliary_windows: Default::default(),
@@ -926,6 +929,7 @@ impl Workbench {
         workbench.register_scroll_locking_commands();
         workbench.register_scm_view_mode_commands();
         workbench.register_merge_editor_commands();
+        workbench.register_breadcrumbs_commands();
         workbench.register_empty_editor_hint_commands();
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();

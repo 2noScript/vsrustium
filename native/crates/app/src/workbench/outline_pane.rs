@@ -355,25 +355,32 @@ impl Workbench {
     /// cursor from the outermost, up to the first filtered one, as (kind, name); none around the cursor in a
     /// non-empty outline is `…` without a kind (breadcrumbsModel.ts `_getOutlineElements`).
     pub(super) fn breadcrumb_symbols(&self, editor: &crate::editor::OpenEditor) -> Vec<(Option<u64>, String)> {
-        let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return Vec::new() };
-        let symbol_path = self.setting("breadcrumbs.symbolPath");
-        if *model_id != editor.model_id || symbol_path == "off" {
-            return Vec::new();
-        }
-        let Some(position) = self.outline_position(editor) else { return Vec::new() };
-        let path = outline.item_enclosing_position(position, None).map(|item| outline.path_to(&item.id).expect("an element of the outline")).unwrap_or_default();
-        let mut symbols: Vec<(Option<u64>, String)> = path
-            .into_iter()
-            .take_while(|element| self.shows_symbol_kind("breadcrumbs", element.symbol.kind))
-            .map(|element| (Some(element.symbol.kind), element.symbol.name.clone()))
-            .collect();
-        if symbols.is_empty() && !outline.groups.is_empty() {
+        let Some((path, outline_is_empty)) = self.breadcrumb_outline_path(editor) else { return Vec::new() };
+        if path.is_empty() && !outline_is_empty {
             return vec![(None, "\u{2026}".into())];
         }
-        if symbol_path == "last" {
-            symbols.drain(..symbols.len().saturating_sub(1));
+        path.into_iter().map(|element| (Some(element.symbol.kind), element.symbol.name.clone())).collect()
+    }
+
+    /// The outline ids of `breadcrumb_symbols`' symbols; the `…` item has none.
+    pub(super) fn breadcrumb_symbol_ids(&self, editor: &crate::editor::OpenEditor) -> Vec<String> {
+        self.breadcrumb_outline_path(editor).map(|(path, _)| path.into_iter().map(|element| element.id.clone()).collect()).unwrap_or_default()
+    }
+
+    /// The breadcrumbs' outline elements and whether the outline is empty; none without an outline of `editor`.
+    fn breadcrumb_outline_path(&self, editor: &crate::editor::OpenEditor) -> Option<(Vec<&crate::outline_model::OutlineElement>, bool)> {
+        let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return None };
+        let symbol_path = self.setting("breadcrumbs.symbolPath");
+        if *model_id != editor.model_id || symbol_path == "off" {
+            return None;
         }
-        symbols
+        let position = self.outline_position(editor)?;
+        let path = outline.item_enclosing_position(position, None).map(|item| outline.path_to(&item.id).expect("an element of the outline")).unwrap_or_default();
+        let mut elements: Vec<_> = path.into_iter().take_while(|element| self.shows_symbol_kind("breadcrumbs", element.symbol.kind)).collect();
+        if symbol_path == "last" {
+            elements.drain(..elements.len().saturating_sub(1));
+        }
+        Some((elements, outline.groups.is_empty()))
     }
 
     /// listWidget.ts `.monaco-list:focus .monaco-list-row.selected .codicon`: `list.activeSelectionIconForeground`,
