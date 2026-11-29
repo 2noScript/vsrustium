@@ -2,7 +2,7 @@
 //! a folder or file, `reload`, a workspace replacing this window's, switching windows, and the window's extension host
 //! ending with it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -218,7 +218,7 @@ impl Workbench {
 /// launchMainService.ts `startOpenWindow` for a second instance's command line: without paths the last active window
 /// comes to the front (the macOS default of `window.openWithoutArgumentsInNewWindow`), or an empty window opens with
 /// `on` or `--new-window`. With paths, windowsMainService.ts `open`: `--add` folders join the last active window,
-/// files open there (or in the first folder's window), folders and workspaces in new windows unless `--reuse-window`,
+/// files open in the window whose folder holds them (`findWindowOnFile`), else there, folders and workspaces in new windows unless `--reuse-window`,
 /// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
 /// `DOCK` context of Finder and the Dock, where files open in a new window too.
 pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, cx: &mut App) {
@@ -276,13 +276,37 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         }
     }
     let Some(files) = files else { return };
-    match last_active.filter(|_| !files_in_new_window) {
+    let file_to_check = files.open.first().map(|file| file.path.as_path()).or(files.diff.first().map(PathBuf::as_path)).or(files.merge.first().map(PathBuf::as_path));
+    let window_on_file = file_to_check.and_then(|file| find_window_on_file(file, cx));
+    match window_on_file.or(last_active).filter(|_| !files_in_new_window) {
         Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
             workbench.open_command_line_files(files, None, window, cx);
             window.activate_window();
         })),
         None => open_command_line_window(None, files, profile, cx),
     }
+}
+
+/// windowsFinder.ts `findWindowOnFile`: the first workspace window with a folder that holds the file, else the single
+/// folder window nearest above it. Paths compare ignoring case (`extUriBiasedIgnorePathCase` on macOS).
+fn find_window_on_file(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>> {
+    let file = PathBuf::from(file.to_string_lossy().to_lowercase());
+    let holds_file = |folder: &Path| file.starts_with(folder.to_string_lossy().to_lowercase());
+    let mut folder_window: Option<(WindowHandle<Workbench>, usize)> = None;
+    for handle in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
+        let Some(workspace) = handle.read(cx).ok().and_then(|workbench| workbench.workspace()) else { continue };
+        let depth = workspace.folders.iter().filter(|folder| holds_file(&folder.path)).map(|folder| folder.path.as_os_str().len()).max();
+        match (&workspace.file, depth) {
+            (_, None) => {}
+            (Some(_), Some(_)) => return Some(handle),
+            (None, Some(depth)) => {
+                if folder_window.is_none_or(|(_, deepest)| depth > deepest) {
+                    folder_window = Some((handle, depth));
+                }
+            }
+        }
+    }
+    folder_window.map(|(handle, _)| handle)
 }
 
 /// windowsMainService.ts `open` with `forceNewWindow`: a folder or `.code-workspace` file opens as a new window's

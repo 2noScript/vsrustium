@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use config::registry::Registry;
@@ -60,4 +60,29 @@ fn switch_window_lists_the_windows_and_closes_one_from_its_row(cx: &mut TestAppC
     let open: Vec<_> = vcx.windows().into_iter().map(|window| window.window_id()).collect();
     assert!(!open.contains(&last_window.window_id()), "the last window closed");
     assert_eq!(open.len(), 2);
+}
+
+/// windowsMainService.ts `open` with `window.openFilesInNewWindow` `off`: a file from the command line or Finder opens
+/// in the window whose folder holds it (`findWindowOnFile`), the nearest folder first, not in the last active window.
+#[gpui::test]
+fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("vsrustium-window-on-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("project/sub")).unwrap();
+    std::fs::write(dir.join("project/top.txt"), "").unwrap();
+    std::fs::write(dir.join("project/sub/deep.txt"), "").unwrap();
+    empty_window(cx);
+    for folder in ["project", "project/sub"] {
+        cx.update(|cx| open_request_window(crate::WindowRequest { workspace: Some(config::workspace::Workspace::open(dir.join(folder))), ..Default::default() }, cx));
+    }
+    let top = dir.join("PROJECT/top.txt").to_string_lossy().into_owned();
+    cx.update(|cx| super::start_open_window(vec![String::new(), top], "/".into(), false, cx));
+    cx.update(|cx| crate::workbench::url_handler::open_system_urls(vec![format!("file://{}", dir.join("project/sub/deep.txt").display())], cx));
+    cx.run_until_parked();
+    let opened: Vec<(Option<PathBuf>, Option<String>)> = cx.update(|cx| {
+        let workbenches = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok());
+        workbenches.map(|workbench| workbench.read(cx)).map(|workbench| (workbench.workspace().map(|workspace| workspace.folders[0].path.clone()), workbench.editors.active().map(|editor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned()))).collect()
+    });
+    assert_eq!(opened, [(None, None), (Some(dir.join("project")), Some("top.txt".into())), (Some(dir.join("project/sub")), Some("deep.txt".into()))]);
+    std::fs::remove_dir_all(dir).unwrap();
 }
