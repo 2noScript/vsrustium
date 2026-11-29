@@ -1165,7 +1165,8 @@ impl OpenEditor {
         drop(model);
         let version = self.text_model().version_id;
         self.seen_version = version;
-        self.refresh_folding_ranges();
+        // folding.ts computes the regions again in its update Delayer (workbench `trigger_folding_model_changed`).
+        self.adjust_selections_to_folds();
     }
 
     /// Replaces `start..end` with `text` in the lines and describes it in the text before it.

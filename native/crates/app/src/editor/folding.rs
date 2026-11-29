@@ -773,6 +773,8 @@ impl FoldingModel {
             range.end = tracked(decoration_end, start, end, new_end, !grows).line + 1;
         }
         self.regions = FoldingRegions::new(ranges);
+        // The view model's hidden areas are decorations too: they move with the edit as the regions do.
+        self.update_hidden();
     }
 }
 
