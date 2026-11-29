@@ -26,6 +26,23 @@ pub(super) const ROW_HEIGHT: f32 = 22.;
 pub(super) const INDENT: f32 = 8.;
 pub(super) const TWISTIE: f32 = 16.;
 
+/// scmViewService.ts `ISCMViewServiceState` but its sort key: the repositories by `getProviderStorageKey` and the
+/// shown ones by their index there.
+struct PreviousState {
+    all: Vec<String>,
+    visible: Vec<i64>,
+}
+
+const VISIBLE_REPOSITORIES_KEY: &str = "scm:view:visibleRepositories";
+
+/// `getProviderStorageKey`.
+fn scm_provider_storage_key(provider: &Provider) -> String {
+    match provider.root_uri.is_null() {
+        true => format!("{}:{}", provider.id, provider.label),
+        false => format!("{}:{}:{}", provider.id, provider.label, crate::debug::uri_string(&provider.root_uri)),
+    }
+}
+
 /// The view's state besides the model.
 pub struct ScmView {
     pub model: Scm,
@@ -58,6 +75,8 @@ pub struct ScmView {
     /// `didFinishLoadingRepositories`, and the debounced `eventuallyFinishLoading` that sets it.
     pub(super) finished_loading: bool,
     finish_loading: Option<gpui::Task<()>>,
+    previous_state: Option<PreviousState>,
+    did_select_repository: bool,
     pub(super) repositories: super::scm_repositories_view::RepositoriesView,
     pub(super) input_histories: super::scm_actions::InputHistories,
 }
@@ -83,6 +102,8 @@ impl ScmView {
             sort_key: None,
             finished_loading: false,
             finish_loading: None,
+            previous_state: None,
+            did_select_repository: false,
             repositories: super::scm_repositories_view::RepositoriesView::new(cx),
             input_histories: Default::default(),
         }
@@ -223,20 +244,92 @@ impl Workbench {
             self.scm.input_models.insert(handle, (scheme.to_string(), path));
             self.editors_changed(cx);
         }
-        // scmViewService.ts `onDidAddRepository`: it shows in `multiple` selection mode or as the first shown one, and
-        // is focused when none is.
-        // shortcut: no `previousState` from `scm:view:visibleRepositories`, port it with the workspace storage restore.
-        if !self.scm_single_selection() || self.scm.visible.is_empty() {
-            self.scm.visible.push(handle);
-        }
+        let focus = self.show_added_scm_repository(handle);
         self.sync_scm_tree_selection();
         self.sync_scm_repository_menus();
         let visible = self.scm.model.provider(handle).is_some_and(|provider| !provider.hidden);
-        if visible && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
+        if focus && visible && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
             self.focus_scm_repository(Some(handle));
         }
         self.restore_scm_input(handle, cx);
         self.load_expanded_scm_artifacts(handle, cx);
+    }
+
+    /// scmViewService.ts `onDidAddRepository`: until repositories finish loading, `previousState` picks the shown ones:
+    /// a repository it lacks shows them all, the first one it showed replaces those shown so far, and once one it
+    /// showed came, one it hid stays hidden. Else it shows in `multiple` selection mode or as the first shown one. False
+    /// when the focus stays as it is.
+    fn show_added_scm_repository(&mut self, handle: u64) -> bool {
+        let single = self.scm_single_selection();
+        if let Some(previous) = self.scm.previous_state.as_ref().filter(|_| !self.scm.finished_loading) {
+            let key = self.scm.model.provider(handle).map(scm_provider_storage_key);
+            match previous.all.iter().position(|stored| Some(stored) == key.as_ref()) {
+                None => {
+                    if !single || self.scm.visible.is_empty() {
+                        self.scm.visible = self.scm_repositories().iter().map(|provider| provider.handle).collect();
+                    }
+                    self.scm.did_select_repository = false;
+                    return false;
+                }
+                Some(index) if !previous.visible.contains(&(index as i64)) => {
+                    if self.scm.did_select_repository {
+                        return false;
+                    }
+                }
+                Some(_) => {
+                    if !self.scm.did_select_repository {
+                        self.scm.visible.clear();
+                        self.scm.focused = None;
+                        self.scm.did_select_repository = true;
+                    }
+                }
+            }
+        }
+        if !single || self.scm.visible.is_empty() {
+            self.scm.visible.push(handle);
+        }
+        true
+    }
+
+    /// `onWillSaveState`, once repositories finished loading: every repository and the shown ones by their index.
+    pub(super) fn store_scm_view_state(&mut self) {
+        if !self.scm.finished_loading {
+            return;
+        }
+        let all: Vec<String> = self.scm_repositories().into_iter().map(scm_provider_storage_key).collect();
+        let visible = self.visible_scm_providers().into_iter().map(|provider| {
+            let key = scm_provider_storage_key(provider);
+            all.iter().position(|stored| *stored == key).map_or(-1, |index| index as i64)
+        });
+        let state = PreviousState { visible: visible.collect(), all };
+        let stored = json!({ "all": state.all, "visible": state.visible, "sortKey": self.scm_repository_sort_key() });
+        self.workspace_storage.lock().unwrap().set(VISIBLE_REPOSITORIES_KEY, stored.to_string());
+        self.scm.previous_state = Some(state);
+    }
+
+    /// The service's constructor: `previousState` with its sort key, in `single` selection mode one shown repository.
+    pub(super) fn restore_scm_view_state(&mut self) {
+        let stored = self.workspace_storage.lock().unwrap().get(VISIBLE_REPOSITORIES_KEY).and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        let Some(stored) = stored else { return };
+        let strings = |key: &str| stored[key].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(String::from)).collect::<Vec<_>>();
+        let mut visible: Vec<i64> = stored["visible"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        if self.scm_single_selection() {
+            visible.truncate(1);
+        }
+        self.scm.sort_key = match stored["sortKey"].as_str() {
+            Some("name") => Some("name"),
+            Some("path") => Some("path"),
+            Some("discoveryTime") => Some("discoveryTime"),
+            _ => None,
+        };
+        self.scm.previous_state = Some(PreviousState { all: strings("all"), visible });
+    }
+
+    /// `extensionService.onWillStop`: the shown repositories are kept for the extension host's next repositories.
+    pub(super) fn scm_extension_host_stopping(&mut self) {
+        self.store_scm_view_state();
+        self.scm.finished_loading = false;
+        self.scm.visible.clear();
     }
 
     /// scmViewService.ts `eventuallyFinishLoading` (`@debounce(5000)`): `didFinishLoadingRepositories` turns true 5 s

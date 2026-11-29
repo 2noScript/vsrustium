@@ -1072,6 +1072,7 @@ impl Workbench {
         cx.on_app_quit(|workbench, _| {
             workbench.store_explorer_view_state();
             workbench.store_scm_repositories_view_state();
+            workbench.store_scm_view_state();
             workbench.store_editor_view_states();
             workbench.save_editor_part_state();
             workbench.persist_terminal_state();
@@ -1082,6 +1083,7 @@ impl Workbench {
         cx.on_release(|workbench, _| {
             workbench.store_explorer_view_state();
             workbench.store_scm_repositories_view_state();
+            workbench.store_scm_view_state();
             workbench.store_editor_view_states();
             workbench.store_editor_resolver_cache();
         })

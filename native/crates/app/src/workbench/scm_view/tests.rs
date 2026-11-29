@@ -303,6 +303,39 @@ fn a_lone_repository_expands_once_repositories_finish_loading(cx: &mut TestAppCo
     answer(&receiver, [("$provideArtifactGroups", groups)]);
 }
 
+/// scmViewService.ts `scm:view:visibleRepositories`: stored once repositories finish loading, it picks the shown
+/// repositories of the next ones until they finish loading again; a repository it lacks shows them all.
+#[gpui::test]
+fn the_shown_repositories_come_back_with_their_sort_key(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-visible-repositories", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    let roots = [(0, "/w/alpha"), (1, "/w/beta"), (2, "/w/gamma")];
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root) in roots {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        workbench.click_scm_tree_row("repo:1", Default::default());
+        drop(workbench.execute_command("workbench.scm.action.repositories.setSortKey.name", vec![], window, cx));
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.scm_extension_host_stopping();
+        let stored: Value = serde_json::from_str(workbench.workspace_storage.lock().unwrap().get("scm:view:visibleRepositories").unwrap()).unwrap();
+        assert_eq!(stored, json!({ "all": ["git:Git:file:///w/alpha", "git:Git:file:///w/beta", "git:Git:file:///w/gamma"], "visible": [1], "sortKey": "name" }));
+        workbench.scm.model = Default::default();
+        workbench.scm.sort_key = None;
+        workbench.scm.previous_state = None;
+        workbench.restore_scm_view_state();
+        assert_eq!(workbench.scm_repository_sort_key(), "name");
+        for (handle, root) in roots.map(|(handle, root)| (handle + 10, root)) {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+        assert_eq!((shown(workbench), workbench.scm.focused), (vec![11], Some(11)));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(13, "/w/delta", false), window, cx));
+        assert_eq!(shown(workbench), [10, 11, 13, 12], "by name: alpha, beta, delta, gamma");
+    });
+}
+
 /// scmRepositoriesViewPane.ts `RepositoryTreeDataSource` in explorer mode: a repository expands into its artifact groups
 /// and a group with folders into a `ResourceTree` of its artifacts, single-child folders compressed; MainThreadSCM
 /// `$onDidChangeArtifacts` asks the expanded repository and groups again.

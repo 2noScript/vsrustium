@@ -50,6 +50,7 @@ impl Workbench {
         // MainThreadLanguageFeatures, MainThreadSCM, MainThreadWebview*, MainThreadUrls, MainThreadUriOpeners.
         self.language_features = Default::default();
         self.folding_providers = Default::default();
+        self.scm_extension_host_stopping();
         self.scm.model = Default::default();
         self.webview_views = Default::default();
         self.urls.handlers.clear();
