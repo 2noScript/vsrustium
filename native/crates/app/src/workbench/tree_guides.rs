@@ -178,6 +178,8 @@ impl Workbench {
                 tree.set_selection(&row.path);
                 window.focus(&self.explorer.focus.clone(), cx);
             }
+            // A notebook outline's selection is its active cell's entry; the press scrolls and focuses the tree.
+            ListId::Outline if self.active_notebook_editor().is_some() => window.focus(&self.outline_pane.focus.clone(), cx),
             ListId::Outline => {
                 let Some(id) = self.outline_shown_rows().into_iter().nth(index).map(|(id, _)| id) else { return };
                 self.outline_pane.focused = Some(id.clone());
@@ -198,7 +200,7 @@ impl Workbench {
     pub(super) fn tree_depths(&self, list: ListId) -> Vec<usize> {
         match list {
             ListId::Explorer => self.folder.as_ref().map(|tree| tree.rows().iter().map(|row| row.depth).collect()).unwrap_or_default(),
-            ListId::Outline => self.outline_shown_rows().into_iter().map(|(_, depth)| depth).collect(),
+            ListId::Outline => self.notebook_outline_depths().unwrap_or_else(|| self.outline_shown_rows().into_iter().map(|(_, depth)| depth).collect()),
             ListId::Search => self.search.rows(&self.search_folders(), Some(&self.collapse_results())).iter().map(|row| row.depth).collect(),
             ListId::KeybindingsTable | ListId::SettingsTree | ListId::EditorTabs { .. } | ListId::Notebook(_) | ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::ParameterHints => Vec::new(),
         }
