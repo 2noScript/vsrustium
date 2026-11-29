@@ -331,7 +331,7 @@ impl Workbench {
         }
         let body = div().id("scm-graph-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&graph.scroll).children(rows).into_any_element();
         // scmHistoryViewPane.ts `ViewPaneShowActions.WhenExpanded`: the actions show while the pane is expanded.
-        ViewPane { id: SCM_HISTORY_VIEW, title: "Graph".into(), description: None, actions: Some(self.scm_graph_title_actions(provider, window, cx).into_any_element()), show_actions: true, body }
+        ViewPane { id: SCM_HISTORY_VIEW, title: "Graph".into(), description: None, actions: Some(self.scm_graph_title_actions(provider, window, cx).into_any_element()), draws_more: true, show_actions: true, body }
     }
 
     /// `HistoryItemRenderer.renderElement`: the graph, the subject with the author as description, the badges.

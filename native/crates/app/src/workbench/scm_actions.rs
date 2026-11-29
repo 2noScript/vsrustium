@@ -15,7 +15,7 @@ use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::scm_graph_view::{RefsFilter, refs_filter_label};
 use super::search_view::SideBarView;
-use super::view_panes::SCM_HISTORY_VIEW;
+use super::view_panes::{SCM_CHANGES_VIEW, SCM_HISTORY_VIEW};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::menus::{CommandIcon, Entry, MenuAction, MenuId, MenuItem, Toggled, menu_actions};
@@ -411,12 +411,12 @@ impl Workbench {
 
     /// The view title's `...`: `MenuId.SCMTitle` but its navigation group, with the view's args.
     pub(super) fn scm_more_actions(&self, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        self.more_actions_button("scm-title-more", MenuId::ScmTitle, context, args, foreground, cx)
+        self.more_actions_button("scm-title-more", SCM_CHANGES_VIEW, MenuId::ScmTitle, context, args, foreground, cx)
     }
 
-    /// A toolbar's "More Actions..." button: the menu's actions outside `navigation`, submenus inline between
-    /// separators since the context menu draws no submenus.
-    fn more_actions_button(&self, id: &'static str, menu: MenuId, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    /// A toolbar's "More Actions..." button of `view`: the menu's actions outside `navigation`, submenus inline
+    /// between separators.
+    fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
         self.icon("ellipsis", 22., 16., foreground)
             .id(id)
@@ -427,20 +427,21 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_more_actions(menu, &context, event.position, args.clone(), window, cx);
+                    workbench.show_more_actions(view, menu, &context, event.position, args.clone(), window, cx);
                 }),
             )
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 // Enter and Space on the focused item: gpui's keyboard click.
                 if event.is_keyboard() {
-                    workbench.show_more_actions(menu, &click_context, event.position(), click_args.clone(), window, cx);
+                    workbench.show_more_actions(view, menu, &click_context, event.position(), click_args.clone(), window, cx);
                 }
             }))
     }
 
-    fn show_more_actions(&mut self, menu: MenuId, context: &HashMap<String, Value>, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_more_actions(&mut self, view: &str, menu: MenuId, context: &HashMap<String, Value>, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         let actions = flatten_submenus(self.menu_actions_outside(menu, "navigation", context));
+        let actions = self.view_secondary_actions(view, actions);
         self.show_context_menu_actions(actions, context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
@@ -506,7 +507,7 @@ impl Workbench {
                 _ => {}
             }
         }
-        let more = self.more_actions_button("scm-graph-title-more", MenuId::ScmHistoryTitle, context, args, foreground, cx);
+        let more = self.more_actions_button("scm-graph-title-more", SCM_HISTORY_VIEW, MenuId::ScmHistoryTitle, context, args, foreground, cx);
         bar.child(self.action_bar_item(SCM_HISTORY_VIEW, "more", more, cx))
     }
 

@@ -9,7 +9,7 @@ use gpui::{Context, Div, MouseButton, MouseDownEvent, Stateful, Window, prelude:
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::view_panes::{FILE_VIEW, OPEN_EDITORS_VIEW};
+use super::view_panes::{FILE_VIEW, OPEN_EDITORS_VIEW, PaneContainer};
 use crate::commands::Outcome;
 use crate::menus::MenuAction;
 
@@ -78,12 +78,8 @@ impl Workbench {
         };
         let mut entries = Vec::new();
         for view in self.views_in(container_id) {
-            // A contributed view lists while its `when` holds, hidden or not.
-            let listed = match self.tree_views.views.iter().find(|tree_view| tree_view.id == view.id) {
-                Some(tree_view) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)),
-                None => self.movable_view_shown(&view),
-            };
-            if listed {
+            // A view lists while its `when` holds, hidden or not.
+            if self.view_when_holds(&view) {
                 // explorerViewlet.ts and search.contribution.ts: Folders and Search set `canToggleVisibility: false`.
                 entries.push(ViewEntry { id: view.id, name: view.name.into(), can_toggle: view.id != FILE_VIEW && view.id != super::view_locations::SEARCH_VIEW });
             }
@@ -93,23 +89,35 @@ impl Workbench {
 
     /// The `ViewsSubMenu` toggles: a view's toggle is disabled while it is the container's last visible one.
     fn views_submenu(&mut self, container: &'static str) -> Vec<MenuAction> {
+        for entry in self.container_view_entries(container) {
+            let command = format!("{}.toggleVisibility", entry.id);
+            if self.commands.get(&command).is_none() {
+                let id = entry.id;
+                self.commands.register(command, move |workbench, _, _, cx| {
+                    workbench.toggle_view_visibility(container, id, cx);
+                    Outcome::done()
+                });
+            }
+        }
+        self.view_toggles(container)
+    }
+
+    /// The Views submenu's items, their `<view id>.toggleVisibility` commands registered by `views_submenu`.
+    fn view_toggles(&self, container: &str) -> Vec<MenuAction> {
         let entries = self.container_view_entries(container);
         let shown: Vec<bool> = entries.iter().map(|entry| !entry.can_toggle || !self.view_hidden(container, entry.id)).collect();
         let visible_count = shown.iter().filter(|shown| **shown).count();
         let mut actions = Vec::new();
         for (entry, &checked) in entries.iter().zip(&shown) {
-            let command = format!("{}.toggleVisibility", entry.id);
-            if self.commands.get(&command).is_none() {
-                let id = entry.id;
-                self.commands.register(command.clone(), move |workbench, _, _, cx| {
-                    workbench.toggle_view_visibility(container, id, cx);
-                    Outcome::done()
-                });
-            }
             let enabled = entry.can_toggle && (!checked || visible_count > 1);
-            actions.push(MenuAction::Command { id: command, title: entry.name.clone(), enabled, checked, alt: None });
+            actions.push(MenuAction::Command { id: format!("{}.toggleVisibility", entry.id), title: entry.name.clone(), enabled, checked, alt: None });
         }
         actions
+    }
+
+    /// Whether the Views submenu shows: `getSecondaryActions` drops it while none of its toggles is enabled.
+    pub(super) fn has_view_toggle(&self, container: &str) -> bool {
+        self.view_toggles(container).iter().any(|action| matches!(action, MenuAction::Command { enabled: true, .. }))
     }
 
     /// The container title's "..." (`MenuId.ViewContainerTitle`): the Views submenu.
@@ -133,8 +141,35 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("{container}-more-hover")), super::hover::HoverContent::Text("Views and More Actions...".into()), super::hover::HoverOptions::action_item()))
     }
 
+    /// panecomposite.ts `getSecondaryActions`: the Views submenu while one of its toggles is enabled, flat when the
+    /// container's "..." has nothing else, else before a separator and the merged view's own actions.
+    fn container_secondary_actions(&mut self, container: &'static str, view_actions: Vec<MenuAction>) -> Vec<MenuAction> {
+        let views = self.views_submenu(container);
+        if !views.iter().any(|action| matches!(action, MenuAction::Command { enabled: true, .. })) {
+            return view_actions;
+        }
+        if view_actions.is_empty() {
+            return views;
+        }
+        let mut actions = vec![MenuAction::Submenu { title: "Views".into(), actions: views, checked: false }, MenuAction::Separator];
+        actions.extend(view_actions);
+        actions
+    }
+
+    /// The "..." actions of `view`'s title: with the Views submenu while the view is merged with its container
+    /// (`isViewMergedWithContainer`, the container's one visible view).
+    pub(super) fn view_secondary_actions(&mut self, view: &str, actions: Vec<MenuAction>) -> Vec<MenuAction> {
+        let mut containers = vec![PaneContainer::Explorer, PaneContainer::Scm];
+        containers.extend(self.generated_panes.keys().map(|&container| super::view_locations::pane_container(container)));
+        let merged = containers.into_iter().find(|&container| self.panes(container).view.as_ref().is_some_and(|panes| panes.ids() == [view]));
+        match merged {
+            Some(container) => self.container_secondary_actions(container.key(), actions),
+            None => actions,
+        }
+    }
+
     fn show_views_submenu(&mut self, container: &'static str, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let actions = vec![MenuAction::Submenu { title: "Views".into(), actions: self.views_submenu(container), checked: false }];
+        let actions = self.container_secondary_actions(container, Vec::new());
         self.show_context_menu_actions(actions, &Default::default(), gpui::Bounds::new(position, gpui::size(px(0.), px(0.))), Vec::new(), window, cx);
     }
 }

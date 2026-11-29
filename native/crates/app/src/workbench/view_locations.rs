@@ -368,7 +368,9 @@ impl Workbench {
             _ => match self.panel.views.iter().find(|view| view.view_id == id) {
                 Some(view) => {
                     let (title, render, actions) = (view.title, view.render, view.actions);
-                    ViewPane { id, title: title.into(), description: None, actions: Some(actions(self, window, cx)), show_actions: false, body: render(self, window, cx) }
+                    // shortcut: a moved panel view counts as drawing its own "...", as Output's and Terminal's do; the others,
+                    // merged into a container with hidden views, show no Views submenu. Upgrade with a flag on PanelView.
+                    ViewPane { id, title: title.into(), description: None, actions: Some(actions(self, window, cx)), draws_more: true, show_actions: false, body: render(self, window, cx) }
                 }
                 None => self.tree_view_pane(id, window, cx),
             },

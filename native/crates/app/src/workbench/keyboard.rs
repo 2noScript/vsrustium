@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use files::watcher::{Change, Watcher};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{Context, Keystroke, Task, Window};
+use gpui::{Context, Keystroke, Subscription, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -38,11 +38,20 @@ pub struct Keybindings {
     system_wide: SystemWide,
     /// `_logging`, toggled by Toggle Keyboard Shortcuts Troubleshooting.
     pub(super) logging: bool,
+    /// `_currentlyDispatchingCommandId`: the command a keybinding runs, while it runs.
+    dispatching: Option<String>,
+    hold_mode: Option<HoldMode>,
+}
+
+/// keybindingService.ts `_keybindingHoldMode`: what to run when the held key goes up or the window loses focus.
+struct HoldMode {
+    release: fn(&mut Workbench),
+    _blur: Subscription,
 }
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false, dispatching: None, hold_mode: None }
     }
 }
 
@@ -183,6 +192,9 @@ impl Workbench {
 
     /// `_doDispatch`: runs the command bound to the key and keeps the key from the focused element.
     pub(super) fn dispatch_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keybindings.hold_mode.is_some() {
+            return;
+        }
         let native_event = crate::keyboard_layout::current_key_event();
         if native_event.is_some() {
             self.refresh_keyboard_mapper();
@@ -263,7 +275,9 @@ impl Workbench {
                     cx.stop_propagation();
                 }
                 self.log_keybinding(&format!("+ Invoking command {command}."));
+                self.keybindings.dispatching = Some(command.clone());
                 let outcome = self.execute_command(&command, args.into_iter().collect(), window, cx);
+                self.keybindings.dispatching = None;
                 report_failure(outcome, cx);
             }
             // Nothing bound, or bound to no command: only a chord sequence in progress ends with a message.
@@ -285,6 +299,32 @@ impl Workbench {
             // registers no key listener.
             _ if self.hovers.is_sticky() => {}
             _ => self.hide_hover_on_key_down(window, cx),
+        }
+    }
+
+    /// keybindingService.ts `enableKeybindingHoldMode`: while the key that runs `command` stays down, key downs are
+    /// ignored; its key up or the window losing focus runs `release`. False when no keybinding runs `command`.
+    pub(super) fn enable_keybinding_hold_mode(&mut self, command: &str, release: fn(&mut Workbench), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // shortcut: the key up reaches the workbench only through a focused element, so without one there is no hold mode;
+        // a window-level key up listener would lift that.
+        if self.keybindings.dispatching.as_deref() != Some(command) || window.focused(cx).is_none() {
+            return false;
+        }
+        let blur = cx.observe_window_activation(window, |workbench, window, cx| {
+            if !window.is_window_active() {
+                workbench.reset_keybinding_hold_mode(cx);
+            }
+        });
+        self.keybindings.hold_mode = Some(HoldMode { release, _blur: blur });
+        self.log_keybinding(&format!("+ Enabled hold-mode for {command}."));
+        true
+    }
+
+    /// `_resetKeybindingHoldMode`, on every key up.
+    pub(super) fn reset_keybinding_hold_mode(&mut self, cx: &mut Context<Self>) {
+        if let Some(hold_mode) = self.keybindings.hold_mode.take() {
+            (hold_mode.release)(self);
+            cx.notify();
         }
     }
 

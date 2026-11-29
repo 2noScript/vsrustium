@@ -443,7 +443,7 @@ impl Workbench {
                 div().id("scm-list").flex_1().min_h_0().overflow_y_scroll().track_focus(&self.scm.list_focus).children(rows).into_any_element()
             }
         };
-        ViewPane { id: SCM_CHANGES_VIEW, title: "Changes".into(), description: None, actions: Some(actions.into_any_element()), show_actions, body }
+        ViewPane { id: SCM_CHANGES_VIEW, title: "Changes".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions, body }
     }
 
     /// A repository's input, action button (`scm.showActionButton`) and groups; the groups show when some has

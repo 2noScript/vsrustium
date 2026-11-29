@@ -113,6 +113,7 @@ impl Workbench {
             title: "Open Editors".into(),
             description: None,
             actions: Some(self.open_editors_title_actions(window, cx).into_any_element()),
+            draws_more: false,
             show_actions: focused,
             body: body.into_any_element(),
         }
