@@ -535,6 +535,17 @@ impl Workbench {
         self.edit_input_box(InputId::SettingsSearch, window, cx, |input| input.set_value(value));
     }
 
+    /// settingsEditor2.ts `applyFilter`: the filter goes before the query unless the query has it.
+    pub(super) fn apply_settings_filter(&mut self, filter: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let query = &self.settings_editor.search.value;
+        if query.contains(filter) {
+            return;
+        }
+        let query = format!("{filter} {}", query.trim_start());
+        self.set_settings_search(query, window, cx);
+        self.focus_settings_search(false, window, cx);
+    }
+
     /// `onSearchInputChanged` after the 200ms `searchInputDelayer`: a new query clears the category filter.
     pub(super) fn edit_settings_search(&mut self, edit: impl FnOnce(&mut InputBox), window: &mut Window, cx: &mut Context<Self>) {
         let editor = &mut self.settings_editor;
@@ -610,6 +621,10 @@ impl Workbench {
         let kind = value_type(&editor.model.settings[index]);
         if is_list_control(kind) {
             self.focus_list_widget(index, window, cx);
+            return;
+        }
+        // A disabled input or select box does not take the focus.
+        if editor.inspections[index].has_policy_value && (kind == ValueType::Enum || is_text_control(kind)) {
             return;
         }
         if is_text_control(kind) {
@@ -1329,10 +1344,7 @@ impl Workbench {
         contents = if is_bool {
             contents.child(self.bool_control(index, inspection.value == json!(true), description, cx))
         } else {
-            let read_only = inspection.has_policy_value;
             let control = self.setting_control(index, kind, window, cx);
-            // shortcut: a disabled select or input box takes Chromium's disabled look; the port only blocks the mouse.
-            let control = if read_only { div().occlude().child(control).into_any_element() } else { control };
             contents.child(div().mt(px(-1.)).child(description)).child(div().mt(px(9.)).flex().when(is_list, |control_box| control_box.w_full()).child(control))
         };
         contents = contents.when_some(deprecation, |contents, message| {
@@ -1361,35 +1373,42 @@ impl Workbench {
         if model::has_tag(setting, model::ADVANCED_SETTING_TAG) {
             indicators.push(badge("Advanced"));
         }
-        let mut notes = Vec::new();
+        let mut notes: Vec<AnyElement> = Vec::new();
         if setting.restricted {
-            notes.push("Requires workspace trust".to_string());
+            notes.push(div().child("Requires workspace trust").into_any_element());
         }
         if inspection.has_policy_value {
-            // shortcut: the hover lacks the "View policy settings" action; type `@hasPolicy` in the search box instead.
-            let hover = HoverContent::Text("This setting is managed by your organization and its actual value cannot be changed.".into());
-            indicators.push(
+            let hover = HoverContent::Policy("This setting is managed by your organization and its actual value cannot be changed.".into());
+            notes.push(
                 div()
+                    .debug_selector(|| format!("setting-policy-{}", setting.key))
                     .relative()
                     .flex()
                     .items_center()
-                    .italic()
-                    .opacity(0.9)
                     .child(self.icon("briefcase", 16., 14., self.foreground_or("foreground")))
-                    .child("Managed by your organization")
-                    .child(div().absolute().inset_0().child(self.hover_target(gpui::ElementId::Name(format!("setting-policy-{}", setting.key).into()), hover, HoverOptions::mouse())))
+                    .child("\u{a0}Managed by your organization")
+                    // `defaultHoverOptions`: HoverStyle.Pointer below the indicator.
+                    .child(div().absolute().inset_0().child(self.hover_target(gpui::ElementId::Name(format!("setting-policy-{}", setting.key).into()), hover, HoverOptions::action_item())))
                     .into_any_element(),
             );
         } else if !inspection.overridden_scopes.is_empty() {
             let scopes: Vec<String> = inspection.overridden_scopes.iter().map(|scope| scope_label(scope)).collect();
             let prefix = if inspection.is_configured { "Also modified in" } else { "Modified in" };
-            notes.push(format!("{prefix}: {}", scopes.join(", ")));
+            notes.push(div().child(format!("{prefix}: {}", scopes.join(", "))).into_any_element());
         }
         if !inspection.overridden_default_languages.is_empty() {
-            notes.push("Default value changed".into());
+            notes.push(div().child("Default value changed").into_any_element());
         }
+        // `render`: the parenthesized indicators between "(" and ")", joined by " • ".
         if !notes.is_empty() {
-            indicators.push(div().italic().opacity(0.9).child(format!("({})", notes.join(" \u{2022} "))).into_any_element());
+            let mut group = div().flex().items_center().italic().opacity(0.9).child("(");
+            for (position, note) in notes.into_iter().enumerate() {
+                if position > 0 {
+                    group = group.child("\u{a0}\u{2022}\u{a0}");
+                }
+                group = group.child(note);
+            }
+            indicators.push(group.child(")").into_any_element());
         }
         indicators
     }
@@ -1576,6 +1595,7 @@ impl Workbench {
         let options = setting.enum_values.clone().unwrap_or_default();
         let label = text_of(value);
         let dropdown = self.settings_editor.dropdown.filter(|_| self.settings_editor.focused_setting() == Some(index));
+        let disabled = self.settings_editor.inspections[index].has_policy_value;
         let select = div()
             .id(("setting-enum", index))
             .w(px(320.))
@@ -1592,12 +1612,14 @@ impl Workbench {
             .cursor_pointer()
             .child(div().truncate().child(label))
             .child(self.icon("chevron-down", 16., 16., self.color("settings.dropdownForeground")))
-            .on_click(cx.listener(move |workbench, _, window, cx| {
+            // Chromium's `select:disabled`.
+            .when(disabled, |select| select.opacity(0.7))
+            .when(!disabled, |select| select.on_click(cx.listener(move |workbench, _, window, cx| {
                 let selected = workbench.selected_enum_option(index);
                 workbench.focus_setting_control(window, cx);
                 workbench.settings_editor.dropdown = Some(selected);
                 cx.notify();
-            }));
+            })));
         let Some(highlighted) = dropdown else { return select.into_any_element() };
         let descriptions = setting.enum_descriptions.clone().unwrap_or_default();
         let items = options.iter().enumerate().map(|(option, value)| {
@@ -1668,6 +1690,7 @@ impl Workbench {
         };
         let editing = editor.value.as_ref().filter(|(editing, _)| *editing == index);
         let focused = editing.is_some() && editor.value_focus.is_focused(window);
+        let disabled = editor.inspections[index].has_policy_value;
         let schema = &editor.model.settings[index].schema;
         let shown = editing.map_or_else(|| text_of(&editor.inspections[index].value), |(_, input)| input.value.clone());
         let error = parse_typed_value(schema, kind, &shown).err();
@@ -1695,13 +1718,16 @@ impl Workbench {
             .border_color(border)
             .bg(self.color(background))
             .text_color(self.color(foreground))
-            .cursor_text()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
-                if workbench.settings_editor.value.as_ref().is_some_and(|(editing, _)| *editing == index) {
-                    return;
-                }
-                workbench.focus_setting_control(window, cx);
-            }))
+            // Chromium's `input:disabled` only drops the text cursor; the box looks the same.
+            .when(disabled, |input| input.cursor_default())
+            .when(!disabled, |input| {
+                input.cursor_text().on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    if workbench.settings_editor.value.as_ref().is_some_and(|(editing, _)| *editing == index) {
+                        return;
+                    }
+                    workbench.focus_setting_control(window, cx);
+                }))
+            })
             .child(text);
         // settingsEditor2.css: the message is absolute under the input, over the next row.
         div()
@@ -1721,6 +1747,10 @@ impl Workbench {
             return;
         }
         let Some(index) = editor.focused_setting() else { return };
+        // toggle.ts: a disabled checkbox ignores keys.
+        if editor.inspections[index].has_policy_value {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         match value_type(&editor.model.settings[index]) {
             ValueType::Boolean if key == "space" || key == "enter" => {
