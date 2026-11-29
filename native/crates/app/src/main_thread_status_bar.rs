@@ -105,17 +105,24 @@ pub(crate) fn string_hash(text: &str) -> i32 {
 pub fn static_entries(extensions: &[ScannedExtension]) -> Vec<StatusEntry> {
     let mut entries = Vec::new();
     for extension in extensions {
+        let Some(contribution) = extension.description["contributes"].get("statusBarItems") else { continue };
+        let error = |message: String| crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, message);
         let proposals = extension.description["enabledApiProposals"].as_array();
         if !proposals.is_some_and(|proposals| proposals.iter().any(|proposal| proposal.as_str().is_some_and(|name| name.split('@').next() == Some("contribStatusBarItems")))) {
+            error("The statusBarItems is proposed API".into());
             continue;
         }
-        let items = match &extension.description["contributes"]["statusBarItems"] {
+        let items = match contribution {
             Value::Array(items) => items.clone(),
             Value::Null => Vec::new(),
             item => vec![item.clone()],
         };
         let key = extension.id.to_lowercase();
-        for item in items.iter().filter(|item| is_user_friendly_entry(item)) {
+        for item in &items {
+            if !is_user_friendly_entry(item) {
+                error("Invalid status bar item contribution.".into());
+                continue;
+            }
             let entry_id = format!("{key}.{}", item["id"].as_str().unwrap_or_default());
             let entry = StatusEntry {
                 entry_id: entry_id.clone(),
@@ -237,6 +244,10 @@ mod tests {
         let item = json!({ "id": "myStaticItem", "alignment": "right", "priority": 17, "name": "My Static Item", "text": "Hello $(globe)", "tooltip": "Hover World", "accessibilityInformation": { "label": "Hello World", "role": "button" } });
         let extension = |proposals: Value| ScannedExtension { id: "vscode.vscode-api-tests".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "statusBarItems": item } }) };
         assert!(static_entry_dtos(&[extension(json!([]))]).is_empty());
+        assert!(crate::perf::messages("vscode.vscode-api-tests").contains(&(crate::notifications::Severity::Error, "The statusBarItems is proposed API".to_owned())));
+        let invalid = ScannedExtension { id: "test.invalid-status-item".into(), location: "/x".into(), description: json!({ "enabledApiProposals": ["contribStatusBarItems"], "contributes": { "statusBarItems": [{ "id": "x", "text": "x" }] } }) };
+        assert!(static_entries(&[invalid]).is_empty());
+        assert_eq!(crate::perf::messages("test.invalid-status-item"), [(crate::notifications::Severity::Error, "Invalid status bar item contribution.".to_owned())]);
         assert_eq!(
             static_entry_dtos(&[extension(json!(["contribStatusBarItems"]))]),
             [json!({ "entryId": "vscode.vscode-api-tests.myStaticItem", "name": "My Static Item", "text": "Hello $(globe)", "tooltip": "Hover World", "priority": 17.0, "alignLeft": false, "accessibilityInformation": { "label": "Hello World", "role": "button" } })]

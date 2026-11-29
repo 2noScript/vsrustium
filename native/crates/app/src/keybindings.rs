@@ -671,15 +671,19 @@ pub fn exported_default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item
 /// `WorkbenchKeybindingService._asCommandRule`: the macOS key (`mac`, else `key`), a weight of 300 (built-in)
 /// or 400 (external) plus the rule's 1-based index, and the command's `enablement` joined to its `when`.
 fn extension_keybindings(extension: &ScannedExtension, enablements: &HashMap<&str, Expr>) -> Vec<(u64, Item)> {
-    let rules = match &extension.description["contributes"]["keybindings"] {
-        Value::Array(rules) => rules.iter().collect(),
-        rule @ Value::Object(_) => vec![rule],
-        _ => return Vec::new(),
+    let rules = match extension.description["contributes"].get("keybindings") {
+        None => return Vec::new(),
+        Some(Value::Array(rules)) => rules.iter().collect(),
+        Some(rule) => vec![rule],
     };
     let base = if extension.description["isBuiltin"] == true { 300 } else { 400 };
     let source = ExtensionSource::of(extension);
     let mut items = Vec::new();
     for (index, rule) in rules.into_iter().enumerate() {
+        if let Some(reject) = contributed_keybinding_reject(rule) {
+            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, format!("Invalid `contributes.keybindings`: {reject}"));
+            continue;
+        }
         let Some(key) = rule.get("mac").or_else(|| rule.get("key")).and_then(Value::as_str) else { continue };
         let Some(command) = rule.get("command").and_then(Value::as_str) else { continue };
         let when = rule.get("when").and_then(Value::as_str).and_then(Expr::deserialize);
@@ -691,6 +695,18 @@ fn extension_keybindings(extension: &ScannedExtension, enablements: &HashMap<&st
         items.push((base + index as u64 + 1, Item { extension: Some(source.clone()), ..item }));
     }
     items
+}
+
+/// keybindingService.ts `isValidContributedKeyBinding`: why the rule is rejected.
+fn contributed_keybinding_reject(rule: &Value) -> Option<String> {
+    if !crate::contextkey::truthy(Some(rule)) {
+        return Some("expected non-empty value.".into());
+    }
+    if !rule["command"].is_string() {
+        return Some("property `command` is mandatory and must be of type `string`".into());
+    }
+    let wrong = ["key", "when", "mac", "linux", "win"].into_iter().find(|key| crate::contextkey::truthy(rule.get(key)) && !rule[key].is_string())?;
+    Some(format!("property `{wrong}` can be omitted or must be of type `string`"))
 }
 
 /// The `enablement` of every contributed command, the precondition `MenuRegistry.getCommand` gives.
