@@ -1,8 +1,10 @@
 //! Text encodings: BOM and binary detection, decoding and encoding of services/textfile/common/encoding.ts, and the
-//! `EncodingOracle` of textFileService.ts. encoding_rs stands in for iconv-lite; the DOS code pages it lacks are
-//! iconv-lite's own tables.
+//! `EncodingOracle` of textFileService.ts. encoding_rs stands in for iconv-lite; the DOS code pages and cp950 it lacks
+//! are iconv-lite's own tables.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use config::configuration::Overrides;
 use config::service::Settings;
@@ -154,6 +156,8 @@ pub fn decode(bytes: &[u8], encoding: &str) -> String {
 pub enum StreamDecoder {
     Whatwg(encoding_rs::Decoder),
     Table(Vec<char>),
+    /// A lead byte waiting for its trail byte.
+    Dbcs(&'static Dbcs, Option<u8>),
 }
 
 impl StreamDecoder {
@@ -161,6 +165,7 @@ impl StreamDecoder {
         match codec(encoding).unwrap_or(Codec::Whatwg(encoding_rs::UTF_8)) {
             Codec::Whatwg(encoding) => StreamDecoder::Whatwg(encoding.new_decoder_with_bom_removal()),
             Codec::Table(upper) => StreamDecoder::Table(upper.chars().collect()),
+            Codec::Dbcs(table) => StreamDecoder::Dbcs(table, None),
         }
     }
 
@@ -173,6 +178,7 @@ impl StreamDecoder {
                 text
             }
             StreamDecoder::Table(upper) => bytes.iter().map(|&byte| if byte < 0x80 { byte as char } else { upper[byte as usize - 0x80] }).collect(),
+            StreamDecoder::Dbcs(table, pending_lead) => table.decode(bytes, pending_lead, last),
         }
     }
 }
@@ -224,8 +230,94 @@ pub fn encode(text: &str, encoding: &str, add_bom: bool) -> Vec<u8> {
                 });
             }
         }
+        Codec::Dbcs(table) => table.encode(text, &mut bytes),
     }
     bytes
+}
+
+/// iconv-lite's DBCS codec (dbcs-codec.js) over one of its tables: single bytes, and lead bytes whose trail byte
+/// picks the character.
+pub struct Dbcs {
+    single: [Option<char>; 256],
+    lead: [bool; 256],
+    /// By `lead << 8 | trail`.
+    double: Vec<Option<char>>,
+    /// `_fillEncodeTable`: the lowest code of each character wins.
+    encode: HashMap<char, u16>,
+}
+
+/// iconv-lite 0.7 encodings/tables/cp950.json (MIT): Big5 with Microsoft's extensions.
+static CP950: LazyLock<Dbcs> = LazyLock::new(|| Dbcs::new(include_str!("cp950.json")));
+
+impl Dbcs {
+    /// `_addDecodeChunk` over each `[hex address, ...parts]` chunk: a string maps its characters to consecutive
+    /// codes, a number continues the previous character's code points for that many codes.
+    fn new(table: &str) -> Dbcs {
+        let chunks: Vec<Vec<serde_json::Value>> = serde_json::from_str(table).expect("the table is iconv-lite's JSON");
+        let mut dbcs = Dbcs { single: [None; 256], lead: [false; 256], double: vec![None; 0x10000], encode: HashMap::new() };
+        for chunk in chunks {
+            let start = u16::from_str_radix(chunk[0].as_str().expect("a hex address"), 16).expect("a hex address");
+            let mut code = start;
+            let mut previous = '\0';
+            for part in &chunk[1..] {
+                let chars: Vec<char> = match part {
+                    serde_json::Value::String(text) => text.chars().collect(),
+                    count => (1..=count.as_u64().expect("a string or a count") as u32).map(|step| char::from_u32(previous as u32 + step).expect("a code point")).collect(),
+                };
+                for char in chars {
+                    match code >> 8 {
+                        0 => dbcs.single[code as usize] = Some(char),
+                        lead => {
+                            dbcs.lead[lead as usize] = true;
+                            dbcs.double[code as usize] = Some(char);
+                        }
+                    }
+                    previous = char;
+                    code += 1;
+                }
+            }
+        }
+        let singles = dbcs.single.iter().enumerate().filter_map(|(code, char)| char.map(|char| (char, code as u16)));
+        let doubles = dbcs.double.iter().enumerate().filter_map(|(code, char)| char.map(|char| (char, code as u16)));
+        for (char, code) in singles.chain(doubles).collect::<Vec<_>>() {
+            dbcs.encode.entry(char).or_insert(code);
+        }
+        dbcs
+    }
+
+    /// `DBCSDecoder.write` and `end`: an unmapped byte becomes U+FFFD; after an unmapped trail byte the lead alone
+    /// does, and the trail byte is read again on its own.
+    fn decode(&self, bytes: &[u8], pending_lead: &mut Option<u8>, last: bool) -> String {
+        let mut text = String::with_capacity(bytes.len());
+        for &byte in bytes {
+            if let Some(lead) = pending_lead.take() {
+                if let Some(char) = self.double[(lead as usize) << 8 | byte as usize] {
+                    text.push(char);
+                    continue;
+                }
+                text.push('\u{FFFD}');
+            }
+            match self.lead[byte as usize] {
+                true => *pending_lead = Some(byte),
+                false => text.push(self.single[byte as usize].unwrap_or('\u{FFFD}')),
+            }
+        }
+        if last && pending_lead.take().is_some() {
+            text.push('\u{FFFD}');
+        }
+        text
+    }
+
+    /// `DBCSEncoder.write`: a character without a code becomes `?`.
+    fn encode(&self, text: &str, bytes: &mut Vec<u8>) {
+        for char in text.chars() {
+            match self.encode.get(&char) {
+                Some(&code) if code > 0xFF => bytes.extend(code.to_be_bytes()),
+                Some(&code) => bytes.push(code as u8),
+                None => bytes.push(b'?'),
+            }
+        }
+    }
 }
 
 /// `EncodingOracle.getPreferredReadEncoding`: the encoding a resource is read with, from the requested encoding,
@@ -294,6 +386,7 @@ enum Codec {
     Whatwg(&'static Encoding),
     /// The upper half of a single-byte encoding; the lower half is ASCII.
     Table(&'static str),
+    Dbcs(&'static Dbcs),
 }
 
 /// The codec of a VS Code encoding id or an iconv-lite name; iconv-lite compares names lowercased with only their
@@ -305,8 +398,7 @@ fn codec(encoding: &str) -> Option<Codec> {
     }
     let label = match name.as_str() {
         UTF8_WITH_BOM => UTF8.to_string(),
-        // shortcut: iconv-lite's cp950 is Big5 with Microsoft's extensions; WHATWG Big5 lacks a few of them.
-        "cp950" => "big5".into(),
+        "cp950" | "windows950" | "ms950" | "950" => return Some(Codec::Dbcs(&CP950)),
         _ => to_canonical_name(&name),
     };
     Encoding::for_label(label.as_bytes()).filter(|found| *found != encoding_rs::REPLACEMENT).map(Codec::Whatwg)
@@ -385,6 +477,19 @@ mod tests {
         assert_eq!(decode(&[0xB0, 0xE1], "cp437"), "░ß");
         assert_eq!(encode("░ß", "cp437", false), [0xB0, 0xE1]);
         assert_eq!(encode("Hello", "foobar123", false), b"Hello");
+    }
+
+    /// Expected values from iconv-lite 0.7 `decode`/`encode`/`getDecoder` with "cp950".
+    #[test]
+    fn cp950_decodes_and_encodes_as_iconv_lite() {
+        assert_eq!(decode(&[0xF9, 0xFE], "cp950"), "▓", "WHATWG Big5 has U+FFED");
+        assert_eq!(decode(&[0x87, 0x40], "cp950"), "\u{FFFD}@", "HKSCS is not cp950");
+        assert_eq!(decode(&[0x81, 0x80], "cp950"), "\u{FFFD}\u{FFFD}");
+        assert_eq!(decode(&[0xA1, 0x40, 0xA1], "cp950"), "\u{3000}\u{FFFD}");
+        let mut decoder = StreamDecoder::new("cp950");
+        assert_eq!([decoder.decode(&[0x41, 0xF9], false), decoder.decode(&[0xFE], false), decoder.decode(&[], true)], ["A", "▓", ""]);
+        assert_eq!(encode("€\u{2027}\u{1F600}x▓", "cp950", false), [0xA3, 0xE1, 0xA1, 0x45, b'?', b'x', 0xF9, 0xFE]);
+        assert_eq!(encode("十╞", "cp950", false), [0xA2, 0xCC, 0xA2, 0xA5], "the lowest code of a character");
     }
 
     #[test]
