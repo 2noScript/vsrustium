@@ -89,7 +89,8 @@ impl Workbench {
         if !self.scm_tree_mode() {
             return list_rows(resources, &self.scm_sort_key());
         }
-        tree_rows(root, resources, self.setting("scm.compactFolders") != json!(false), collapsed)
+        let paths: Vec<PathBuf> = resources.iter().map(resource_path).collect();
+        tree_rows(root, &paths, self.setting("scm.compactFolders") != json!(false), collapsed)
     }
 }
 
@@ -121,12 +122,11 @@ struct Folder {
     resources: Vec<usize>,
 }
 
-/// `ResourceTree` of the resources under `root`, then the rows of a compressible tree, folders first by name.
-pub fn tree_rows(root: &Path, resources: &[Resource], compact: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
+/// `ResourceTree` of the resources at `paths` under `root`, then the rows of a compressible tree, folders first by name.
+pub fn tree_rows(root: &Path, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool) -> Vec<TreeRow> {
     let mut top = Folder::default();
-    for (index, resource) in resources.iter().enumerate() {
-        let path = resource_path(resource);
-        let relative = path.strip_prefix(root).unwrap_or(&path);
+    for (index, path) in paths.iter().enumerate() {
+        let relative = path.strip_prefix(root).unwrap_or(path);
         let mut folder = &mut top;
         let parts: Vec<String> = relative.parent().into_iter().flat_map(|parent| parent.components()).map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
         for part in parts {
@@ -142,11 +142,11 @@ pub fn tree_rows(root: &Path, resources: &[Resource], compact: bool, collapsed: 
         folder.resources.push(index);
     }
     let mut rows = Vec::new();
-    push_children(&top, PathBuf::new(), 0, resources, compact, collapsed, &mut rows);
+    push_children(&top, PathBuf::new(), 0, paths, compact, collapsed, &mut rows);
     rows
 }
 
-fn push_children(folder: &Folder, path: PathBuf, depth: usize, resources: &[Resource], compact: bool, collapsed: &dyn Fn(&Path) -> bool, rows: &mut Vec<TreeRow>) {
+fn push_children(folder: &Folder, path: PathBuf, depth: usize, paths: &[PathBuf], compact: bool, collapsed: &dyn Fn(&Path) -> bool, rows: &mut Vec<TreeRow>) {
     let mut folders: Vec<&(String, Folder)> = folder.folders.iter().collect();
     folders.sort_by(|a, b| compare_file_names(&a.0, &b.0));
     for (name, child) in folders {
@@ -162,12 +162,12 @@ fn push_children(folder: &Folder, path: PathBuf, depth: usize, resources: &[Reso
         }
         rows.push(TreeRow::Folder { path: child_path.clone(), label, depth });
         if !collapsed(&child_path) {
-            push_children(node, child_path, depth + 1, resources, compact, collapsed, rows);
+            push_children(node, child_path, depth + 1, paths, compact, collapsed, rows);
         }
     }
     let mut files = folder.resources.clone();
     files.sort_by(|&a, &b| {
-        let name = |index: usize| resource_path(&resources[index]).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = |index: usize| paths[index].file_name().unwrap_or_default().to_string_lossy().into_owned();
         compare_file_names(&name(a), &name(b))
     });
     rows.extend(files.into_iter().map(|index| TreeRow::Resource { index, depth }));
@@ -184,7 +184,8 @@ mod tests {
     #[test]
     fn the_tree_puts_folders_first_and_compresses_single_folders() {
         let resources = resources(&["b.txt", "src/deep/x.ts", "a.txt", "lib/one.ts", "lib/sub/two.ts"]);
-        let rows = tree_rows(Path::new("/r"), &resources, true, &|_| false);
+        let paths: Vec<PathBuf> = resources.iter().map(resource_path).collect();
+        let rows = tree_rows(Path::new("/r"), &paths, true, &|_| false);
         assert_eq!(
             rows,
             vec![
@@ -198,7 +199,7 @@ mod tests {
                 TreeRow::Resource { index: 0, depth: 0 },
             ]
         );
-        let collapsed = tree_rows(Path::new("/r"), &resources, true, &|path| path == Path::new("lib"));
+        let collapsed = tree_rows(Path::new("/r"), &paths, true, &|path| path == Path::new("lib"));
         assert_eq!(collapsed.len(), 5);
     }
 
