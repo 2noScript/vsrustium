@@ -123,7 +123,7 @@ impl Workbench {
             return (position, visible);
         }
         let layout = editor.line_layout(segment.line);
-        let (start, end) = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
+        let (start, end) = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
         let model_visible = layout.model_visible((visible + start - segment.indent as f32).clamp(start, end));
         (self.text_position(segment.line, model_visible), visible)
     }

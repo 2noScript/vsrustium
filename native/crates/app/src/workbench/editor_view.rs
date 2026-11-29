@@ -1753,7 +1753,7 @@ impl Workbench {
             }
             let layout = editor.line_layout(segment.line);
             let (left, right) = layout.range(start, end);
-            let segment_left = segment.indent as f32 - layout.x(segment.start);
+            let segment_left = segment.indent as f32 - segment.start_x(&layout);
             Some(((segment_left + left) * char_width, (segment_left + right) * char_width + if line_break { char_width } else { 0. }))
         };
         let mut fold_starts = HashMap::new();
@@ -1770,7 +1770,7 @@ impl Workbench {
                 let text = &editor.document().lines[index];
                 let layout = editor.line_layout(index);
                 // The x of the segment's first char in the model line's x, which the line's decorations use.
-                let shift = (layout.x(segment.start) - segment.indent as f32) * char_width;
+                let shift = (segment.start_x(&layout) - segment.indent as f32) * char_width;
                 let collapsed = fold_starts.get(&index).copied().filter(|_| segment.first);
                 // lineNumbers.ts marks only the primary cursor's line active.
                 let number = div()
@@ -2061,7 +2061,7 @@ impl Workbench {
                 if let Some(target) = self.text_drag.as_ref().and_then(|drag| drag.target).or(self.drop_target()).filter(|target| target.line == index) {
                     content = content.child(self.drop_target_marker(layout.x(target.column) * char_width));
                 }
-                let segment_columns = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
+                let segment_columns = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
                 // The click handlers take the model text's visible column; the injected text's x is left out here.
                 let visible_at = move |workbench: &Workbench, x: gpui::Pixels| {
                     let x = ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
@@ -2330,7 +2330,7 @@ impl Workbench {
         let last_line = editor.view_line_count() - 1;
         let segment = editor.segment(view_line.min(last_line));
         let layout = editor.line_layout(segment.line);
-        let (start, end) = (layout.x(segment.start), if segment.last { f32::MAX } else { layout.x(segment.end) });
+        let (start, end) = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
         let column = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
         (segment.line, layout.model_visible(column), x >= 0. && view_line <= last_line)
     }
