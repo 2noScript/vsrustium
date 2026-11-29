@@ -13,12 +13,10 @@ use super::links::{end_after, tracked};
 use crate::commands::Outcome;
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, char_column, expand_tabs, utf16_column};
 use crate::editor::in_place_replace::DEFAULT_WORD_REGEXP;
+use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
 
 const REGISTER: &str = "$registerLinkedEditingRangeProvider";
-/// `languageFeatureDebounceService.for(providers, 'Linked Editing', { max: 200 })`: 1.5 times the default minimum.
-// shortcut: the delay does not follow the measured request times, port it with the debounce service.
-const DEBOUNCE: Duration = Duration::from_millis(75);
 
 #[derive(Default)]
 pub(super) struct LinkedEditing {
@@ -38,6 +36,8 @@ pub(super) struct LinkedEditing {
     /// `_currentWordPattern` when the provider gave one; without it the language's word definition applies.
     word_pattern: Option<onig::Regex>,
     ignore_change: bool,
+    /// 'Linked Editing', `{ max: 200 }` over the default minimum of 50.
+    debounce: FeatureDebounce<50, 200>,
 }
 
 impl Workbench {
@@ -128,8 +128,11 @@ impl Workbench {
         if !self.linked_editing.enabled {
             return;
         }
+        let Some(editor) = self.editors.active() else { return };
+        let debounce_key = format!("{}{:?}", editor.document().uri(), self.linked_editing_handles(editor));
+        let delay = self.linked_editing.debounce.get(&debounce_key);
         self.linked_editing.update = Some(cx.spawn(async move |workbench, cx| {
-            cx.background_executor().timer(DEBOUNCE).await;
+            cx.background_executor().timer(delay).await;
             let _ = workbench.update(cx, |workbench, cx| workbench.update_linked_ranges(false, cx));
         }));
     }
@@ -245,9 +248,12 @@ impl Workbench {
         let request_id = self.linked_editing.request_id;
         let caller = self.host.caller();
         let position_value = json!({ "lineNumber": utf16_position.0, "column": utf16_position.1 });
+        let debounce_key = format!("{uri}{handles:?}");
         self.linked_editing.update = Some(cx.spawn(async move |workbench, cx| {
+            let started = cx.background_executor().now();
             let result = first_linked_ranges(&caller, &handles, &uri, &position_value).await;
             let _ = workbench.update(cx, |workbench, cx| {
+                workbench.linked_editing.debounce.update(&debounce_key, cx.background_executor().now() - started);
                 if workbench.linked_editing.request_id != request_id {
                     return;
                 }

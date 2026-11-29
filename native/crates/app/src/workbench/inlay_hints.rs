@@ -16,12 +16,10 @@ use crate::editor::injected_text::{InjectedText, InjectionOwner};
 use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
 use crate::languages::Languages;
 use crate::theme::Theme;
+use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
 
 const REGISTER: &str = "$registerInlayHintsProvider";
-/// The `InlayHint` feature debounce's minimum.
-// shortcut: a fixed debounce, where `LanguageFeatureDebounceService` learns it from the providers' answer times.
-const DELAY: Duration = Duration::from_millis(25);
 /// `_updateHintsDecorators`: after an edit the hints before the cursor keep their lengths this long at least.
 const FIXED_LENGTHS_DELAY: Duration = Duration::from_millis(800);
 /// `InlayHintsController._MAX_DECORATORS`.
@@ -55,6 +53,8 @@ pub(super) struct InlayHints {
     watched: Vec<u64>,
     /// `isReadingLineWithInlayHints`.
     pub(super) reading: bool,
+    /// `_debounceInfo`: `{ min: 25 }`, so `max` is 25 ** 2.
+    debounce: FeatureDebounce<25, 625>,
 }
 
 #[derive(Clone, Debug)]
@@ -135,7 +135,8 @@ impl Workbench {
     /// `onDidScrollChange`.
     pub(super) fn inlay_hints_scrolled(&mut self, cx: &mut Context<Self>) {
         if self.inlay_hints.model_id.is_some() && self.inlay_hints.request.is_none() {
-            self.schedule_inlay_hints(DELAY, cx);
+            let delay = self.inlay_hints_delay();
+            self.schedule_inlay_hints(delay, cx);
         }
     }
 
@@ -150,13 +151,15 @@ impl Workbench {
             cx.background_executor().timer(FIXED_LENGTHS_DELAY).await;
             let _ = workbench.update(cx, |workbench, cx| workbench.schedule_inlay_hints(Duration::ZERO, cx));
         }));
-        self.schedule_inlay_hints(DELAY, cx);
+        let delay = self.inlay_hints_delay();
+        self.schedule_inlay_hints(delay, cx);
     }
 
     /// `$emitInlayHintsEvent`: a provider whose hints showed changed them; ignored while a request is scheduled.
     pub(crate) fn inlay_hints_provider_changed(&mut self, event_handle: u64, cx: &mut Context<Self>) {
         if self.inlay_hints.watched.contains(&event_handle) && self.inlay_hints.request.is_none() {
-            self.schedule_inlay_hints(DELAY, cx);
+            let delay = self.inlay_hints_delay();
+            self.schedule_inlay_hints(delay, cx);
         }
     }
 
@@ -182,13 +185,22 @@ impl Workbench {
         }
     }
 
+    /// `scheduler.delay`: `_debounceInfo` of the model, updated after each request.
+    fn inlay_hints_delay(&mut self) -> Duration {
+        let Some(editor) = self.editors.active().filter(|editor| Some(editor.model_id) == self.inlay_hints.model_id) else { return Duration::ZERO };
+        let key = format!("{}{:?}", editor.document().uri(), self.inlay_hint_handles(editor));
+        self.inlay_hints.debounce.get(&key)
+    }
+
     fn schedule_inlay_hints(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active().filter(|editor| Some(editor.model_id) == self.inlay_hints.model_id) else { return };
         let handles = self.inlay_hint_handles(editor);
+        let debounce_key = format!("{}{handles:?}", editor.document().uri());
         let model_id = editor.model_id;
         let ranges = hint_ranges(editor, self.editors.viewport);
         self.inlay_hints.request = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
+            let started = cx.background_executor().now();
             let Ok(calls) = workbench.update(cx, |workbench, _| {
                 let Some(editor) = workbench.editors.active().filter(|editor| editor.model_id == model_id) else { return Vec::new() };
                 let uri = editor.document().uri();
@@ -211,6 +223,7 @@ impl Workbench {
                 }
             }
             let _ = workbench.update(cx, |workbench, cx| {
+                workbench.inlay_hints.debounce.update(&debounce_key, cx.background_executor().now() - started);
                 workbench.inlay_hints.request = None;
                 let Some(editor) = workbench.editors.active().filter(|editor| editor.model_id == model_id) else { return };
                 let mut items = Vec::new();

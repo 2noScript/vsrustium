@@ -50,6 +50,7 @@ mod keybindings_editor;
 mod keyboard_layout;
 mod keyboard_mapper;
 mod system_wide_keybindings;
+mod language_feature_debounce;
 mod language_features;
 mod languages;
 mod launch;

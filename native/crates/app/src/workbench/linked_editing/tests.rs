@@ -42,9 +42,9 @@ fn range(line: u64, start: u64, end: u64) -> Value {
     json!({ "startLineNumber": line, "startColumn": start, "endLineNumber": line, "endColumn": end })
 }
 
-/// Waits out the debounce, then answers every `$provideLinkedEditingRanges` asked so far.
+/// Waits out the debounce at its longest, then answers every `$provideLinkedEditingRanges` asked so far.
 fn answer_ranges(receiver: &Receiver<HostMessage>, ranges: Value, cx: &mut VisualTestContext) -> usize {
-    cx.executor().advance_clock(DEBOUNCE);
+    cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     let mut asked = 0;
     for message in receiver.try_iter().filter(|message| message.method == "$provideLinkedEditingRanges") {
@@ -105,6 +105,26 @@ fn an_empty_range_draws_a_1px_box(cx: &mut TestAppContext) {
         assert_eq!(styles, [7..10]);
         assert_eq!(workbench.linked_editing_empty_boxes(editor, 0, |column| column as f32).len(), 1);
     });
+}
+
+/// languageFeatureDebounce.ts: a provider that took 150 ms to answer makes the next request wait 150 ms, not the
+/// 75 ms it starts with.
+#[gpui::test]
+fn the_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    cx.run_until_parked();
+    let first = receiver.try_iter().find(|message| message.method == "$provideLinkedEditingRanges").expect("asked when the editor opens");
+    cx.executor().advance_clock(Duration::from_millis(150));
+    let _ = first.reply.expect("a call").send(Ok(json!({ "ranges": [range(1, 2, 5), range(1, 8, 11)] })));
+    cx.run_until_parked();
+    type_text(&workbench, cx, "x");
+    let asked = || receiver.try_iter().filter(|message| message.method == "$provideLinkedEditingRanges").count();
+    cx.executor().advance_clock(Duration::from_millis(149));
+    cx.run_until_parked();
+    assert_eq!(asked(), 0);
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(asked(), 1);
 }
 
 #[gpui::test]

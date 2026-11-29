@@ -16,6 +16,9 @@ use crate::theme::load_theme;
 const DOCUMENT_HANDLE: u64 = 7;
 const EVENT_HANDLE: u64 = 8;
 const RANGE_HANDLE: u64 = 9;
+/// The debounces' `max`: a request is out once the clock moves past it.
+const DOCUMENT_MAX_DELAY: Duration = Duration::from_millis(2000);
+const RANGE_MAX_DELAY: Duration = Duration::from_millis(500);
 
 /// `a.txt` open with semantic coloring on (the Dark Modern theme's `semanticHighlighting`), its provider registered.
 fn open<'a>(cx: &'a mut TestAppContext, name: &str, method: &str, handle: u64) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
@@ -36,7 +39,7 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str, method: &str, handle: u64) -
         workbench.semantic_tokens_model_changed(cx);
         workbench
     });
-    cx.executor().advance_clock(DOCUMENT_DELAY);
+    cx.executor().advance_clock(DOCUMENT_MAX_DELAY);
     cx.run_until_parked();
     (workbench, cx, receiver)
 }
@@ -89,7 +92,7 @@ fn a_refetch_sends_the_previous_result_id_and_applies_the_delta(cx: &mut TestApp
     let (workbench, cx, receiver) = open(cx, "delta", DOCUMENT_REGISTER, DOCUMENT_HANDLE);
     answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
     workbench.update(cx, |workbench, cx| workbench.semantic_tokens_event(EVENT_HANDLE, cx));
-    cx.executor().advance_clock(DOCUMENT_DELAY);
+    cx.executor().advance_clock(DOCUMENT_MAX_DELAY);
     cx.run_until_parked();
     // `foo` becomes a plain variable: its type (index 8) and modifiers (index 9) are replaced.
     let delta = buffer(&[2, 2, 1, 8, 2, 2, 0, 0]);
@@ -105,7 +108,7 @@ fn a_refetch_sends_the_previous_result_id_and_applies_the_delta(cx: &mut TestApp
 #[gpui::test]
 fn a_range_reply_for_an_older_version_is_dropped(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open(cx, "stale", RANGE_REGISTER, RANGE_HANDLE);
-    cx.executor().advance_clock(RANGE_DELAY);
+    cx.executor().advance_clock(RANGE_MAX_DELAY);
     cx.run_until_parked();
     let requests: Vec<HostMessage> = receiver.try_iter().filter(|message| message.method == "$provideDocumentRangeSemanticTokens").collect();
     assert_eq!(requests.len(), 1);
@@ -121,7 +124,7 @@ fn a_range_reply_for_an_older_version_is_dropped(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(styles(&workbench, cx, 1), []);
     workbench.update(cx, |workbench, cx| workbench.semantic_tokens_providers_changed(cx));
-    cx.executor().advance_clock(RANGE_DELAY);
+    cx.executor().advance_clock(RANGE_MAX_DELAY);
     cx.run_until_parked();
     answer(&receiver, "$provideDocumentRangeSemanticTokens", full(1), cx);
     assert_eq!(styles(&workbench, cx, 1).len(), 1, "a reply for the current version is kept");
@@ -136,7 +139,7 @@ fn turning_the_setting_off_clears_the_tokens_and_releases_the_result(cx: &mut Te
         workbench.settings.lock().unwrap().update_value_derived("editor.semanticHighlighting.enabled", Some(&json!(false))).unwrap();
         workbench.semantic_tokens_settings_changed(cx);
     });
-    cx.executor().advance_clock(DOCUMENT_DELAY);
+    cx.executor().advance_clock(DOCUMENT_MAX_DELAY);
     let sent = answer(&receiver, "$provideDocumentSemanticTokens", full(2), cx);
     assert_eq!(styles(&workbench, cx, 1), []);
     assert!(sent.contains(&("$releaseDocumentSemanticTokens", vec![json!(DOCUMENT_HANDLE), json!(1)])));
@@ -181,4 +184,27 @@ fn the_overlay_replaces_only_the_properties_a_semantic_token_sets() {
     let merged = HighlightStyle { color: Some(blue), font_weight: Some(FontWeight::BOLD), font_style: Some(FontStyle::Italic), ..HighlightStyle::default() };
     let outside = HighlightStyle { color: Some(blue), font_style: Some(FontStyle::Italic), ..HighlightStyle::default() };
     assert_eq!(overlaid, [(0..2, base), (2..5, merged), (5..10, base), (12..14, outside)]);
+}
+
+#[gpui::test]
+fn the_document_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx, "debounce", DOCUMENT_REGISTER, DOCUMENT_HANDLE);
+    answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
+    // Six answers of 1000ms fill the sliding window.
+    for _ in 0..6 {
+        let delay = workbench.update(cx, |workbench, cx| {
+            workbench.semantic_tokens_providers_changed(cx);
+            workbench.document_tokens_delay()
+        });
+        cx.executor().advance_clock(delay);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
+    }
+    workbench.update(cx, |workbench, cx| workbench.semantic_tokens_providers_changed(cx));
+    let asked = |cx: &mut VisualTestContext| answer(&receiver, "$provideDocumentSemanticTokens", full(2), cx).iter().any(|(method, _)| *method == "$provideDocumentSemanticTokens");
+    cx.executor().advance_clock(Duration::from_millis(999));
+    assert!(!asked(cx), "the answers took 1000ms, so the debounce is 1000ms, not REQUEST_MIN_DELAY");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    assert!(asked(cx));
 }

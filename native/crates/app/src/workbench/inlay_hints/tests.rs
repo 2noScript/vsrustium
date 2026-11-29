@@ -1,4 +1,11 @@
+use std::sync::{Arc, Mutex};
+
+use config::registry::Registry;
+use config::service::Settings;
+use gpui::{TestAppContext, VisualTestContext};
+
 use super::*;
+use crate::host_sync::{HostMessage, HostSync};
 
 #[test]
 fn labels_are_cut_at_the_maximum_length_per_line() {
@@ -48,4 +55,59 @@ fn a_hint_off_a_word_attaches_after_the_start_of_its_token() {
 fn dark_modern() -> Theme {
     let themes = exthost::scan::scan_extension(&std::path::Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap();
     crate::theme::load_theme(&[themes], "Dark Modern").unwrap()
+}
+
+/// `_debounceInfo`: after six answers of 400ms a scroll asks again after 400ms, not after `min`.
+#[gpui::test]
+fn the_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-inlay-hints-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
+    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(dark_modern(), app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx);
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        workbench.language_features.register(REGISTER, vec![json!(1), json!("*"), json!(null), json!(2)]);
+        workbench.inlay_hints_registrations_changed(cx);
+        workbench
+    });
+    let asked = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let mut asked = false;
+        for message in receiver.try_iter() {
+            if message.method == "$provideInlayHints" {
+                asked = true;
+                let _ = message.reply.expect("a call").send(Ok(Value::Null));
+            }
+        }
+        cx.run_until_parked();
+        asked
+    };
+    let answer_after = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let requests: Vec<HostMessage> = receiver.try_iter().filter(|message| message.method == "$provideInlayHints").collect();
+        assert_eq!(requests.len(), 1);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        for request in requests {
+            let _ = request.reply.expect("a call").send(Ok(Value::Null));
+        }
+        cx.run_until_parked();
+    };
+    answer_after(cx);
+    for _ in 0..5 {
+        let delay = workbench.update(cx, |workbench, cx| {
+            workbench.inlay_hints_scrolled(cx);
+            workbench.inlay_hints_delay()
+        });
+        cx.executor().advance_clock(delay);
+        answer_after(cx);
+    }
+    workbench.update(cx, |workbench, cx| workbench.inlay_hints_scrolled(cx));
+    cx.executor().advance_clock(Duration::from_millis(399));
+    assert!(!asked(cx), "the answers took 400ms, so the debounce is 400ms, not 25ms");
+    cx.executor().advance_clock(Duration::from_millis(1));
+    assert!(asked(cx));
 }

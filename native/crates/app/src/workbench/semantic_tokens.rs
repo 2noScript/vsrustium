@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::editor::{ContentChange, ContentChanged, OpenEditor, char_column, expand_tabs};
+use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::{Candidate, LanguageFeatures};
 use crate::semantic_tokens::{
     SemanticTokensDto, SemanticTokensLegend, SemanticTokensProviderStyling, TokenStyle, apply_semantic_tokens_edits, decode_semantic_tokens_dto,
@@ -24,12 +25,6 @@ use crate::semantic_tokens::{
 
 const DOCUMENT_REGISTER: &str = "$registerDocumentSemanticTokensProvider";
 const RANGE_REGISTER: &str = "$registerDocumentRangeSemanticTokensProvider";
-/// `ModelSemanticColoring.REQUEST_MIN_DELAY`
-// shortcut: the debounce is the minimum, not `languageFeatureDebounceService`'s average of the request times; port
-// that service once a provider is slow enough for 300ms to flood it.
-const DOCUMENT_DELAY: Duration = Duration::from_millis(300);
-/// The minimum of `ViewportSemanticTokensContribution`'s debounce.
-const RANGE_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(super) struct SemanticTokens {
@@ -56,6 +51,10 @@ pub(super) struct SemanticTokens {
     /// `_outstandingRequests`, by request id.
     range_requests: Vec<(u64, Task<()>)>,
     next_range_request: u64,
+    /// `ModelSemanticColoring`'s `_debounceInformation`: `REQUEST_MIN_DELAY` and `REQUEST_MAX_DELAY`.
+    document_debounce: FeatureDebounce<300, 2000>,
+    /// `ViewportSemanticTokensContribution`'s `_debounceInformation`.
+    range_debounce: FeatureDebounce<100, 500>,
 }
 
 struct Response {
@@ -115,7 +114,8 @@ impl Workbench {
                 state.pending_changes.extend(change.changes.iter().cloned());
             }
             if state.fetch.is_none() {
-                self.schedule_document_tokens(DOCUMENT_DELAY, cx);
+                let delay = self.document_tokens_delay();
+                self.schedule_document_tokens(delay, cx);
             }
         }
         self.cancel_range_requests();
@@ -125,7 +125,8 @@ impl Workbench {
     /// The registries' `onDidChange`: `handleRegistryChange`, and the viewport asks again.
     pub(super) fn semantic_tokens_providers_changed(&mut self, cx: &mut Context<Self>) {
         if self.semantic_tokens.watching {
-            self.schedule_document_tokens(DOCUMENT_DELAY, cx);
+            let delay = self.document_tokens_delay();
+            self.schedule_document_tokens(delay, cx);
         }
         self.cancel_range_requests();
         self.schedule_viewport_tokens(cx);
@@ -144,7 +145,8 @@ impl Workbench {
             (true, true) => {
                 self.release_document_response();
                 self.set_semantic_tokens(Vec::new(), false);
-                self.schedule_document_tokens(DOCUMENT_DELAY, cx);
+                let delay = self.document_tokens_delay();
+                self.schedule_document_tokens(delay, cx);
             }
             (false, false) => {}
         }
@@ -264,6 +266,23 @@ impl Workbench {
         self.host.send("ExtHostLanguageFeatures", "$releaseDocumentSemanticTokens", vec![json!(handle), json!(result_id)]);
     }
 
+    /// `_debounceInformation.get(model)` of the document request.
+    fn document_tokens_delay(&mut self) -> Duration {
+        match self.semantic_debounce_key(DOCUMENT_REGISTER) {
+            Some(key) => self.semantic_tokens.document_debounce.get(&key),
+            None => Duration::ZERO,
+        }
+    }
+
+    /// The debounce's key: the watched model with every provider of `register` for it.
+    fn semantic_debounce_key(&self, register: &str) -> Option<String> {
+        let editor = self.editors.active().filter(|editor| Some(editor.model_id) == self.semantic_tokens.model_id)?;
+        let uri = editor.document().uri();
+        let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
+        let handles: Vec<u64> = self.language_features.ordered(register, &candidate).iter().map(|registration| registration.handle).collect();
+        Some(format!("{uri}{handles:?}"))
+    }
+
     /// `_fetchDocumentSemanticTokens.schedule(delay)`
     fn schedule_document_tokens(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.semantic_tokens.fetch = Some(cx.spawn(async move |workbench, cx| {
@@ -303,9 +322,14 @@ impl Workbench {
         let line_count = editor.document().lines.len();
         self.semantic_tokens.pending_changes.clear();
         self.semantic_tokens.providers_changed_during_request = false;
+        let debounce_key = self.semantic_debounce_key(DOCUMENT_REGISTER).expect("the watched model is active");
         self.semantic_tokens.request = Some(cx.spawn(async move |workbench, cx| {
+            let started = cx.background_executor().now();
             let result = document_semantic_tokens(calls).await;
-            let _ = workbench.update(cx, |workbench, cx| workbench.document_semantic_tokens_answered(result, line_count, cx));
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.semantic_tokens.document_debounce.update(&debounce_key, cx.background_executor().now() - started);
+                workbench.document_semantic_tokens_answered(result, line_count, cx);
+            });
         }));
     }
 
@@ -368,7 +392,8 @@ impl Workbench {
     fn reschedule_document_tokens_if_needed(&mut self, pending_changes: &[ContentChange], cx: &mut Context<Self>) {
         let changed = !pending_changes.is_empty() || self.semantic_tokens.providers_changed_during_request;
         if changed && self.semantic_tokens.fetch.is_none() {
-            self.schedule_document_tokens(DOCUMENT_DELAY, cx);
+            let delay = self.document_tokens_delay();
+            self.schedule_document_tokens(delay, cx);
         }
     }
 
@@ -393,8 +418,12 @@ impl Workbench {
     }
 
     fn schedule_viewport_tokens(&mut self, cx: &mut Context<Self>) {
+        let delay = match self.semantic_debounce_key(RANGE_REGISTER) {
+            Some(key) => self.semantic_tokens.range_debounce.get(&key),
+            None => Duration::ZERO,
+        };
         self.semantic_tokens.viewport = Some(cx.spawn(async move |workbench, cx| {
-            cx.background_executor().timer(RANGE_DELAY).await;
+            cx.background_executor().timer(delay).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.semantic_tokens.viewport = None;
                 workbench.tokenize_viewport_now(cx);
@@ -426,6 +455,7 @@ impl Workbench {
             return;
         }
         let (model_id, version_id, line_count) = (editor.model_id, editor.text_model().version_id, editor.document().lines.len());
+        let debounce_key = self.semantic_debounce_key(RANGE_REGISTER).expect("the watched model is active");
         for (first, last) in visible_ranges_plus_viewport_above_below(editor, self.editors.viewport) {
             let range = json!({ "startLineNumber": first + 1, "startColumn": 1, "endLineNumber": last + 1, "endColumn": editor.document().lines[last].encode_utf16().count() + 1 });
             let calls: Vec<Call> = handles
@@ -434,9 +464,12 @@ impl Workbench {
                 .collect();
             let id = self.semantic_tokens.next_range_request;
             self.semantic_tokens.next_range_request += 1;
+            let debounce_key = debounce_key.clone();
             let request = cx.spawn(async move |workbench, cx| {
+                let started = cx.background_executor().now();
                 let result = range_semantic_tokens(calls).await;
                 let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.semantic_tokens.range_debounce.update(&debounce_key, cx.background_executor().now() - started);
                     workbench.semantic_tokens.range_requests.retain(|(request, _)| *request != id);
                     workbench.range_semantic_tokens_answered(model_id, version_id, line_count, (first, last), result, cx);
                 });

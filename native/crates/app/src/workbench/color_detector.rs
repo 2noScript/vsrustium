@@ -14,12 +14,10 @@ use crate::commands::Outcome;
 use crate::default_document_colors::{compute_default_document_colors, default_color_presentations};
 use crate::editor::injected_text::{InjectedText, InjectionOwner};
 use crate::editor::{OpenEditor, Position, char_column, utf16_column};
+use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
 
 const REGISTER: &str = "$registerDocumentColorProvider";
-/// `ColorDetector.RECOMPUTE_TIME`, the debounce's minimum.
-// shortcut: a fixed debounce, where `LanguageFeatureDebounceService` learns it from the providers' answer times.
-const RECOMPUTE_TIME: Duration = Duration::from_millis(1000);
 /// `colorDecoratorInnerWidthInEm` and `colorDecoratorMarginInEm`.
 const INNER_WIDTH_EM: f32 = 0.8;
 const MARGIN_EM: f32 = 0.2;
@@ -36,6 +34,8 @@ pub(super) struct ColorDetector {
     /// The color picker the hover shows.
     pub(super) picker: Option<super::color_picker::HoverColorPicker>,
     pub(super) standalone: Option<super::standalone_color_picker::StandalonePicker>,
+    /// 'Document Colors', `min: ColorDetector.RECOMPUTE_TIME`.
+    debounce: FeatureDebounce<1000, 1_000_000>,
 }
 
 #[derive(Default)]
@@ -91,7 +91,7 @@ impl Workbench {
     }
 
     /// `onDidChangeModelContent` of the active editor's model: each of its editors' colors are computed again
-    /// `RECOMPUTE_TIME` after the first edit.
+    /// the debounce after the first edit.
     pub(super) fn color_detector_content_changed(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.editors.active() else { return };
         let model = active.model.clone();
@@ -99,7 +99,8 @@ impl Workbench {
         for model_id in ids {
             let Some(editor) = self.editors.editor_by_id(model_id) else { continue };
             if std::rc::Rc::ptr_eq(&editor.model, &model) && self.color_decorators_enabled(editor) {
-                self.begin_compute_colors(model_id, RECOMPUTE_TIME, cx);
+                let delay = self.color_detector.debounce.get(&self.color_debounce_key(editor));
+                self.begin_compute_colors(model_id, delay, cx);
             }
         }
     }
@@ -131,13 +132,15 @@ impl Workbench {
             cx.background_executor().timer(delay).await;
             let Ok(pending) = workbench.update(cx, |workbench, cx| {
                 let editor = workbench.editors.editor_by_id(model_id)?;
-                Some(workbench.find_color_data(editor, cx))
+                Some((workbench.find_color_data(editor, cx), workbench.color_debounce_key(editor)))
             }) else {
                 return;
             };
-            let Some(pending) = pending else { return };
+            let Some((pending, key)) = pending else { return };
+            let started = cx.background_executor().now();
             let colors = pending.await.unwrap_or_default();
             let _ = workbench.update(cx, |workbench, cx| {
+                workbench.color_detector.debounce.update(&key, cx.background_executor().now() - started);
                 let Some(detector) = workbench.color_detector.editors.get_mut(&model_id) else { return };
                 detector.compute = None;
                 workbench.update_color_decorators(model_id, colors);
@@ -146,6 +149,14 @@ impl Workbench {
             });
         });
         self.color_detector.editors.entry(model_id).or_default().compute = Some(compute);
+    }
+
+    /// The debounce's key: the model with the providers for it.
+    fn color_debounce_key(&self, editor: &OpenEditor) -> String {
+        let uri = editor.document().uri();
+        let language = editor.document().language_id.clone();
+        let handles: Vec<u64> = self.language_features.ordered(REGISTER, &Candidate { uri: &uri, language: &language }).iter().map(|registration| registration.handle).collect();
+        format!("{uri}{handles:?}")
     }
 
     /// `_findColorData` with `ColorDataCollector`: every extension provider in reverse score order; the default
@@ -331,3 +342,6 @@ fn color_data(lines: &[String], info: &Value, handle: Option<u64>) -> Option<Col
 pub(super) fn range_dto(lines: &[String], start: Position, end: Position) -> Value {
     json!({ "startLineNumber": start.line + 1, "startColumn": utf16_column(&lines[start.line], start.column) + 1, "endLineNumber": end.line + 1, "endColumn": utf16_column(&lines[end.line], end.column) + 1 })
 }
+
+#[cfg(test)]
+mod tests;
