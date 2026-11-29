@@ -101,7 +101,10 @@ impl Workbench {
             // shortcut: previews read `file` resources only; other file systems wait for MainThreadFileSystem reads.
             return Outcome::error(format!("Unable to preview {}", path.display()));
         }
-        let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
+        // mediaPreview.contribution.ts registers without `singlePerResource`: a preview in another group stays, the
+        // active group gets its own.
+        let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
+        let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource) && in_active_group(panel);
         let handle = match self.webview_panels.panels.iter().find(|panel| shows(panel)) {
             Some(panel) => panel.handle.clone(),
             None => {
@@ -124,10 +127,7 @@ impl Workbench {
                 handle
             }
         };
-        // shortcut: one preview per file, so a preview open in another group shows there; upstream opens a second
-        // preview of the file in the active group.
-        let (group, index) = self.webview_editor_group(&handle).expect("the preview's editor is open");
-        self.activate_group(group);
+        let (_, index) = self.webview_editor_group(&handle).expect("the preview's editor is open");
         self.editors.activate(index);
         if options["pinned"] == true {
             self.editors.pin(index);
@@ -367,5 +367,32 @@ mod tests {
         cx.run_until_parked();
         let tabs = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())).collect::<Vec<_>>());
         assert_eq!(tabs, [("file".to_owned(), image), ("file".to_owned(), text)]);
+    }
+
+    /// mediaPreview.contribution.ts registers without `singlePerResource`: opening an image previewed in another
+    /// group gives the active group a preview of its own.
+    #[gpui::test]
+    fn an_image_previewed_in_another_group_gets_a_preview_in_the_active_one(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png");
+        let text = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(image.clone(), true, window, cx);
+            workbench.open_file(text.clone(), true, window, cx);
+            workbench.execute_command("workbench.action.splitEditorRight", Vec::new(), window, cx);
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(image.clone(), true, window, cx));
+        cx.run_until_parked();
+        let (active, schemes) = workbench.read_with(cx, |workbench, _| {
+            let groups = workbench.groups_in_grid_order();
+            let schemes = |group| workbench.editors.group_tabs(group).0.iter().map(|editor| editor.document().scheme.clone()).collect::<Vec<_>>();
+            (workbench.editors.id == groups[1], [schemes(groups[0]), schemes(groups[1])])
+        });
+        assert!(active, "the second group stays active");
+        assert_eq!(schemes, [[WEBVIEW_PANEL_SCHEME, "file"], ["file", WEBVIEW_PANEL_SCHEME]]);
     }
 }
