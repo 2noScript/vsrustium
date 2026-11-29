@@ -23,7 +23,7 @@ pie showData
 | workbench contribution | 65 | 3 | 30 | 3 | `███████████████████░ 96%` |
 | built-in extension | 88 | 1 | 6 | 0 | `████████████████████ 99%` |
 | MainThread* shape (Rust side) | 58 | 1 | 30 | 0 | `████████████████████ 98%` |
-| workbench service | 59 | 6 | 23 | 7 | `██████████████████░░ 91%` |
+| workbench service | 60 | 5 | 23 | 7 | `██████████████████░░ 92%` |
 | src/vs/editor/contrib | 54 | 0 | 2 | 1 | `████████████████████ 100%` |
 | workbench part | 11 | 0 | 2 | 0 | `████████████████████ 100%` |
 | extension host seam | 7 | 0 | 0 | 0 | `████████████████████ 100%` |

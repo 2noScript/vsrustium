@@ -10,19 +10,11 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
-use crate::editor::{Selection, VerticalReveal};
+use crate::editor::{ClosedEditor, Selection, VerticalReveal};
 use crate::navigation::{Entry, Filter, Reason, Stacks};
 
 /// `RECENTLY_CLOSED_EDITORS` limit (`MAX_RECENTLY_CLOSED_EDITORS`).
 const MAX_RECENTLY_CLOSED: usize = 20;
-
-/// `IRecentlyClosedEditor`: a closed file editor by its resource, group and tab index.
-pub(super) struct ClosedEditor {
-    group: u32,
-    scheme: String,
-    path: PathBuf,
-    index: usize,
-}
 
 #[derive(Default)]
 pub(super) struct History {
@@ -221,9 +213,9 @@ impl Workbench {
     }
 
     /// historyService.ts `onEditorClosed`: a closed file editor can be reopened (not one replaced or moved).
-    pub(super) fn remember_closed_editor(&mut self, group: u32, scheme: String, path: PathBuf, index: usize) {
-        self.history.closed.retain(|closed| (&closed.scheme, &closed.path) != (&scheme, &path));
-        self.history.closed.push(ClosedEditor { group, scheme, path, index });
+    pub(super) fn remember_closed_editor(&mut self, editor: ClosedEditor) {
+        self.history.closed.retain(|closed| (&closed.scheme, &closed.path) != (&editor.scheme, &editor.path));
+        self.history.closed.push(editor);
         if self.history.closed.len() > MAX_RECENTLY_CLOSED {
             self.history.closed.remove(0);
         }
@@ -239,6 +231,11 @@ impl Workbench {
                 self.focus_group(closed.group, window, cx);
             }
             self.open_disk_resource(&closed.scheme, closed.path.clone(), true, window, cx);
+            if let Some(secondary) = &closed.secondary {
+                self.show_side_by_side(secondary, window, cx);
+                let entry = self.editors.active_tab().expect("just reopened").model_id;
+                self.editors.plain_side_by_sides.insert(entry);
+            }
             if let Some(from) = self.editors.find(&closed.scheme, &closed.path) {
                 self.editors.move_editor(from, closed.index);
                 self.editors_changed(cx);

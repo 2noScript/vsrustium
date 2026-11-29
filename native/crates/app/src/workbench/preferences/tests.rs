@@ -262,6 +262,43 @@ fn split_json_opens_the_default_settings_beside_settings_json(cx: &mut TestAppCo
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// sideBySideEditorInput.ts: Split Editor opens the same input in the new group and Reopen Closed Editor its
+/// `toUntyped` with both sides, so both stay side by side editors; the reopened one is a plain SideBySideEditorInput.
+#[gpui::test]
+fn a_copied_or_reopened_split_json_editor_keeps_its_default_settings(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = workbench(cx, "split-copy");
+    workbench.update(cx, |workbench, _| {
+        let mut settings = workbench.settings.lock().unwrap();
+        settings.update_value("workbench.settings.useSplitJSON", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap();
+        settings.update_value("workbench.editor.useModal", Some(&json!("off")), config::service::Target::User, None, &[]).unwrap();
+    });
+    run(&workbench, cx, "workbench.action.openSettingsJson", vec![]);
+    let secondary = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let side = workbench.editors.side_group()?;
+            let (editors, _) = workbench.editors.group_tabs(side);
+            Some(editors[0].document().path.clone())
+        })
+    };
+    let default_settings = Some(PathBuf::from("//defaultsettings/settings.json"));
+    assert_eq!(secondary(cx), default_settings);
+    let editor_type = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.available_editor_types(&[]).unwrap().current);
+
+    run(&workbench, cx, "workbench.action.splitEditor", vec![]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.has_several_groups()));
+    assert_eq!(secondary(cx), default_settings, "the split's copy");
+    assert_eq!(editor_type(cx), super::super::editor_type_picker::SPLIT_SETTINGS_EDITOR_ID);
+
+    run(&workbench, cx, "workbench.action.closeActiveEditor", vec![]);
+    run(&workbench, cx, "workbench.action.closeActiveEditor", vec![]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty() && workbench.editors.side_by_sides.is_empty()));
+    run(&workbench, cx, "workbench.action.reopenClosedEditor", vec![]);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("User/settings.json")));
+    assert_eq!(secondary(cx), default_settings, "the reopened editor");
+    assert_eq!(editor_type(cx), super::super::custom_editors::TEXT_EDITOR_ID, "a plain side by side editor's");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// sideBySideEditor.ts `lastFocusedSide`: a workbench action from the read-only side acts on the group and the side
 /// keeps the focus after it; Go to Line acts on the side's code editor (`activeTextEditorControl`).
 #[gpui::test]

@@ -166,6 +166,24 @@ fn an_extension_editor_names_its_extension() {
     assert_eq!(label_with_source("Markdown Preview", "Built-in"), "Markdown Preview");
 }
 
+/// breadcrumbsControl.ts `_updateEditorTypeControl` runs for every editor with breadcrumbs: a media preview too.
+#[gpui::test]
+fn an_image_preview_offers_its_editors_in_the_breadcrumbs(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(image.clone(), true, window, cx));
+    cx.run_until_parked();
+    let (label, actions) = workbench.update_in(cx, |workbench, window, cx| {
+        let label = workbench.editor_type_picker(cx).map(|_| workbench.breadcrumbs_editor_types().unwrap().current);
+        workbench.show_editor_type_menu(window, cx);
+        (label, workbench.context_menu.as_ref().map(|menu| titles(&menu.levels[0].actions)).unwrap_or_default())
+    });
+    assert_eq!(label.as_deref(), Some(crate::workbench::media_preview::IMAGE_PREVIEW_EDITOR_ID));
+    assert_eq!(actions[..3], ["Image Preview *".to_owned(), "Text Editor".to_owned(), "-".to_owned()]);
+}
+
 // The chevron sits 2px after the label in Chromium, which keeps text widths in 1/64px units: a whole-pixel ceil
 // pushed it up to 1px further.
 #[gpui::test]

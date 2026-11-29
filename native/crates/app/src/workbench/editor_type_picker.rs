@@ -26,7 +26,7 @@ const OPEN_TO_SIDE_PREFIX: &str = "editorType.openToSide.";
 const OPEN_ORIGINAL: &str = "editorType.openOriginal";
 const OPEN_MODIFIED: &str = "editorType.openModified";
 /// `SplitSettingsEditorInput.EDITOR_ID`, `SideBySideEditorInput.ID` kept for existing associations.
-const SPLIT_SETTINGS_EDITOR_ID: &str = "workbench.editorinputs.sidebysideEditorInput";
+pub(super) const SPLIT_SETTINGS_EDITOR_ID: &str = "workbench.editorinputs.sidebysideEditorInput";
 
 /// Each group's control bounds as last painted: the menu's anchor (`getAnchor: () => editorTypeNode`).
 #[derive(Default)]
@@ -104,7 +104,7 @@ impl Workbench {
                 (resource, None, current)
             }
         };
-        if self.editors.active_tab().is_some_and(|tab| self.editors.side_by_sides.contains_key(&tab.model_id)) {
+        if self.editors.active_tab().is_some_and(|tab| self.editors.side_by_sides.contains_key(&tab.model_id) && !self.editors.plain_side_by_sides.contains(&tab.model_id)) {
             current = SPLIT_SETTINGS_EDITOR_ID.to_owned();
         }
         let (scheme, path) = uri_parts(&resource).ok()?;
