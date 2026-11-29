@@ -38,7 +38,8 @@ Class 3, behavior gaps:
 - [ ] semantic_tokens.rs:87 per-model tokens M; :89 reset on language change S; :136 setting vs theme split S
 - [ ] brackets.rs:423 unclosed pair range (bracketMatching) M
 - [x] editor.rs:467 number branch of the default word pattern (editor/common) S
-- [ ] smart_select.rs:188 50-char window (smartSelect) S
+- [x] smart_select.rs:188 50-char window (smartSelect) S: class 3, upstream's window is 15 chars with a 1000-char cut (wordHelper.ts `getWordAtText`); the_pattern_word_at
+- [ ] `word_at` callers (find seed, multicursor, suggest, snippets, goto_definition_link, marker_decorations, goto_symbol) match `DEFAULT_WORD_REGEXP` where upstream's `model.getWordAtPosition` takes the language's `wordPattern` through `getWordAtText` (editor/common) M
 - [ ] find/controller.rs:101 model EOL in the seed string (find) S
 - [ ] edit.rs:795 pushEOL on the undo stack (editor/common, platform/undoRedo) M
 - [ ] unchanged_regions.rs:170 regions tracked through edits (diff editor) M
