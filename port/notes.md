@@ -987,6 +987,13 @@ What to do (milestone 21, in order):
 - Fidelity (m12/compare, FILE=notes.txt): two host runs and two VM runs are each bit-identical; host against VM differs by at most 2/255 in shadows and blending, and up to 24/255 on 361 px of the traffic lights. Parallel runs on gui-vm1 and gui-vm2 give the port's shots of a serial run, 0 px.
 - Disk: each VM disk grows to 64 GB in `~/.tart/vms`, next to the 38 GB image in `~/.tart/cache`.
 
+## Build speed (Studio, branch port-build-speed)
+
+- An edit in `app` then `cargo test -p app -- <filter>` costs about 13 to 20 s of build at load 20 to 30, nearly all of it rustc passes that rerun over the whole 264k-line crate whatever the edit (`-Ztime-passes` on a touch: macro expansion 3.9 s, monomorphization and partitioning 4.5 s, codegen 5 s, saving the dep graph 2.8 s, link 1.5 s). Debug info (`line-tables-only` for `app`, 0 for dependencies), `codegen-units = 64` and the linker change it by less than the run-to-run noise, so none is set; split debug info is already `unpacked` on macOS and the linker is Apple's ld-prime (no lld on the Studio).
+- `[profile.dev.package."*"] opt-level = 1` (native/Cargo.toml): the view tests spend most of their time in dependency code (`settings_editor` 21.5 s -> 4.3 s, `terminal` 1.96 s -> 1.05 s). Costs one rebuild of the dependencies per target dir (3.5 min at load 30); backtraces keep file:line for the port's crates.
+- Each new test binary waits about 2.8 s at its first launch for Gatekeeper's scan (syspolicyd `GK performScan`); a second launch takes 0.1 s.
+- Waits outside rustc: `~/.port-bin/cargo` on the Studio lets 3 cargo runs build at once; the rest wait for a slot, up to 80 s in the runs above.
+
 ## Rounded corners (branch port-corners)
 
 - Numbers per corner: `port/results/corners.md`. The `corner_lab` test (`port/tools/corner-lab` renders `port/fixtures/corners/lab.json` with the reference's Chromium into `chromium.png`; `cargo test -p app corner_lab` draws the same boxes with GPUI and fails past 4 levels on any pixel, 9 for the `backdrop blur` case and 1 inside its corners) measures the vendored GPUI (`native/vendor/wu`) against Chromium. The rules Chromium follows, now in GPUI:
