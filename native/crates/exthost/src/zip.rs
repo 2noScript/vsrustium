@@ -163,7 +163,7 @@ fn zip64_extended_information(mut extra: &[u8]) -> Option<&[u8]> {
 }
 
 /// Writes a stored zip, for tests of the readers of VSIX files.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_stored(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();

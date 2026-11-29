@@ -271,7 +271,7 @@ fn is_vsix(input: &str) -> bool {
     input.to_lowercase().ends_with(".vsix")
 }
 
-fn string_list(value: &serde_json::Value) -> Vec<String> {
+pub(crate) fn string_list(value: &serde_json::Value) -> Vec<String> {
     value.as_array().into_iter().flatten().filter_map(|item| item.as_str().map(Into::into)).collect()
 }
 
