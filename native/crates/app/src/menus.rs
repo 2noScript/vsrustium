@@ -138,6 +138,8 @@ pub enum MenuId {
     ViewTitle,
     /// `MenuId.ViewContainerTitle`: a view container's title actions and `...`, read with `viewContainer` set.
     ViewContainerTitle,
+    /// `MenuId.ExtensionContext`: an extension's Manage menu and its list row's context menu, read with the extension's keys.
+    ExtensionContext,
     ViewItemContext,
     EditorContent,
     /// suggest.ts `suggestWidgetStatusbarMenu`.
@@ -468,6 +470,12 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.start", "Start Debugging", "navigation", 10., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked') && (!config.debug.hideLauncherWhileDebugging || !inDebugMode)"), Some("debugState != 'initializing'")),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.configure", "Open 'launch.json'", "navigation", 20., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked')"), Some("debugUx != 'simple'")),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.configure", "Open 'launch.json'", "", 20., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && config.debug.toolBarLocation == 'docked'"), Some("debugUx != 'simple'")),
+    // extensions.contribution.ts: the ExtensionContext items the port has commands for.
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.copyExtension", "Copy", "1_copy", 0., None, None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.copyExtensionId", "Copy Extension ID", "1_copy", 0., None, None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.copyLink", "Copy Link", "1_copy", 0., Some("isGalleryExtension && galleryHasExtensionLink"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.configure", "Settings", "2_configure", 1., Some("extensionStatus == 'installed' && extensionHasConfiguration"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.configureKeybindings", "Keyboard Shortcuts", "2_configure", 2., Some("extensionStatus == 'installed' && extensionHasKeybindings"), None),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.selectandstart", "Start Additional Session", "", 10., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && (config.debug.toolBarLocation == 'docked' || config.debug.hideLauncherWhileDebugging)"), None),
     // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugVariablesContext/DebugHoverContext/DebugWatchContext, ...)`.
     // shortcut: Set Value, View Binary Data and Break on Value Read/Change/Access wait for their commands (ledger debug row).
@@ -909,7 +917,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 49] = [
+const API_MENUS: [(&str, MenuId); 50] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -944,6 +952,7 @@ const API_MENUS: [(&str, MenuId); 49] = [
     ("debug/watch/context", MenuId::DebugWatchContext),
     ("view/title", MenuId::ViewTitle),
     ("viewContainer/title", MenuId::ViewContainerTitle),
+    ("extension/context", MenuId::ExtensionContext),
     ("view/item/context", MenuId::ViewItemContext),
     ("editor/context/copy", MenuId::EditorContextCopy),
     ("editor/context/share", MenuId::EditorContextShare),
