@@ -2,7 +2,7 @@
 //! Editor Commenting, Focus Comment on Current Line, and the controller's next and previous comment thread (Alt+F9,
 //! Shift+Alt+F9), commented range (Alt+F10, Shift+Alt+F10) and commenting range. shortcut: the thread
 //! reached expands and is selected, but focus stays in the editor (`CommentWidgetFocus.Widget` has no focusable
-//! comment here); commenting ranges are whole lines, so a range is reached at its first or last line's start.
+//! comment here).
 
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -135,9 +135,8 @@ impl Workbench {
     fn reveal_nearest_commenting_range(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let line = editor.selection().end().line;
-        let ranges: Vec<(usize, usize)> = self.commenting_lines(editor);
-        let Some((start, end)) = nearest_commenting_range(&ranges, line, reverse) else { return };
-        let position = Position::new(if reverse { end } else { start }, 0);
+        let ranges = self.commenting_ranges(editor);
+        let Some(position) = nearest_commenting_position(&ranges, line, reverse) else { return };
         let viewport = self.editors.viewport;
         if let Some(editor) = self.editors.active_mut() {
             editor.set_selections(vec![Selection::caret(position)]);
@@ -171,23 +170,34 @@ impl Workbench {
     }
 }
 
-/// `getNearestCommentingRange` over 0-based inclusive line ranges: the range containing `line` and the ranges
-/// touching it are passed over as one; the first range after it (before it in reverse) wins, else the first range.
-fn nearest_commenting_range(ranges: &[(usize, usize)], line: usize, reverse: bool) -> Option<(usize, usize)> {
-    let ordered: Vec<(usize, usize)> = if reverse { ranges.iter().rev().copied().collect() } else { ranges.to_vec() };
+/// `_findNearestCommentingRange`'s target: the nearest range's start, its end in reverse.
+fn nearest_commenting_position(ranges: &[(Position, Position)], line: usize, reverse: bool) -> Option<Position> {
+    let (start, end) = nearest_commenting_range(ranges, line, reverse)?;
+    let mut position = if reverse { end } else { start };
+    // `_doUpdate` splits the range holding the cursor's line into decorations at column 1.
+    if (start.line..=end.line).contains(&line) {
+        position.column = 0;
+    }
+    Some(position)
+}
+
+/// `getNearestCommentingRange`: the range containing `line` and the ranges touching it by line are passed over as
+/// one; the first range after it (before it in reverse) wins, else the first range.
+fn nearest_commenting_range(ranges: &[(Position, Position)], line: usize, reverse: bool) -> Option<(Position, Position)> {
+    let ordered: Vec<(Position, Position)> = if reverse { ranges.iter().rev().copied().collect() } else { ranges.to_vec() };
     let mut containing: Option<(usize, usize)> = None;
     for &(start, end) in &ordered {
         if let Some((within_start, within_end)) = containing {
-            if end + 1 >= within_start && within_end + 1 >= start {
-                containing = Some((within_start.min(start), within_end.max(end)));
+            if end.line + 1 >= within_start && within_end + 1 >= start.line {
+                containing = Some((within_start.min(start.line), within_end.max(end.line)));
                 continue;
             }
         }
-        if start <= line && line <= end {
-            containing = Some((start, end));
+        if start.line <= line && line <= end.line {
+            containing = Some((start.line, end.line));
             continue;
         }
-        if (!reverse && end < line) || (reverse && start > line) {
+        if (!reverse && end.line < line) || (reverse && start.line > line) {
             continue;
         }
         return Some((start, end));
