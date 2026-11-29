@@ -248,6 +248,8 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/didScanExtensions");
     // Artur: user extensions live in ~/.vsrustium/extensions, the default user data dir's extensions folder.
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
+    // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
+    std::fs::create_dir_all(&extensions_folder)?;
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
     // storageMainService.ts: no storage during extension tests, so each test run starts empty.
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
@@ -574,6 +576,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.watch_window_focus(window, cx);
                 workbench.watch_window_close(window, cx);
                 workbench.set_installed_extensions(builtins.clone(), user_extensions.clone_for_profile(), developed.clone(), cx);
+                workbench.start_extensions_watcher(cx);
                 workbench.set_user_data_profiles(profile, cx);
                 workbench.install_template_extensions(window, cx);
                 workbench.offer_settings_import(window, cx);

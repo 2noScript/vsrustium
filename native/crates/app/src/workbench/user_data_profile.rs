@@ -336,6 +336,7 @@ impl Workbench {
         if let Some(user) = self.extensions_viewlet.user.as_mut() {
             user.extensions_file = profile.extensions_resource.clone();
         }
+        self.watch_profile_extensions();
         self.rescan_installed_extensions();
         self.configuration_changed(&change, before, cx);
         if restart {

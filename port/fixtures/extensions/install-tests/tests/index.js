@@ -1,5 +1,6 @@
 // Installs and uninstalls the VSIX files in PORT_VSIX_DIR through the workbench commands, in the running host.
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -24,6 +25,15 @@ const checks = {
 		await vscode.commands.executeCommand('workbench.extensions.command.installFromVSIX', [vsix('vsix-cjs.vsix')]);
 		assert.ok(vscode.extensions.getExtension('port.vsix-cjs'));
 		await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', 'port.vsix-cjs');
+		assert.strictEqual(vscode.extensions.getExtension('port.vsix-cjs'), undefined);
+	},
+	async 'the CLI installs into the running window and uninstalls from it'() {
+		const cli = (...args) => execFileSync(process.env.PORT_CLI, ['--user-data-dir', process.env.PORT_USER_DATA, ...args]);
+		cli('--install-extension', vsix('vsix-cjs.vsix').fsPath);
+		await until(() => vscode.extensions.getExtension('port.vsix-cjs'));
+		assert.ok(vscode.extensions.getExtension('port.vsix-cjs'));
+		cli('--uninstall-extension', 'port.vsix-cjs');
+		await until(() => !vscode.extensions.getExtension('port.vsix-cjs'));
 		assert.strictEqual(vscode.extensions.getExtension('port.vsix-cjs'), undefined);
 	},
 	async 'an Open VSX extension installs by id, verified, and activates'() {
