@@ -68,6 +68,22 @@ impl Workbench {
     }
 }
 
+/// app.ts `open-file`: the documents Finder or the Dock hands the app open as the command line's paths would
+/// (`start_open_window`), any other url as `open-url`.
+pub(crate) fn open_system_urls(urls: Vec<String>, cx: &mut gpui::App) {
+    let mut args = vec![String::new()];
+    for url in urls {
+        match Uri::parse(&url) {
+            // `Uri::new` makes a file path absolute: it starts with `/`, so it never reads as a flag.
+            Ok(uri) if uri.scheme == "file" => args.push(uri.path),
+            _ => open_system_url(url, cx),
+        }
+    }
+    if args.len() > 1 {
+        super::host::start_open_window(args, PathBuf::from("/"), cx);
+    }
+}
+
 /// electron-main app.ts `open-url`: the last active window handles a url the system hands the running app; with no
 /// window, a new one opens with it.
 pub(crate) fn open_system_url(url: String, cx: &mut gpui::App) {
@@ -276,6 +292,30 @@ mod tests {
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
         assert_eq!(opened, Some((file, 1)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// app.ts `open-file`: a `.code-workspace` file Finder hands the running app opens in a window of its folders.
+    #[gpui::test]
+    fn a_workspace_file_from_finder_opens_a_window_of_its_folders(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-open-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["User", "one", "two", "three"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let workspace_file = dir.join("my team.code-workspace");
+        std::fs::write(&workspace_file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three" }] }"#).unwrap();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        // NSURL `absoluteString`, as gpui hands it over.
+        let url = format!("file://{}", workspace_file.display()).replace(' ', "%20");
+        cx.cx.update(|cx| open_system_urls(vec![url], cx));
+        cx.run_until_parked();
+        let windows: Vec<gpui::Entity<Workbench>> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).collect());
+        let opened: Vec<Vec<PathBuf>> = windows.iter().filter(|other| **other != workbench).filter_map(|other| other.read_with(cx, |other, _| other.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()))).collect();
+        assert_eq!(opened, [["one", "two", "three"].map(|folder| dir.join(folder)).to_vec()]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

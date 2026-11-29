@@ -28,7 +28,7 @@ pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let opened = cx.open_window(gpui::WindowOptions::default(), |window, cx| {
         cx.new(|cx| {
-            let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.open_command_line_files(request.files, None, window, cx);
             workbench
         })
