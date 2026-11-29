@@ -196,7 +196,7 @@ fn main() -> anyhow::Result<()> {
     encoding_guess::set_app_root(&app_root);
     // code.sh runs the binary with `ELECTRON_RUN_AS_NODE=1` for cli.js.
     if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
-        std::process::exit(cli::main(args, &user_data, &working_dir));
+        std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", argv::build_version_message(product::get("version").as_str(), product::get("commit").as_str()));
@@ -243,11 +243,9 @@ fn main() -> anyhow::Result<()> {
     nls::init(&resolved);
     exthost::language_packs::set_nls(&user_data, resolved);
     perf::mark("code/didGenerateNls");
-    let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
     perf::mark("code/willLoadExtensions");
-    let mut builtins = scan_builtin_extensions(&extensions_dir)?;
+    let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
-    builtins.extend(exthost::scan::scan_dev_system_extensions(&app_root)?);
     // Artur: user extensions live in ~/.vsrustium/extensions, the default user data dir's extensions folder.
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
@@ -942,6 +940,15 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
         }
         None => None,
     }
+}
+
+/// The built-in extensions: `VSCODE_GPUI_EXTENSIONS` (a checkout's set) or `<app root>/extensions`, then the dev
+/// system extensions.
+pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
+    let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
+    let mut extensions = scan_builtin_extensions(&extensions_dir)?;
+    extensions.extend(exthost::scan::scan_dev_system_extensions(app_root)?);
+    Ok(extensions)
 }
 
 fn default_user_data() -> anyhow::Result<PathBuf> {

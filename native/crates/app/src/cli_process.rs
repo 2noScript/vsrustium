@@ -1,6 +1,7 @@
 //! cliProcessMain.ts `doRun` with extensionManagementCLI.ts: the extension commands on the profile's user extensions,
-//! in the CLI process, without a window.
+//! in the CLI process, without a window. `out` is the CLI's `ConsoleLogger` info output; errors go to stderr.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
@@ -15,12 +16,13 @@ use crate::user_data_profile::UserDataProfilesService;
 
 const USE_ID: &str = "Make sure you use the full extension ID, including the publisher, e.g.: ms-dotnettools.csharp";
 
-/// cli.ts `shouldSpawnCliProcess`, for the commands the port runs.
+/// cli.ts `shouldSpawnCliProcess`, without `--add-mcp` and `--telemetry` (AI and telemetry are removed).
 pub fn handles(args: &ParsedArgs) -> bool {
-    ["list-extensions", "install-extension", "uninstall-extension", "update-extensions", "locate-extension"].iter().any(|id| args.flag(id))
+    ["install-source", "list-extensions", "install-extension", "uninstall-extension", "update-extensions", "locate-extension"].iter().any(|id| args.flag(id))
 }
 
-pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path) -> anyhow::Result<()> {
+/// `system` is what `getInstalled` adds to the user extensions: the built-ins.
+pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[ScannedExtension], out: &mut dyn Write) -> anyhow::Result<()> {
     let extensions_folder = args.string("extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
     let profiles = UserDataProfilesService::load(user_data, &extensions_folder).profiles;
     let profile = match args.string("profile") {
@@ -35,40 +37,46 @@ pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path) -> anyhow::R
         Some(Value::List(values)) => values.clone(),
         _ => Vec::new(),
     };
+    // cliProcessMain.ts reads the default profile's settings whatever `--profile` is.
+    let installer = Installer { user: &user, downloads: user_data.join("CachedExtensionVSIXs"), verify_signature: verify_signature(&profiles.default_profile().settings_resource) };
     if args.flag("list-extensions") {
-        return list_extensions(&user, args.flag("show-versions"), args.string("category"));
+        return list_extensions(&user, args.flag("show-versions"), args.string("category"), out);
     }
     if args.flag("install-extension") {
-        let downloads = user_data.join("CachedExtensionVSIXs");
-        return install_extensions(&user, &list("install-extension"), working_dir, &downloads, args.flag("pre-release"), args.flag("force"));
+        return installer.install_extensions(&list("install-extension"), working_dir, args.flag("pre-release"), args.flag("force"), out);
     }
     if args.flag("uninstall-extension") {
-        return uninstall_extensions(&user, &list("uninstall-extension"), working_dir);
+        return uninstall_extensions(&user, system, &list("uninstall-extension"), working_dir, args.flag("force"), out);
     }
     if args.flag("update-extensions") {
-        return update_extensions(&user, &user_data.join("CachedExtensionVSIXs"));
+        return installer.update_extensions(out);
     }
-    // shortcut: user extensions only, upstream also finds built-ins; scan them here if a tool needs that.
-    for extension in user.scan()? {
-        if list("locate-extension").contains(&extension.id.to_lowercase()) {
-            println!("{}", extension.location.display());
-        }
+    if args.flag("locate-extension") {
+        return locate_extensions(&user, system, &list("locate-extension"), out);
     }
+    // `--install-source` alone: the CLI process starts and does nothing.
     Ok(())
 }
 
-fn list_extensions(user: &UserExtensions, show_versions: bool, category: Option<&str>) -> anyhow::Result<()> {
+/// extensionManagementService.ts `downloadExtension`: `extensions.verifySignature` unless it is not a boolean.
+fn verify_signature(settings_file: &Path) -> bool {
+    let text = std::fs::read_to_string(settings_file).unwrap_or_default();
+    let settings = config::json::parse(&text, &mut Vec::new(), Default::default());
+    settings.and_then(|settings| settings.get("extensions.verifySignature").and_then(serde_json::Value::as_bool)).unwrap_or(true)
+}
+
+fn list_extensions(user: &UserExtensions, show_versions: bool, category: Option<&str>, out: &mut dyn Write) -> anyhow::Result<()> {
     let mut extensions = user.scan()?;
     match category {
         Some("") => {
-            println!("Possible Categories: ");
+            writeln!(out, "Possible Categories: ")?;
             for category in CATEGORIES {
-                println!("{}", category.to_lowercase());
+                writeln!(out, "{}", category.to_lowercase())?;
             }
             return Ok(());
         }
         Some(category) if !CATEGORIES.iter().any(|known| known.eq_ignore_ascii_case(category)) => {
-            println!("Invalid category please enter a valid category. To list valid categories run --category without a category specified");
+            writeln!(out, "Invalid category please enter a valid category. To list valid categories run --category without a category specified")?;
             return Ok(());
         }
         Some(category) => extensions.retain(|extension| extension.description["categories"].as_array().is_some_and(|categories| categories.iter().any(|known| known.as_str().is_some_and(|known| known.eq_ignore_ascii_case(category))))),
@@ -77,131 +85,160 @@ fn list_extensions(user: &UserExtensions, show_versions: bool, category: Option<
     let mut ids: Vec<(String, &str)> = extensions.iter().map(|extension| (extension.id.to_lowercase(), version(extension))).collect();
     ids.sort();
     for (id, version) in ids {
-        println!("{}", if show_versions { format!("{id}@{version}") } else { id });
+        writeln!(out, "{}", if show_versions { format!("{id}@{version}") } else { id })?;
     }
     Ok(())
 }
 
-/// `installExtensions`: VSIX files first, then gallery ids; a failure is logged and the rest still install.
-fn install_extensions(user: &UserExtensions, inputs: &[String], working_dir: &Path, downloads: &Path, pre_release: bool, force: bool) -> anyhow::Result<()> {
-    println!("Installing extensions...");
-    let installed = user.scan()?;
-    let mut failed = Vec::new();
-    for vsix in inputs.iter().filter(|input| is_vsix(input)) {
-        if let Err(error) = install_vsix(user, &working_dir.join(vsix), force, &installed) {
-            eprintln!("{error:#}");
-            failed.push(working_dir.join(vsix).display().to_string());
+struct Installer<'a> {
+    user: &'a UserExtensions,
+    downloads: PathBuf,
+    verify_signature: bool,
+}
+
+impl Installer<'_> {
+    /// `installExtensions`: VSIX files first, then gallery ids; a failure is logged and the rest still install.
+    fn install_extensions(&self, inputs: &[String], working_dir: &Path, pre_release: bool, force: bool, out: &mut dyn Write) -> anyhow::Result<()> {
+        writeln!(out, "Installing extensions...")?;
+        let installed = self.user.scan()?;
+        let mut failed = Vec::new();
+        for vsix in inputs.iter().filter(|input| is_vsix(input)) {
+            if let Err(error) = self.install_vsix(&working_dir.join(vsix), force, &installed, out) {
+                eprintln!("{error:#}");
+                failed.push(working_dir.join(vsix).display().to_string());
+            }
         }
-    }
-    let gallery = Gallery::open_vsx(&crate::VERSION);
-    for input in inputs.iter().filter(|input| !is_vsix(input)) {
-        if let Err(error) = install_gallery(user, &gallery, input, downloads, pre_release, force, &installed) {
-            eprintln!("{error:#}");
-            failed.push(crate::workbench::extension_management::id_and_version(input).0);
+        let gallery = Gallery::open_vsx(&crate::VERSION);
+        for input in inputs.iter().filter(|input| !is_vsix(input)) {
+            if let Err(error) = self.install_gallery(&gallery, input, pre_release, force, &installed, out) {
+                eprintln!("{error:#}");
+                failed.push(crate::workbench::extension_management::id_and_version(input).0);
+            }
         }
+        if !failed.is_empty() {
+            bail!("Failed Installing Extensions: {}", failed.join(", "));
+        }
+        Ok(())
     }
-    if !failed.is_empty() {
-        bail!("Failed Installing Extensions: {}", failed.join(", "));
-    }
-    Ok(())
-}
 
-/// `installVSIX` with `validateVSIX`: a newer installed version stays unless `--force`.
-fn install_vsix(user: &UserExtensions, vsix: &Path, force: bool, installed: &[ScannedExtension]) -> anyhow::Result<()> {
-    let manifest = exthost::extension_management::vsix_manifest(vsix)?;
-    let id = gallery_extension_id(&manifest);
-    let new_version = manifest["version"].as_str().unwrap_or_default();
-    if let Some(existing) = installed.iter().find(|extension| extension.id.eq_ignore_ascii_case(&id))
-        && !force
-        && semver_version(version(existing)) > semver_version(new_version)
-    {
-        println!("A newer version of extension '{}' v{} is already installed. Use '--force' option to downgrade to older version.", existing.id.to_lowercase(), version(existing));
-        return Ok(());
-    }
-    user.install_vsix(vsix)?;
-    println!("Extension '{}' was successfully installed.", vsix.file_name().unwrap_or_default().to_string_lossy());
-    Ok(())
-}
-
-/// `installGalleryExtensions` for one `id[@version]`.
-fn install_gallery(user: &UserExtensions, gallery: &Gallery, input: &str, downloads: &Path, pre_release: bool, force: bool, installed: &[ScannedExtension]) -> anyhow::Result<()> {
-    let (id, version_arg) = crate::workbench::extension_management::id_and_version(input);
-    let pre_release = pre_release || version_arg.as_deref() == Some("prerelease");
-    let version_arg = version_arg.filter(|version| version != "prerelease");
-    let existing = installed.iter().find(|extension| extension.id.eq_ignore_ascii_case(&id));
-    if let Some(existing) = existing {
-        if !force && version_arg.is_none() {
-            println!("Extension '{id}' v{} is already installed. Use '--force' option to update to latest version or provide '@<version>' to install a specific version, for example: '{id}@1.2.3'.", version(existing));
+    /// `installVSIX` with `validateVSIX`: a newer installed version stays unless `--force`.
+    fn install_vsix(&self, vsix: &Path, force: bool, installed: &[ScannedExtension], out: &mut dyn Write) -> anyhow::Result<()> {
+        let manifest = exthost::extension_management::vsix_manifest(vsix)?;
+        let id = gallery_extension_id(&manifest);
+        let new_version = manifest["version"].as_str().unwrap_or_default();
+        if let Some(existing) = installed.iter().find(|extension| extension.id.eq_ignore_ascii_case(&id))
+            && !force
+            && semver_version(version(existing)) > semver_version(new_version)
+        {
+            writeln!(out, "A newer version of extension '{}' v{} is already installed. Use '--force' option to downgrade to older version.", existing.id.to_lowercase(), version(existing))?;
             return Ok(());
         }
-        if let Some(wanted) = version_arg.as_deref().filter(|wanted| *wanted == version(existing)) {
-            println!("Extension '{id}@{wanted}' is already installed.");
+        self.user.install_vsix(vsix)?;
+        writeln!(out, "Extension '{}' was successfully installed.", vsix.file_name().unwrap_or_default().to_string_lossy())?;
+        Ok(())
+    }
+
+    /// `installGalleryExtensions` for one `id[@version]`.
+    fn install_gallery(&self, gallery: &Gallery, input: &str, pre_release: bool, force: bool, installed: &[ScannedExtension], out: &mut dyn Write) -> anyhow::Result<()> {
+        let (id, version_arg) = crate::workbench::extension_management::id_and_version(input);
+        let pre_release = pre_release || version_arg.as_deref() == Some("prerelease");
+        let version_arg = version_arg.filter(|version| version != "prerelease");
+        let existing = installed.iter().find(|extension| extension.id.eq_ignore_ascii_case(&id));
+        if let Some(existing) = existing {
+            if !force && version_arg.is_none() {
+                writeln!(out, "Extension '{id}' v{} is already installed. Use '--force' option to update to latest version or provide '@<version>' to install a specific version, for example: '{id}@1.2.3'.", version(existing))?;
+                return Ok(());
+            }
+            if let Some(wanted) = version_arg.as_deref().filter(|wanted| *wanted == version(existing)) {
+                writeln!(out, "Extension '{id}@{wanted}' is already installed.")?;
+                return Ok(());
+            }
+        }
+        let extension = gallery.installable_extension(&id, version_arg.as_deref(), pre_release).map_err(|error| anyhow::anyhow!("{error:#}\n{USE_ID}"))?;
+        let named = version_arg.as_deref().map_or_else(|| id.clone(), |version| format!("{id}@{version}"));
+        if let Some(existing) = existing {
+            if extension.version == version(existing) {
+                writeln!(out, "Extension '{named}' is already installed.")?;
+                return Ok(());
+            }
+            writeln!(out, "Updating the extension '{id}' to the version {}", extension.version)?;
+        }
+        match &version_arg {
+            Some(version) => writeln!(out, "Installing extension '{id}' v{version}...")?,
+            None => writeln!(out, "Installing extension '{id}'...")?,
+        }
+        let operation = if existing.is_some() { Operation::Update } else { Operation::Install };
+        let vsix = gallery.download(&extension, operation, &self.downloads, self.verify_signature)?;
+        let local = self.user.install_gallery(&vsix, &extension).map_err(|error| anyhow::anyhow!("Error while installing extension {id}: {error:#}"))?;
+        writeln!(out, "Extension '{id}' v{} was successfully installed.", version(&local))?;
+        Ok(())
+    }
+
+    /// `updateExtensions`: the gallery extensions with a newer compatible version; a failed update is logged.
+    fn update_extensions(&self, out: &mut dyn Write) -> anyhow::Result<()> {
+        let installed: Vec<ScannedExtension> = self.user.scan()?.into_iter().filter(|extension| extension.description["uuid"].is_string()).collect();
+        let infos: Vec<ExtensionInfo> = installed
+            .iter()
+            .map(|extension| ExtensionInfo { id: extension.id.clone(), uuid: extension.description["uuid"].as_str().map(Into::into), version: None, pre_release: extension.description["preRelease"] == true })
+            .collect();
+        let gallery = Gallery::open_vsx(&crate::VERSION);
+        let mut updates = Vec::new();
+        for latest in gallery.get_extensions(&infos, true)? {
+            let old = installed.iter().find(|extension| extension.id.eq_ignore_ascii_case(&latest.id));
+            if old.is_some_and(|old| semver_version(&latest.version) > semver_version(version(old))) {
+                updates.push(latest);
+            }
+        }
+        if updates.is_empty() {
+            writeln!(out, "No extension to update")?;
             return Ok(());
         }
-    }
-    let extension = gallery.installable_extension(&id, version_arg.as_deref(), pre_release).map_err(|error| anyhow::anyhow!("{error:#}\n{USE_ID}"))?;
-    let named = version_arg.as_deref().map_or_else(|| id.clone(), |version| format!("{id}@{version}"));
-    if let Some(existing) = existing {
-        if extension.version == version(existing) {
-            println!("Extension '{named}' is already installed.");
-            return Ok(());
+        writeln!(out, "Updating extensions: {}", updates.iter().map(|update| update.id.as_str()).collect::<Vec<_>>().join(", "))?;
+        for update in updates {
+            let updated = gallery.download(&update, Operation::Update, &self.downloads, self.verify_signature).and_then(|vsix| self.user.install_gallery(&vsix, &update));
+            match updated {
+                Ok(local) => writeln!(out, "Extension '{}' v{} was successfully updated.", update.id, version(&local))?,
+                Err(error) => eprintln!("Error while updating extension {}: {error:#}", update.id),
+            }
         }
-        println!("Updating the extension '{id}' to the version {}", extension.version);
+        Ok(())
     }
-    match &version_arg {
-        Some(version) => println!("Installing extension '{id}' v{version}..."),
-        None => println!("Installing extension '{id}'..."),
-    }
-    let operation = if existing.is_some() { Operation::Update } else { Operation::Install };
-    let vsix = gallery.download(&extension, operation, downloads, true)?;
-    let local = user.install_gallery(&vsix, &extension).map_err(|error| anyhow::anyhow!("Error while installing extension {id}: {error:#}"))?;
-    println!("Extension '{id}' v{} was successfully installed.", version(&local));
-    Ok(())
 }
 
-/// `updateExtensions`: the gallery extensions with a newer compatible version; a failed update is logged.
-fn update_extensions(user: &UserExtensions, downloads: &Path) -> anyhow::Result<()> {
-    let installed: Vec<ScannedExtension> = user.scan()?.into_iter().filter(|extension| extension.description["uuid"].is_string()).collect();
-    let infos: Vec<ExtensionInfo> = installed
-        .iter()
-        .map(|extension| ExtensionInfo { id: extension.id.clone(), uuid: extension.description["uuid"].as_str().map(Into::into), version: None, pre_release: extension.description["preRelease"] == true })
-        .collect();
-    let gallery = Gallery::open_vsx(&crate::VERSION);
-    let mut updates = Vec::new();
-    for latest in gallery.get_extensions(&infos, true)? {
-        let old = installed.iter().find(|extension| extension.id.eq_ignore_ascii_case(&latest.id));
-        if old.is_some_and(|old| semver_version(&latest.version) > semver_version(version(old))) {
-            updates.push(latest);
-        }
-    }
-    if updates.is_empty() {
-        println!("No extension to update");
-        return Ok(());
-    }
-    println!("Updating extensions: {}", updates.iter().map(|update| update.id.as_str()).collect::<Vec<_>>().join(", "));
-    for update in updates {
-        let updated = gallery.download(&update, Operation::Update, downloads, true).and_then(|vsix| user.install_gallery(&vsix, &update));
-        match updated {
-            Ok(local) => println!("Extension '{}' v{} was successfully updated.", update.id, version(&local)),
-            Err(error) => eprintln!("Error while updating extension {}: {error:#}", update.id),
-        }
-    }
-    Ok(())
-}
-
-/// `uninstallExtensions`: a VSIX names the extension its manifest has; the first one not installed ends the command.
-fn uninstall_extensions(user: &UserExtensions, inputs: &[String], working_dir: &Path) -> anyhow::Result<()> {
+/// `uninstallExtensions`: a VSIX names the extension its manifest has. A built-in, or a missing id, ends the command.
+fn uninstall_extensions(user: &UserExtensions, system: &[ScannedExtension], inputs: &[String], working_dir: &Path, force: bool, out: &mut dyn Write) -> anyhow::Result<()> {
     for input in inputs {
         let id = match is_vsix(input) {
             true => gallery_extension_id(&exthost::extension_management::vsix_manifest(&working_dir.join(input))?),
             false => input.clone(),
         };
-        if !user.scan()?.iter().any(|extension| extension.id.eq_ignore_ascii_case(&id)) {
+        let user_matches: Vec<ScannedExtension> = user.scan()?.into_iter().filter(|extension| extension.id.eq_ignore_ascii_case(&id)).collect();
+        let is_system = system.iter().any(|extension| extension.id.eq_ignore_ascii_case(&id));
+        if user_matches.is_empty() && !is_system {
             bail!("Extension '{id}' is not installed.\n{USE_ID}");
         }
-        println!("Uninstalling {id}...");
+        if is_system {
+            writeln!(out, "Extension '{id}' is a Built-in extension and cannot be uninstalled")?;
+            return Ok(());
+        }
+        if !force && user_matches.iter().any(|extension| extension.description["isBuiltin"] == true) {
+            writeln!(out, "Extension '{id}' is marked as a Built-in extension by user. Please use '--force' option to uninstall it.")?;
+            return Ok(());
+        }
+        writeln!(out, "Uninstalling {id}...")?;
         user.uninstall(&id)?;
-        println!("Extension '{id}' was successfully uninstalled!");
+        writeln!(out, "Extension '{id}' was successfully uninstalled!")?;
+    }
+    Ok(())
+}
+
+/// `locateExtension`: the folder of each installed extension, built-in or not, whose id is one of `ids`.
+fn locate_extensions(user: &UserExtensions, system: &[ScannedExtension], ids: &[String], out: &mut dyn Write) -> anyhow::Result<()> {
+    let installed: Vec<ScannedExtension> = system.iter().cloned().chain(user.scan()?).collect();
+    for id in ids {
+        for extension in installed.iter().filter(|extension| extension.id.to_lowercase() == *id) {
+            writeln!(out, "{}", extension.location.display())?;
+        }
     }
     Ok(())
 }
@@ -214,3 +251,6 @@ fn is_vsix(input: &str) -> bool {
 fn version(extension: &ScannedExtension) -> &str {
     extension.description["version"].as_str().unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests;

@@ -14,7 +14,7 @@ use crate::argv::{self, OPTIONS};
 use crate::product;
 
 /// `main(argv)`: the process exit code. As cli.js the arguments start after the binary and code.sh's `$CLI`.
-pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path) -> i32 {
+pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app_root: &Path) -> i32 {
     let args = process_args.get(2..).unwrap_or_default();
     let (parsed, warnings) = match argv::parse_and_validate(args) {
         Ok(parsed) => parsed,
@@ -42,7 +42,8 @@ pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path) -> 
         return 0;
     }
     if crate::cli_process::handles(&parsed) {
-        return match crate::cli_process::run(&parsed, user_data, working_dir) {
+        let run = crate::scan_system_extensions(app_root).and_then(|system| crate::cli_process::run(&parsed, user_data, working_dir, &system, &mut std::io::stdout()));
+        return match run {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("{error:#}");
@@ -252,6 +253,8 @@ fn terminal_columns() -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     #[test]
     fn terminal_encodings_map_to_iconv_lite_names() {
         assert_eq!(super::to_iconv_lite_encoding(""), "utf8");
@@ -281,7 +284,7 @@ mod tests {
         std::fs::write(extensions.join("extensions.json"), entries.to_string()).unwrap();
 
         let args = ["vsrustium", "cli.js", "--uninstall-extension", "port.sample"].map(String::from).to_vec();
-        assert_eq!(super::main(args, &root, &root), 0);
+        assert_eq!(super::main(args, &root, &root, Path::new(env!("VSCODE_SRC"))), 0);
 
         let profile = std::fs::read_to_string(extensions.join("extensions.json")).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
