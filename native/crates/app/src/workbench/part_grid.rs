@@ -515,14 +515,11 @@ impl Workbench {
         for &(part, rect) in &parts {
             let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
             let content = match part {
-                Part::ActivityBar => self.activity_bar(window, cx),
-                Part::SideBar => {
-                    self.prepare_moved_view_panes(window, cx);
-                    self.side_bar(window, cx)
-                }
-                Part::Editor => editor.take().expect("one editor part"),
-                Part::Panel => self.panel_part(window, cx),
-                Part::AuxiliaryBar => self.auxiliary_bar_part(window, cx),
+                Part::ActivityBar => self.activity_bar(window, cx).into_any_element(),
+                Part::SideBar => self.part_view(Part::SideBar, cx),
+                Part::Editor => editor.take().expect("one editor part").into_any_element(),
+                Part::Panel => self.panel_part(window, cx).into_any_element(),
+                Part::AuxiliaryBar => self.auxiliary_bar_part(window, cx).into_any_element(),
             };
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));

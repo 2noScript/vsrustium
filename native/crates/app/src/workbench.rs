@@ -141,6 +141,7 @@ pub(crate) use notebooks::notebook_cells;
 mod notifications_view;
 mod panel;
 mod part_grid;
+mod part_view;
 mod zen_mode;
 mod activity;
 mod centered_layout;
@@ -544,6 +545,7 @@ pub struct Workbench {
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
+    part_views: HashMap<layout::Part, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
     centered_layout: centered_layout::CenteredLayout,
@@ -597,7 +599,7 @@ pub struct Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
-        self.hovers.forget_painted_targets();
+        self.forget_painted_hover_targets();
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
         self.follow_inspect_tokens_cursor(cx);
@@ -901,6 +903,7 @@ impl Workbench {
             user_data_profiles: Default::default(),
             icon_select: Default::default(),
             part_grid: part_grid::PartGrid::default(),
+            part_views: HashMap::new(),
             zen_mode: Default::default(),
             activities: Default::default(),
             centered_layout: Default::default(),
