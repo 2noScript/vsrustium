@@ -3,6 +3,7 @@
 use super::*;
 use crate::editor::edit::tests::editor;
 use crate::editor::find::controller::{FindOptions, QueryOptions};
+use crate::editor::word_operations::DEFAULT_WORD_SEPARATORS;
 
 const VIEWPORT: Viewport = Viewport { width: 800., height: 600., char_width: 7.2, line_height: 18., sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None };
 
@@ -26,7 +27,7 @@ fn run(action: Action, find: &mut FindController, editor: &mut OpenEditor, conte
 }
 
 fn context(match_mode: &str) -> MultiCursorContext {
-    MultiCursorContext { text_focused: true, match_mode: match_mode.into() }
+    MultiCursorContext { text_focused: true, match_mode: match_mode.into(), word_separators: DEFAULT_WORD_SEPARATORS.into(), word_segmenter_locales: Vec::new() }
 }
 
 fn setup(lines: &[&str]) -> (FindController, OpenEditor) {
@@ -118,7 +119,7 @@ fn mixed_case_selections_compare_with_the_selection_setting_and_find_focused_wit
         let (mut find, mut editor) = setup(&["foo", "FOO", "fooBar"]);
         change(&mut find, &mut editor, NewFindState { search_string: Some("foo".into()), is_revealed: Some(!text_focused), match_case: Some(match_case), ..Default::default() });
         select(&mut editor, &[[1, 1, 1, 4], [2, 1, 2, 4]]);
-        let context = MultiCursorContext { text_focused, match_mode: "caseInsensitive".into() };
+        let context = MultiCursorContext { text_focused, ..context("caseInsensitive") };
         run(Action::AddNext, &mut find, &mut editor, &context);
         assert_eq!(selections(&editor).len(), expected, "text focus {text_focused}, match case {match_case}");
     }
@@ -313,4 +314,19 @@ fn selection_highlights_skip_empty_blank_long_and_multiline_selections() {
     let options = SelectionHighlightOptions { enabled: true, multiline: false, max_length: 2 };
     assert_eq!(selection_highlight_query(&find, &editor, &mode, options), None);
     assert_eq!(highlights(&find, &editor, &mode), [[1, 1, 1, 4], [1, 6, 1, 9], [2, 3, 2, 6]]);
+}
+
+/// multicursor.ts reads `editor.wordSeparators` for the word under an empty cursor (`getConfiguredWordAtPosition`)
+/// and for the session's whole-word search.
+#[test]
+fn cmd_d_and_select_all_take_the_word_separators() {
+    let no_dash = MultiCursorContext { word_separators: "`~!@#$%^&*()=+[{]}\\|;:'\",.<>/?".into(), ..context("caseSensitive") };
+    let (mut find, mut editor) = setup(&["foo-bar foo foo-bar"]);
+    run(Action::AddNext, &mut find, &mut editor, &no_dash);
+    run(Action::AddNext, &mut find, &mut editor, &no_dash);
+    assert_eq!(selections(&editor), [[1, 1, 1, 8], [1, 13, 1, 20]]);
+    let (mut find, mut editor) = setup(&["foo-bar foo"]);
+    select(&mut editor, &[[1, 9, 1, 9]]);
+    run(Action::SelectHighlights, &mut find, &mut editor, &no_dash);
+    assert_eq!(selections(&editor), [[1, 9, 1, 12]]);
 }

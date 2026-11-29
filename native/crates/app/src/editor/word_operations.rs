@@ -198,6 +198,13 @@ fn is_lone_separator(word: &Word) -> bool {
     word.kind == WordType::Separator && word.end - word.start == 1 && word.next == CharClass::Regular
 }
 
+/// `WordOperations.getWordAtPosition`: the regular word that touches char `column` at either end, as char columns.
+pub fn word_at_position(classifier: &WordClassifier, line: &str, column: usize) -> Option<std::ops::Range<usize>> {
+    let text: Vec<char> = line.chars().collect();
+    let touches = |word: &Word| word.kind == WordType::Regular && word.start <= column && column <= word.end;
+    let word = previous_word(&text, classifier, column).filter(touches).or_else(|| next_word(&text, classifier, column).filter(touches))?;
+    Some(word.start..word.end)
+}
 /// `WordOperations.word` on a cursor whose selection started from `selection_start`: a press (none) selects the
 /// word or the whitespace between words at `position`, a drag extends by whole words. Returns the selection start
 /// and the head, as `SingleCursorState` keeps them.

@@ -9,7 +9,7 @@ use super::search::{FindMatch, SearchParams, find_matches_in_ranges, find_next_m
 use super::state::{FindState, FindStateChanged, MATCHES_LIMIT};
 use crate::editor::cursor::{last_position, line_len};
 use crate::editor::edit::{document_offset, document_position, track_decoration};
-use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, Selection, VerticalReveal, Viewport, WORD_SEPARATORS, end_of, text_between};
+use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, Selection, VerticalReveal, Viewport, end_of, text_between};
 
 /// `FindModelBoundToEditorModel` and the decorations it keeps.
 #[derive(Debug, Default)]
@@ -26,12 +26,14 @@ pub struct FindModel {
     start_position: Position,
     /// `editor.find.cursorMoveOnType`.
     pub cursor_move_on_type: bool,
+    /// `editor.wordSeparators`, for whole-word searches.
+    pub word_separators: String,
 }
 
 impl FindModel {
     /// Binds to the editor and searches with the state's scope.
-    pub fn new(editor: &mut OpenEditor, state: &mut FindState, viewport: Viewport) -> Self {
-        let mut model = FindModel { start_position: editor.selection().head, cursor_move_on_type: true, ..Default::default() };
+    pub fn new(editor: &mut OpenEditor, state: &mut FindState, viewport: Viewport, word_separators: String) -> Self {
+        let mut model = FindModel { start_position: editor.selection().head, cursor_move_on_type: true, word_separators, ..Default::default() };
         let scope = state.search_scope.clone();
         model.research(editor, state, viewport, false, Some(scope));
         model
@@ -233,7 +235,7 @@ impl FindModel {
         if search_range.end < before || before < search_range.start {
             before = search_range.end;
         }
-        let params = search_params(state);
+        let params = search_params(state, &self.word_separators);
         let document = editor.document();
         let lines = &document.lines;
         let mut previous = find_previous_match(lines, &params, before, false);
@@ -288,7 +290,7 @@ impl FindModel {
         if search_range.end < after || after < search_range.start {
             after = search_range.start;
         }
-        let params = search_params(state);
+        let params = search_params(state, &self.word_separators);
         let document = editor.document();
         let lines = &document.lines;
         let mut next = find_next_match(lines, &params, after, capture_matches);
@@ -350,7 +352,7 @@ impl FindModel {
     fn find_matches(&self, editor: &OpenEditor, state: &FindState, scopes: Option<Vec<Range<Position>>>, capture_matches: bool, limit: usize) -> Vec<FindMatch> {
         let lines = &editor.document().lines;
         let ranges = scopes.unwrap_or_else(|| vec![Position::default()..last_position(lines)]);
-        find_matches_in_ranges(lines, &search_params(state), ranges, capture_matches, limit)
+        find_matches_in_ranges(lines, &search_params(state, &self.word_separators), ranges, capture_matches, limit)
     }
 
     /// `replaceAll`: without a find scope and with `MATCHES_LIMIT` matches or more `_largeReplaceAll`, else
@@ -439,9 +441,9 @@ fn large_replace_all(editor: &mut OpenEditor, pattern: &ReplacePattern, matches:
 const REPLACE: EditReason = EditReason::Cursor { kind: "executeCommands", detailed_source: "replace" };
 const REPLACE_ALL: EditReason = EditReason::Cursor { kind: "executeCommands", detailed_source: "replaceAll" };
 
-/// The model search the state asks for; whole words use `editor.wordSeparators`.
-pub fn search_params(state: &FindState) -> SearchParams<'_> {
-    SearchParams { search_string: &state.search_string, is_regex: state.is_regex, match_case: state.match_case, word_separators: state.whole_word.then_some(WORD_SEPARATORS) }
+/// The model search the state asks for; whole words use `word_separators` (`editor.wordSeparators`).
+pub fn search_params<'a>(state: &'a FindState, word_separators: &'a str) -> SearchParams<'a> {
+    SearchParams { search_string: &state.search_string, is_regex: state.is_regex, match_case: state.match_case, word_separators: state.whole_word.then_some(word_separators) }
 }
 
 /// `Range.containsRange`.
