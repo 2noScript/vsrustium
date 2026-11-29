@@ -743,7 +743,7 @@ impl OpenEditor {
     }
 
     /// `SingleModelEditStackElement.undo` / `redo` on this model (`_applyUndo` / `_applyRedo`); `None` for an element
-    /// without changes.
+    /// that changes neither the text nor the EOL.
     pub fn apply_stack_element(&mut self, element: &mut SingleModelEditStackElement, direction: Direction) -> Option<ContentChanged> {
         element.is_open = false;
         let was_dirty = self.is_dirty();
@@ -762,11 +762,16 @@ impl OpenEditor {
                 (element.after_version_id, element.after_cursor_state.clone())
             }
         };
+        let eol = if direction == Direction::Undo { element.before_eol } else { element.after_eol };
+        let eol_changed = std::mem::replace(&mut self.document_mut().eol, eol) != eol;
         self.text_model_mut().history.alternative_version_id = alternative_version_id;
-        if changes.is_empty() {
+        if changes.is_empty() && !eol_changed {
             return None;
         }
-        let change = self.finish_undo_redo(changes, selections, direction == Direction::Undo, was_dirty);
+        let mut change = self.finish_undo_redo(changes, selections, direction == Direction::Undo, was_dirty);
+        if change.changes.is_empty() {
+            change.reason = EditReason::EolChange;
+        }
         if direction == Direction::Undo {
             let mut model = self.text_model_mut();
             model.history.undone_version_id = model.version_id;
@@ -792,21 +797,22 @@ impl OpenEditor {
         files::encoding::encode(&document.lines.join(document.eol), &document.encoding, files::encoding::has_bom(&document.encoding))
     }
 
-    /// `pushEOL`: the model takes the line ending of `EndOfLineSequence` (0 is LF) and is dirty.
-    // shortcut: the change is not on the undo stack, so undo skips it; add it when undo groups take non-text elements.
+    /// `pushEOL`: the model takes the line ending of `EndOfLineSequence` (0 is LF), is dirty, and the change joins
+    /// the model's open undo element or a new one (`EditStack.pushEOL`).
     pub fn push_eol(&mut self, sequence: u64) -> Option<ContentChanged> {
         let eol = if sequence == 1 { "\r\n" } else { "\n" };
         if self.document().eol == eol {
             return None;
         }
         let was_dirty = self.is_dirty();
-        self.document_mut().eol = eol;
-        let mut model = self.text_model_mut();
-        model.version_id += 1;
-        model.history.alternative_version_id = model.version_id;
-        let version_id = model.version_id;
-        drop(model);
-        self.push_undo_stop();
+        let selections = self.selections.clone();
+        let before_eol = std::mem::replace(&mut self.document_mut().eol, eol);
+        let version_id = {
+            let mut model = self.text_model_mut();
+            model.version_id += 1;
+            model.version_id
+        };
+        self.push_edit_operation(Vec::new(), version_id, selections, before_eol);
         self.seen_version = version_id;
         Some(ContentChanged { changes: Vec::new(), version_id, is_undoing: false, is_redoing: false, reason: EditReason::EolChange, was_dirty })
     }
@@ -1047,7 +1053,8 @@ impl OpenEditor {
         self.text_model_mut().version_id += 1;
         let version_id = self.text_model().version_id;
         self.after_text_change(selections);
-        self.push_edit_operation(edits, version_id, selections_before);
+        let eol = self.document().eol;
+        self.push_edit_operation(edits, version_id, selections_before, eol);
         // Editing a preview editor pins it (editorGroupView.ts pins a preview editor once it is dirty).
         self.preview = false;
         Some(ContentChanged { changes, version_id, is_undoing: false, is_redoing: false, reason, was_dirty })
@@ -1055,7 +1062,7 @@ impl OpenEditor {
 
     /// `EditStack.pushEditOperation`: the edits join the model's open element on the undo/redo service, or a new
     /// "Typing" element, which drops the stack's redo elements.
-    fn push_edit_operation(&mut self, edits: Vec<AppliedEdit>, version_id: u32, selections_before: Vec<Selection>) {
+    fn push_edit_operation(&mut self, edits: Vec<AppliedEdit>, version_id: u32, selections_before: Vec<Selection>, eol_before: &'static str) {
         let key = self.undo_key();
         let (uri, scheme, path) = {
             let document = self.document();
@@ -1069,12 +1076,13 @@ impl OpenEditor {
             model.initial_undo_redo_snapshot = Some(service.create_snapshot(&key));
         }
         drop(model);
+        let eol = self.document().eol;
         if let Some(element) = service.last_element_mut(&key).and_then(|element| element.append_target(&uri)) {
-            element.append(edits, version_id, self.selections.clone());
+            element.append(edits, eol, version_id, self.selections.clone());
             return;
         }
-        let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, selections_before);
-        element.append(edits, version_id, self.selections.clone());
+        let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, eol_before, selections_before);
+        element.append(edits, eol, version_id, self.selections.clone());
         service.push(super::edit_stack::TYPING_LABEL.into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
     }
 
@@ -1180,6 +1188,7 @@ impl OpenEditor {
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
         self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
         model.document.tokens.invalidate_from(start.line);
+        model.semantic_tokens.accept_edit(&change);
         drop(model);
         change
     }
@@ -1460,6 +1469,11 @@ pub(super) mod tests {
         assert!(model.push_eol(0).is_none());
         let change = model.push_eol(1).expect("LF to CRLF");
         assert_eq!((change.version_id, change.changes.len(), model.document().eol, model.is_dirty()), (2, 0, "\r\n", true));
+        // `EditStack.pushEOL`: the change is an undo element of its own.
+        let undone = model.undo().expect("the EOL change is on the undo stack");
+        assert_eq!((undone.reason, undone.is_undoing, model.document().eol, model.is_dirty()), (EditReason::EolChange, true, "\n", false));
+        model.redo().expect("and on the redo stack");
+        assert_eq!((model.document().eol, model.is_dirty()), ("\r\n", true));
     }
 
     pub(crate) fn editor(text: &str, eol: &'static str) -> OpenEditor {

@@ -194,7 +194,6 @@ impl Workbench {
 
     /// scmMultiDiffSourceResolver.ts `ScmHistoryItemResolver`: a `scm-history-item` source's query names the repository
     /// (`scm<handle>`), the history item and its parent; the item's changes are the files, each opening its modified URI.
-    // shortcut: no `goToFileEditorTitle`, Open File shows the modified resource's own name; until editors take a label.
     fn open_scm_history_item_multi_diff(&mut self, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let query: Value = options["multiDiffSourceUri"]["query"].as_str().and_then(|query| serde_json::from_str(query).ok()).unwrap_or(Value::Null);
         let handle = query["repositoryId"].as_str().and_then(|id| id.strip_prefix("scm")).and_then(|handle| handle.parse::<u64>().ok());
@@ -203,10 +202,16 @@ impl Workbench {
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let changes = call.await.ok().and_then(Result::ok).unwrap_or(Value::Null);
-            let resources: Vec<(Value, Value, Value)> = changes.as_array().into_iter().flatten().map(|change| (change["originalUri"].clone(), change["modifiedUri"].clone(), change["modifiedUri"].clone())).collect();
+            let changes: Vec<Value> = changes.as_array().cloned().unwrap_or_default();
+            let resources = changes.iter().map(|change| (change["originalUri"].clone(), change["modifiedUri"].clone(), change["modifiedUri"].clone())).collect();
+            let display_id = query["historyItemDisplayId"].as_str().or(query["historyItemId"].as_str()).unwrap_or_default().to_string();
             let reveal = (options["reveal"]["modifiedUri"].clone(), options["reveal"]["range"]["startLineNumber"].as_u64().map(|line| line as usize));
             let result = workbench.update_in(cx, |workbench, window, cx| {
-                let input = workbench.multi_diff_input(&options["multiDiffSourceUri"], &options["title"], resources)?;
+                let mut input = workbench.multi_diff_input(&options["multiDiffSourceUri"], &options["title"], resources)?;
+                for (file, change) in input.files.iter_mut().zip(&changes) {
+                    let name = change["modifiedUri"]["path"].as_str().and_then(|path| Path::new(path).file_name());
+                    file.go_to_file_title = name.map(|name| format!("{} ({display_id})", name.to_string_lossy()));
+                }
                 drop(workbench.open_multi_diff_resources(input, reveal, window, cx));
                 Ok(Value::Null)
             });
@@ -481,8 +486,38 @@ impl Workbench {
         let Some(input) = self.editors.active_multi_diff() else { return Outcome::done() };
         let side = uri_parts(&uri).ok().map(|(scheme, path)| Side { scheme: scheme.to_string(), path });
         let file = input.files.iter().find(|file| side.is_some() && (file.modified == side || file.original == side));
+        let title = file.and_then(|file| file.go_to_file_title.clone());
         let target = file.and_then(|file| file.go_to_file.clone()).unwrap_or(uri);
-        self.execute_command("vscode.open", vec![target], window, cx)
+        let outcome = self.execute_command("vscode.open", vec![target.clone()], window, cx);
+        // textEditorService.ts sets the label as the file input's preferred name, which fileEditorInput.ts
+        // `allowLabelOverride` refuses for the schemes the workbench owns.
+        let Ok((scheme, path)) = uri_parts(&target) else { return outcome };
+        let Some(title) = title.filter(|_| !matches!(scheme, "file" | "vscode-userdata" | "vscode-remote")) else { return outcome };
+        let side = Side { scheme: scheme.to_string(), path };
+        let receiver = match outcome {
+            Outcome::Ready(result) => {
+                self.set_preferred_name(&side, title);
+                return Outcome::Ready(result);
+            }
+            Outcome::Pending(receiver) => receiver,
+        };
+        let (sender, opened) = futures::channel::oneshot::channel();
+        cx.spawn(async move |workbench, cx| {
+            let result = receiver.await.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled")));
+            drop(workbench.update(cx, |workbench, cx| {
+                workbench.set_preferred_name(&side, title);
+                cx.notify();
+            }));
+            drop(sender.send(result));
+        })
+        .detach();
+        Outcome::Pending(opened)
+    }
+
+    fn set_preferred_name(&mut self, side: &Side, name: String) {
+        if let Some(editor) = self.editors.model_mut(&side.scheme, &side.path) {
+            editor.text_model_mut().preferred_name = Some(name);
+        }
     }
 
     /// Whether an inline file shows the original line numbers: `diffEditor.hideOriginalLineNumbers` null (the default)

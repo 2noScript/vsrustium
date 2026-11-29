@@ -261,7 +261,7 @@ impl Tokenization {
         let pair = brackets.pairs.iter().rev().find(|pair| {
             let (open_line, open_range) = &pair.open;
             let starts_before = (*open_line, open_range.start) <= (line, offset);
-            let ends_after = pair.close.as_ref().is_none_or(|(close_line, close_range)| (*close_line, close_range.end) >= (line, offset));
+            let ends_after = pair.end >= (line, offset);
             starts_before && ends_after && config.closes(close, &lines[*open_line][open_range.clone()])
         })?;
         Some(pair.open.0)

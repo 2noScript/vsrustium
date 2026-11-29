@@ -226,7 +226,7 @@ impl Workbench {
         if self.editors.model(scheme, &path).is_none() {
             return;
         }
-        self.update_model(scheme, &path, value, false);
+        self.update_model(scheme, &path, value, false, cx);
         if let Some(model) = self.editors.model_mut(scheme, &path) {
             model.move_to_document_edge(true, false);
         }

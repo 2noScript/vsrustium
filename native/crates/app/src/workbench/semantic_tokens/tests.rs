@@ -152,17 +152,36 @@ fn an_edit_moves_the_tokens(cx: &mut TestAppContext) {
     answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
     workbench.update(cx, |workbench, cx| {
         let at = Position::new(0, 0);
-        let change = workbench.editors.active_mut().unwrap().execute_edits(vec![(at, at, "\n\t".into(), false)], None, EditReason::Unknown("test")).unwrap();
-        workbench.semantic_tokens_content_changed(&change, cx);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![(at, at, "\n\t".into(), false)], None, EditReason::Unknown("test")).unwrap();
+        let uri = workbench.editors.active().unwrap().document().uri_string();
+        workbench.semantic_tokens_content_changed(&uri, cx);
     });
     let tab_expanded = styles(&workbench, cx, 1);
     assert_eq!(tab_expanded.iter().map(|(range, _)| range.clone()).collect::<Vec<_>>(), [8..9]);
     assert_eq!(styles(&workbench, cx, 2).len(), 1);
 }
 
+/// The tokens are on the model (`tokenization.setSemanticTokens`): a model shown again has them before its provider
+/// answers, and a model no editor shows is not asked (`isAttachedToEditor`).
+#[gpui::test]
+fn a_model_shown_again_keeps_its_tokens(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx, "shown-again", DOCUMENT_REGISTER, DOCUMENT_HANDLE);
+    answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
+    let a = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone());
+    let b = a.with_file_name("b.txt");
+    std::fs::write(&b, "let y = 2;\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(b, true, window, cx));
+    cx.executor().advance_clock(DOCUMENT_MAX_DELAY);
+    let sent = answer(&receiver, "$provideDocumentSemanticTokens", Value::Null, cx);
+    let asked: Vec<&Value> = sent.iter().filter(|(method, _)| *method == "$provideDocumentSemanticTokens").map(|(_, args)| &args[1]).collect();
+    assert_eq!(asked.len(), 1, "only the shown model is asked: {asked:?}");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(a, true, window, cx));
+    assert_eq!(styles(&workbench, cx, 1).len(), 1, "a.txt keeps its tokens while hidden");
+}
+
 #[test]
 fn a_typed_word_character_grows_the_token_it_touches() {
-    let token = |line, start, end| Token { line, start, end, style: TokenStyle::default() };
+    let token = |line, start, end| SemanticToken { line, start, end, style: TokenStyle::default() };
     let change = |line, column, text: &str| ContentChange { start_line: line, start_column: column, end_line: line, end_column: column, range_offset: 0, range_length: 0, text: text.into() };
     let mut tokens = vec![token(0, 4, 7), token(1, 0, 3)];
     apply_content_change(&mut tokens, &change(1, 8, "a"));
@@ -194,7 +213,8 @@ fn the_document_delay_follows_the_providers_answer_time(cx: &mut TestAppContext)
     for _ in 0..6 {
         let delay = workbench.update(cx, |workbench, cx| {
             workbench.semantic_tokens_providers_changed(cx);
-            workbench.document_tokens_delay()
+            let uri = workbench.editors.active().unwrap().document().uri_string();
+            workbench.document_tokens_delay(&uri)
         });
         cx.executor().advance_clock(delay);
         cx.run_until_parked();

@@ -72,7 +72,7 @@ impl Untitled<'_> {
 
     /// `textEditorModel.setValue`, as `modelService.updateModel` applies it.
     fn set_value(&mut self, path: &str, text: &str) {
-        self.workbench.update(self.cx, |workbench, _| workbench.update_model("untitled", Path::new(path), text, false));
+        self.workbench.update(self.cx, |workbench, cx| workbench.update_model("untitled", Path::new(path), text, false, cx));
     }
 
     fn read<T>(&mut self, read: impl FnOnce(&Workbench) -> T) -> T {

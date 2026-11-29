@@ -552,7 +552,11 @@ impl Workbench {
             // `MergeEditorInput` keeps `getTitle` of its result.
             (None, _) => match self.editors.merges.get(&editor.model_id) {
                 Some(merge) => crate::quick_input::path_label(&merge.result.path, None),
-                None => crate::quick_input::path_label(&editor.document().path, None),
+                // fileEditorInput.ts `getTitle`: a preferred name goes before the path.
+                None => match editor.text_model().preferred_name.clone() {
+                    Some(name) => format!("{name} ({})", crate::quick_input::path_label(&editor.document().path, None)),
+                    None => crate::quick_input::path_label(&editor.document().path, None),
+                },
             },
         };
         let content = if editor.preview { super::hover::HoverContent::Preview(title) } else { super::hover::HoverContent::Text(title) };
@@ -1889,7 +1893,7 @@ impl Workbench {
                 let (find_whole_lines, find_matches, find_colors) = self.find_line_decorations(editor, index, char_width, scroll_left);
                 content = content.children(find_whole_lines);
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
-                content = content.children(self.text_decoration_boxes(editor, index, scroll_left, |column| layout.x(column) * char_width));
+                content = content.children(self.text_decoration_boxes(editor, index, scroll_left, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
                 if let Some(anchor) = editor.selection_anchor

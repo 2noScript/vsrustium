@@ -233,7 +233,7 @@ impl Workbench {
         let change = model.execute_edits(vec![(start, end, text, false)], None, EditReason::Unknown("revert"));
         model.push_undo_stop();
         if let Some(change) = change {
-            self.send_model_edit(scheme, path, &change);
+            self.send_model_edit(scheme, path, &change, cx);
         }
         cx.notify();
         crate::commands::Outcome::done()
