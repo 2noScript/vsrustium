@@ -349,7 +349,7 @@ impl Workbench {
                     .child(label[end..].to_string())
             }
         };
-        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None };
+        let style = MarkdownStyle { font_size: EDITOR_FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None };
         let language = &editor.document().language_id;
         let mut docs = Vec::new();
         if let Some(documentation) = active_parameter.map(|parameter| &parameter["documentation"]).filter(|documentation| has_text(documentation)) {
