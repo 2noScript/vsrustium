@@ -756,7 +756,7 @@ impl Session {
             ) => return Reply::Json(json!([])),
             _ => {}
         }
-        // shortcut: every other MainThread* method answers `undefined`; each shape gets a real implementation as its ledger row lands.
+        // Every other MainThread* method answers `undefined`: port/notes.md says why per method, port/roadmap.md lists the ones still to port.
         Reply::Empty
     }
 }

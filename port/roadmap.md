@@ -20,7 +20,7 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 | [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
 | [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
 | [Gap audit: shell](#gap-audit-shell) | 30 | branch `port-audit-shell` |
-| [Gap audit: platform](#gap-audit-platform) | 7 | branch `port-audit-platform` |
+| [Gap audit: platform](#gap-audit-platform) | 15 | branch `port-audit-platform` |
 | [Linux](#linux) | 18 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
 
@@ -145,7 +145,15 @@ Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs
 
 | where | gap | ledger row | class | size |
 |---|---|---|---|---|
-| exthost/session.rs:755 | generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe | seam/rpc | 3 | L |
+| language_features (MainThreadLanguageFeatures `$setLanguageConfiguration`) | `languages.setLanguageConfiguration` is dropped: comments, brackets, wordPattern, indentationRules, onEnterRules of extensions (typescript-language-features JSDoc ` * ` continuation, html) | mainthread/MainThreadLanguageFeatures | 3 | L |
+| host_sync.rs (ExtHostEditors `$acceptEditorDiffInformation`, `$getDiffInformation`) | `TextEditor.diffInformation` is never sent: git's blame status bar item and editor decoration need it (textEditorDiffInformation, enabled by git and markdown) | mainthread/MainThreadTextEditors | 3 | L |
+| proxy_auth.rs (MainThreadWorkspace `$resolveProxy`, `$lookupKerberosAuthorization`) | extension requests ignore the system proxy and PAC: `session.resolveProxy` answers per URL upstream | mainthread/MainThreadWorkspace | 3 | M |
+| host_requests.rs (MainThreadTextEditors `$tryShowEditor`, `$tryHideEditor`) | deprecated `TextEditor.show`/`hide` do nothing | mainthread/MainThreadTextEditors | 3 | S |
+| terminal_host.rs (MainThreadTerminalService `$startLinkProvider`, `$stopLinkProvider`) | `window.registerTerminalLinkProvider` links never show | mainthread/MainThreadTerminalService | 3 | M |
+| terminal_host.rs (MainThreadTerminalService `$registerProfileProvider`) | `window.registerTerminalProfileProvider` profiles cannot be launched | mainthread/MainThreadTerminalService | 3 | M |
+| scm.rs (MainThreadSCM `$onDidChangeHistoryProviderHistoryItemRefs`) | the graph and its ref filter do not follow added, changed or removed refs | mainthread/MainThreadSCM | 3 | M |
+| scm.rs (MainThreadSCM `$onDidChangeArtifacts`) | no artifacts (branches, tags, stashes) under repositories in the Repositories view (scmArtifactProvider, enabled by git) | mainthread/MainThreadSCM | 3 | M |
+| custom_editors.rs (MainThreadCustomEditors `$onDidChangeCustomTextEditorSelection`) | a custom text editor's selection does not reach editor navigation history (customTextEditorNavigation, enabled by markdown) | mainthread/MainThreadCustomEditors | 3 | S |
 | config/workspace.rs:101 | folders of non-file schemes, with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace | platform/workspace, MainThreadExtensionService | 3 | L |
 | config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
 | host_sync.rs:179 | notebook cells: only the ones a ListView template holds (rowCache.ts keeps a released template's model, listView.ts `render` order; markup cells only after edit mode) | MainThreadTextEditors | 3 | L |
