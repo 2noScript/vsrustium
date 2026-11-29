@@ -3,7 +3,7 @@
 
 mod grammar;
 mod matcher;
-mod plist;
+pub mod plist;
 mod raw;
 mod registry;
 mod rule;

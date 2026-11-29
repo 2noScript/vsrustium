@@ -147,16 +147,22 @@ pub fn load_theme(extensions: &[ScannedExtension], settings_id: &str) -> anyhow:
     entry.load()
 }
 
-/// Merges the included file first, so the including theme wins, as `_loadColorTheme` does.
-/// shortcut: `tokenColors` as a path to a .tmTheme file is not read; no built-in theme uses one, port it with theme extensions from the Marketplace.
+/// `_loadColorTheme`: merges the included file first, so the including theme wins; a file that is not `.json` is a
+/// TextMate theme.
 fn read_colors(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &mut Vec<Value>, semantic_rules: &mut Vec<SemanticTokenRule>, semantic_highlighting: &mut bool) -> anyhow::Result<()> {
+    if path.extension().is_none_or(|extension| extension != "json") {
+        return read_syntax_tokens(path, colors, token_colors);
+    }
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let theme: Value = serde_json::from_str(&strip_jsonc(&text)).with_context(|| format!("parsing {}", path.display()))?;
     if let Some(include) = theme["include"].as_str() {
         read_colors(&path.parent().unwrap().join(include), colors, token_colors, semantic_rules, semantic_highlighting)?;
     }
+    if let Some(settings) = theme["settings"].as_array() {
+        convert_settings(settings, colors, token_colors);
+        return Ok(());
+    }
     read_theme_file_semantics(&theme, semantic_rules, semantic_highlighting);
-    token_colors.extend(theme["tokenColors"].as_array().into_iter().flatten().cloned());
     if let Some(entries) = theme["colors"].as_object() {
         for (key, value) in entries {
             // A null or malformed value leaves the key to the registry default, as Color.fromHex does upstream.
@@ -165,8 +171,82 @@ fn read_colors(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &m
             }
         }
     }
+    match &theme["tokenColors"] {
+        Value::Array(rules) => token_colors.extend(rules.iter().cloned()),
+        Value::String(file) => read_syntax_tokens(&path.parent().unwrap().join(file), colors, token_colors)?,
+        Value::Null => {}
+        _ => anyhow::bail!("Problem parsing color theme file: {}. Property 'tokenColors' should be either an array specifying colors or a path to a TextMate theme file", path.display()),
+    }
     Ok(())
 }
+
+/// `_loadSyntaxTokens`: the `settings` rules of a .tmTheme plist.
+fn read_syntax_tokens(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &mut Vec<Value>) -> anyhow::Result<()> {
+    let content = std::fs::read_to_string(path).with_context(|| format!("Problems loading tmTheme file {}", path.display()))?;
+    let theme = textmate::plist::parse(&content).map_err(|error| anyhow::anyhow!("Problems parsing tmTheme file: {error}"))?;
+    let Some(settings) = theme["settings"].as_array() else {
+        anyhow::bail!("Problem parsing tmTheme file: {}. 'settings' is not array.", path.display());
+    };
+    convert_settings(settings, colors, token_colors);
+    Ok(())
+}
+
+/// themeCompatibility.ts `convertSettings`: a rule without a scope sets the editor colors its settings map to and
+/// keeps only its foreground, background and font style.
+fn convert_settings(rules: &[Value], colors: &mut HashMap<String, Rgba>, token_colors: &mut Vec<Value>) {
+    for rule in rules {
+        let mut rule = rule.clone();
+        let has_scope = rule["scope"].as_str().is_some_and(|scope| !scope.is_empty()) || rule["scope"].is_array();
+        if let (false, Some(object)) = (has_scope, rule.as_object_mut()) {
+            let settings = object.entry("settings").or_insert(Value::Null);
+            if settings.is_null() {
+                *settings = Value::Object(Default::default());
+            }
+            if let Some(settings) = settings.as_object_mut() {
+                for (key, value) in settings.iter() {
+                    let Some(color) = value.as_str().and_then(parse_hex) else { continue };
+                    for color_id in setting_color_ids(key) {
+                        colors.insert(color_id, color);
+                    }
+                }
+                settings.retain(|key, _| matches!(key.as_str(), "foreground" | "background" | "fontStyle"));
+            }
+        }
+        token_colors.push(rule);
+    }
+}
+
+/// themeCompatibility.ts `addSettingMapping` calls.
+fn setting_color_ids(setting: &str) -> Vec<String> {
+    let ids: &[&str] = match setting {
+        "background" => &["editor.background"],
+        "foreground" => &["editor.foreground"],
+        "selection" => &["editor.selectionBackground"],
+        "inactiveSelection" => &["editor.inactiveSelectionBackground"],
+        "selectionHighlightColor" => &["editor.selectionHighlightBackground"],
+        "findMatchHighlight" => &["editor.findMatchHighlightBackground", "peekViewResult.matchHighlightBackground"],
+        "currentFindMatchHighlight" => &["editor.findMatchBackground"],
+        "hoverHighlight" => &["editor.hoverHighlightBackground"],
+        "wordHighlight" => &["editor.wordHighlightBackground"],
+        "wordHighlightStrong" => &["editor.wordHighlightStrongBackground"],
+        "findRangeHighlight" => &["editor.findRangeHighlightBackground"],
+        "referenceHighlight" => &["peekViewEditor.matchHighlightBackground"],
+        "lineHighlight" => &["editor.lineHighlightBackground"],
+        "rangeHighlight" => &["editor.rangeHighlightBackground"],
+        "caret" => &["editorCursor.foreground"],
+        "invisibles" => &["editorWhitespace.foreground"],
+        "guide" => &["editorIndentGuide.background1"],
+        "activeGuide" => &["editorIndentGuide.activeBackground1"],
+        ansi if ANSI_SETTINGS.contains(&ansi) => return vec![format!("terminal.{ansi}")],
+        _ => &[],
+    };
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
+const ANSI_SETTINGS: [&str; 16] = [
+    "ansiBlack", "ansiRed", "ansiGreen", "ansiYellow", "ansiBlue", "ansiMagenta", "ansiCyan", "ansiWhite",
+    "ansiBrightBlack", "ansiBrightRed", "ansiBrightGreen", "ansiBrightYellow", "ansiBrightBlue", "ansiBrightMagenta", "ansiBrightCyan", "ansiBrightWhite",
+];
 
 impl Theme {
     /// The theme's color, else the registry default; `None` where upstream resolves to no color.
@@ -1427,6 +1507,7 @@ pub fn strip_jsonc(text: &str) -> String {
 mod tests {
     use super::*;
     use exthost::scan::scan_extension;
+    use serde_json::json;
 
     fn hex(color: Rgba) -> String {
         let byte = |v: f32| (v * 255.).round() as u8;
@@ -1436,6 +1517,32 @@ mod tests {
     fn builtin_theme(id: &str) -> Theme {
         let folder = Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults");
         load_theme(&[scan_extension(&folder, true).unwrap()], id).unwrap()
+    }
+
+    /// colorThemeData.ts `_loadSyntaxTokens`: a JSON theme's `tokenColors` path and a theme that is a .tmTheme file.
+    #[test]
+    fn tm_theme_settings_give_token_rules_and_editor_colors() {
+        let folder = std::env::temp_dir().join(format!("vsrustium-tm-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("themes")).unwrap();
+        let themes = r#"[{ "id": "Json", "label": "Json", "uiTheme": "vs-dark", "path": "./themes/json.json" }, { "id": "Tm", "label": "Tm", "uiTheme": "vs-dark", "path": "./themes/plain.tmTheme" }]"#;
+        std::fs::write(folder.join("package.json"), format!(r#"{{ "name": "t", "publisher": "p", "version": "1.0.0", "engines": {{ "vscode": "*" }}, "contributes": {{ "themes": {themes} }} }}"#)).unwrap();
+        std::fs::write(folder.join("themes/json.json"), r##"{ "colors": { "editor.background": "#000000", "editor.foreground": "#010101" }, "tokenColors": "./plain.tmTheme" }"##).unwrap();
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>settings</key><array>
+            <dict><key>settings</key><dict><key>background</key><string>#102030</string><key>caret</key><string>#405060</string><key>ansiRed</key><string>#aa0000</string></dict></dict>
+            <dict><key>scope</key><string>comment</string><key>settings</key><dict><key>foreground</key><string>#708090</string></dict></dict>
+        </array></dict></plist>"#;
+        std::fs::write(folder.join("themes/plain.tmTheme"), plist).unwrap();
+        let extension = scan_extension(&folder, false).unwrap();
+        for id in ["Json", "Tm"] {
+            let theme = load_theme(std::slice::from_ref(&extension), id).unwrap();
+            assert_eq!(hex(theme.colors["editor.background"]), "#102030ff", "{id}: the tmTheme's colors win");
+            assert_eq!(hex(theme.colors["editorCursor.foreground"]), "#405060ff");
+            assert_eq!(hex(theme.colors["terminal.ansiRed"]), "#aa0000ff");
+            assert_eq!(theme.token_rules, vec![json!({ "settings": { "background": "#102030" } }), json!({ "scope": "comment", "settings": { "foreground": "#708090" } })]);
+        }
+        assert_eq!(hex(load_theme(&[extension], "Json").unwrap().colors["editor.foreground"]), "#010101ff");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

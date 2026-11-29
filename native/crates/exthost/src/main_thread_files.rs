@@ -290,6 +290,17 @@ impl Providers<'_> {
         self.remote(method, resource, args).map(|_| ())
     }
 
+    /// `PreferencesService.getDefaultSettingsContent`, which the workbench answers.
+    fn default_settings_content(&mut self, resource: &Resource) -> Option<String> {
+        if resource.authority != "defaultsettings" {
+            return None;
+        }
+        match self.session.ask_workbench("workbench", "defaultSettingsContent", vec![uri(resource)]) {
+            Some(Ok(Value::String(content))) => Some(content),
+            _ => None,
+        }
+    }
+
     fn user_data(&mut self) -> FileUserDataProvider {
         FileUserDataProvider::new(files(self.session).settings.lock().unwrap().user_home())
     }
@@ -324,7 +335,8 @@ impl FileSystem for Providers<'_> {
             return self.user_data().stat(resource);
         }
         if resource.scheme == "vscode" {
-            return settings_file_system::stat(&files(self.session).settings.lock().unwrap(), resource);
+            let default_settings = self.default_settings_content(resource);
+            return settings_file_system::stat(&files(self.session).settings.lock().unwrap(), resource, default_settings);
         }
         let Reply::Json(stat) = self.remote("$stat", resource, vec![])? else { return Err(files::provider_error(files::UNKNOWN, "$stat answered no stat")) };
         let number = |key: &str| stat[key].as_u64().unwrap_or_default();
@@ -357,7 +369,8 @@ impl FileSystem for Providers<'_> {
             return self.user_data().read_file(resource);
         }
         if resource.scheme == "vscode" {
-            return settings_file_system::read_file(&files(self.session).settings.lock().unwrap(), resource);
+            let default_settings = self.default_settings_content(resource);
+            return settings_file_system::read_file(&files(self.session).settings.lock().unwrap(), resource, default_settings);
         }
         match self.remote("$readFile", resource, vec![])? {
             Reply::Buffer(bytes) => Ok(bytes),

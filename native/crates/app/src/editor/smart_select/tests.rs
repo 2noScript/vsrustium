@@ -207,3 +207,34 @@ fn provider_ranges_replace_the_bracket_ranges() {
     let without = editor.provide_selection_ranges(&languages, OPTIONS, &[position], None).remove(0);
     assert!(without.contains(&(Position::new(0, 4), Position::new(0, 12))), "the bracket pair");
 }
+
+/// extHostDocumentData.test.ts 'getWordRangeAtPosition', '#29102' and '#96013': `getWordAtText` with a given pattern.
+#[test]
+fn the_pattern_word_at_a_column_follows_get_word_at_text() {
+    let regex = |source: &str| onig::Regex::new(source).unwrap();
+    assert_eq!(pattern_word_at(&regex("[a-z+]+"), "aaaa bbbb+cccc abc", 5), Some(5..14));
+    assert_eq!(pattern_word_at(&regex("[a-z+]+"), "aaaa bbbb+cccc abc", 17), Some(15..18));
+    assert_eq!(pattern_word_at(&regex("yy"), "aaaa bbbb+cccc abc", 11), None);
+    assert_eq!(pattern_word_at(&regex(r"/\*.+\*/"), "some text here", 0), None);
+    assert_eq!(pattern_word_at(&regex(r"/\*.+\*/"), "/** foo bar */", 0), Some(0..14));
+    assert_eq!(pattern_word_at(&regex(r#"("|').*\1"#), "\t\"far boo\"", 0), None);
+    assert_eq!(pattern_word_at(&regex(r#"("|').*\1"#), "\t\"far boo\"", 1), Some(1..10));
+    let default = regex(r#"(-?\d*\.\d\w*)|([^\`\~\!\@\#\$\%\^\&\*\(\)\-\=\+\[\{\]\}\\\|\;\:\'\"\,\.\<\>\/\?\s]+)"#);
+    assert_eq!(pattern_word_at(&default, "int abcdefhijklmnopqwvrstxyz;", 27), Some(4..28));
+}
+
+/// `getWordAtText` searches from 15 chars before the cursor, then 30, until a window finds nothing: a match run from
+/// the line start can miss the cursor where a later window's match holds it.
+#[test]
+fn the_pattern_word_at_a_column_searches_windows_back_from_the_cursor() {
+    let four = onig::Regex::new("a{4}").unwrap();
+    assert_eq!(pattern_word_at(&four, &"a".repeat(22), 21), Some(18..22));
+}
+
+/// `getWordAtText` cuts a line longer than 1000 chars to the 1000 around the cursor before it matches.
+#[test]
+fn the_pattern_word_at_a_column_cuts_long_lines() {
+    let letters = onig::Regex::new("[a-z]+").unwrap();
+    assert_eq!(pattern_word_at(&letters, &"a".repeat(2000), 1500), Some(1001..2000));
+    assert_eq!(pattern_word_at(&letters, &"a".repeat(2000), 100), Some(0..601));
+}
