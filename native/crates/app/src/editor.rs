@@ -87,6 +87,8 @@ pub struct TextDocument {
     pub off_side: bool,
     /// `foldingRules.markers` of the language.
     pub folding_markers: Option<Arc<FoldingMarkers>>,
+    /// `wordPattern` of the language (`getWordAtPosition`), `DEFAULT_WORD_REGEXP` without one.
+    pub word_pattern: Option<Arc<onig::Regex>>,
     /// `comments.blockComment` start and end tokens of the language.
     pub block_comment: Option<(String, String)>,
     pub tokens: Tokenization,
@@ -166,12 +168,13 @@ impl TextDocument {
         let language_id = language_id.or(configured.as_deref()).unwrap_or_else(|| languages.language_of(uri_path, lines[0].as_str())).to_string();
         let off_side = languages.off_side(&language_id);
         let folding_markers = languages.folding_markers(&language_id);
+        let word_pattern = languages.rules(&language_id).and_then(|rules| rules.word_pattern.clone());
         let block_comment = languages.block_comment(&language_id).map(|(start, end)| (start.to_string(), end.to_string()));
         let indentation = creation_indentation(&lines, settings, path, &language_id);
         let eol = found_eol.unwrap_or_else(|| default_eol(settings, path, &language_id));
         let too_large_for_tokenization = too_large_for_tokenization(text, lines.len(), settings, path, &language_id);
         let tokens = Tokenization::new(languages.grammars.grammar(&language_id).filter(|_| !too_large_for_tokenization));
-        TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, off_side, folding_markers, block_comment, tokens, too_large_for_tokenization, open_error: None }
+        TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, off_side, folding_markers, word_pattern, block_comment, tokens, too_large_for_tokenization, open_error: None }
     }
 
     pub fn uri_string(&self) -> String {
@@ -504,7 +507,7 @@ impl TextDocument {
 
 /// `getLanguageConfiguration(language).getWordDefinition()`: the language's `wordPattern`, else `DEFAULT_WORD_REGEXP`.
 pub fn word_definition<'a>(languages: &'a Languages, language: &str) -> &'a onig::Regex {
-    languages.rules(language).and_then(|rules| rules.word_pattern.as_ref()).unwrap_or(&in_place_replace::DEFAULT_WORD_REGEXP)
+    languages.rules(language).and_then(|rules| rules.word_pattern.as_deref()).unwrap_or(&in_place_replace::DEFAULT_WORD_REGEXP)
 }
 
 /// `_wordenize` (textModelSync.impl.ts): the char ranges of the matches of `pattern` in `line`, up to the first
@@ -786,6 +789,7 @@ impl OpenEditor {
             document.language_id = language_id.to_string();
             document.off_side = languages.off_side(language_id);
             document.folding_markers = languages.folding_markers(language_id);
+            document.word_pattern = languages.rules(language_id).and_then(|rules| rules.word_pattern.clone());
             document.block_comment = languages.block_comment(language_id).map(|(start, end)| (start.to_string(), end.to_string()));
             document.tokens = Tokenization::new(languages.grammars.grammar(language_id).filter(|_| !document.too_large_for_tokenization));
             match (old == new, new.detect_indentation) {
@@ -1791,6 +1795,7 @@ mod tests {
             indentation: DEFAULT_INDENTATION,
             off_side: false,
             folding_markers: None,
+            word_pattern: None,
             block_comment: None,
             tokens: Tokenization::default(),
             too_large_for_tokenization: false,
@@ -1822,6 +1827,7 @@ mod tests {
             indentation: DEFAULT_INDENTATION,
             off_side: false,
             folding_markers: None,
+            word_pattern: None,
             block_comment: None,
             tokens: Tokenization::default(),
             too_large_for_tokenization: false,
@@ -1881,6 +1887,7 @@ mod tests {
             indentation: DEFAULT_INDENTATION,
             off_side: false,
             folding_markers: None,
+            word_pattern: None,
             block_comment: None,
             tokens: Tokenization::default(),
             too_large_for_tokenization: false,
@@ -1903,5 +1910,19 @@ mod tests {
         editor.selections[0].head = Position::new(1, 5);
         editor.refresh_highlights();
         assert!(editor.highlights.is_empty());
+    }
+
+    /// textualHighlightProvider.ts `getWordAtPosition`: the language's `wordPattern`, here one with `$` as a word char.
+    #[test]
+    fn the_word_highlight_takes_the_language_word_pattern() {
+        let mut languages = Languages::new(&[]);
+        languages.configure("dollar", &serde_json::json!({ "wordPattern": r#"([^`\~\!\@\#\%\^\&\*\(\)\-\=\+\[\{\]\}\\\|\;\:\'\"\,\.\<\>\/\?\s]+)"# }));
+        let settings = crate::default_settings();
+        let document = TextDocument::from_text("file", Path::new("/w/a.txt"), "let $a = $a;", "utf8".into(), Some("dollar"), &languages, &settings.lock().unwrap());
+        let mut group = EditorGroup::default();
+        group.open(document, false);
+        let editor = group.active_mut().unwrap();
+        editor.move_to(Position::new(0, 4), false);
+        assert_eq!(editor.highlights, [(0, 4..6), (0, 9..11)]);
     }
 }

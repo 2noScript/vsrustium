@@ -23,7 +23,7 @@ fn spans(expected: &[Expected]) -> Vec<Span> {
 }
 
 fn word_pattern<'a>(editor: &OpenEditor, languages: &'a Languages) -> Option<&'a onig::Regex> {
-    languages.rules(&editor.document().language_id).unwrap().word_pattern.as_ref()
+    languages.rules(&editor.document().language_id).unwrap().word_pattern.as_deref()
 }
 
 fn brackets_of(editor: &OpenEditor, languages: &Languages) -> Vec<PairBracket> {

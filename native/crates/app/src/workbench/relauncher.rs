@@ -45,9 +45,14 @@ impl Relauncher {
 }
 
 impl Workbench {
+    /// `update(false)` after a change of the defaults (`ConfigurationTarget.DEFAULT`): the observers take the new
+    /// values without asking.
+    pub(super) fn observe_relaunch_settings(&mut self) {
+        let values = observed_values(|key| self.setting(key));
+        self.relauncher.handle_change(values);
+    }
+
     /// Runs on every render, so every settings write path reaches it, as `onDidChangeConfiguration` does upstream.
-    /// shortcut: a changed default (an extension contributing one) also asks, where upstream skips DEFAULT-sourced
-    /// changes; none of the observed settings has an extension default in the built-ins.
     pub(super) fn check_relaunch_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
         let values = observed_values(|key| self.setting(key));
         if !self.relauncher.handle_change(values) || !window.is_window_active() {

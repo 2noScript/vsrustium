@@ -102,8 +102,7 @@ pub fn selection_search_string(editor: &OpenEditor, classifier: &WordClassifier,
         let word = word_operations::word_at_position(classifier, &lines[start.line], start.column).filter(|_| !non_empty_only)?;
         return Some(lines[start.line].chars().skip(word.start).take(word.len()).collect());
     }
-    // shortcut: lines join with "\n", not the model EOL; the port's search runs on "\n"-joined text.
-    let text = text_between(lines, start, end);
+    let text = text_between(lines, start, end).replace('\n', editor.document().eol);
     (text.encode_utf16().count() < SEARCH_STRING_MAX_LENGTH).then_some(text)
 }
 

@@ -48,6 +48,8 @@ pub const HOST_REQUESTS: &[(&str, &str)] = &[
     ("MainThreadTextEditors", "$removeTextEditorDecorationType"),
     ("MainThreadTextEditors", "$trySetDecorations"),
     ("MainThreadTextEditors", "$trySetDecorationsFast"),
+    ("MainThreadTextEditors", "$tryShowEditor"),
+    ("MainThreadTextEditors", "$tryHideEditor"),
     ("MainThreadPower", "$getSystemIdleState"),
     ("MainThreadPower", "$getSystemIdleTime"),
     ("MainThreadPower", "$getCurrentThermalState"),
@@ -105,6 +107,22 @@ impl Workbench {
                     editor.text_decorations.retain(|decoration| decoration.key != key);
                 }
                 cx.notify();
+                Ok(null)
+            }
+            // mainThreadEditors.ts: an editor the host no longer has is left alone, without an error.
+            ("MainThreadTextEditors", method @ ("$tryShowEditor" | "$tryHideEditor")) => {
+                let id = arg(0).as_str().unwrap_or_default();
+                let groups = self.groups_in_grid_order();
+                let Some(group) = groups.into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == id)) else { return Ok(null) };
+                if method == "$tryShowEditor" {
+                    let uri = self.editors.group_active(group).expect("found above").0.document().uri();
+                    self.try_show_text_document(&uri, &json!({ "position": arg(1), "preserveFocus": false }), window, cx)?;
+                    return Ok(null);
+                }
+                self.focus_group(group, window, cx);
+                let index = self.editors.active_index().expect("the group shows the editor");
+                // shortcut: answers before a dirty editor's save prompt closes it, upstream awaits closeEditor; route through the forwarded requests if an extension awaits it.
+                drop(self.close_editors(vec![index], window, cx));
                 Ok(null)
             }
             ("MainThreadTextEditors", method) => {
@@ -480,7 +498,7 @@ impl Workbench {
         if !options["selection"].is_null() {
             let viewport = self.editors.viewport;
             let editor = self.editors.active_mut().expect("just shown");
-            let (start, end) = range(editor, &options["selection"]);
+            let (start, end) = selection_range(editor, &options["selection"]);
             editor.move_to(start, false);
             editor.move_to(end, true);
             // editorOptions.ts applyTextEditorOptions: `TextEditorSelectionRevealType`, the center without one.
@@ -750,6 +768,15 @@ pub(super) fn uri_parts(uri: &Value) -> Result<(&str, PathBuf), Value> {
 pub(super) fn range(editor: &OpenEditor, range: &Value) -> (Position, Position) {
     let start = position(editor, &range["startLineNumber"], &range["startColumn"]);
     let end = position(editor, &range["endLineNumber"], &range["endColumn"]);
+    if end < start { (end, start) } else { (start, end) }
+}
+
+/// editorOptions.ts `applyTextEditorOptions`: a selection without its end is the caret at its start.
+pub(super) fn selection_range(editor: &OpenEditor, selection: &Value) -> (Position, Position) {
+    let start = position(editor, &selection["startLineNumber"], &selection["startColumn"]);
+    let end_line = selection.get("endLineNumber").filter(|line| !line.is_null()).unwrap_or(&selection["startLineNumber"]);
+    let end_column = selection.get("endColumn").filter(|column| !column.is_null()).unwrap_or(&selection["startColumn"]);
+    let end = position(editor, end_line, end_column);
     if end < start { (end, start) } else { (start, end) }
 }
 

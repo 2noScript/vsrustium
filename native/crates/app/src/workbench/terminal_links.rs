@@ -1,14 +1,18 @@
 //! terminalContrib/links: Cmd+click (the `editor.multiCursorModifier` opposite) on a URL or a file path in the
 //! terminal opens it, URLs through terminalUriLinkDetector.ts and paths with their line and column suffix through
 //! terminalLocalLinkDetector.ts. Links are read from the whole wrapped line; the hovered link is underlined while
-//! the modifier is down and shows terminalLinkManager.ts's hover ("Follow link (cmd + click)").
+//! the modifier is down and shows terminalLinkManager.ts's hover ("Follow link (cmd + click)"). Links of
+//! `window.registerTerminalLinkProvider` come first: `_registerStandardLinkProviders` registers them before the
+//! builtin detectors, and xterm takes the first provider's link at the pointer.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use gpui::{Bounds, Context, Modifiers, Window, point, px, size};
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
@@ -23,6 +27,30 @@ use crate::terminal::link_parsing::detect_links;
 enum TerminalLink {
     Url(String),
     File { path: PathBuf, line: Option<u32>, column: Option<u32> },
+    /// mainThreadTerminalService.ts `ExtensionTerminalLinkProvider`: activating calls `$activateLink`.
+    Extension { instance: u32, id: u64, text: String, label: Option<String> },
+}
+
+/// terminalExternalLinkDetector.ts `maxLinkLength`: longer lines are not sent to the extensions.
+const MAX_EXTENSION_LINE_LENGTH: usize = 2000;
+
+/// `$startLinkProvider` and the links the host answered `$provideLinks` with.
+#[derive(Default)]
+pub(super) struct ExtensionLinks {
+    pub started: bool,
+    /// Per instance, the last line asked about; its links once the host answered.
+    lines: HashMap<u32, (String, Option<Vec<ProvidedLink>>)>,
+    /// The cell under the pointer, hovered again when an answer arrives.
+    pointer: Option<(u32, i32, usize)>,
+}
+
+/// `ITerminalLinkDto`: `start` and `length` count UTF-16 code units of the line.
+#[derive(Clone, Debug, PartialEq)]
+struct ProvidedLink {
+    id: u64,
+    start: usize,
+    length: usize,
+    label: Option<String>,
 }
 
 /// The link under the pointer: its instance and the cells it covers (grid line, column).
@@ -45,6 +73,7 @@ impl Workbench {
         match link {
             TerminalLink::Url(url) => cx.open_url(&url),
             TerminalLink::File { path, line, column } => self.open_terminal_file_link(path, line, column, window, cx),
+            TerminalLink::Extension { instance, id, .. } => self.host.send("ExtHostTerminalService", "$activateLink", vec![json!(instance), json!(id)]),
         }
     }
 
@@ -57,6 +86,17 @@ impl Workbench {
         let line = row - instance.term.grid().display_offset() as i32;
         let (text, cells) = wrapped_line_text(instance, line);
         let index = cells.iter().position(|&(cell_line, cell_column)| cell_line == line && cell_column >= column)?;
+        let line_text = extension_line_text(&text);
+        match self.terminal_view.extension_links.lines.get(&id) {
+            // xterm waits for the extension provider before it takes a builtin link.
+            Some((asked, None)) if asked == line_text => return None,
+            Some((asked, Some(links))) if asked == line_text => {
+                if let Some((link, range)) = provided_link_at(id, line_text, links, index) {
+                    return Some(HoveredLink { id, cells: cells[range].to_vec(), link });
+                }
+            }
+            _ => {}
+        }
         let cwd = instance.shell_integration.cwd().map(PathBuf::from).unwrap_or_else(|| instance.launch.cwd.clone());
         let home = std::env::home_dir();
         let (link, range) = link_at(&text, index, &cwd, home.as_deref())?;
@@ -67,6 +107,51 @@ impl Workbench {
     /// link modifier (`_isLinkActivationModifierDown`).
     pub(super) fn terminal_link_hover(&mut self, id: u32, row: i32, column: usize, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_view.link_modifier = self.terminal_link_modifier(modifiers);
+        self.terminal_view.extension_links.pointer = Some((id, row, column));
+        self.ask_extension_links(id, row, window, cx);
+        self.show_terminal_link_hover(id, row, column, window, cx);
+    }
+
+    /// terminalExternalLinkDetector.ts `detect`: the wrapped line under `row` goes to `$provideLinks` once; the
+    /// answer hovers the pointer's cell again.
+    fn ask_extension_links(&mut self, id: u32, row: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_view.extension_links.started {
+            return;
+        }
+        let Some(instance) = self.terminal_view.instance(id) else { return };
+        if !(0..instance.term.screen_lines() as i32).contains(&row) {
+            return;
+        }
+        let (text, _) = wrapped_line_text(instance, row - instance.term.grid().display_offset() as i32);
+        let line_text = extension_line_text(&text).to_owned();
+        if line_text.is_empty() || line_text.encode_utf16().count() > MAX_EXTENSION_LINE_LENGTH {
+            return;
+        }
+        let lines = &mut self.terminal_view.extension_links.lines;
+        if lines.get(&id).is_some_and(|(asked, _)| *asked == line_text) {
+            return;
+        }
+        let answer = self.host.call("ExtHostTerminalService", "$provideLinks", vec![json!(id), json!(line_text)]);
+        lines.insert(id, (line_text.clone(), None));
+        cx.spawn_in(window, async move |workbench, cx| {
+            let links = match answer.await {
+                Ok(Ok(Value::Array(links))) => links.iter().filter_map(provided_link).collect(),
+                _ => Vec::new(),
+            };
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let extension_links = &mut workbench.terminal_view.extension_links;
+                let Some(entry) = extension_links.lines.get_mut(&id).filter(|(asked, _)| *asked == line_text) else { return };
+                entry.1 = Some(links);
+                if let Some((id, row, column)) = extension_links.pointer {
+                    workbench.terminal_view.hovered_link = None;
+                    workbench.show_terminal_link_hover(id, row, column, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_terminal_link_hover(&mut self, id: u32, row: i32, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         let hovered = self.terminal_link_at(id, row, column);
         if hovered.as_ref().map(|link| (&link.cells, link.id)) == self.terminal_view.hovered_link.as_ref().map(|link| (&link.cells, link.id)) {
             return;
@@ -87,7 +172,9 @@ impl Workbench {
         let bottom_right = cell((last.0, last.1 + 1)) + point(px(0.), px(metrics.cell_height));
         let bounds = Bounds { origin: top_left, size: size(bottom_right.x - top_left.x, bottom_right.y - top_left.y) };
         let markdown = self.terminal_link_hover_text(&hovered);
-        self.show_managed_hover(("terminal-link", hovered.cells[0].0 as usize * 10_000 + hovered.cells[0].1), HoverContent::Markdown(serde_json::json!({ "value": markdown, "isTrusted": true })), HoverOptions::element(), bounds, window, cx);
+        // An extension link's target is terminal output: untrusted, so a `command:` text stays text.
+        let trusted = !matches!(hovered.link, TerminalLink::Extension { .. });
+        self.show_managed_hover(("terminal-link", hovered.cells[0].0 as usize * 10_000 + hovered.cells[0].1), HoverContent::Markdown(serde_json::json!({ "value": markdown, "isTrusted": trusted })), HoverOptions::element(), bounds, window, cx);
     }
 
     /// `modifierDownCallback` and `modifierUpCallback`: the hovered link's underline follows the modifier.
@@ -111,9 +198,14 @@ impl Workbench {
         let click = if self.setting("editor.multiCursorModifier") == "ctrlCmd" { "option + click" } else { "cmd + click" };
         // The hover's markdown only links schemes, so a path links through its file URI. Terminal output is
         // untrusted: characters that could end the link and start another are percent-encoded.
-        let target = match &hovered.link {
-            TerminalLink::Url(url) => url.clone(),
-            TerminalLink::File { path, .. } => crate::editor_history::file_uri_string(path),
+        let (target, label) = match &hovered.link {
+            TerminalLink::Url(url) => (url.clone(), None),
+            TerminalLink::File { path, .. } => (crate::editor_history::file_uri_string(path), None),
+            // shortcut: a click on this hover link opens `text` as a URI (never a command), upstream's TerminalHover link handler activates the link; needs a link handler in hover.rs.
+            TerminalLink::Extension { text, label, .. } => {
+                let target = if text.chars().any(char::is_whitespace) { "Link".to_owned() } else { text.clone() };
+                (target, label.as_deref().map(escape_markdown))
+            }
         };
         let mut encoded = String::new();
         for character in target.chars() {
@@ -127,7 +219,8 @@ impl Workbench {
                 c => encoded.push(c),
             }
         }
-        format!("[Follow link]({encoded}) ({click})")
+        let label = label.unwrap_or_else(|| "Follow link".to_owned());
+        format!("[{label}]({encoded}) ({click})")
     }
 
     /// The cells of the hovered link to underline in pane `id`, while the modifier is down.
@@ -177,6 +270,47 @@ fn wrapped_line_text(instance: &crate::terminal::TerminalInstance, row: i32) -> 
         }
     }
     (text, cells)
+}
+
+/// `translateToString(true)`: the line without the blank cells after its text.
+fn extension_line_text(text: &str) -> &str {
+    text.trim_end_matches(' ')
+}
+
+/// One `ITerminalLinkDto` of the `$provideLinks` answer.
+fn provided_link(dto: &Value) -> Option<ProvidedLink> {
+    Some(ProvidedLink { id: dto["id"].as_u64()?, start: dto["startIndex"].as_u64()? as usize, length: dto["length"].as_u64()? as usize, label: dto["label"].as_str().map(str::to_owned) })
+}
+
+/// The first provided link covering the character at `index`, its character range of `text`.
+fn provided_link_at(instance: u32, text: &str, links: &[ProvidedLink], index: usize) -> Option<(TerminalLink, std::ops::Range<usize>)> {
+    let mut utf16_starts = Vec::new();
+    let mut offset = 0;
+    for character in text.chars() {
+        utf16_starts.push(offset);
+        offset += character.len_utf16();
+    }
+    let char_at = |utf16: usize| utf16_starts.iter().position(|&start| start >= utf16).unwrap_or(utf16_starts.len());
+    for link in links {
+        let range = char_at(link.start)..char_at(link.start + link.length);
+        if range.contains(&index) {
+            let text = text.chars().skip(range.start).take(range.len()).collect();
+            return Some((TerminalLink::Extension { instance, id: link.id, text, label: link.label.clone() }, range));
+        }
+    }
+    None
+}
+
+/// `MarkdownString.appendText`: the label shows as plain text.
+fn escape_markdown(text: &str) -> String {
+    let mut escaped = String::new();
+    for character in text.chars() {
+        if "\\`*_{}[]()#+-!~".contains(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 /// The link covering the character at `index` and its character range: a URL first (the URI detector runs before
@@ -239,5 +373,38 @@ mod tests {
         let (link, range) = link_at(&text, index, Path::new("/"), None).unwrap();
         assert_eq!(link, TerminalLink::Url("https://example.com/abc/def".into()));
         assert_eq!((cells[range.start], cells[range.end - 1]), ((0, 3), (1, 9)));
+    }
+
+    /// window.test.ts `registerTerminalLinkProvider`: the hovered line goes to the host, the link it answers covers
+    /// its UTF-16 range and a click activates it.
+    #[gpui::test]
+    fn extension_link_providers_answer_the_hovered_line(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, messages) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let id = workbench.update_in(cx, |workbench, window, cx| {
+            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let id = workbench.add_terminal(launch, None, window, cx);
+            workbench.terminal_data(id, "go \u{1F980} run:task now".as_bytes(), window, cx);
+            let start = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$startLinkProvider".into(), args: Vec::new() };
+            drop(workbench.handle_terminal_request(start, window, cx));
+            id
+        });
+        cx.run_until_parked();
+        let _ = messages.try_iter().count();
+        workbench.update_in(cx, |workbench, window, cx| workbench.terminal_link_hover(id, 0, 7, Modifiers::default(), window, cx));
+        let asked = messages.try_iter().find(|message| message.method == "$provideLinks").expect("asked the host");
+        assert_eq!(asked.args, [json!(id), json!("go \u{1F980} run:task now")]);
+        // The crab is two UTF-16 code units: "run:task" starts at 6.
+        let _ = asked.reply.expect("a call").send(Ok(json!([{ "id": 3, "startIndex": 6, "length": 8, "label": "Run task" }])));
+        cx.run_until_parked();
+        let hovered = workbench.read_with(cx, |workbench, _| workbench.terminal_view.hovered_link.clone()).expect("the extension link");
+        assert_eq!(hovered.link, TerminalLink::Extension { instance: id, id: 3, text: "run:task".into(), label: Some("Run task".into()) });
+        assert_eq!((hovered.cells[0], *hovered.cells.last().unwrap()), ((0, 6), (0, 13)));
+        assert!(workbench.update_in(cx, |workbench, window, cx| workbench.open_terminal_link(id, 0, 7, window, cx)));
+        let activated = messages.try_iter().find(|message| message.method == "$activateLink").expect("activated");
+        assert_eq!(activated.args, [json!(id), json!(3)]);
     }
 }
