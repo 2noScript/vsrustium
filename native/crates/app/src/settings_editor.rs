@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::Path;
 
-use config::configuration::{Configuration, Overrides};
+use config::configuration::{Configuration, Inspected, Overrides};
 use config::model::ConfigurationModel;
 use config::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, Scope, WORKSPACE_SCOPES};
 use config::service::Target;
@@ -932,29 +932,16 @@ pub struct Inspection {
 }
 
 /// `inspectSetting` then `update`: the value shown in `target`'s tab, whether that scope sets it, and the scopes
-/// and language blocks that also set it. `folder` is the folder of the Folder tab.
-// shortcut: the `@lang:` filter's language selector is not applied to the value; the filter only narrows the list.
-pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target, folder: Option<&Path>) -> Inspection {
+/// and language blocks that also set it. `folder` is the folder of the Folder tab; `language` is the `@lang:` filter,
+/// whose `[language]` block the value is read from.
+pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target, folder: Option<&Path>, language: Option<&str>) -> Inspection {
     let inspected = configuration.inspect(key, &Overrides { resource: folder, override_identifier: None });
-    let selected = match target {
-        Target::Workspace => &inspected.workspace,
-        Target::WorkspaceFolder => &inspected.workspace_folder,
-        _ => &inspected.user_local,
+    let target_layer = |inspected: &Inspected| match target {
+        Target::Workspace => inspected.workspace.clone(),
+        Target::WorkspaceFolder => inspected.workspace_folder.clone(),
+        _ => inspected.user_local.clone(),
     };
-    let default_value = inspected.default_value.clone().unwrap_or(Value::Null);
-    let has_policy_value = inspected.policy_value.is_some();
-    // The user did not set a policy value themselves, so it does not count as configured.
-    let (value, is_configured) = match &inspected.policy_value {
-        Some(policy_value) => (policy_value.clone(), false),
-        None => (selected.value.clone().unwrap_or_else(|| default_value.clone()), selected.value.is_some()),
-    };
-    let mut overridden_scopes = Vec::new();
-    if target != Target::Workspace && inspected.workspace.value.is_some() {
-        overridden_scopes.push("workspace:".to_string());
-    }
-    if !matches!(target, Target::UserLocal | Target::User | Target::Application) && inspected.user_local.value.is_some() {
-        overridden_scopes.push("user:".to_string());
-    }
+    let selected = target_layer(&inspected);
     let language_blocks = |model: &ConfigurationModel| -> Vec<String> {
         let blocks = model.overrides.iter().filter(|block| block.keys.iter().any(|block_key| block_key == key));
         blocks.flat_map(|block| block.identifiers.iter().cloned()).collect()
@@ -962,8 +949,40 @@ pub fn inspect_setting(configuration: &Configuration, key: &str, target: Target,
     let overridden_default_languages = language_blocks(&configuration.defaults);
     let workspace = if configuration.has_workspace { language_blocks(&configuration.workspace) } else { Vec::new() };
     let user = language_blocks(&configuration.local_user);
-    overridden_scopes.extend(workspace.iter().map(|language| format!("workspace:{language}")));
-    overridden_scopes.extend(user.iter().map(|language| format!("user:{language}")));
+    // `inspectedLanguageOverrides.get(languageFilter)`, inspected without the resource as upstream does.
+    let language_inspected = language
+        .filter(|language| [&overridden_default_languages, &workspace, &user].iter().any(|languages| languages.iter().any(|id| id == language)))
+        .map(|language| configuration.inspect(key, &Overrides { resource: None, override_identifier: Some(language) }));
+
+    let mut default_value = inspected.default_value.clone().unwrap_or(Value::Null);
+    let has_policy_value = inspected.policy_value.is_some();
+    let mut is_configured = match language {
+        Some(_) => language_inspected.as_ref().is_some_and(|language_inspected| target_layer(language_inspected).override_value.is_some()),
+        None => selected.value.is_some(),
+    };
+    let mut value = if is_configured { selected.value.clone().unwrap_or(Value::Null) } else { default_value.clone() };
+    if let Some(policy_value) = &inspected.policy_value {
+        // The user did not set a policy value themselves, so it does not count as configured.
+        is_configured = false;
+        value = policy_value.clone();
+    } else if let Some(language_inspected) = &language_inspected {
+        let shown = if is_configured { target_layer(language_inspected).value } else { language_inspected.default_value.clone() };
+        value = shown.unwrap_or(value);
+        default_value = language_inspected.default_value.clone().unwrap_or(default_value);
+    }
+
+    let user_target = matches!(target, Target::UserLocal | Target::User | Target::Application);
+    let mut overridden_scopes = Vec::new();
+    if (language.is_some() || target != Target::Workspace) && inspected.workspace.value.is_some() {
+        overridden_scopes.push("workspace:".to_string());
+    }
+    if (language.is_some() || !user_target) && inspected.user_local.value.is_some() {
+        overridden_scopes.push("user:".to_string());
+    }
+    let is_selected = |id: &str, scope_is_target: bool| language == Some(id) && scope_is_target;
+    let overridden_default_languages = overridden_default_languages.into_iter().filter(|id| language != Some(id.as_str())).collect();
+    overridden_scopes.extend(workspace.iter().filter(|id| !is_selected(id, target == Target::Workspace)).map(|id| format!("workspace:{id}")));
+    overridden_scopes.extend(user.iter().filter(|id| !is_selected(id, user_target)).map(|id| format!("user:{id}")));
     Inspection { value, default_value, is_configured, overridden_scopes, overridden_default_languages, has_policy_value }
 }
 
