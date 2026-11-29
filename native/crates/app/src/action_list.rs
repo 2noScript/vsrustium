@@ -245,6 +245,25 @@ impl<T: Clone> ActionList<T> {
         self.focused = Some(previous);
     }
 
+    /// listWidget.ts `TypeNavigationController.onInput` with `typeNavigationEnabled`: from the focused row (the next one
+    /// when a new word starts), the first action whose label starts with `word`, or holds it as one fuzzy match longer
+    /// than a character. Returns whether the focus moved.
+    pub fn focus_by_label(&mut self, word: &str, idle: bool) -> bool {
+        let count = self.visible.len();
+        let start = self.focused.unwrap_or(0);
+        for offset in 0..count {
+            let row = (start + offset + usize::from(idle)) % count;
+            let item = self.visible_item(row);
+            let Some(label) = item.label.as_deref().filter(|_| item.kind == ItemKind::Action) else { continue };
+            let fuzzy = || crate::markers_filter::matches_fuzzy2(word, label).is_some_and(|matches| matches.len() == 1 && matches[0].len() > 1);
+            if crate::filters::matches_prefix(word, label).is_some() || fuzzy() {
+                self.focused = Some(row);
+                return true;
+            }
+        }
+        false
+    }
+
     /// `acceptSelected` and `onListSelection`: a section toggle row toggles its section, a disabled row or a header
     /// does nothing, an action row is selected.
     pub fn accept_selected(&mut self, preview: bool, supports_preview: bool) -> Accepted<T> {

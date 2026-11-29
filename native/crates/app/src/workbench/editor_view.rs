@@ -1369,7 +1369,6 @@ impl Workbench {
         self.editor_blurred_auto_save(cx);
         self.suggest_editor_blurred(cx);
         self.cancel_parameter_hints(cx);
-        self.code_actions_editor_blurred(cx);
         self.rename_editor_blurred();
         cx.notify();
     }

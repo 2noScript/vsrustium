@@ -413,10 +413,10 @@ impl Workbench {
             context.entry(key.into()).or_insert(json!(true));
         }
         let editor_focused = self.editor_focus.is_focused(window);
-        // The sticky lines, the hover and the find widget are part of the editor's DOM, so their focus is the editor's but not its text's.
+        // The sticky lines, the hover, the find widget and the code action widget are part of the editor's DOM, so their focus is the editor's but not its text's.
         let (find_focused, replace_focused) = (self.find.find_focus.is_focused(window), self.find.replace_focus.is_focused(window));
         let button_focused = self.find.button_focus.values().any(|focus| focus.is_focused(window));
-        context.insert("editorFocus".into(), json!(editor_focused || self.sticky_scroll.is_focused(window) || self.content_hover_focused(window) || find_focused || replace_focused || button_focused || self.rename_input_focused(window)));
+        context.insert("editorFocus".into(), json!(editor_focused || self.sticky_scroll.is_focused(window) || self.content_hover_focused(window) || find_focused || replace_focused || button_focused || self.rename_input_focused(window) || self.action_widget_in_editor_focused(window)));
         context.insert("editorTextFocus".into(), json!(editor_focused));
         context.insert("textInputFocus".into(), json!(editor_focused));
         // simpleCommentEditor.ts `ctxCommentEditorFocused`.
@@ -454,6 +454,7 @@ impl Workbench {
         // toggleMultiCursorModifier.ts `MultiCursorModifierContextKeyController`.
         context.insert("multiCursorModifier".into(), json!(if self.multi_cursor_modifier_is_cmd() { "ctrlCmd" } else { "altKey" }));
         self.word_wrap_context(&mut context);
+        self.action_widget_context(&mut context);
         self.problems_context(window, &mut context);
         self.view_containers_context(&mut context);
         self.refactor_preview_context(&mut context);
@@ -526,7 +527,6 @@ impl Workbench {
             self.tab_completion_context(&mut context);
             self.parameter_hints_context(&mut context);
             self.code_actions_context(&mut context);
-            self.action_widget_context(&mut context);
             self.paste_edits_context(&mut context);
             self.commenting_context(&mut context);
             self.code_lens_context(&mut context);
