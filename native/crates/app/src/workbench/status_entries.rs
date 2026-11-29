@@ -46,14 +46,17 @@ impl Workbench {
     }
 
     pub(super) fn extension_status_item(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+        let own_color = entry.kind.is_none().then(|| entry.color.as_ref().and_then(|color| self.entry_color(color))).flatten();
         let (color, background) = match entry.kind {
             Some(kind) => (self.color(&format!("statusBarItem.{kind}Foreground")), self.theme.color(&format!("statusBarItem.{kind}Background"))),
-            None => (entry.color.as_ref().and_then(|color| self.entry_color(color)).unwrap_or(foreground), entry.background_color.as_ref().and_then(|color| self.entry_color(color))),
+            None => (own_color.unwrap_or(foreground), entry.background_color.as_ref().and_then(|color| self.entry_color(color))),
         };
-        let mut label = self.highlighted_label(&entry.text, &[], color, 16., color);
+        // statusbarItem.ts `applyColor`: an own color is the label's inline style, above statusbarpart.css's `a:hover` color.
+        let hover = own_color.is_none().then(|| self.color(&status_item_hover_key(entry.kind, "Foreground")));
+        let mut label = self.status_entry_label(&entry.text, color, hover);
         if entry.show_progress {
             // statusbarItem.ts: a non-breaking space between the spinner and the text.
-            label = self.highlighted_label(&format!("\u{a0}{}", entry.text), &[], color, 16., color);
+            label = self.status_entry_label(&format!("\u{a0}{}", entry.text), color, hover);
             // codicon-animations.css: `codicon-modifier-spin` turns once in 1.5s in 30 steps.
             let path = self.app_root.join("node_modules/@vscode/codicons/src/icons/loading.svg");
             let spinner = svg()
@@ -61,11 +64,13 @@ impl Workbench {
                 .size(px(16.))
                 .flex_none()
                 .text_color(color)
+                .when_some(hover, |spinner, hover| spinner.group_hover(STATUS_ITEM_GROUP, move |spinner| spinner.text_color(hover)))
                 .with_animation("status-progress-spin", Animation::new(Duration::from_millis(1500)).repeat(), |spinner, delta| {
                     spinner.with_transformation(Transformation::rotate(percentage((delta * 30.).floor() / 30.)))
                 });
             label = div().flex().items_center().child(spinner).child(label);
         }
+        let label = label.when_some(own_color, |label, color| label.text_color(color));
         let command = entry.command.clone();
         let (margin, padding) = self.status_item_spacing();
         let item = div()
@@ -99,11 +104,7 @@ impl Workbench {
     /// hover colors, in modernUI statusBar.css's cornerRadius.small (4px), and in high contrast a 1px dashed
     /// `contrastActiveBorder` outline inside it.
     pub(super) fn status_item_hover(&self, item: Stateful<Div>, kind: Option<&str>) -> Stateful<Div> {
-        let key = |part: &str| match kind {
-            Some(kind) => format!("statusBarItem.{kind}Hover{part}"),
-            None => format!("statusBarItem.hover{part}"),
-        };
-        let (background, foreground) = (self.color(&key("Background")), self.color(&key("Foreground")));
+        let (background, foreground) = (self.color(&status_item_hover_key(kind, "Background")), self.color(&status_item_hover_key(kind, "Foreground")));
         let outline = self.theme.color("contrastActiveBorder").map(|border| {
             div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(border).invisible().group_hover(STATUS_ITEM_GROUP, |outline| outline.visible())
         });
@@ -115,6 +116,31 @@ impl Workbench {
     pub(super) fn status_item_icon(&self, name: &str, box_size: f32, foreground: Rgba) -> Div {
         let hover = self.color("statusBarItem.hoverForeground");
         self.styled_icon(name, box_size, 16., |icon| icon.text_color(foreground).group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)))
+    }
+
+    /// statusbarItem.ts `StatusBarCodiconLabel`: the `$(icon)`s are `span.codicon`s, `color: inherit` of the label
+    /// (statusbarpart.css), so they take the `hover` foreground with its text.
+    fn status_entry_label(&self, text: &str, color: Rgba, hover: Option<Rgba>) -> Div {
+        let chars: Vec<char> = text.chars().collect();
+        let mut label = div().flex().items_center().min_w_0();
+        let mut segment = String::new();
+        let mut index = 0;
+        while index < chars.len() {
+            let Some((name, length)) = super::quick_input_view::icon_at(&chars[index..]) else {
+                segment.push(chars[index]);
+                index += 1;
+                continue;
+            };
+            if !segment.is_empty() {
+                label = label.child(std::mem::take(&mut segment));
+            }
+            label = label.child(self.styled_icon(&name, 16., 16., |icon| icon.text_color(color).when_some(hover, |icon, hover| icon.group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)))));
+            index += length;
+        }
+        if !segment.is_empty() {
+            label = label.child(segment);
+        }
+        label
     }
 
     pub(super) fn status_bar_extension_entry(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -277,6 +303,13 @@ impl Workbench {
             Value::String(hex) => parse_hex(hex),
             color => self.theme.color(color["id"].as_str()?),
         }
+    }
+}
+
+fn status_item_hover_key(kind: Option<&str>, part: &str) -> String {
+    match kind {
+        Some(kind) => format!("statusBarItem.{kind}Hover{part}"),
+        None => format!("statusBarItem.hover{part}"),
     }
 }
 
