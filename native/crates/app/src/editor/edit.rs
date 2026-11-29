@@ -1206,7 +1206,7 @@ impl OpenEditor {
         let joined = prefix + text + &suffix;
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
         self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
-        model.document.tokens.invalidate_from(start.line);
+        model.document.tokens.accept_edit(start.line, end.line, text.split('\n').count());
         model.semantic_tokens.accept_edit(&change);
         drop(model);
         change
