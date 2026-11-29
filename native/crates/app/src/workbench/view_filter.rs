@@ -22,7 +22,8 @@ pub(super) struct ViewFilter {
     /// `updateBadge`.
     pub badge: Option<String>,
     pub menu_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub show_menu: fn(&mut Workbench, Bounds<Pixels>, &mut Window, &mut Context<Workbench>),
+    /// None when the view's `viewFilterSubmenu` is empty, which the toolbar leaves out.
+    pub show_menu: Option<fn(&mut Workbench, Bounds<Pixels>, &mut Window, &mut Context<Workbench>)>,
 }
 
 impl Workbench {
@@ -36,22 +37,22 @@ impl Workbench {
         let checked = filter.more_filters_checked;
         let foreground = if checked { self.foreground_or("inputOption.activeForeground") } else { self.foreground_or("icon.foreground") };
         let bounds = filter.menu_bounds;
-        let show_menu = filter.show_menu;
-        let filter_button = self
-            .icon("filter", 20., 16., foreground)
-            .id("view-filter-menu")
-            .relative()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .when(checked, |button| button.bg(self.color("inputOption.activeBackground")).border_color(self.color("inputOption.activeBorder")))
-            .when(!checked, |button| button.hover(|button| button.bg(self.color("toolbar.hoverBackground"))))
-            .child(bounds_tracker(bounds.clone()))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                show_menu(workbench, bounds.get(), window, cx);
-            }));
+        let filter_button = filter.show_menu.map(|show_menu| {
+            self.icon("filter", 20., 16., foreground)
+                .id("view-filter-menu")
+                .relative()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .cursor_pointer()
+                .when(checked, |button| button.bg(self.color("inputOption.activeBackground")).border_color(self.color("inputOption.activeBorder")))
+                .when(!checked, |button| button.hover(|button| button.bg(self.color("toolbar.hoverBackground"))))
+                .child(bounds_tracker(bounds.clone()))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    show_menu(workbench, bounds.get(), window, cx);
+                }))
+        });
         let small = self.view_filter_small(filter.container);
         let badge = filter.badge.filter(|_| filter.focused && !small).map(|badge| {
             div()
@@ -83,7 +84,7 @@ impl Workbench {
             .text_color(self.foreground_or("input.foreground"))
             .child(div().flex_1().min_w_0().h_full().flex().child(self.input_text(filter.input, look, cx)))
             .children(badge)
-            .child(filter_button);
+            .children(filter_button);
         match header {
             // paneCompositePart.css `.action-item { margin-right: 4px }` outranks views.css's 10px.
             true => filter_box.w(px(self.panel_filter_width(filter.container, filter.focused))).flex_shrink(1.).min_w(px(150.)).mr(px(4.)).child(self.panel_filter_tracker(filter.container)),

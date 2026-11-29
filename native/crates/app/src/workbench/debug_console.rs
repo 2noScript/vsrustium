@@ -1,7 +1,10 @@
 //! The Debug Console (repl.ts, replViewer.ts): the REPL elements of the focused session's output and evaluations,
 //! and the input that evaluates an expression in the focused frame.
 
-use gpui::{ClickEvent, Context, Div, FocusHandle, Window, div, prelude::*, px};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Pixels, Task, Window, div, prelude::*, px};
 use serde_json::json;
 
 use super::Workbench;
@@ -10,10 +13,17 @@ use crate::commands::Outcome;
 use crate::debug::ansi::AnsiColor;
 use crate::debug::session::{ReplElement, Severity, Variable};
 use super::panel::PanelView;
+use super::view_filter::ViewFilter;
+use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 
 /// debug.ts `DEBUG_PANEL_ID`, the panel container of the Debug Console view.
 pub const DEBUG_PANEL_ID: &str = "workbench.panel.repl";
+const REPL_VIEW_ID: &str = "workbench.panel.repl.view";
+
+/// repl.ts workspace storage keys.
+const FILTER_HISTORY_STORAGE_KEY: &str = "debug.repl.filterHistory";
+const FILTER_VALUE_STORAGE_KEY: &str = "debug.repl.filterValue";
 
 pub struct DebugConsole {
     pub focus: FocusHandle,
@@ -23,31 +33,278 @@ pub struct DebugConsole {
     /// `HistoryNavigator` of the evaluated inputs, newest last, and the position Up and Down walk.
     pub history: Vec<String>,
     history_index: Option<usize>,
+    pub filter: InputBox,
+    pub filter_view: InputView,
+    pub filter_focus: FocusHandle,
+    filter_history: HistoryNavigator,
+    /// The `ReplFilter` query, applied 300 ms after the filter input changes.
+    filter_query: String,
+    filtering: Option<Task<()>>,
+    filter_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
+    session_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The `workbench.action.debug.selectRepl.<index>` commands registered so far.
+    select_commands: usize,
 }
 
 impl DebugConsole {
     pub fn new(cx: &mut gpui::App) -> Self {
-        DebugConsole { focus: cx.focus_handle(), input_focus: cx.focus_handle(), input: InputBox::default(), input_view: InputView::default(), history: Vec::new(), history_index: None }
+        DebugConsole {
+            focus: cx.focus_handle(),
+            input_focus: cx.focus_handle(),
+            input: InputBox::default(),
+            input_view: InputView::default(),
+            history: Vec::new(),
+            history_index: None,
+            filter: InputBox::default(),
+            filter_view: InputView::default(),
+            filter_focus: cx.focus_handle(),
+            filter_history: HistoryNavigator::new(Vec::new(), 100),
+            filter_query: String::new(),
+            filtering: None,
+            filter_menu_bounds: Rc::default(),
+            session_menu_bounds: Rc::default(),
+            select_commands: 0,
+        }
     }
 }
 
 impl Workbench {
     /// debug.contribution.ts registers the Debug Console container in the panel at order 2, after Output.
-    // shortcut: the view's filter box and session picker are not ported; its title has Clear Console only.
     pub(super) fn register_debug_console_panel_view(&mut self) {
         self.register_panel_view(PanelView {
             id: DEBUG_PANEL_ID,
-            view_id: "workbench.panel.repl.view",
+            view_id: REPL_VIEW_ID,
             title: "Debug Console",
             open: |workbench, window, cx| workbench.open_debug_console(true, window, cx),
             render: |workbench, window, cx| workbench.debug_console_body(window, cx).into_any_element(),
-            actions: |workbench, _, cx| {
+            actions: |workbench, window, cx| {
                 let clear = workbench.search_action("clear-all", "workbench.debug.panel.action.clearReplAction", true, cx);
-                div().flex().child(workbench.action_bar_item("workbench.panel.repl.view", "clear", clear, cx)).into_any_element()
+                div()
+                    .flex()
+                    .items_center()
+                    .when(workbench.view_filter_in_header(REPL_VIEW_ID), |actions| actions.child(workbench.debug_console_filter_box(window, cx)))
+                    .when(workbench.repl_sessions().len() > 1, |actions| actions.child(workbench.action_bar_item(REPL_VIEW_ID, "session", workbench.repl_session_select(cx), cx)))
+                    .child(workbench.action_bar_item(REPL_VIEW_ID, "clear", clear, cx))
+                    .into_any_element()
             },
             visible: |_| true,
             badge: |_| None,
         });
+    }
+
+    /// The Repl view's constructor: the filter text and its history from workspace storage.
+    pub(super) fn restore_debug_console_state(&mut self) {
+        let storage = self.workspace_storage.lock().unwrap();
+        let filter_text = storage.get(FILTER_VALUE_STORAGE_KEY).unwrap_or_default().to_owned();
+        let history = storage.get(FILTER_HISTORY_STORAGE_KEY).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
+        drop(storage);
+        let console = &mut self.debug_console;
+        console.filter = InputBox::default();
+        console.filter.set_value(filter_text.clone());
+        console.filter_query = filter_text;
+        console.filter_history = HistoryNavigator::new(history, 100);
+    }
+
+    /// `FilterWidget.onDidChangeFilterText` after its 300 ms delay: the query applies and `saveState` stores it.
+    pub(super) fn edit_debug_console_filter(&mut self, edit: impl FnOnce(&mut InputBox), window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.debug_console.filter.value.clone();
+        edit(&mut self.debug_console.filter);
+        cx.notify();
+        if self.debug_console.filter.value == before {
+            return;
+        }
+        self.debug_console.filtering = Some(cx.spawn_in(window, async move |workbench, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                let console = &mut workbench.debug_console;
+                console.filter_query = console.filter.value.clone();
+                console.filter_history.add_to_history(&console.filter_query, false);
+                let mut storage = workbench.workspace_storage.lock().unwrap();
+                match console.filter_query.is_empty() {
+                    true => storage.delete(FILTER_VALUE_STORAGE_KEY),
+                    false => storage.set(FILTER_VALUE_STORAGE_KEY, console.filter_query.clone()),
+                }
+                match console.filter_history.elements().is_empty() {
+                    true => storage.delete(FILTER_HISTORY_STORAGE_KEY),
+                    false => storage.set(FILTER_HISTORY_STORAGE_KEY, json!(console.filter_history.elements()).to_string()),
+                }
+                drop(storage);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// `history.showPrevious` and `history.showNext` in the filter box.
+    pub(super) fn show_debug_console_filter_history_value(&mut self, previous: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let console = &mut self.debug_console;
+        let value = match previous {
+            true => console.filter_history.show_previous_value(&console.filter.value),
+            false => Some(console.filter_history.show_next_value(&console.filter.value)),
+        };
+        if let Some(value) = value {
+            self.edit_debug_console_filter(|input| input.set_value(value), window, cx);
+        }
+    }
+
+    fn debug_console_filter_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let shown = self.shown_repl_elements();
+        let filtered = shown.iter().filter(|element| self.repl_element_visible(element)).count();
+        let total = shown.len();
+        let console = &self.debug_console;
+        self.view_filter_box(
+            ViewFilter {
+                container: REPL_VIEW_ID,
+                input: InputId::DebugConsoleFilter,
+                focused: console.filter_focus.is_focused(window),
+                placeholder: "Filter (e.g. text, !exclude, \\escape)",
+                more_filters_checked: false,
+                badge: (total != filtered && total != 0).then(|| format!("Showing {filtered} of {total}")),
+                menu_bounds: console.filter_menu_bounds.clone(),
+                show_menu: None,
+            },
+            cx,
+        )
+    }
+
+    /// replFilter.ts `ReplFilter.filter`: inputs, results and variables always show; an output shows unless an
+    /// `!exclude` term matches it, and, when include terms exist, only if one of them matches.
+    fn repl_element_visible(&self, element: &ReplElement) -> bool {
+        let text = match element {
+            ReplElement::Evaluation { .. } => return true,
+            ReplElement::Variable { .. } => return true,
+            ReplElement::Output { value, source, count, .. } => {
+                let mut text = value.clone();
+                for _ in 1..*count {
+                    if !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(value);
+                }
+                if let Some((path, _)) = source {
+                    text.push(' ');
+                    text.push_str(path.rsplit('/').next().unwrap_or_default());
+                }
+                text
+            }
+        };
+        let mut include_present = false;
+        let mut include_matched = false;
+        for (exclude, query) in parse_repl_filter(&self.debug_console.filter_query) {
+            let matched = crate::filters::matches_fuzzy(&query, &text).is_some();
+            if exclude && matched {
+                return false;
+            }
+            if !exclude {
+                include_present = true;
+                include_matched |= matched;
+            }
+        }
+        !include_present || include_matched
+    }
+
+    /// The tree's input: the focused session's, or with no session the last one that wrote, as an ended session's
+    /// elements stay until another session shows.
+    fn shown_repl_session(&self) -> Option<String> {
+        match &self.debug.focus.session {
+            Some(focused) => Some(self.repl_owner(focused)),
+            None => self.debug.repl.last().map(|element| self.repl_owner(repl_element_session(element))),
+        }
+    }
+
+    /// `mapFocusedSessionToSelected`: a session that merges its console with its parent's writes to the parent's.
+    fn repl_owner(&self, session_id: &str) -> String {
+        let mut owner = session_id;
+        while let Some(session) = self.debug.session(owner) {
+            match &session.parent {
+                Some(parent) if session.options["repl"] == "mergeWithParent" => owner = parent,
+                _ => break,
+            }
+        }
+        owner.to_owned()
+    }
+
+    fn shown_repl_elements(&self) -> Vec<&ReplElement> {
+        let shown = self.shown_repl_session();
+        self.debug.repl.iter().filter(|element| Some(self.repl_owner(repl_element_session(element))) == shown).collect()
+    }
+
+    /// `SelectReplActionViewItem.getSessions`: the sessions with a console of their own.
+    fn repl_sessions(&self) -> Vec<&crate::debug::session::Session> {
+        self.debug.sessions.iter().filter(|session| session.parent.is_none() || session.options["repl"] != "mergeWithParent").collect()
+    }
+
+    /// `FocusSessionActionViewItem`: the selected console's session, child sessions indented.
+    fn repl_session_select(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let shown = self.shown_repl_session();
+        let label = self.repl_sessions().into_iter().find(|session| Some(&session.id) == shown.as_ref()).map(|session| session.name.clone()).unwrap_or_default();
+        let bounds = self.debug_console.session_menu_bounds.clone();
+        let foreground = self.foreground_or("dropdown.foreground");
+        div()
+            .id("repl-session-select")
+            .relative()
+            .min_w(px(100.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .pl(px(8.))
+            .pr(px(23.))
+            .border_1()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .text_size(px(11.))
+            .whitespace_nowrap()
+            .bg(self.color("dropdown.background"))
+            .border_color(self.color("dropdown.border"))
+            .text_color(foreground)
+            .child(label)
+            .child(self.icon("chevron-down", 16., 16., foreground).absolute().right(px(4.)))
+            .child(super::output_view::bounds_tracker(bounds.clone()))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener({
+                let bounds = bounds.clone();
+                move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_repl_session_menu(bounds.get(), window, cx);
+                }
+            }))
+            .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    workbench.show_repl_session_menu(bounds.get(), window, cx);
+                }
+            }))
+    }
+
+    /// The select box's options, each running `workbench.action.debug.selectRepl` for its session.
+    fn show_repl_session_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.repl_sessions().len();
+        while self.debug_console.select_commands < count {
+            let index = self.debug_console.select_commands;
+            self.commands.register(format!("workbench.action.debug.selectRepl.{index}"), move |workbench, _, window, cx| {
+                let Some(session) = workbench.repl_sessions().get(index).map(|session| session.id.clone()) else { return Outcome::done() };
+                workbench.select_repl(&session, window, cx);
+                Outcome::done()
+            });
+            self.debug_console.select_commands += 1;
+        }
+        let shown = self.shown_repl_session();
+        let mut actions = Vec::new();
+        for (index, session) in self.repl_sessions().into_iter().enumerate() {
+            let title = match session.parent {
+                Some(_) => format!("\u{a0}\u{a0}{}", session.name),
+                None => session.name.clone(),
+            };
+            actions.push(crate::menus::MenuAction::Command { id: format!("workbench.action.debug.selectRepl.{index}"), title, enabled: true, checked: Some(&session.id) == shown.as_ref(), alt: None });
+        }
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+    }
+
+    /// repl.ts `selectRepl`: focus the session, or its stopped or first child (`resolveChildSession`).
+    pub(super) fn select_repl(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let children: Vec<_> = self.debug.sessions.iter().filter(|session| session.parent.as_deref() == Some(session_id)).collect();
+        let child = children.iter().find(|session| session.state(None) == crate::debug::session::State::Stopped).or(children.first());
+        let target = child.map_or(session_id.to_owned(), |session| session.id.clone());
+        let focus = self.debug.focus_target(Some(&target), None);
+        self.set_debug_focus(focus, false, window, cx);
     }
 
     pub(super) fn debug_console_visible(&self) -> bool {
@@ -67,6 +324,10 @@ impl Workbench {
     }
 
     pub(super) fn register_debug_console_commands(&mut self) {
+        self.commands.register("repl.action.filter", |workbench, _, window, cx| {
+            window.focus(&workbench.debug_console.filter_focus, cx);
+            Outcome::done()
+        });
         self.commands.register("repl.action.acceptInput", |workbench, _, window, cx| {
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
             if expression.trim().is_empty() {
@@ -138,9 +399,11 @@ impl Workbench {
         let font_size = 12.;
         let line_height = (font_size * 1.4_f32).round();
         let mut rows = div().id("repl-tree").flex_1().min_h_0().overflow_y_scroll().px(px(10.)).py(px(4.)).flex().flex_col();
-        let session = self.debug.focus.session.clone();
+        let shown = self.shown_repl_session();
         for (index, element) in self.debug.repl.iter().enumerate() {
-            rows = rows.child(self.repl_element(index, element, session.as_deref(), line_height, cx));
+            if Some(self.repl_owner(repl_element_session(element))) == shown && self.repl_element_visible(element) {
+                rows = rows.child(self.repl_element(index, element, line_height, cx));
+            }
         }
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
@@ -153,7 +416,7 @@ impl Workbench {
             .border_color(self.color("panel.border"))
             .child(self.icon("chevron-right", 20., 16., prompt_color))
             .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)));
-        div()
+        let console = div()
             .flex_1()
             .min_h_0()
             .flex()
@@ -164,7 +427,14 @@ impl Workbench {
             .line_height(px(line_height))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
             .child(rows)
-            .child(input)
+            .child(input);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .children((!self.view_filter_in_header(REPL_VIEW_ID)).then(|| self.debug_console_filter_box(window, cx)))
+            .child(console)
     }
 
     /// debugANSIHandling.ts `handleANSIOutput` with repl.css's `code-*` rules; the theme's ANSI colors keep a
@@ -199,7 +469,7 @@ impl Workbench {
         (text, highlights)
     }
 
-    fn repl_element(&self, index: usize, element: &ReplElement, _session: Option<&str>, line_height: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn repl_element(&self, index: usize, element: &ReplElement, line_height: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let severity_color = |severity: Severity| match severity {
             Severity::Warning => self.color("debugConsole.warningForeground"),
             Severity::Error => self.color("debugConsole.errorForeground"),
@@ -254,6 +524,28 @@ impl Workbench {
     }
 }
 
+fn repl_element_session(element: &ReplElement) -> &str {
+    match element {
+        ReplElement::Output { session_id, .. } | ReplElement::Variable { session_id, .. } | ReplElement::Evaluation { session_id, .. } => session_id,
+    }
+}
+
+/// `ReplFilter.filterQuery`: comma separated terms outside globs, `!` excludes, a leading `\\` escapes either.
+fn parse_repl_filter(query: &str) -> Vec<(bool, String)> {
+    let mut terms = Vec::new();
+    for term in files::glob::split_glob_aware(query.trim(), ',') {
+        let term = term.trim();
+        if let Some(escaped) = term.strip_prefix('\\') {
+            terms.push((false, escaped.to_owned()));
+        } else if let Some(excluded) = term.strip_prefix('!') {
+            terms.push((true, excluded.to_owned()));
+        } else if !term.is_empty() {
+            terms.push((false, term.to_owned()));
+        }
+    }
+    terms
+}
+
 /// The text without its escape sequences, for views that draw no ANSI styles.
 pub(super) fn strip_ansi(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
@@ -296,5 +588,79 @@ mod tests {
         let red = workbench.read_with(cx, |workbench, _| crate::terminal::colors::TerminalColors::new(&workbench.theme).palette[1]);
         let red = workbench.read_with(cx, |workbench, _| crate::terminal::colors::ensure_contrast_ratio(workbench.color("panel.background"), red, 4.).unwrap_or(red));
         assert_eq!(style.color, Some(red.into()));
+    }
+
+    fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx))
+    }
+
+    fn output(session_id: &str, value: &str) -> ReplElement {
+        ReplElement::Output { session_id: session_id.into(), value: value.into(), severity: Severity::Info, source: None, count: 1 }
+    }
+
+    fn session(id: &str, parent: Option<&str>, repl: &str) -> crate::debug::session::Session {
+        let mut session = crate::debug::session::Session::new(id.into(), 1, json!({ "type": "node", "name": id }), json!({}), None, json!({ "repl": repl }));
+        session.parent = parent.map(str::to_owned);
+        session
+    }
+
+    #[gpui::test]
+    fn the_filter_keeps_include_matches_drops_exclude_matches_and_always_shows_evaluations(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update(cx, |workbench, _| {
+            let elements = [output("s", "server started"), output("s", "request failed"), output("s", "!literal bang"), ReplElement::Evaluation { session_id: "s".into(), input: "1+1".into(), result: None }];
+            let shown = |workbench: &mut Workbench, query: &str| {
+                workbench.debug_console.filter_query = query.into();
+                elements.iter().map(|element| workbench.repl_element_visible(element)).collect::<Vec<_>>()
+            };
+            assert_eq!(shown(workbench, ""), [true, true, true, true]);
+            assert_eq!(shown(workbench, "server"), [true, false, false, true]);
+            assert_eq!(shown(workbench, "STARTED, failed"), [true, true, false, true]);
+            assert_eq!(shown(workbench, "!failed"), [true, false, true, true]);
+            assert_eq!(shown(workbench, "\\!literal"), [false, false, true, true]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_filter_text_and_history_persist_in_workspace_storage(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| workbench.edit_debug_console_filter(|input| input.set_value("server".into()), window, cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, _| {
+            assert_eq!(workbench.debug_console.filter_query, "server");
+            let storage = workbench.workspace_storage.lock().unwrap();
+            assert_eq!(storage.get(FILTER_VALUE_STORAGE_KEY), Some("server"));
+            assert_eq!(storage.get(FILTER_HISTORY_STORAGE_KEY), Some(r#"["server"]"#));
+        });
+        workbench.update(cx, |workbench, _| {
+            workbench.debug_console.filter_query.clear();
+            workbench.restore_debug_console_state();
+            assert_eq!(workbench.debug_console.filter.value, "server");
+            assert_eq!(workbench.debug_console.filter_query, "server");
+        });
+    }
+
+    #[gpui::test]
+    fn the_console_shows_the_focused_sessions_elements_with_merged_children_and_the_picker_focuses_another(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update(cx, |workbench, _| {
+            workbench.debug.sessions = vec![session("a", None, "separate"), session("a-child", Some("a"), "mergeWithParent"), session("b", None, "separate")];
+            workbench.debug.repl = vec![output("a", "from a"), output("a-child", "from a's child"), output("b", "from b")];
+            workbench.debug.focus.session = Some("a-child".into());
+            let shown: Vec<_> = workbench.shown_repl_elements().into_iter().cloned().collect();
+            assert_eq!(shown.len(), 2);
+            assert!(matches!(&shown[1], ReplElement::Output { value, .. } if value == "from a's child"));
+            let names: Vec<_> = workbench.repl_sessions().iter().map(|session| session.id.clone()).collect();
+            assert_eq!(names, ["a", "b"]);
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.select_repl("b", window, cx));
+        workbench.update(cx, |workbench, _| {
+            assert_eq!(workbench.debug.focus.session.as_deref(), Some("b"));
+            assert!(matches!(workbench.shown_repl_elements()[..], [ReplElement::Output { value, .. }] if value == "from b"));
+        });
     }
 }

@@ -73,7 +73,7 @@ Ledger wording:
 
 ## Gap audit: views
 
-- [ ] debug_console.rs:35 filter box and session picker (contrib/debug) M
+- [ ] debug_service.rs session_ended removes the session at once; debugModel.ts `addSession` keeps it inactive until a session with the same configuration starts, so the Debug Console picker still lists it with its output and Clear Console hides it (`sessionsToIgnore`) (contrib/debug) M
 - [ ] Debug console history across windows (contrib/debug) S
 - [ ] Disassembly view (contrib/debug) L
 - [ ] extensionHost launch type (contrib/debug) L
