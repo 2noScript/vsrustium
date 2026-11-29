@@ -67,6 +67,7 @@ pub use profiles_editor_view::NEW_WINDOW_PROFILE_SETTING;
 mod explorer_find;
 mod explorer_keyboard;
 mod extension_editor;
+mod extension_features;
 mod extensions_list_view;
 mod workspace_recommendations;
 pub(crate) mod localization;

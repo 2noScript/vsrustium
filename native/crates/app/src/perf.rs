@@ -11,6 +11,7 @@ use serde_json::Value;
 pub type Mark = (String, f64);
 
 /// `ActivationTimes` and the `ExtensionActivationReason` of one extension.
+#[derive(Clone)]
 pub struct Activation {
     pub id: String,
     pub startup: bool,
@@ -75,6 +76,11 @@ pub fn extension_activated(args: &[Value]) {
         event: reason["activationEvent"].as_str().unwrap_or_default().to_owned(),
         by: reason["extensionId"]["value"].as_str().unwrap_or_default().to_owned(),
     });
+}
+
+/// `IExtensionsStatus.activationTimes` of the extension.
+pub fn activation(id: &str) -> Option<Activation> {
+    ACTIVATIONS.lock().unwrap().iter().find(|activation| activation.id.eq_ignore_ascii_case(id)).cloned()
 }
 
 /// perfviewEditor.ts `_addExtensionsTable` rows: eager activations first.
