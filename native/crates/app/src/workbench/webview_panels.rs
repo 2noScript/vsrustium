@@ -286,8 +286,7 @@ impl Workbench {
                 true => visible_views.contains(&panel.path),
                 false => visible_editors.iter().any(|(scheme, path)| panel.scheme == *scheme && panel.path == *path),
             };
-            // WKWebView needs the main thread, which cargo test threads are not.
-            if shown && panel.webview.is_none() && !cfg!(test) {
+            if shown && panel.webview.is_none() && webview::supported() {
                 created.push(panel.handle.clone());
             }
             if shown && panel.revive {
@@ -403,8 +402,7 @@ impl Workbench {
     }
 
     fn create_webview(&mut self, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // gpui tests run off the main thread, where AppKit views cannot be made.
-        if cfg!(test) {
+        if !webview::supported() {
             return;
         }
         let events = self.webview_events(window, cx);

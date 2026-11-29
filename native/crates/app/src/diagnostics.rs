@@ -357,6 +357,14 @@ fn network_interfaces() -> Vec<(String, bool)> {
             }
             let name = std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy().into_owned();
             match (*entry.ifa_addr).sa_family as i32 {
+                #[cfg(target_os = "linux")]
+                libc::AF_PACKET => {
+                    let link = &*(entry.ifa_addr as *const libc::sockaddr_ll);
+                    if link.sll_halen == 6 {
+                        macs.insert(name, link.sll_addr[..6].iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(":"));
+                    }
+                }
+                #[cfg(target_os = "macos")]
                 libc::AF_LINK => {
                     let link = &*(entry.ifa_addr as *const libc::sockaddr_dl);
                     let start = link.sdl_nlen as usize;

@@ -9,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, size};
-use objc2::rc::Retained;
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -24,7 +23,7 @@ use crate::notebook::outline;
 use crate::notebook::renderers::{self, Renderer};
 use crate::notebook::{self, CODE, MARKUP, NOTEBOOK_EDITOR_SCHEME, NotebookModel};
 use crate::undo_redo::Direction;
-use crate::webview::{ClipView, Webview};
+use crate::webview::{ClipView, Retained, Webview};
 
 /// The webview ids of notebook editors, followed by the tab's model id.
 pub(super) const WEBVIEW_ID_PREFIX: &str = "notebook-";
@@ -180,7 +179,7 @@ struct BackLayer {
 
 impl Drop for BackLayer {
     fn drop(&mut self) {
-        self.clip.removeFromSuperview();
+        self.clip.remove();
     }
 }
 
@@ -235,7 +234,7 @@ impl Workbench {
             } else if let Some(back_layer) = &view.webview
                 && covered
             {
-                back_layer.clip.setHidden(true);
+                back_layer.clip.hide();
             }
         }
         let Some((tab, notebook)) = active.filter(|_| crate::webview::supported()) else { return };
@@ -1196,7 +1195,7 @@ impl Workbench {
                         bounds_cell.set(bounds);
                         let Some((view, clip)) = &webview else { return };
                         if covered {
-                            clip.setHidden(true);
+                            clip.hide();
                             return;
                         }
                         let frame = Bounds::new(point(px(0.), px(-scroll_top)), size(bounds.size.width, px(content_height.max(f32::from(bounds.size.height) + scroll_top))));

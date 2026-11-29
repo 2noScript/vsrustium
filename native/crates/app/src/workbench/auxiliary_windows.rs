@@ -435,7 +435,7 @@ impl Workbench {
         let viewport = window.viewport_size();
         let title = self.with_group(group, |workbench| workbench.window_title());
         window.set_window_title(&title);
-        let always_on_top = crate::dialog::app_kit_window(window).is_some_and(|ns_window| ns_window.level() == objc2_app_kit::NSFloatingWindowLevel);
+        let always_on_top = super::host::is_always_on_top(window);
         let compact = self.is_compact_part(part);
         let editor_window = EditorWindowTitle { always_on_top, compact };
         let title_bar = self.with_group(group, |workbench| workbench.title_bar(f32::from(viewport.width), window, Some(editor_window), cx));

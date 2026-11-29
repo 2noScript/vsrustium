@@ -1985,9 +1985,15 @@ fn show_command_center_context_menu(workbench: &mut Workbench, event: &MouseDown
 }
 
 /// platform.ts `isTahoeOrNewer`: Darwin 25 is macOS 26.
+#[cfg(target_os = "macos")]
 fn is_tahoe_or_newer() -> bool {
     static TAHOE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26);
     *TAHOE
+}
+
+#[cfg(target_os = "linux")]
+fn is_tahoe_or_newer() -> bool {
+    false
 }
 
 /// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's two layers in one fill, cropped to the logo) is

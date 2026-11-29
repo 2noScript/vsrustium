@@ -1330,7 +1330,7 @@ impl Workbench {
     fn update_welcome_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wide = f32::from(self.welcome.size.get().width) > 950.;
         let step = self.welcome.step.clone().filter(|_| wide && self.welcome_page_active() && self.welcome.category.is_some());
-        let media = step.as_deref().and_then(|id| self.walkthroughs().step(id)).map(|(_, step)| step.media.clone()).filter(|media| !matches!(media, Media::Image { .. }));
+        let media = step.as_deref().and_then(|id| self.walkthroughs().step(id)).map(|(_, step)| step.media.clone()).filter(|media| !matches!(media, Media::Image { .. }) && webview::supported());
         let (Some(step), Some(media)) = (step, media) else {
             self.welcome.media = None;
             return;
