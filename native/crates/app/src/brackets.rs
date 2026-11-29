@@ -154,11 +154,13 @@ pub struct Bracket {
 /// A bracket's line and byte range in it.
 pub type BracketRange = (usize, Range<usize>);
 
-/// A pair of brackets; `close` is `None` for an opening bracket nothing closes. `level` counts the pairs around
-/// it, colorized or not (`collectBracketPairs`).
+/// A pair of brackets; `close` is `None` for an opening bracket nothing closes. `end` (line, byte) is where its
+/// range ends: after `close`, else where its parse ended. `level` counts the pairs around it, colorized or not
+/// (`collectBracketPairs`).
 pub struct Pair {
     pub open: BracketRange,
     pub close: Option<BracketRange>,
+    pub end: (usize, usize),
     pub level: usize,
 }
 
@@ -183,7 +185,8 @@ pub struct DocumentBrackets {
 impl DocumentBrackets {
     pub fn new(lines: &[(&str, Vec<Span>)], languages: &HashMap<String, LanguageBrackets>) -> Self {
         let found = scan(lines, languages);
-        let mut parser = Parser { found: &found, next: 0 };
+        let document_end = lines.last().map_or((0, 0), |(text, _)| (lines.len() - 1, text.len()));
+        let mut parser = Parser { found: &found, next: 0, document_end };
         let mut nodes = Vec::new();
         while parser.next < found.len() {
             nodes.extend(parser.parse_child(&[], 1));
@@ -275,7 +278,7 @@ fn scan<'a>(lines: &[(&str, Vec<Span>)], languages: &'a HashMap<String, Language
 }
 
 enum Node {
-    Pair { open: usize, children: Vec<Node>, close: Option<usize> },
+    Pair { open: usize, children: Vec<Node>, close: Option<usize>, end: (usize, usize) },
     Unexpected(usize),
 }
 
@@ -284,6 +287,7 @@ enum Node {
 struct Parser<'a> {
     found: &'a [Found<'a>],
     next: usize,
+    document_end: (usize, usize),
 }
 
 impl Parser<'_> {
@@ -324,13 +328,18 @@ impl Parser<'_> {
             close = Some(self.next);
             self.next += 1;
         }
-        Some(Node::Pair { open: index, children, close })
+        // An unclosed pair ends where the bracket that stopped its parse starts.
+        let end = match close {
+            Some(close) => (self.found[close].line, self.found[close].range.end),
+            None => self.found.get(self.next).map_or(self.document_end, |next| (next.line, next.range.start)),
+        };
+        Some(Node::Pair { open: index, children, close, end })
     }
 }
 
 fn collect_pair_brackets(nodes: &[Node], found: &[Found], result: &mut Vec<PairBracket>) {
     for node in nodes {
-        let Node::Pair { open, children, close } = node else { continue };
+        let Node::Pair { open, children, close, .. } = node else { continue };
         let bracket = |index: usize| PairBracket { range: (found[index].line, found[index].range.clone()), opening: found[index].token.opening, key: found[index].token.id.clone() };
         result.push(bracket(*open));
         collect_pair_brackets(children, found, result);
@@ -353,7 +362,7 @@ fn collect(nodes: &[Node], found: &[Found], level: isize, result: &mut [Vec<Brac
     for node in nodes {
         match node {
             Node::Unexpected(index) => push(result, &found[*index], level - 1, true),
-            Node::Pair { open, children, close } => {
+            Node::Pair { open, children, close, .. } => {
                 let colorize = close.is_none_or(|close| found[close].token.colorized_openings.contains(&found[*open].token.id));
                 let child_level = if colorize { level + 1 } else { level };
                 let visible = colorize && child_level <= 200;
@@ -374,9 +383,9 @@ fn collect(nodes: &[Node], found: &[Found], level: isize, result: &mut [Vec<Brac
 /// `collectBracketPairs`: every pair, colorized or not, before the pairs inside it.
 fn collect_pairs(nodes: &[Node], found: &[Found], level: usize, pairs: &mut Vec<Pair>) {
     for node in nodes {
-        if let Node::Pair { open, children, close } = node {
+        if let Node::Pair { open, children, close, end } = node {
             let range = |index: usize| (found[index].line, found[index].range.clone());
-            pairs.push(Pair { open: range(*open), close: close.map(range), level });
+            pairs.push(Pair { open: range(*open), close: close.map(range), end: *end, level });
             collect_pairs(children, found, level + 1, pairs);
         }
     }
@@ -420,10 +429,9 @@ pub fn bracket_guides(pairs: &[Pair], lines: &[String], tab_size: usize, range: 
     let char_column = |(line, bytes): &BracketRange| lines[*line][..bytes.start].chars().count();
     let visible = |line: usize, column: usize| crate::editor::visible_column(&lines[line], column, tab_size) + 1;
     // `strictContainsPosition`, the innermost pair last.
-    // shortcut: an unclosed pair reaches the end of the document, where upstream it ends where its parse ended.
     let active = cursor.and_then(|(line, column)| {
         let offset = lines[line].char_indices().nth(column).map_or(lines[line].len(), |(offset, _)| offset);
-        pairs.iter().rev().find(|pair| (pair.open.0, pair.open.1.start) < (line, offset) && pair.close.as_ref().is_none_or(|(close_line, close)| (line, offset) < (*close_line, close.end)))
+        pairs.iter().rev().find(|pair| (pair.open.0, pair.open.1.start) < (line, offset) && (line, offset) < pair.end)
     });
     for pair in pairs {
         let Some(close) = &pair.close else { continue };
@@ -595,6 +603,20 @@ mod tests {
         let active = BracketGuideOptions { include_inactive: false, highlight_active: true, horizontal: HorizontalGuides::EnabledForActive };
         let guides = columns(bracket_guides(&pairs, &text, 4, 1..4, Some((2, 8)), &active));
         assert_eq!(guides, [vec![(Some(5), 1, true, None), (Some(5), 1, true, Some((false, 11)))], vec![(Some(5), 1, true, None)], vec![]]);
+    }
+
+    #[test]
+    fn an_unclosed_pair_ends_where_its_parse_ended() {
+        let text = ["{", "    (", "    x", "}"].map(String::from);
+        let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &json!({ "brackets": [["{", "}"], ["(", ")"]] })))]);
+        let style = Style { font_style: 0, foreground: 1, background: 2 };
+        let spans: Vec<_> = text.iter().map(|line| (line.as_str(), vec![Span { end: line.len(), language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style }])).collect();
+        let pairs = DocumentBrackets::new(&spans, &languages).pairs;
+        assert_eq!(pairs.iter().map(|pair| pair.end).collect::<Vec<_>>(), [(3, 1), (3, 0)]);
+        // The `}` closes `{` and ends the unclosed `(` before it, so the cursor there is in `{` only.
+        let active = BracketGuideOptions { include_inactive: false, highlight_active: true, horizontal: HorizontalGuides::Disabled };
+        let guides = bracket_guides(&pairs, &text, 4, 0..4, Some((3, 0)), &active);
+        assert!(guides.iter().flatten().all(|guide| guide.active && guide.level == 0) && guides.iter().flatten().count() > 0, "{guides:?}");
     }
 
     #[test]
