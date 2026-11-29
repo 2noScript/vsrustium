@@ -25,6 +25,10 @@ Class 3, the port already has what the comment waits for:
 Class 3, behavior gaps:
 - [x] editor_view.rs:2147 drag select outside the lines, by word and line (editor/browser) M
 - [x] Mouse selection (mouseHandler.ts, editor/browser) M: four clicks select all; double click picks the word through WordOperations.word, not `word_at`; `editor.doubleClickSelectsBlock` (default true); Alt + double click drag selects the word under the pointer on each move.
+- [x] drag_scrolling.rs: without the minimap the rows under the horizontal scrollbar take a drag's first move before drag scrolling starts (mouseHandler.ts `_getPositionOutsideEditor`) S: class 1, the first move into the vertical scrollbar starts it (a_drag_into_the_vertical, fails with the right edge moved 14px out).
+- [x] drag_scrolling.rs: the top and bottom hit test leaves out the horizontal scrollbar height (mouseHandler.ts) S
+- [x] drag_scrolling.rs: RTL left and right swap (mouseHandler.ts) S: class 1, only a decoration's `textDirection` makes a line RTL (viewModelImpl.ts `_getTextDirection`) and nothing in the workbench sets it.
+- [x] drag_scrolling.rs: drag scrolling in embedded code editors (peek, comment, inline diff) M: class 1, the focused code editor draws the drag listener (a_drag_below_a_comment); the peek's embedded editor is peek_view.rs:352. The test found a crash, fixed: a move over another code editor's lines ran its row listeners on the focused editor with that editor's line index.
 - [ ] clipboard.rs:298, word_wrap.rs:138 wide chars as two columns, full-width advance (editor/common, editor/browser) L
 - [ ] text_input.rs:194 IME candidate window placement and multi-line; :262 caret in marked text (editor/browser) M
 - [ ] injected_text.rs:4 cursor stops after injections L; :35 tab stops S (editor/contrib/inlayHints)
@@ -33,7 +37,7 @@ Class 3, behavior gaps:
 - [ ] linked_editing.rs:274 empty range 1px (linkedEditing) S
 - [ ] semantic_tokens.rs:87 per-model tokens M; :89 reset on language change S; :136 setting vs theme split S
 - [ ] brackets.rs:423 unclosed pair range (bracketMatching) M
-- [ ] editor.rs:467 number branch of the default word pattern (editor/common) S
+- [x] editor.rs:467 number branch of the default word pattern (editor/common) S
 - [ ] smart_select.rs:188 50-char window (smartSelect) S
 - [ ] find/controller.rs:101 model EOL in the seed string (find) S
 - [ ] edit.rs:795 pushEOL on the undo stack (editor/common, platform/undoRedo) M
@@ -65,8 +69,8 @@ Scheduling (evidence rule above):
 - [ ] syntax.rs:266, :301, :328 (incremental bracket tree, background tokenizer); minimap.rs:87; minimap_view.rs:432; unicode_highlight.rs:63; indentation.rs:43; comment.rs:45; smart_select.rs:243
 
 Ledger wording:
-- [ ] editor/contrib/stickyScroll "one-line children left out": upstream behavior, reword.
-- [ ] workbench/contrib/codeEditor: notes.md:503 "files.insertFinalNewline not ported" looks stale (class 1).
+- [x] editor/contrib/stickyScroll "one-line children left out": upstream behavior, reword.
+- [x] workbench/contrib/codeEditor: notes.md:503 "files.insertFinalNewline not ported" looks stale (class 1): saveParticipant.test.ts cases in cargo test -p app save_participants.
 
 ## Gap audit: views
 

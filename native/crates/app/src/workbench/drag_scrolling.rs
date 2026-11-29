@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::{Context, Modifiers, Pixels, Point};
 
 use super::Workbench;
-use crate::editor::{Position, VERTICAL_SCROLLBAR_WIDTH, visible_column};
+use crate::editor::{HORIZONTAL_SCROLLBAR_HEIGHT, Position, VERTICAL_SCROLLBAR_WIDTH, visible_column};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Outside {
@@ -108,15 +108,15 @@ impl Workbench {
     /// TopBottomDragScrollingOperation's target: the pointer's column on the bottom line when that line is the edge
     /// one (`viewportData.endLineNumber`) and more can scroll, else the start of the first visible line above or the
     /// end of the last below.
-    fn vertical_drag_edge(&self, above: bool, visible: f32) -> (Position, f32) {
+    pub(super) fn vertical_drag_edge(&self, above: bool, visible: f32) -> (Position, f32) {
         let viewport = self.editors.viewport;
         let editor = self.editors.active().expect("a drag scrolling runs on an open editor");
         let lines = editor.visible_lines(viewport);
         let last = editor.view_line_count() - 1;
         let edge = if above { lines.start } else { lines.end - 1 };
         let cannot_scroll = if above { lines.start == 0 } else { lines.end - 1 == last };
-        // The reference hit tests 0.1px above the editor's bottom for both directions.
-        let hit = editor.view_line_at(editor.scroll.top + viewport.height - 0.1, viewport).min(last);
+        // The reference hit tests 0.1px above the horizontal scrollbar for both directions.
+        let hit = editor.view_line_at(editor.scroll.top + viewport.height - HORIZONTAL_SCROLLBAR_HEIGHT - 0.1, viewport).min(last);
         let segment = editor.segment(edge);
         if hit != edge || cannot_scroll {
             let position = if above { Position::new(segment.line, segment.start) } else { Position::new(segment.line, segment.end) };
