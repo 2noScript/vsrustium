@@ -82,8 +82,7 @@ impl Workbench {
 
     pub(super) fn register_testing_commands(&mut self) {
         self.commands.register("workbench.view.testing", |workbench, _, _, cx| {
-            workbench.side_bar_view = super::search_view::SideBarView::Testing;
-            workbench.set_part_hidden(super::layout::Part::SideBar, false, cx);
+            workbench.show_view_container(super::view_locations::TESTING_CONTAINER, cx);
             Outcome::done()
         });
         self.register_testing_continuous_commands();
@@ -260,7 +259,7 @@ impl Workbench {
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
         }
-        let mut body = div().id("testing-tree").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
+        let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
         if !has_tests {
             // testing.contribution.ts `registerViewWelcomeContent` of the Test Explorer.
             body = body.child(div().px(px(20.)).py(px(13.)).text_size(px(13.)).child("No tests have been found in this workspace yet."));

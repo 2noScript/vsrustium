@@ -1642,13 +1642,13 @@ impl Workbench {
 
     /// The Testing container shows while it has a view (`hideIfEmpty`).
     fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        if !self.testing_container_shown() || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
+        if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
         let icon = if active { self.active_view_icon("beaker") } else { self.icon("beaker", 36., 24., inactive) };
         let command = "workbench.view.testing";
-        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, "Testing", cx).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
+        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, "Testing", cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast

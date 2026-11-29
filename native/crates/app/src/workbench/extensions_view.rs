@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::extension_bisect::BisectState;
 use super::input_box_view::InputView;
-use super::search_view::SideBarView;
 use super::view_panes::{MINIMUM_BODY_SIZE, PaneContainer};
 use crate::commands::Outcome;
 use crate::extension_recommendations as recommendations;
@@ -629,7 +628,7 @@ impl Workbench {
     /// `openExtensionsViewlet`: the view shows and its search box takes the focus.
     pub(super) fn open_extensions_viewlet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let first_open = self.extensions_viewlet.panes.is_empty();
-        self.side_bar_view = SideBarView::Extensions;
+        self.show_view_container(VIEWLET_ID, cx);
         if first_open {
             self.show_extensions_views(false, window, cx);
         }
@@ -639,7 +638,7 @@ impl Workbench {
 
     /// `search(value)`: the box takes the text and the views show it at once.
     pub(super) fn search_extensions(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.side_bar_view = SideBarView::Extensions;
+        self.show_view_container(VIEWLET_ID, cx);
         self.extensions_viewlet.search.set_value(value.to_owned());
         self.extensions_viewlet.search.select(value.chars().count(), value.chars().count());
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);

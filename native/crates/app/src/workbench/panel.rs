@@ -187,9 +187,6 @@ impl Workbench {
     /// `moveViewContainerToLocation` and `openViewContainer(id, true)` of a container moved to `part`. Only moved
     /// containers keep an entry (`saveViewCustomizations` skips the default location).
     pub(super) fn move_view_container(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_move_container(id) {
-            return;
-        }
         let at_default = part == self.default_container_location(id) && !is_generated_container(id);
         let mut customizations = self.view_customizations();
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
@@ -340,6 +337,13 @@ impl Workbench {
                 tabs.push(CompositeTab { id, title: super::tree_view::static_id(title), view: view.id });
             }
         }
+        // The side bar's Extensions and Testing moved here.
+        if self.container_location(super::extensions_view::VIEWLET_ID) == part {
+            tabs.push(CompositeTab { id: super::extensions_view::VIEWLET_ID, title: "Extensions", view: super::extensions_view::VIEW_IDS[0] });
+        }
+        if self.testing_container_shown() && self.container_location(super::view_locations::TESTING_CONTAINER) == part {
+            tabs.push(CompositeTab { id: super::view_locations::TESTING_CONTAINER, title: "Testing", view: super::testing_view::TESTING_VIEW });
+        }
         for id in self.generated_containers_in(part) {
             let view = self.generated_container_view(id).expect("a container with a view");
             tabs.push(CompositeTab { id, title: super::tree_view::static_id(&self.container_title(id)), view: view.id });
@@ -476,7 +480,14 @@ impl Workbench {
     /// The container's content and title actions: a single view merged into it (its body, its actions in the
     /// composite title), several as panes with the container's "..." (`MenuId.ViewContainerTitle`).
     fn panel_container_content(&mut self, container: &'static str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
-        let views: Vec<&'static str> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).map(|view| view.id).collect();
+        if container == super::extensions_view::VIEWLET_ID {
+            return (self.extensions_view(window, cx).into_any_element(), Some(self.extensions_title_actions(cx).into_any_element()));
+        }
+        let mut views: Vec<&'static str> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).map(|view| view.id).collect();
+        // testing.contribution.ts: the Test Explorer comes first while `testing.providerCount > 0`.
+        if container == super::view_locations::TESTING_CONTAINER && !self.testing.controllers.is_empty() {
+            views.insert(0, super::testing_view::TESTING_VIEW);
+        }
         if let [view] = views[..] {
             let pane = self.movable_view_pane(view, window, cx);
             return (pane.body, pane.actions);
