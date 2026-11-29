@@ -244,6 +244,7 @@ mod unicode_highlight;
 mod unusual_line_terminators;
 pub(crate) mod scm_actions;
 pub mod scm_graph_view;
+mod scm_repositories_view;
 mod scm_tree;
 mod scm_view;
 mod tree_view;
@@ -897,6 +898,7 @@ impl Workbench {
         workbench.register_multi_diff_editor_commands();
         workbench.register_timeline_commands();
         workbench.register_scm_commands();
+        workbench.register_scm_repositories_commands();
         workbench.register_scm_actions();
         workbench.register_text_file_commands();
         workbench.register_save_conflict_commands();

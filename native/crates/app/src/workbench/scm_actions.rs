@@ -387,8 +387,14 @@ impl Workbench {
         let collapsible = repositories.len() > 1;
         let structural_diff_enabled = self.setting("scm.structuralDiff.enabled");
         context.insert("view".into(), json!(VIEW_PANE_ID));
-        context.insert("scmRepositoryCount".into(), json!(repositories.len()));
+        context.insert("scmRepositoryCount".into(), json!(self.scm_repositories().len()));
         context.insert("scmRepositoryVisibleCount".into(), json!(repositories.len()));
+        for provider in self.scm_repositories() {
+            context.insert(format!("scmRepositoryVisible:scm{}", provider.handle), json!(repositories.contains(&provider.handle)));
+        }
+        context.insert("scm.providerCount".into(), json!(self.scm.model.providers.len()));
+        context.insert("scmRepositorySortKey".into(), json!(self.scm_repository_sort_key()));
+        context.insert("scmRepositorySelectionMode".into(), json!(if self.scm_single_selection() { "single" } else { "multiple" }));
         context.insert("scmViewMode".into(), json!(if self.scm_tree_mode() { "tree" } else { "list" }));
         context.insert("scmViewSortKey".into(), json!(self.scm_view_sort_key()));
         context.insert("scmViewShowStructuralDiff".into(), json!(self.scm_show_structural_diff_stored() && structural_diff_enabled == json!(true)));
@@ -416,7 +422,7 @@ impl Workbench {
 
     /// A toolbar's "More Actions..." button of `view`: the menu's actions outside `navigation`, submenus inline
     /// between separators.
-    fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
         self.icon("ellipsis", 22., 16., foreground)
             .id(id)
@@ -452,14 +458,19 @@ impl Workbench {
     }
 
     /// `MenuId.SCMSourceControl` on a repository row: its context with the `config.` and `remoteName` keys the
-    /// terminal items read.
-    pub(super) fn show_scm_source_control_menu(&mut self, provider: u64, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// terminal items read. scmRepositoryRenderer.ts `RepositoryActionRunner`: a row in `selection` runs the action
+    /// with the other selected repositories after it.
+    pub(super) fn show_scm_source_control_menu(&mut self, provider: u64, selection: Vec<u64>, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(provider) = self.scm.model.provider(provider) else { return };
         let mut context = self.scm_context(provider, None, None, window);
         let kind = self.setting("terminal.sourceControlRepositoriesKind");
         context.insert("config.terminal.sourceControlRepositoriesKind".into(), json!(kind.as_str().unwrap_or("integrated")));
         context.entry("remoteName".into()).or_insert(json!(""));
-        let args = vec![Self::provider_arg(provider)];
+        let mut args = vec![Self::provider_arg(provider)];
+        if selection.contains(&provider.handle) {
+            let others = selection.iter().filter(|&&handle| handle != provider.handle).filter_map(|&handle| self.scm.model.provider(handle));
+            args.extend(others.map(Self::provider_arg));
+        }
         self.show_context_menu(MenuId::ScmSourceControl, &context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
@@ -638,7 +649,7 @@ fn history_item_arg(history_item: &HistoryItem) -> Value {
     })
 }
 
-/// Submenus as their actions between separators.
+/// Submenus as their actions between separators; a nested submenu (View & Sort's Repositories) stays one.
 fn flatten_submenus(actions: Vec<MenuAction>) -> Vec<MenuAction> {
     let mut flat: Vec<MenuAction> = Vec::new();
     for action in actions {
@@ -647,7 +658,7 @@ fn flatten_submenus(actions: Vec<MenuAction>) -> Vec<MenuAction> {
                 if flat.last().is_some_and(|last| *last != MenuAction::Separator) {
                     flat.push(MenuAction::Separator);
                 }
-                flat.extend(flatten_submenus(actions));
+                flat.extend(actions);
                 flat.push(MenuAction::Separator);
             }
             MenuAction::Separator if flat.last().is_none_or(|last| *last == MenuAction::Separator) => {}
@@ -687,6 +698,7 @@ const SCM_MENUS: &[Row] = &[
         None,
         None,
     ),
+    (MenuId::ScmViewSort, "", "Repositories", "0_repositories", 0., Some("scmRepositoryCount > 1"), None, None),
     (MenuId::ScmViewSort, "workbench.scm.action.setListViewMode", "View as List", "1_viewmode", 0., None, None, Some("scmViewMode == 'list'")),
     (MenuId::ScmViewSort, "workbench.scm.action.setTreeViewMode", "View as Tree", "1_viewmode", 0., None, None, Some("scmViewMode == 'tree'")),
     (MenuId::ScmViewSort, "workbench.scm.action.setSortKey.name", "Sort Changes by Name", "2_sort", 0., None, Some("scmViewMode == 'list'"), Some("scmViewSortKey == 'name'")),
@@ -722,6 +734,16 @@ const SCM_MENUS: &[Row] = &[
         None,
         None,
     ),
+    (MenuId::ScmRepositories, "workbench.scm.action.repositories.setSortKey.discoveryTime", "Sort by Discovery Time", "1_sort", 0., None, None, Some("scmRepositorySortKey == 'discoveryTime'")),
+    (MenuId::ScmRepositories, "workbench.scm.action.repositories.setSortKey.name", "Sort by Name", "1_sort", 0., None, None, Some("scmRepositorySortKey == 'name'")),
+    (MenuId::ScmRepositories, "workbench.scm.action.repositories.setSortKey.path", "Sort by Path", "1_sort", 0., None, None, Some("scmRepositorySortKey == 'path'")),
+    (MenuId::ScmRepositories, "workbench.scm.action.repositories.setSelectionMode.single", "Select Single Repository", "2_selectionMode", 1., Some("scm.providerCount && scm.providerCount > 1"), None, Some("scmRepositorySelectionMode == 'single'")),
+    (MenuId::ScmRepositories, "workbench.scm.action.repositories.setSelectionMode.multiple", "Select Multiple Repositories", "2_selectionMode", 2., Some("scm.providerCount && scm.providerCount > 1"), None, Some("scmRepositorySelectionMode == 'multiple'")),
+    (MenuId::ScmSourceControlTitle, "workbench.scm.action.repositories.setSortKey.discoveryTime", "Sort by Discovery Time", "1_sort", 0., None, None, Some("scmRepositorySortKey == 'discoveryTime'")),
+    (MenuId::ScmSourceControlTitle, "workbench.scm.action.repositories.setSortKey.name", "Sort by Name", "1_sort", 0., None, None, Some("scmRepositorySortKey == 'name'")),
+    (MenuId::ScmSourceControlTitle, "workbench.scm.action.repositories.setSortKey.path", "Sort by Path", "1_sort", 0., None, None, Some("scmRepositorySortKey == 'path'")),
+    (MenuId::ScmSourceControlTitle, "workbench.scm.action.repositories.setSelectionMode.single", "Select Single Repository", "2_selectionMode", 1., Some("scm.providerCount && scm.providerCount > 1"), None, Some("scmRepositorySelectionMode == 'single'")),
+    (MenuId::ScmSourceControlTitle, "workbench.scm.action.repositories.setSelectionMode.multiple", "Select Multiple Repositories", "2_selectionMode", 2., Some("scm.providerCount && scm.providerCount > 1"), None, Some("scmRepositorySelectionMode == 'multiple'")),
     (MenuId::ScmHistoryTitle, PICK_HISTORY_ITEM_REFS, "History Item Reference Picker", "navigation", 1., None, Some("scmHistoryItemCount != 0"), None),
     (MenuId::ScmHistoryTitle, "workbench.scm.action.graph.revealCurrentHistoryItem", "Go to Current History Item", "navigation", 2., None, Some("scmHistoryItemCount != 0 && scmCurrentHistoryItemRefInFilter == true"), None),
     (MenuId::ScmHistoryTitle, "workbench.scm.action.graph.refresh", "Refresh", "navigation", 1000., None, None, None),
@@ -750,6 +772,7 @@ pub fn menu_items() -> Vec<MenuItem> {
     let mut items = Vec::new();
     for (menu, id, title, group, order, when, precondition, toggled) in SCM_MENUS.iter().copied() {
         let entry = match id {
+            "" if menu == MenuId::ScmViewSort => Entry::Submenu { submenu: MenuId::ScmRepositories, toggled: None },
             "" => Entry::Submenu { submenu: MenuId::ScmViewSort, toggled: None },
             id => Entry::Command { id: id.to_string(), precondition: precondition.and_then(Expr::deserialize), toggled: Toggled::when(toggled.and_then(Expr::deserialize)), alt: None },
         };

@@ -150,6 +150,17 @@ fn the_more_actions_menu_shows_view_and_sort(cx: &mut TestAppContext) {
     let ids: Vec<&str> = actions.iter().map(|(id, ..)| id.as_str()).collect();
     assert_eq!(ids, ["workbench.scm.action.setListViewMode", "workbench.scm.action.setTreeViewMode", "workbench.scm.action.setSortKey.name", "workbench.scm.action.setSortKey.path", "workbench.scm.action.setSortKey.status"]);
     assert_eq!(actions[3], ("workbench.scm.action.setSortKey.path".into(), true, true));
+    // scmViewPane.ts `Menus.Repositories`: a toggle per repository, then the sort keys and selection modes.
+    let repositories = workbench.update_in(cx, |workbench, window, _| {
+        let mut context = workbench.key_context(window);
+        workbench.scm_view_context(&mut context);
+        workbench.menu_actions_outside(MenuId::ScmRepositories, "", &context)
+    });
+    let checked: Vec<(String, bool)> = repositories.into_iter().filter_map(|action| match action {
+        MenuAction::Command { id, checked, .. } => Some((id, checked)),
+        _ => None,
+    }).collect();
+    assert_eq!(checked[..3], [("workbench.scm.action.toggleRepositoryVisibility.scm0".into(), true), ("workbench.scm.action.toggleRepositoryVisibility.scm1".into(), true), ("workbench.scm.action.repositories.setSortKey.discoveryTime".into(), true)]);
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx)));
     let actions = titles(cx);

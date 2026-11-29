@@ -75,8 +75,14 @@ pub enum MenuId {
     ScmInputBox,
     /// `MenuId.SCMSourceControl`: a repository row's context menu.
     ScmSourceControl,
+    /// `MenuId.SCMSourceControlTitle`: the Repositories view's title.
+    ScmSourceControlTitle,
+    /// `MenuId.SCMSourceControlInline`: a Repositories view row's actions.
+    ScmSourceControlInline,
     /// scmViewPane.ts `Menus.ViewSort`: the View & Sort submenu.
     ScmViewSort,
+    /// scmViewPane.ts `Menus.Repositories`: the View & Sort submenu's Repositories submenu.
+    ScmRepositories,
     ScmHistoryTitle,
     ScmHistoryItemContext,
     ScmHistoryItemChangeContext,
@@ -825,7 +831,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 35] = [
+const API_MENUS: [(&str, MenuId); 37] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -844,6 +850,8 @@ const API_MENUS: [(&str, MenuId); 35] = [
     ("notebook/cell/title", MenuId::NotebookCellTitle),
     ("interactive/cell/title", MenuId::InteractiveCellTitle),
     ("scm/sourceControl", MenuId::ScmSourceControl),
+    ("scm/repositories/title", MenuId::ScmSourceControlTitle),
+    ("scm/repository", MenuId::ScmSourceControlInline),
     ("scm/history/title", MenuId::ScmHistoryTitle),
     ("scm/historyItem/context", MenuId::ScmHistoryItemContext),
     ("timeline/title", MenuId::TimelineTitle),
