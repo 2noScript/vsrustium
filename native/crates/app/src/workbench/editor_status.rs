@@ -278,9 +278,10 @@ impl Workbench {
         let document = editor.document();
         let settings = self.settings.lock().unwrap();
         let resource = crate::editor::on_disk(&document.scheme).then_some(document.path.as_path());
-        let configured = encoding::configured(&settings, resource);
+        let overrides = Overrides { resource, override_identifier: Some(&document.language_id) };
+        let configured = encoding::configured(&settings, &overrides);
         // `readStream` with `autoGuessEncoding`.
-        let guessed = resource.and_then(|path| std::fs::read(path).ok()).map(|bytes| encoding::read_encoding(&settings, resource, None, crate::encoding_guess::detect(&bytes, &settings, resource, true).as_deref()));
+        let guessed = resource.and_then(|path| std::fs::read(path).ok()).map(|bytes| encoding::read_encoding(&settings, &overrides, None, crate::encoding_guess::detect(&bytes, &settings, resource, true).as_deref()));
         drop(settings);
         let mut sorted: Vec<_> = SUPPORTED_ENCODINGS.iter().collect();
         sorted.sort_by_key(|supported| supported.id != configured);

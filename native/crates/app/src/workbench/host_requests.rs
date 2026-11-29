@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use config::configuration::Overrides;
 use config::indentation::creation_options;
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
@@ -248,7 +249,8 @@ impl Workbench {
         let settings = self.settings.lock().unwrap();
         let resource = on_disk(scheme).then_some(path);
         let detected = bytes.as_deref().and_then(|bytes| crate::encoding_guess::detect(bytes, &settings, resource, false));
-        let resolved = encoding::read_encoding(&settings, resource, Some(requested), detected.as_deref());
+        let language = model.document().language_id.clone();
+        let resolved = encoding::read_encoding(&settings, &Overrides { resource, override_identifier: Some(&language) }, Some(requested), detected.as_deref());
         drop(settings);
         if model.document().encoding != resolved {
             model.document_mut().encoding = resolved.clone();
@@ -258,6 +260,33 @@ impl Workbench {
             self.replace_model_text(scheme, path, encoding::decode(&bytes, &resolved), true, cx);
         }
         Ok(())
+    }
+
+    /// textFileService.ts `resolveDecoding`, `validateDetectedEncoding` and `resolveEncoding`, which the extension host
+    /// asks for `workspace.decode` and `workspace.encode`. Settings are read for the open model's language, else the
+    /// language of the path (textResourceConfiguration.ts `getLanguage`).
+    pub(crate) fn resolve_text_file_encoding(&self, method: &str, uri: &Value, second: &Value, third: &Value) -> Value {
+        let parts = uri_parts(uri).ok();
+        let settings = self.settings.lock().unwrap();
+        let language = parts.as_ref().and_then(|(scheme, path)| match self.editors.model(scheme, path) {
+            Some(model) => Some(model.document().language_id.clone()),
+            None => crate::editor::language_of_path(scheme, path, &self.languages, &settings),
+        });
+        let resource = parts.as_ref().filter(|(scheme, _)| *scheme == "file").map(|(_, path)| path.as_path());
+        let overrides = Overrides { resource, override_identifier: language.as_deref() };
+        let setting = |key| settings.get_value(Some(key), &overrides).unwrap_or(Value::Null);
+        match method {
+            "$resolveDecoding" => json!({
+                "preferredEncoding": encoding::read_encoding(&settings, &overrides, second["encoding"].as_str(), None),
+                "guessEncoding": setting("files.autoGuessEncoding"),
+                "candidateGuessEncodings": setting("files.candidateGuessEncodings"),
+            }),
+            "$validateDetectedEncoding" => json!(encoding::read_encoding(&settings, &overrides, third["encoding"].as_str(), second.as_str())),
+            _ => {
+                let (encoding, add_bom) = encoding::write_encoding(&settings, &overrides, second["encoding"].as_str());
+                json!({ "encoding": encoding, "addBOM": add_bom })
+            }
+        }
     }
 
     /// mainThreadLanguages.ts `$changeLanguage`: a registered language for the model, opened when needed.

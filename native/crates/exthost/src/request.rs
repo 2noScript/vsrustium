@@ -292,6 +292,29 @@ mod tests {
         assert_eq!(session_proxy("", &[], &none, Some(&current)), proxy("", "<local>"));
     }
 
+    /// Electron's `net.request` ignores requestService.ts's `rejectUnauthorized` (`http.proxyStrictSSL`), so a
+    /// certificate the system does not trust fails the request whatever the setting.
+    #[test]
+    fn a_self_signed_server_certificate_fails_the_request() {
+        let dir = std::env::temp_dir().join(format!("vsrustium-request-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let openssl = |args: &[&str]| {
+            let mut command = std::process::Command::new("/usr/bin/openssl");
+            command.args(args).current_dir(&dir).stderr(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+            command
+        };
+        assert!(openssl(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem", "-days", "1"]).status().unwrap().success());
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut server = openssl(&["s_server", "-accept", &port.to_string(), "-cert", "cert.pem", "-key", "key.pem", "-www"]).spawn().unwrap();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let result = request(&Request::get(&format!("https://127.0.0.1:{port}/")));
+        server.kill().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err(), "{:?}", result.map(|response| response.status));
+    }
+
     #[test]
     fn error_status_is_not_json() {
         let (url, server) = serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
