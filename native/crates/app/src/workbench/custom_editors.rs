@@ -47,8 +47,9 @@ pub struct CustomEditors {
     providers: HashMap<String, Provider>,
     /// Opens waiting for their view type's provider, which `onCustomEditor:<viewType>` registers.
     pending: Vec<PendingOpen>,
-    /// Opens answered once their editor's `$resolveCustomEditor` settles (WebviewEditor.setInput awaits `resolveWebview`).
-    opening: HashMap<String, Vec<oneshot::Sender<Result<Value, Value>>>>,
+    /// Opens answered once their editor's `$resolveCustomEditor` settles (WebviewEditor.setInput awaits `resolveWebview`),
+    /// with the options `applyOptions` reveals then.
+    opening: HashMap<String, Vec<(oneshot::Sender<Result<Value, Value>>, Value)>>,
     next_handle: u64,
     /// The custom documents the host created, by resource and view type (custom_documents.rs).
     pub(super) documents: Vec<super::custom_documents::CustomDocument>,
@@ -60,6 +61,7 @@ struct Provider {
     options: Value,
     text: bool,
     supports_move: bool,
+    supports_navigation: bool,
     /// `supportsMultipleEditorsPerDocument`: else an editor of the resource is a singleton the open moves.
     supports_multiple_editors: bool,
 }
@@ -91,6 +93,25 @@ pub(super) struct CustomEditor {
     pub(super) resolved: bool,
     /// The backup a restored editor creates its document from.
     pub(super) backup_id: Option<String>,
+    pub(super) navigation: Navigation,
+}
+
+/// mainThreadCustomEditors.ts `resolveCustomTextEditorNavigation`: the selection of a custom text editor whose
+/// provider resolved its navigation, which the outline and breadcrumbs follow.
+pub(super) enum Navigation {
+    None,
+    /// `_pendingNavigation`: the selection the host changed to before it answered.
+    Resolving(Option<Value>),
+    /// The `ISelection`, or null.
+    Ready(Value),
+}
+
+/// The selection of a custom text editor whose navigation resolved.
+pub(super) fn custom_navigation(panel: &WebviewPanel) -> Option<&Value> {
+    match &panel.custom.as_ref()?.navigation {
+        Navigation::Ready(selection) => Some(selection),
+        _ => None,
+    }
 }
 
 impl Workbench {
@@ -102,14 +123,26 @@ impl Workbench {
                 if self.webview_panels.custom_editors.providers.contains_key(&view_type) {
                     return Outcome::Ready(Err(serialized_error(&format!("Provider for {view_type} already registered"))));
                 }
-                let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: arg(3)["supportsMove"] == true,
+                let capabilities = arg(3);
+                let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: capabilities["supportsMove"] == true, supports_navigation: capabilities["supportsNavigation"] == true,
                     supports_multiple_editors: method == "$registerTextEditorProvider" || arg(4) == true,
                 };
                 self.webview_panels.custom_editors.providers.insert(view_type, provider);
                 self.open_pending_custom_editors(window, cx);
             }
             "$unregisterEditorProvider" => {
-                self.webview_panels.custom_editors.providers.remove(arg(0).as_str().unwrap_or_default());
+                let view_type = arg(0).as_str().unwrap_or_default().to_owned();
+                self.webview_panels.custom_editors.providers.remove(&view_type);
+                self.dispose_custom_text_editor_navigations(&view_type, cx);
+            }
+            "$onDidChangeCustomTextEditorSelection" => {
+                let Some(custom) = self.webview_panel_mut(arg(0).as_str().unwrap_or_default()).and_then(|panel| panel.custom.as_mut()) else { return Outcome::done() };
+                match &mut custom.navigation {
+                    Navigation::Resolving(changed) => *changed = Some(arg(1)),
+                    Navigation::Ready(selection) => *selection = arg(1),
+                    Navigation::None => {}
+                }
+                cx.notify();
             }
             "$onDidEdit" => self.push_custom_document_edit(&arg(0), &view_type, arg(2).as_i64().unwrap_or_default(), arg(3).as_str(), cx),
             "$onContentChange" => self.change_custom_document_content(&arg(0), &view_type, cx),
@@ -611,9 +644,13 @@ impl Workbench {
         for open in ready {
             match self.show_custom_editor(&open.view_type, &open.resource, &open.options, window, cx) {
                 Ok(handle) if self.webview_panel_mut(&handle).is_some_and(|panel| panel.custom.as_ref().is_some_and(|custom| !custom.resolved)) => {
-                    self.webview_panels.custom_editors.opening.entry(handle).or_default().push(open.reply);
+                    self.webview_panels.custom_editors.opening.entry(handle).or_default().push((open.reply, open.options));
                 }
-                result => _ = open.reply.send(result.map(|_| Value::Null)),
+                Ok(handle) => {
+                    self.apply_custom_editor_options(&handle, &open.options);
+                    _ = open.reply.send(Ok(Value::Null));
+                }
+                Err(error) => _ = open.reply.send(Err(error)),
             }
         }
         self.resolve_custom_editors(cx);
@@ -630,7 +667,7 @@ impl Workbench {
         let multiple = provider.supports_multiple_editors;
         let title = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let backup_id = options["backupId"].as_str().map(str::to_owned);
-        let custom = Some(CustomEditor { resource: resource.clone(), resolved: false, backup_id });
+        let custom = Some(CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None });
         let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource);
         let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
         // A custom document with several editors gets one more in the active group.
@@ -725,10 +762,11 @@ impl Workbench {
             let init = json!({ "title": panel.title, "contentOptions": {}, "options": provider.options, "active": active == Some(index) });
             // EditorGroupColumn 0, the one group.
             let resolve = vec![custom.resource.clone(), json!(panel.handle), json!(panel.view_type), init, json!(0)];
-            resolves.push((panel.handle.clone(), panel.view_type.clone(), create, resolve));
+            let navigate = (provider.text && provider.supports_navigation).then(|| custom.resource.clone());
+            resolves.push((panel.handle.clone(), panel.view_type.clone(), create, resolve, navigate));
             self.webview_panels.panels[index].custom.as_mut().expect("checked above").resolved = true;
         }
-        for (handle, view_type, create, resolve) in resolves {
+        for (handle, view_type, create, resolve, navigate) in resolves {
             let document = create.as_ref().map(|args| (args[0].clone(), args[2].is_string()));
             let created = create.map(|args| self.host.call("ExtHostCustomEditors", "$createCustomDocument", args));
             // mainThreadCustomEditors.ts resolves the editor once `$createCustomDocument` answered: the host's
@@ -751,18 +789,85 @@ impl Workbench {
                     },
                     Err(error) => Err(error),
                 };
+                if let (Ok(_), Some(resource)) = (&result, navigate) {
+                    let Ok(navigation) = workbench.update(cx, |workbench, _| workbench.resolve_custom_text_editor_navigation(&handle, &view_type, resource)) else { return };
+                    if let Some(navigation) = navigation {
+                        let answer = navigation.await.unwrap_or_else(canceled);
+                        let _ = workbench.update(cx, |workbench, cx| workbench.custom_text_editor_navigation_resolved(&handle, answer, cx));
+                    }
+                }
                 let _ = workbench.update(cx, |workbench, _| {
                     if let Err(error) = result {
                         eprintln!("[custom editor] {view_type}: {error}");
                         workbench.show_resolve_failure(&handle, &view_type);
                     }
-                    for reply in workbench.webview_panels.custom_editors.opening.remove(&handle).unwrap_or_default() {
+                    for (reply, options) in workbench.webview_panels.custom_editors.opening.remove(&handle).unwrap_or_default() {
+                        workbench.apply_custom_editor_options(&handle, &options);
                         let _ = reply.send(Ok(Value::Null));
                     }
                 });
             })
             .detach();
         }
+    }
+
+    /// Asks the host for the navigation of a custom text editor still open.
+    fn resolve_custom_text_editor_navigation(&mut self, handle: &str, view_type: &str, resource: Value) -> Option<oneshot::Receiver<Result<Value, Value>>> {
+        self.webview_panel_mut(handle)?.custom.as_mut()?.navigation = Navigation::Resolving(None);
+        Some(self.host.call("ExtHostCustomEditors", "$resolveCustomTextEditorNavigation", vec![json!(handle), json!(view_type), resource]))
+    }
+
+    /// The host's answer: the selection it reported since wins over the one answered, and the outline follows the
+    /// editor (`notifyOutlineChanged`). No navigation tells the host to dispose its entry.
+    fn custom_text_editor_navigation_resolved(&mut self, handle: &str, answer: Result<Value, Value>, cx: &mut Context<Self>) {
+        let Some(custom) = self.webview_panel_mut(handle).and_then(|panel| panel.custom.as_mut()) else { return };
+        let Navigation::Resolving(changed) = std::mem::replace(&mut custom.navigation, Navigation::None) else { return };
+        match answer {
+            Ok(result) if result.is_object() => {
+                custom.navigation = Navigation::Ready(changed.unwrap_or_else(|| result["selection"].clone()));
+                self.outline_providers_changed(cx);
+            }
+            Ok(_) => self.host.send("ExtHostCustomEditors", "$disposeCustomTextEditorNavigation", vec![json!(handle)]),
+            Err(error) => eprintln!("[custom editor] navigation: {error}"),
+        }
+    }
+
+    /// The provider's disposables end the navigation of its editors (`MainThreadCustomTextEditorNavigation.dispose`).
+    fn dispose_custom_text_editor_navigations(&mut self, view_type: &str, cx: &mut Context<Self>) {
+        for panel in self.webview_panels.panels.iter_mut().filter(|panel| panel.view_type == view_type) {
+            let Some(custom) = panel.custom.as_mut() else { continue };
+            if let Navigation::Ready(_) = std::mem::replace(&mut custom.navigation, Navigation::None) {
+                self.host.send("ExtHostCustomEditors", "$disposeCustomTextEditorNavigation", vec![json!(panel.handle)]);
+            }
+        }
+        self.outline_providers_changed(cx);
+    }
+
+    /// The custom editor's panel a tab shows instead of its text model's code editor.
+    pub(super) fn custom_editor_over(&self, editor: &OpenEditor) -> Option<&WebviewPanel> {
+        self.webview_panels.panels.iter().find(|panel| panel.scheme != WEBVIEW_PANEL_SCHEME && panel.custom.is_some() && panel.shows(editor))
+    }
+
+    /// customEditorInput.ts `applyOptions`: a custom text editor with navigation reveals and selects
+    /// `options.selection`. The editor has the focus already unless `preserveFocus`.
+    fn apply_custom_editor_options(&mut self, handle: &str, options: &Value) {
+        let selection = &options["selection"];
+        let Some(start) = selection["startLineNumber"].as_u64().zip(selection["startColumn"].as_u64()) else { return };
+        let end = (selection["endLineNumber"].as_u64().unwrap_or(start.0), selection["endColumn"].as_u64().unwrap_or(start.1));
+        let range = crate::outline_model::Range { start: (start.0 as usize, start.1 as usize), end: (end.0 as usize, end.1 as usize) };
+        drop(self.reveal_custom_text_editor_range(handle, range, Some(range), options["preserveFocus"] == true));
+    }
+
+    /// MainThreadCustomTextEditorNavigation `revealRange`, with `selection` selected left to right
+    /// (`Selection.fromRange`); None without a resolved navigation.
+    pub(super) fn reveal_custom_text_editor_range(&mut self, handle: &str, range: crate::outline_model::Range, selection: Option<crate::outline_model::Range>, preserve_focus: bool) -> Option<oneshot::Receiver<Result<Value, Value>>> {
+        custom_navigation(self.webview_panels.panels.iter().find(|panel| panel.handle == handle)?)?;
+        // `new Range` orders its ends.
+        let ordered = |range: crate::outline_model::Range| (range.start.min(range.end), range.start.max(range.end));
+        let (start, end) = ordered(range);
+        let range = json!({ "startLineNumber": start.0, "startColumn": start.1, "endLineNumber": end.0, "endColumn": end.1 });
+        let selection = selection.map(ordered).map(|(start, end)| json!({ "selectionStartLineNumber": start.0, "selectionStartColumn": start.1, "positionLineNumber": end.0, "positionColumn": end.1 }));
+        Some(self.host.call("ExtHostCustomEditors", "$revealCustomTextEditorRange", vec![json!(handle), range, json!(selection), json!(preserve_focus)]))
     }
 
     /// mainThreadWebviews.ts `getWebviewResolvedFailedContent`.
@@ -797,6 +902,7 @@ impl Workbench {
                 Some(handle) => {
                     let old_handle = std::mem::replace(&mut panel.handle, handle);
                     custom.resolved = false;
+                    custom.navigation = Navigation::None;
                     panel.webview = None;
                     panel.html.clear();
                     panel.state = Value::Null;
