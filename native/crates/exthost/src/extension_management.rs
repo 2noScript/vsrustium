@@ -16,6 +16,7 @@ use crate::gallery::GalleryExtension;
 use crate::main_thread_configuration::changed_args;
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 use crate::session::Session;
+use crate::settings_file_system::{schema_changes, schema_contents};
 use crate::zip::Archive;
 
 /// `DELETED_FOLDER_POSTFIX`.
@@ -383,17 +384,23 @@ impl WindowExtensions {
         let (to_add, to_remove) = session.applicable_delta(&to_add, &to_remove);
         self.running.retain(|extension| !to_remove.contains(&extension.id.to_lowercase()));
         self.running.extend(to_add.iter().map(|extension| (*extension).clone()));
+        let mut schema_event = None;
         if let Some(configuration) = &session.configuration {
             let described: Vec<(&str, &Value)> = self.running.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
             let mut settings = configuration.settings.lock().unwrap();
+            let schemas_before = schema_contents(&settings);
             let change = settings.set_registry(Registry::with_extensions(&described));
             let args = changed_args(&settings, configuration.send_scopes, &change);
+            schema_event = schema_changes(&schemas_before, &schema_contents(&settings));
             drop(settings);
             if !change.is_empty() {
                 session.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
             }
         }
         session.delta_extensions(&to_add, &to_remove)?;
+        if let Some(event) = schema_event {
+            session.notify("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
+        }
         Ok(self.running.clone())
     }
 }

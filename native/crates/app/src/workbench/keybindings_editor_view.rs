@@ -151,7 +151,6 @@ pub struct KeybindingsEditor {
     revealed: Option<usize>,
     /// `delayedFiltering`: the search filters 300ms after the last change.
     filtering: Option<Task<()>>,
-    previous_focus: Option<FocusHandle>,
     define_blur: Option<Subscription>,
     when_blur: Option<Subscription>,
 }
@@ -202,7 +201,6 @@ impl KeybindingsEditor {
             listed: 0,
             revealed: None,
             filtering: None,
-            previous_focus: None,
             define_blur: None,
             when_blur: None,
         }
@@ -427,11 +425,9 @@ impl Workbench {
 
     /// `openGlobalKeybindingSettings(false, { query })`: shows the editor, focusing its search, and searches `query`.
     pub(super) fn open_keybindings_editor(&mut self, query: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings_editor(window, cx);
-        self.close_modal_group(window, cx);
+        self.open_preferences_editor(super::modal_editor_group::KEYBINDINGS_EDITOR_PATH, window, cx);
         let editor = &mut self.keybindings_editor;
         if !editor.open {
-            editor.previous_focus = window.focused(cx);
             editor.open = true;
             editor.maximized = false;
             editor.sort_by_precedence = false;
@@ -452,11 +448,9 @@ impl Workbench {
         self.select_keybinding_entry(0, true, window, cx);
     }
 
-    pub(super) fn close_keybindings_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The state of a closed Keyboard Shortcuts editor goes (`KeybindingsEditor.clearInput`).
+    pub(super) fn dispose_keybindings_editor(&mut self) {
         let editor = &mut self.keybindings_editor;
-        if !editor.open {
-            return;
-        }
         editor.open = false;
         if editor.define.as_ref().is_some_and(|define| define.row.is_some()) {
             editor.define = None;
@@ -467,10 +461,6 @@ impl Workbench {
         editor.when_blur = None;
         editor.search_view.reset();
         editor.when_view.reset();
-        if let Some(focus) = editor.previous_focus.take() {
-            window.focus(&focus, cx);
-        }
-        cx.notify();
     }
 
     fn refresh_keybindings_model(&mut self) {
@@ -530,7 +520,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn focus_keybindings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_keybindings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.keybindings_editor.search_focus.clone();
         window.focus(&focus, cx);
         self.blink_caret(InputId::KeybindingsSearch, window, cx);
@@ -622,7 +612,7 @@ impl Workbench {
             && use_modal != json!("off")
     }
 
-    fn keybindings_editor_focused(&self, window: &Window) -> bool {
+    pub(super) fn keybindings_editor_focused(&self, window: &Window) -> bool {
         let editor = &self.keybindings_editor;
         editor.open && [&editor.modal_focus, &editor.search_focus, &editor.table_focus, &editor.define_focus, &editor.when_focus].into_iter().any(|focus| focus.is_focused(window))
     }
@@ -790,8 +780,8 @@ impl Workbench {
 
     fn write_keybindings_file(&mut self, entry: &Entry, change: Change, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(file) = self.keybindings.user_file.clone() else { return Err("no keybindings.json".into()) };
-        let open_editor = self.editors.find(files::user_data::SCHEME, &file);
-        if open_editor.is_some_and(|index| self.editors.editors[index].is_dirty()) {
+        let model_open = self.editors.model(files::user_data::SCHEME, &file).map(|model| model.is_dirty());
+        if model_open == Some(true) {
             return Err(DIRTY_FILE_ERROR.into());
         }
         let content = std::fs::read_to_string(&file).ok();
@@ -800,8 +790,8 @@ impl Workbench {
         let written = config::service::write_user_data_file(&file, edited.as_bytes());
         written.map_err(|error| format!("Error '{error}' while editing the keybinding. Please open 'keybindings.json' file and check for errors."))?;
         // The open editor's text model is the file's: it shows the edit.
-        if let Some(index) = open_editor {
-            self.revert_editor(index, cx);
+        if model_open.is_some() {
+            self.revert_text_file(files::user_data::SCHEME, &file, cx)?;
         }
         self.set_user_keybindings(keybindings::user_keybindings(&file));
         Ok(())
@@ -888,13 +878,10 @@ impl Workbench {
     }
 
     /// The modal editor part: the dimmed window, the dialog with its header, and the Keyboard Shortcuts editor.
-    pub(super) fn keybindings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.keybindings_editor.open {
-            return None;
-        }
+    pub(super) fn keybindings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None };
         let focus = self.keybindings_editor.modal_focus.clone();
-        Some(self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.keybindings_editor_pane(width, height, window, cx).into_any_element()))
+        self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.keybindings_editor_pane(width, height, window, cx).into_any_element())
     }
 
     /// The modal editor part around `editor`, which gets the size inside the dialog's border and header.
@@ -954,8 +941,6 @@ impl Workbench {
 
     /// `workbench.action.closeModalEditor`: the modal part closes with the editor it shows.
     pub(super) fn close_modal_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_keybindings_editor(window, cx);
-        self.close_settings_editor(window, cx);
         self.close_profiles_editor(cx);
         self.close_workspace_trust_editor(cx);
         self.close_modal_group(window, cx);

@@ -29,7 +29,7 @@ const MAX_DECORATORS: usize = 1500;
 /// `InlayHintsCache`: an LRU of 50 models.
 const CACHE_SIZE: usize = 50;
 /// Menlo's advance is 1233/2048 em: the editor font's char width per px of font size, for the padding's px.
-const EDITOR_CHAR_EM: f32 = 1233. / 2048.;
+pub(super) const EDITOR_CHAR_EM: f32 = 1233. / 2048.;
 const EDITOR_FONT_SIZE: f32 = 12.;
 
 #[derive(Default)]

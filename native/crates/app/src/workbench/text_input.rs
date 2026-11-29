@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use gpui::{Bounds, Context, EntityInputHandler, KeyDownEvent, Pixels, UTF16Selection, Window};
+use gpui::{Bounds, Context, EntityInputHandler, KeyDownEvent, Pixels, UTF16Selection, Window, px};
 
 use config::configuration::Overrides;
 use futures::channel::oneshot;
@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::editor::save_participants::SaveParticipants;
 use crate::editor::edit_stack::UndoElement;
-use crate::editor::{ContentChanged, Position, uri_string, utf16_column};
+use crate::editor::{ContentChanged, Position, Selection, uri_string, utf16_column};
 use crate::local_history;
 
 /// The text participants to run: all, or the ones `SaveParticipantsContribution` registers before or after
@@ -197,27 +197,46 @@ impl Workbench {
         .detach();
     }
 
-    /// A UTF-16 range of the primary cursor's line, the text the input handler works on, as the chars
-    /// before and after the cursor it replaces (`replacePrevCharCnt`, `replaceNextCharCnt`).
+    /// nativeEditContext.ts `_emitTypeEvent`: a UTF-16 range of the edit context's text as the chars it replaces
+    /// before and after the primary selection (`replacePrevCharCnt`, `replaceNextCharCnt`); a count past the
+    /// selection's line stops at it, as `compositionType` validates its range.
     fn input_range(&self, range: Range<usize>) -> (usize, usize) {
         let editor = self.editors.active().expect("input goes to the active editor");
-        let head = editor.selection().head;
-        let line = &editor.document().lines[head.line];
-        let (start, end) = (column_at_utf16(line, range.start), column_at_utf16(line, range.end));
-        (head.column.saturating_sub(start), end.saturating_sub(head.column))
+        let selection = editor.selection();
+        let (selection_start, selection_end) = (selection.start(), selection.end());
+        let document = editor.document();
+        let lines = &document.lines[selection_start.line..=selection_end.line];
+        let first = selection_start.line;
+        let start = position_at_utf16(lines, document.eol.len(), range.start);
+        let end = position_at_utf16(lines, document.eol.len(), range.end);
+        let previous = if start.line + first == selection_start.line { selection_start.column.saturating_sub(start.column) } else { selection_start.column };
+        let next = match end.line + first == selection_end.line {
+            true => end.column,
+            false => lines[selection_end.line - first].chars().count(),
+        };
+        let next = next.saturating_sub(selection_end.column);
+        (previous, next)
+    }
+
+    /// The edit context's text (`_getNewEditContextState`): the primary selection's lines, from its start line's
+    /// start to its end line's end, joined by the model's EOL, with the selection's model position of its start.
+    fn edit_context_text(&self) -> Option<(String, Position, Position)> {
+        let editor = self.editors.active()?;
+        let selection = editor.selection();
+        let document = editor.document();
+        Some((document.lines[selection.start().line..=selection.end().line].join(document.eol), selection.start(), selection.end()))
     }
 }
 
-/// The platform's text input sees the cursor's line as the whole text.
-/// shortcut: the IME sees one line, so reconversion across lines and candidate window placement
-/// (`bounds_for_range`) are not supported; the candidate window opens at the system's default spot.
+/// The platform's text input sees the primary selection's lines (nativeEditContext.ts, the EditContext API that
+/// VS Code uses on Electron), offsets in UTF-16 units.
 impl EntityInputHandler for Workbench {
     fn text_for_range(&mut self, range: Range<usize>, adjusted_range: &mut Option<Range<usize>>, window: &mut Window, _: &mut Context<Self>) -> Option<String> {
         if let Some(id) = self.focused_input(window) {
             return self.input_text_for_range(id, range, adjusted_range);
         }
-        let editor = self.editors.active()?;
-        let units: Vec<u16> = editor.document().lines[editor.selection().head.line].encode_utf16().collect();
+        let (text, _, _) = self.edit_context_text()?;
+        let units: Vec<u16> = text.encode_utf16().collect();
         let range = range.start.min(units.len())..range.end.min(units.len());
         *adjusted_range = Some(range.clone());
         Some(String::from_utf16_lossy(&units[range]))
@@ -229,9 +248,11 @@ impl EntityInputHandler for Workbench {
         }
         let editor = self.editors.active()?;
         let selection = editor.selection();
-        let line = &editor.document().lines[selection.head.line];
-        let head = utf16_column(line, selection.head.column);
-        let anchor = if selection.anchor.line == selection.head.line { utf16_column(line, selection.anchor.column) } else { head };
+        let document = editor.document();
+        let first = selection.start().line;
+        let lines = &document.lines[first..=selection.end().line];
+        let offset = |position: Position| utf16_offset(lines, document.eol.len(), Position::new(position.line - first, position.column));
+        let (anchor, head) = (offset(selection.anchor), offset(selection.head));
         Some(UTF16Selection { range: anchor.min(head)..anchor.max(head), reversed: head < anchor })
     }
 
@@ -276,9 +297,9 @@ impl EntityInputHandler for Workbench {
         }
     }
 
-    /// IME composition: the marked text replaces the previous one and stays marked.
-    /// shortcut: the caret goes to the end of the marked text, whatever selection the IME asks for.
-    fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, _: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+    /// IME composition: the marked text replaces the previous one and stays marked; the IME's caret inside it
+    /// moves each cursor back from the marked text's end (`positionDelta` of `compositionType`).
+    fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
             return self.input_replace(id, range, new_text, true, window, cx);
         }
@@ -290,18 +311,69 @@ impl EntityInputHandler for Workbench {
         let primary = editor.selection();
         let start = if primary.is_empty() { Position::new(primary.head.line, primary.head.column.saturating_sub(previous)) } else { primary.start() };
         let change = editor.type_replacing(new_text, previous, next, "compositionType");
+        let caret = new_selected_range.filter(|selected| primary.is_empty() && selected.is_empty()).map(|selected| column_at_utf16(new_text, selected.end));
+        let back = caret.map_or(0, |caret| new_text.chars().count().saturating_sub(caret));
+        if back > 0 {
+            let selections = editor.selections.iter().map(|selection| Selection::caret(Position::new(selection.head.line, selection.head.column.saturating_sub(back)))).collect();
+            editor.set_selections(selections);
+        }
         let marked_start = utf16_column(&editor.document().lines[start.line], start.column);
         self.marked_text = (!new_text.is_empty()).then(|| marked_start..marked_start + new_text.encode_utf16().count());
         self.editor_edited(change, false, "keyboard", cx);
     }
 
-    fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        None
+    /// `_updateCharacterBounds`: where the chars of `range` draw, so the IME's candidate window opens below them.
+    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        if self.focused_input(window).is_some() {
+            return None;
+        }
+        let editor = self.editors.active()?;
+        let metrics = self.editor_metrics(editor, window);
+        let document = editor.document();
+        let first = editor.selection().start().line;
+        let lines = &document.lines[first..=editor.selection().end().line];
+        let position = |offset: usize| {
+            let position = position_at_utf16(lines, document.eol.len(), offset);
+            Position::new(position.line + first, position.column)
+        };
+        let (start, end) = (position(range.start), position(range.end));
+        drop(document);
+        let view_line = editor.position_view_line(start, false);
+        let segment = editor.segment(view_line);
+        let x = |column: usize| metrics.content_left() + editor.segment_visible_column(segment, column) * metrics.char_width - editor.scroll.left;
+        let left = x(start.column);
+        let width = if end.line == start.line && editor.position_view_line(end, true) == view_line && end.column > start.column { x(end.column) - left } else { metrics.char_width };
+        let top = editor.line_top(view_line, self.editors.viewport) - editor.scroll.top;
+        let origin = self.text_area_bounds.get().origin;
+        Some(Bounds::new(gpui::point(px(origin.x + left), px(origin.y + top)), gpui::size(px(width), px(metrics.line_height))))
     }
 
     fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         None
     }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// The UTF-16 offset of `position` in `lines` joined by an EOL of `eol` units.
+fn utf16_offset(lines: &[String], eol: usize, position: Position) -> usize {
+    lines[..position.line].iter().map(|line| line.encode_utf16().count() + eol).sum::<usize>() + utf16_column(&lines[position.line], position.column)
+}
+
+/// The position of a UTF-16 offset in `lines` joined by an EOL of `eol` units; an offset inside an EOL is its line's end.
+fn position_at_utf16(lines: &[String], eol: usize, mut offset: usize) -> Position {
+    for (line, text) in lines.iter().enumerate() {
+        let units = text.encode_utf16().count();
+        if offset <= units || line + 1 == lines.len() {
+            return Position::new(line, column_at_utf16(text, offset));
+        }
+        if offset < units + eol {
+            return Position::new(line, text.chars().count());
+        }
+        offset -= units + eol;
+    }
+    Position::new(0, 0)
 }
 
 /// The char column at a UTF-16 offset of the line; an offset inside a surrogate pair rounds up.

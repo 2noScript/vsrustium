@@ -115,7 +115,6 @@ pub struct SettingsEditor {
     sash_hover: Option<Task<()>>,
     searching: Option<Task<()>>,
     writing: Option<Task<()>>,
-    previous_focus: Option<FocusHandle>,
 }
 
 impl SettingsEditor {
@@ -157,7 +156,6 @@ impl SettingsEditor {
             sash_hover: None,
             searching: None,
             writing: None,
-            previous_focus: None,
         }
     }
 
@@ -389,12 +387,10 @@ impl Workbench {
 
     /// `preferencesService.openSettings` with `jsonEditor: false`: shows the editor in the modal part, then searches.
     pub(super) fn open_settings_editor(&mut self, query: Option<String>, target: Option<(Target, Option<PathBuf>)>, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_keybindings_editor(window, cx);
-        self.close_modal_group(window, cx);
+        self.open_preferences_editor(super::modal_editor_group::SETTINGS_EDITOR_PATH, window, cx);
         let editor = &mut self.settings_editor;
         let opening = !editor.open;
         if opening {
-            editor.previous_focus = window.focused(cx);
             editor.open = true;
             editor.target = Target::UserLocal;
             editor.folder = None;
@@ -430,10 +426,8 @@ impl Workbench {
         self.focus_settings_search(false, window, cx);
     }
 
-    pub(super) fn close_settings_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.settings_editor.open {
-            return;
-        }
+    /// The state of a closed Settings editor goes (`SettingsEditor2.clearInput`).
+    pub(super) fn dispose_settings_editor(&mut self, cx: &mut Context<Self>) {
         self.settings_write_now(cx);
         let editor = &mut self.settings_editor;
         editor.open = false;
@@ -444,10 +438,6 @@ impl Workbench {
         editor.suggest = None;
         editor.search_view.reset();
         editor.value_view.reset();
-        if let Some(focus) = editor.previous_focus.take() {
-            window.focus(&focus, cx);
-        }
-        cx.notify();
     }
 
     pub(super) fn settings_editor_focused(&self, window: &Window) -> bool {
@@ -534,7 +524,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn focus_settings_search(&mut self, select_all: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_settings_search(&mut self, select_all: bool, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.settings_editor.search_focus.clone();
         window.focus(&focus, cx);
         if select_all {
@@ -865,13 +855,10 @@ impl Workbench {
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }
 
-    pub(super) fn settings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.settings_editor.open {
-            return None;
-        }
+    pub(super) fn settings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let header = ModalHeader { icon: "settings", title: "Settings", json_title: "Open Settings (JSON)", json_command: "workbench.action.openSettingsJson", resource: None };
         let focus = self.settings_editor.modal_focus.clone();
-        Some(self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.settings_editor_pane(width, height, window, cx)))
+        self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.settings_editor_pane(width, height, window, cx))
     }
 
     /// `.settings-editor`: the header with the search and the target tabs, then the TOC and the tree.
@@ -1578,7 +1565,6 @@ impl Workbench {
                     Target::Workspace => "workbench.action.openWorkspaceSettingsFile",
                     _ => "workbench.action.openSettingsJson",
                 };
-                workbench.close_settings_editor(window, cx);
                 let outcome = workbench.execute_command(command, vec![json!({ "revealSetting": { "key": key, "edit": true } })], window, cx);
                 super::keyboard::report_failure(outcome, cx);
             }));

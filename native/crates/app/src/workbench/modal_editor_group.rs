@@ -1,20 +1,26 @@
-//! The modal editor part (modalEditorPart.ts) for text editors and Images Preview: preferencesService.ts opens the
-//! settings and keybindings JSON files, and image_carousel.rs its editor, in `MODAL_GROUP` unless `workbench.editor.useModal` is `off`. The group lives outside the grid
+//! The modal editor part (modalEditorPart.ts) for text editors, the Settings and Keyboard Shortcuts editors and Images
+//! Preview: preferencesService.ts opens those editors and the settings and keybindings JSON files, and image_carousel.rs its editor, in `MODAL_GROUP` unless `workbench.editor.useModal` is `off`. The group lives outside the grid
 //! like the panel's; the part shows its active editor without tabs, breadcrumbs or editor actions (`showTabs: none`,
 //! `editorActionsLocation: hidden`) under the header with the editor's label, and closes with its last editor.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::keybindings_editor_view::ModalHeader;
-use crate::editor::MODAL_GROUP;
+use crate::editor::{MODAL_GROUP, OpenEditor, TextDocument};
 use crate::theme::ThemeKind;
 
 #[cfg(test)]
 mod tests;
+
+/// The resource of the Settings editor (preferencesEditorInput.ts `SettingsEditor2Input`); keybindingsEditorInput.ts
+/// has none, so the Keyboard Shortcuts editor's is the port's, in the same scheme.
+pub const PREFERENCES_EDITOR_SCHEME: &str = "vscode-settings";
+pub(super) const SETTINGS_EDITOR_PATH: &str = "/settingseditor";
+pub(super) const KEYBINDINGS_EDITOR_PATH: &str = "/keybindingseditor";
 
 impl Workbench {
     /// `getEditorGroupFromOptions`: the modal group unless `workbench.editor.useModal` is `off` or extension tests run.
@@ -22,14 +28,100 @@ impl Workbench {
         if !self.uses_modal_group() {
             return self.open_disk_resource(scheme, path, true, window, cx);
         }
-        // shortcut: the Settings and Keyboard Shortcuts editors are not editors of the modal group, so the file
-        // replaces them where upstream keeps them as the group's other editors; upgrade with the editor pane registry.
-        self.close_keybindings_editor(window, cx);
-        self.close_settings_editor(window, cx);
         self.close_profiles_editor(cx);
+        self.enter_modal_group(window, cx);
+        self.open_file_in_active_group(scheme, path, true, window, cx);
+    }
+
+    /// The Settings or Keyboard Shortcuts editor (`path`) in the modal group, pinned, activated where it is already.
+    pub(super) fn open_preferences_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_profiles_editor(cx);
+        self.enter_modal_group(window, cx);
+        let path = Path::new(path);
+        match self.editors.editors.iter().position(|editor| editor.document().is(PREFERENCES_EDITOR_SCHEME, path)) {
+            Some(index) => self.editors.activate(index),
+            None => {
+                let document = TextDocument::from_text(PREFERENCES_EDITOR_SCHEME, path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
+                self.editors.open(document, false);
+            }
+        }
+        self.editors_changed(cx);
+    }
+
+    fn enter_modal_group(&mut self, window: &Window, cx: &App) {
+        if !self.modal_group_open() {
+            self.editor_groups.modal_previous_focus = window.focused(cx);
+        }
         self.editors.ensure_detached_group(MODAL_GROUP);
         self.activate_group(MODAL_GROUP);
-        self.open_file_in_active_group(scheme, path, true, window, cx);
+    }
+
+    /// Closes the Settings and Keyboard Shortcuts editors, for an editor that replaces the modal part's.
+    pub(super) fn close_preferences_editors(&mut self, cx: &mut Context<Self>) {
+        if !self.modal_group_open() {
+            return;
+        }
+        self.with_group(MODAL_GROUP, |workbench| {
+            while let Some(index) = workbench.editors.editors.iter().position(|editor| editor.document().scheme == PREFERENCES_EDITOR_SCHEME) {
+                workbench.editors.close(index);
+            }
+        });
+        self.editors_changed(cx);
+    }
+
+    /// After a change of the editors: a closed Settings or Keyboard Shortcuts editor drops its state
+    /// (`EditorInput.dispose`), and the focus a closed one had goes to the modal's new active editor, or back to where it
+    /// was before the modal opened.
+    pub(super) fn sync_preferences_editors(&mut self, cx: &mut Context<Self>) {
+        let alive = self.settings_editor.open || self.keybindings_editor.open;
+        let Some(main_window) = self.auxiliary_windows.main_window.filter(|_| alive) else { return };
+        let workbench = cx.entity();
+        cx.defer(move |cx| {
+            let _ = main_window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| workbench.drop_closed_preferences_editors(window, cx)));
+        });
+    }
+
+    fn drop_closed_preferences_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings_focused = self.settings_editor_focused(window);
+        let keybindings_focused = self.keybindings_editor_focused(window);
+        if self.settings_editor.open && !self.preferences_editor_open(SETTINGS_EDITOR_PATH) {
+            self.dispose_settings_editor(cx);
+        }
+        if self.keybindings_editor.open && !self.preferences_editor_open(KEYBINDINGS_EDITOR_PATH) {
+            self.dispose_keybindings_editor();
+        }
+        let active = self.modal_active_editor().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
+        let Some((scheme, path)) = active else {
+            let previous = self.editor_groups.modal_previous_focus.take();
+            if let Some(focus) = previous.filter(|_| settings_focused || keybindings_focused) {
+                window.focus(&focus, cx);
+            }
+            return cx.notify();
+        };
+        let text_focused = self.editor_focus.is_focused(window);
+        match path.to_str() {
+            Some(SETTINGS_EDITOR_PATH) if scheme == PREFERENCES_EDITOR_SCHEME => {
+                if keybindings_focused || text_focused {
+                    self.focus_settings_search(false, window, cx);
+                }
+            }
+            Some(KEYBINDINGS_EDITOR_PATH) if scheme == PREFERENCES_EDITOR_SCHEME => {
+                if settings_focused || text_focused {
+                    self.focus_keybindings_search(window, cx);
+                }
+            }
+            _ if settings_focused || keybindings_focused => window.focus(&self.editor_focus, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn preferences_editor_open(&self, path: &str) -> bool {
+        self.editors.all_editors().any(|editor| editor.document().is(PREFERENCES_EDITOR_SCHEME, Path::new(path)))
+    }
+
+    fn modal_active_editor(&self) -> Option<&OpenEditor> {
+        self.modal_group_open().then(|| self.editors.group_active_tab(MODAL_GROUP)).flatten()
     }
 
     pub(super) fn uses_modal_group(&self) -> bool {
@@ -68,8 +160,15 @@ impl Workbench {
 
     /// The modal part around the group's active editor.
     pub(super) fn modal_group_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.modal_group_open() {
-            return None;
+        let preferences = {
+            let active = self.modal_active_editor()?.document();
+            (active.scheme == PREFERENCES_EDITOR_SCHEME).then(|| active.path.clone())
+        };
+        if let Some(path) = preferences {
+            return match path.to_str() {
+                Some(SETTINGS_EDITOR_PATH) => Some(self.settings_editor_widget(window, cx)),
+                _ => Some(self.keybindings_editor_widget(window, cx)),
+            };
         }
         let (resource, json_title, json_command) = self.with_group(MODAL_GROUP, |workbench| {
             let editor = workbench.editors.active().expect("an open modal group has an active editor");

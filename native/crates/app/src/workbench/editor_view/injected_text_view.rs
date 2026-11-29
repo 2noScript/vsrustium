@@ -40,6 +40,7 @@ impl Workbench {
                 InjectionOwner::InlayHint => self.inlay_hint_element(editor, injection.id, left, metrics.line_height, cx),
                 InjectionOwner::Color => self.color_decorator_element(editor, injection.id, left, metrics.line_height, cx),
                 InjectionOwner::GhostText => self.ghost_text_element(injection.id, left, metrics.line_height),
+                InjectionOwner::InlineProgress => None,
             };
             elements.extend(element);
         }

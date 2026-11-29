@@ -26,7 +26,7 @@ mod debug_commands;
 mod debug_console;
 mod problems_quick_fix;
 mod problems_table;
-mod modal_editor_group;
+pub(crate) mod modal_editor_group;
 mod problems_view;
 mod refactor_preview;
 mod view_containers;
@@ -621,7 +621,7 @@ impl Render for Workbench {
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, editor, window, cx))
             .children(status_bar);
-        let modal_editor = self.keybindings_editor_widget(window, cx).or_else(|| self.settings_editor_widget(window, cx)).or_else(|| self.profiles_editor_widget(window, cx)).or_else(|| self.workspace_trust_editor_widget(window, cx)).or_else(|| self.modal_group_widget(window, cx));
+        let modal_editor = self.profiles_editor_widget(window, cx).or_else(|| self.workspace_trust_editor_widget(window, cx)).or_else(|| self.modal_group_widget(window, cx));
         // The overlays show in the active window of the workbench, this one unless an editor window is.
         let overlays_here = self.auxiliary_windows.active().is_none();
         let quick_input = if overlays_here { self.quick_input_widget(window, cx) } else { None };
@@ -1147,6 +1147,7 @@ impl Workbench {
         self.drop_closed_search_editors();
         self.drop_closed_playground();
         self.sync_terminal_editors(cx);
+        self.sync_preferences_editors(cx);
         self.load_search_editor_widget();
         self.find_editor_changed();
         self.schedule_keybinding_marks(cx);

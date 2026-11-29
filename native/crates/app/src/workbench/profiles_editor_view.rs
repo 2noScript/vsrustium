@@ -99,8 +99,7 @@ impl Workbench {
     }
 
     pub(super) fn open_profiles_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings_editor(window, cx);
-        self.close_keybindings_editor(window, cx);
+        self.close_preferences_editors(cx);
         let editor = &mut self.user_data_profiles.editor;
         if editor.open {
             return;

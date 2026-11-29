@@ -137,6 +137,10 @@ impl Workbench {
             None if editor.document().scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME => self.extension_editor_name(&editor.document().path),
             None if editor.document().scheme == super::welcome_page::WALKTHROUGH_SCHEME => self.walkthrough_editor_name(&editor.document().path),
             None if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME => self.terminal_editor_name(&editor.document().path),
+            None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => match editor.document().path.to_str() {
+                Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => "Settings".into(),
+                _ => "Keyboard Shortcuts".into(),
+            },
             None => super::preferences::editor_label(&editor.document())
                 .or_else(|| self.webview_title(&editor.document().path))
                 .or_else(|| self.diff_name(editor))
