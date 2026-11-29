@@ -62,6 +62,7 @@ impl Workbench {
             message: format!("Do you trust the authors of the files in this {target}?"),
             detail: None,
             details,
+            inputs: Vec::new(),
             checkbox,
             checkbox_checked: false,
             buttons: vec![
@@ -73,7 +74,7 @@ impl Workbench {
         self.workspace_trust.startup_prompt_open = true;
         let answer = self.show_custom_dialog(dialog, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            let Ok(DialogResult { button, checkbox_checked }) = answer.await else { return };
+            let Ok(DialogResult { button, checkbox_checked, .. }) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 workbench.workspace_trust.startup_prompt_open = false;
                 workbench.workspace_storage.lock().unwrap().set(STARTUP_PROMPT_SHOWN_KEY, "true".into());
@@ -113,6 +114,7 @@ impl Workbench {
                 details.into(),
                 "If you don't trust the authors of these files, we do not recommend continuing as the files may be malicious. See [our docs](https://aka.ms/vscode-workspace-trust) to learn more.".into(),
             ],
+            inputs: Vec::new(),
             checkbox: None,
             checkbox_checked: false,
             buttons: vec![

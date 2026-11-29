@@ -155,25 +155,13 @@ impl Workbench {
             RecentKind::Command => self.recent_command_picks(id),
             RecentKind::Cwd => self.recent_cwd_picks(id),
         };
-        let (without, with_pinned) = quick_pick_pin::format_pinned(entries, &mut picks, &self.pinned_recent(id));
+        let (without, with_pinned) = quick_pick_pin::format_pinned(entries, &mut picks, &self.pinned_items(&self.pinned_key(id)));
         (if show_pinned { with_pinned } else { without }, picks)
     }
 
     fn pinned_key(&self, id: u32) -> String {
         let shell_type = self.terminal_view.instance(id).and_then(|instance| instance.shell_type).unwrap_or("undefined");
         format!("{PINNED_KEY_PREFIX}.{shell_type}")
-    }
-
-    fn pinned_recent(&self, id: u32) -> Vec<Value> {
-        let stored = self.workspace_storage.lock().unwrap().get(&self.pinned_key(id)).map(str::to_owned);
-        stored.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
-    }
-
-    /// `updatePinnedItems`: a Pinned button unpins the item, a Pin button pins it (label, description, detail).
-    fn toggle_recent_pin(&mut self, id: u32, item: &Item, unpin: bool) {
-        let pinned = quick_pick_pin::toggle_pin(self.pinned_recent(id), item, unpin);
-        let key = self.pinned_key(id);
-        self.workspace_storage.lock().unwrap().set(&key, Value::Array(pinned).to_string());
     }
 
     fn recent_command_picks(&mut self, id: u32) -> (Vec<Entry>, Vec<RecentPick>) {
@@ -194,7 +182,7 @@ impl Workbench {
                 _ => {}
             }
             let buttons = if command.output.is_empty() { Vec::new() } else { vec![button(OUTPUT_BUTTON, "output", "View Command Output")] };
-            entries.push(Entry::Item(Item { handle: picks.len() as i64, label: format_label(&label), description: Some(description.trim().to_owned()).filter(|description| !description.is_empty()), buttons, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: picks.len() as i64, id: Some(command.timestamp.to_string()), label: format_label(&label), description: Some(description.trim().to_owned()).filter(|description| !description.is_empty()), buttons, ..Item::default() }));
             picks.push(RecentPick { raw_label: label.clone(), command: Some(index), previous_session: false });
             seen.push(label);
         }
@@ -302,7 +290,7 @@ impl Workbench {
                 let Some(item) = item else { return };
                 match item.buttons.get(index as usize).map(|button| button.handle) {
                     Some(PIN_BUTTON | PINNED_BUTTON) => {
-                        self.toggle_recent_pin(instance, &item, item.buttons[index as usize].handle == PINNED_BUTTON);
+                        self.toggle_pinned_item(&self.pinned_key(instance), &item, item.buttons[index as usize].handle == PINNED_BUTTON);
                         self.hide_quick_input_by_id(quick_input, window, cx);
                         self.run_recent(kind, fuzzy, value, window, cx);
                     }

@@ -666,7 +666,7 @@ impl Workbench {
         if !self.user_data_profiles.editor.open {
             return None;
         }
-        let header = ModalHeader { icon: "settings", title: "Profiles", json_title: "", json_command: "", resource: None };
+        let header = ModalHeader { icon: "settings", title: "Profiles", json_title: "", json_command: "", resource: None, can_move_to_main: false };
         let focus = self.user_data_profiles.editor.focus.clone()?;
         let modal = self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.profiles_editor_pane(width, height, window, cx));
         let picker = self.icon_select_box_widget(self.user_data_profiles.editor.icon_bounds.get(), window, cx);

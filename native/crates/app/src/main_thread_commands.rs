@@ -119,7 +119,7 @@ impl Workbench {
             ("MainThreadWorkspace", "$resolveDecoding" | "$validateDetectedEncoding" | "$resolveEncoding") => Outcome::Ready(Ok(self.resolve_text_file_encoding(&request.method, &arg(0), &arg(1), &arg(2)))),
             ("workbench", "defaultSettingsContent") => Outcome::Ready(Ok(self.default_settings_content(&arg(0)))),
             ("MainThreadWorkspace", "$loadCertificates") => self.load_certificates(cx),
-            ("MainThreadWorkspace", "$lookupAuthorization") => self.lookup_authorization(&arg(0)),
+            ("MainThreadWorkspace", "$lookupAuthorization") => self.lookup_authorization(&arg(0), window, cx),
             ("MainThreadWorkspace", "$resolveProxy") => self.resolve_proxy(&arg(0), cx),
             ("MainThreadWorkspace", "$lookupKerberosAuthorization") => self.lookup_kerberos_authorization(&arg(0), cx),
             ("workbench", "previewWorkspaceEdit") => self.preview_workspace_edit(&arg(0), window, cx),

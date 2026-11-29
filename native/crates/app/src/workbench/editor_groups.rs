@@ -870,7 +870,9 @@ impl Workbench {
             Some(_) => {
                 let secondary = self.side_by_side_secondary(window, cx);
                 self.draw_unfocused_code_editors(window, cx);
-                let part = self.text_editor_part(secondary, window, cx);
+                let preferences = self.editors.active().map(|editor| editor.document()).filter(|document| document.scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME).map(|document| document.path.clone());
+                let preferences = preferences.map(|path| self.preferences_group_body(&path, window, cx));
+                let part = self.text_editor_part(secondary, preferences, window, cx);
                 self.unfocused_code_editors_placed();
                 part
             }

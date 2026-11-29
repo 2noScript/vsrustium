@@ -67,6 +67,7 @@ pub use profiles_editor_view::NEW_WINDOW_PROFILE_SETTING;
 mod explorer_find;
 mod explorer_keyboard;
 mod extension_editor;
+mod extension_features;
 mod extensions_list_view;
 mod workspace_recommendations;
 pub(crate) mod localization;
@@ -545,6 +546,10 @@ pub struct Workbench {
     debug_console: debug_console::DebugConsole,
     problems: problems_view::ProblemsView,
     problems_quick_fixes: problems_quick_fix::ProblemsQuickFixes,
+    /// scrollLocking.ts `paneInitialScrollTop`: each visible code editor's model id and its scroll position when tracked.
+    locked_scroll_panes: Vec<(u32, crate::editor::Scroll)>,
+    /// quickPickPin.ts pins by storage key as this session last stored them, with the `id` storage drops.
+    session_pins: HashMap<String, Vec<Value>>,
     comments: comments::Comments,
     problems_focus: FocusHandle,
     refactor_preview: refactor_preview::RefactorPreview,
@@ -865,6 +870,8 @@ impl Workbench {
             debug_console: debug_console::DebugConsole::new(cx),
             problems: problems_view::ProblemsView::new(cx),
             problems_quick_fixes: Default::default(),
+            locked_scroll_panes: Vec::new(),
+            session_pins: HashMap::new(),
             comments: comments::Comments::new(cx),
             problems_focus: cx.focus_handle(),
             refactor_preview: Default::default(),
@@ -1176,6 +1183,7 @@ impl Workbench {
         self.send_notebook_changes();
         self.host.send_changes(&self.editors, &self.settings.lock().unwrap());
         self.problems_quick_fix_model_opened(cx);
+        self.track_locked_scroll_panes();
         cx.notify();
     }
 

@@ -12,6 +12,7 @@ use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdo
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::extension_features::{self, FeatureData};
 use super::opener::{OpenOptions, Target};
 use crate::editor::TextDocument;
 use crate::extensions_model::Extension;
@@ -42,6 +43,8 @@ pub struct ExtensionEditor {
     webview: Option<(Tab, Webview)>,
     /// The selected feature of the Features tab.
     feature: usize,
+    /// The feature table's row under the mouse (`tr:not(:first-child):hover`).
+    pub(super) hovered_feature_row: Option<usize>,
 }
 
 impl Workbench {
@@ -59,7 +62,7 @@ impl Workbench {
         } else {
             let document = TextDocument::from_text(EXTENSION_EDITOR_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, webview: None, feature: 0 });
+            self.extension_editors.push(ExtensionEditor { id: id.clone(), path: path.clone(), gallery: extension.gallery.clone(), tab: Tab::Details, readme: None, changelog: None, webview: None, feature: 0, hovered_feature_row: None });
             self.editors.open(document, preview);
         }
         self.editors_changed(cx);
@@ -247,7 +250,7 @@ impl Workbench {
         let content = match editor.tab {
             Tab::Details => self.extension_details(editor, &extension),
             Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
-            Tab::Features => self.extension_features(editor, manifest.as_ref(), cx),
+            Tab::Features => self.extension_features(editor, &extension, manifest.as_ref(), cx),
         };
         div()
             .flex_1()
@@ -502,11 +505,10 @@ impl Workbench {
         div().h_full().child(content)
     }
 
-    /// Features (extensionFeaturesTab.ts): the contributed features on the left, the selected one's entries on the right.
-    // shortcut: each feature shows its entries as a list of ids or titles, not the upstream renderers' tables.
-    fn extension_features(&self, editor: &ExtensionEditor, manifest: Option<&Value>, cx: &mut Context<Self>) -> Div {
+    /// Features (extensionFeaturesTab.ts): the contributed features on the left, the selected one's table or markdown on the right.
+    fn extension_features(&self, editor: &ExtensionEditor, extension: &Extension, manifest: Option<&Value>, cx: &mut Context<Self>) -> Div {
         let Some(manifest) = manifest else { return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed.")) };
-        let features: Vec<(&str, &str)> = FEATURE_LABELS.iter().copied().filter(|(id, _)| crate::extensions_model::contributes(manifest, id)).collect();
+        let features = extension_features::features(manifest, extension.running);
         if features.is_empty() {
             return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child("No features contributed."));
         }
@@ -528,17 +530,21 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                         if let Some(editor) = workbench.extension_editors.iter_mut().find(|editor| editor.path == path) {
                             editor.feature = index;
+                            editor.hovered_feature_row = None;
                         }
                         cx.notify();
                     })),
             );
         }
         let (id, label) = features[selected];
-        let entries = feature_entries(manifest, id);
-        let mut detail = div().id("feature-detail").flex_1().overflow_y_scroll().p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.to_owned()));
-        for entry in entries {
-            detail = detail.child(div().py(px(2.)).child(entry));
-        }
+        let content = match id {
+            "runtimeStatus" => self.feature_markdown("runtime-status", &extension_features::runtime_status_markdown(crate::perf::activation(&extension.identifier().id)), cx),
+            _ => match extension_features::feature_data(manifest, id) {
+                FeatureData::Table { headers, rows } => self.feature_table(&editor.path, editor.hovered_feature_row, &headers, &rows, cx),
+                FeatureData::Markdown(markdown) => self.feature_markdown("feature-markdown", &markdown, cx),
+            },
+        };
+        let detail = div().id("feature-detail").flex_1().overflow_y_scroll().p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.to_owned())).child(content);
         div().flex_1().min_w_0().flex().child(list).child(detail)
     }
 
@@ -570,45 +576,6 @@ fn is_builtin(installed: &[exthost::scan::ScannedExtension], id: &str) -> bool {
     installed.iter().any(|extension| extension.id.eq_ignore_ascii_case(id) && extension.description["isBuiltin"] == true)
 }
 
-/// The feature ids of the Features tab with their labels (extensionFeaturesTab.ts and the registered renderers).
-const FEATURE_LABELS: [(&str, &str); 12] = [
-    ("commands", "Commands"),
-    ("configuration", "Settings"),
-    ("keybindings", "Keyboard Shortcuts"),
-    ("languages", "Programming Languages"),
-    ("grammars", "Syntax Highlighting"),
-    ("themes", "Color Themes"),
-    ("iconThemes", "File Icon Themes"),
-    ("productIconThemes", "Product Icon Themes"),
-    ("jsonValidation", "JSON Validation"),
-    ("debuggers", "Debuggers"),
-    ("customEditors", "Custom Editors"),
-    ("activationEvents", "Activation Events"),
-];
-
-fn feature_entries(manifest: &Value, feature: &str) -> Vec<String> {
-    let value = if feature == "activationEvents" { &manifest["activationEvents"] } else { &manifest["contributes"][feature] };
-    let describe = |item: &Value| -> String {
-        if let Some(text) = item.as_str() {
-            return text.to_owned();
-        }
-        for key in ["command", "id", "label", "language", "key", "fileMatch", "type", "viewType", "title"] {
-            match &item[key] {
-                Value::String(text) => return text.clone(),
-                Value::Array(items) if !items.is_empty() => return items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
-                _ => {}
-            }
-        }
-        item.to_string()
-    };
-    match value {
-        Value::Array(items) => items.iter().map(describe).collect(),
-        // `contributes.configuration`: the setting keys of each node.
-        Value::Object(node) if feature == "configuration" => node.get("properties").and_then(Value::as_object).map(|properties| properties.keys().cloned().collect()).unwrap_or_default(),
-        Value::Object(fields) => fields.keys().cloned().collect(),
-        _ => Vec::new(),
-    }
-}
 
 /// The extension's README or CHANGELOG file, matched case-insensitively as the scanner does (`readme.md`, `README`).
 fn local_markdown_path(folder: &Path, name: &str) -> Option<PathBuf> {
@@ -723,14 +690,6 @@ mod tests {
         assert_eq!(from_now_at(now - 1. * day, now), "1 day ago");
         assert_eq!(from_now_at(now - 7. * 365. * day, now), "7 years ago");
         assert_eq!(from_now_at(now - 10_000., now), "10 seconds ago");
-    }
-
-    #[test]
-    fn lists_feature_entries() {
-        let manifest = json!({ "contributes": { "commands": [{ "command": "a.b", "title": "B" }], "configuration": { "properties": { "x.y": {} } } }, "activationEvents": ["onLanguage:yaml"] });
-        assert_eq!(feature_entries(&manifest, "commands"), ["a.b"]);
-        assert_eq!(feature_entries(&manifest, "configuration"), ["x.y"]);
-        assert_eq!(feature_entries(&manifest, "activationEvents"), ["onLanguage:yaml"]);
     }
 
     #[test]

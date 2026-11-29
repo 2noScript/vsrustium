@@ -106,7 +106,7 @@ pub struct SettingsEditor {
     control_focus: FocusHandle,
     tree_focus: FocusHandle,
     toc_focus: FocusHandle,
-    modal_focus: FocusHandle,
+    pub(super) modal_focus: FocusHandle,
     pub(super) tree: ListState,
     toc_list: ListState,
     /// The TOC and the tree side by side; the TOC width persists under `settingsEditor2.splitViewWidth`.
@@ -447,7 +447,7 @@ impl Workbench {
                 || editor.list.is_focused(window))
     }
 
-    /// The context keys of the modal part and of the Settings editor (`inSettingsEditor` and its widgets').
+    /// The context keys of the Settings editor (`inSettingsEditor` and its widgets').
     pub(super) fn settings_editor_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
         if !self.settings_editor_focused(window) {
             return;
@@ -457,9 +457,6 @@ impl Workbench {
         let tree = editor.tree_focus.is_focused(window);
         let toc = editor.toc_focus.is_focused(window);
         let toc_row = editor.toc_focused.and_then(|index| editor.toc.get(index));
-        context.insert("editorPartModal".into(), json!(true));
-        context.insert("editorPartModalVisible".into(), json!(true));
-        context.insert("editorPartModalMaximized".into(), json!(self.keybindings_editor.maximized));
         context.insert("activeEditor".into(), json!("workbench.editor.settings2"));
         context.insert("inSettingsEditor".into(), json!(true));
         context.insert("inSettingsSearch".into(), json!(search));
@@ -856,13 +853,13 @@ impl Workbench {
     }
 
     pub(super) fn settings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "settings", title: "Settings", json_title: "Open Settings (JSON)", json_command: "workbench.action.openSettingsJson", resource: None };
+        let header = ModalHeader { icon: "settings", title: "Settings", json_title: "Open Settings (JSON)", json_command: "workbench.action.openSettingsJson", resource: None, can_move_to_main: true };
         let focus = self.settings_editor.modal_focus.clone();
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.settings_editor_pane(width, height, window, cx))
     }
 
     /// `.settings-editor`: the header with the search and the target tabs, then the TOC and the tree.
-    fn settings_editor_pane(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn settings_editor_pane(&mut self, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let narrow = width < NARROW_TOTAL_WIDTH;
         let body_width = width.min(1400.);
         let no_results = self.settings_editor.results.as_ref().is_some_and(Vec::is_empty);

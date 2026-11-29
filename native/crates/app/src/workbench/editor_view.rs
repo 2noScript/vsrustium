@@ -85,8 +85,9 @@ const SCROLL_SHADOW_HEIGHT: f32 = 6.;
 const FOLD_CONTROLS_FADE: Duration = Duration::from_millis(500);
 
 impl Workbench {
-    /// `secondary`: the drawn secondary side when the active editor is a side by side editor.
-    pub(super) fn text_editor_part(&self, secondary: Option<gpui::AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// `secondary`: the drawn secondary side when the active editor is a side by side editor; `preferences`: the drawn
+    /// Settings or Keyboard Shortcuts editor when the active editor is one.
+    pub(super) fn text_editor_part(&self, secondary: Option<gpui::AnyElement>, preferences: Option<gpui::AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editor = self.editors.pane_editor().expect("text editor part is drawn only with an editor open");
         if !self.editor_groups.drawing_inactive {
             self.schedule_unusual_line_terminators_check(editor, window, cx);
@@ -114,6 +115,7 @@ impl Workbench {
                 // A webview panel's resource has no file system provider, a custom editor's has.
                 WEBVIEW_PANEL_SCHEME if self.webview_resource(&editor.document().path).is_none() => part,
                 _ if self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled") => part,
+                super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => part,
                 super::extension_editor::EXTENSION_EDITOR_SCHEME => part.child(self.extension_editor_body(&editor.document().path, cx)),
                 super::welcome_page::WALKTHROUGH_SCHEME => part.child(self.walkthrough_editor_body(&editor.document().path, window, cx)),
                 // searchEditor.ts draws its query widget where a text editor has its breadcrumbs.
@@ -128,6 +130,7 @@ impl Workbench {
             .map(|part| match self.editors.active_diff() {
                 Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
                 None if self.playground_active() => part,
+                None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => part.children(preferences),
                 None if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME) => part,
                 None if self.shows_webview(editor) => part.child(self.webview_editor_body(editor)),
                 None if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) => part.child(self.notebook_editor_body(window, cx)),
@@ -397,8 +400,8 @@ impl Workbench {
         if self.active_notebook_editor().is_some() {
             context.remove("editorLangId");
         }
-        // A focused comment editor's language is in its own scoped context; the title sees the pane's editor.
-        if let Some(editor) = self.editors.pane_editor().filter(|_| self.editors.active().is_some_and(is_comment_input)) {
+        // A focused comment editor's or peek preview's language is in its own scoped context; the title sees the pane's editor.
+        if let Some(editor) = self.editors.pane_editor().filter(|_| self.editors.focused_zone_editor().is_some()) {
             context.insert("editorLangId".into(), json!(editor.document().language_id));
         }
         items.extend(self.multi_diff_title_actions(&context, cx));
@@ -1465,6 +1468,7 @@ impl Workbench {
 
     /// scrollableElement.ts `_onDidScroll`: the scrollbars show, and the host hears of new visible lines.
     pub(super) fn editor_scrolled(&mut self, cx: &mut Context<Self>) {
+        self.sync_locked_scroll();
         self.host.send_visible_ranges(&self.editors);
         self.reveal_scrollbars(cx);
         self.minimap_scrolled(cx);
@@ -2480,10 +2484,10 @@ impl Workbench {
     }
 
     /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, walkThroughPart.ts
-    /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's.
+    /// `getEditorOptions` in the playground's editors, simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && !editor.peek_preview && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
@@ -2533,8 +2537,8 @@ impl Workbench {
         let decoration_marks = self.text_decoration_ruler_marks(editor);
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
-        // simpleCommentEditor.ts also sets `scrollBeyondLastLine: false`.
-        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor);
+        // simpleCommentEditor.ts and referencesWidget.ts also set `scrollBeyondLastLine: false`.
+        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor) && !editor.peek_preview;
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;

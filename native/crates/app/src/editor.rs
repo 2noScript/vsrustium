@@ -748,6 +748,8 @@ pub struct OpenEditor {
     /// in the settings' form; upstream keeps them on the group's code editor, here on the editor of one model.
     pub cursor_style_override: Option<&'static str>,
     pub line_numbers_override: Option<&'static str>,
+    /// The references peek's preview (referencesWidget.ts `_preview`): `scrollBeyondLastLine` false, no minimap.
+    pub peek_preview: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -773,7 +775,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: false };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -885,9 +887,12 @@ pub struct EditorGroup {
     /// model id: the model the group's code editor edits, the focused one (`INotebookEditor.activeCodeEditor`).
     /// The others draw as `embedded_code_editor`s without the focus.
     pub stacked_editors: HashMap<u32, crate::diff_editor::Side>,
-    /// A comment's reply or edit editor with the focus (simpleCommentEditor.ts), as (tab, its model id): the code
-    /// editor while its tab is active, drawn in a view zone of the tab's own.
-    pub comment_editor: Option<(u32, u32)>,
+    /// A code editor drawn in a view zone of a tab's own with the focus, as (tab, its model id): a comment's reply or
+    /// edit editor (simpleCommentEditor.ts) or `peek_editor`; the code editor while its tab is active.
+    pub zone_editor: Option<(u32, u32)>,
+    /// The references peek's preview (referencesWidget.ts `_preview`), an embedded code editor of the revealed
+    /// reference's model.
+    pub peek_editor: Option<OpenEditor>,
     /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
     /// `active` answers with it.
     pub drawn: Option<u32>,
@@ -911,7 +916,7 @@ impl EditorGroup {
         if let Some(id) = self.drawn {
             return self.editor_by_id(id);
         }
-        if let Some(id) = self.focused_comment_editor() {
+        if let Some(id) = self.focused_zone_editor() {
             return self.editor_by_id(id);
         }
         self.pane_editor()
@@ -922,8 +927,8 @@ impl EditorGroup {
         self.code_editor_of(self.active_tab()?)
     }
 
-    fn focused_comment_editor(&self) -> Option<u32> {
-        self.comment_editor.filter(|(tab, _)| self.recent.first() == Some(tab)).map(|(_, id)| id)
+    pub fn focused_zone_editor(&self) -> Option<u32> {
+        self.zone_editor.filter(|(tab, _)| self.recent.first() == Some(tab)).map(|(_, id)| id)
     }
 
     /// The code editor a tab shows: a diff's focused side editor, a merge editor's result model, else the tab itself.
@@ -956,7 +961,7 @@ impl EditorGroup {
     }
 
     pub fn active_mut(&mut self) -> Option<&mut OpenEditor> {
-        if let Some(id) = self.drawn.or(self.focused_comment_editor()) {
+        if let Some(id) = self.drawn.or(self.focused_zone_editor()) {
             return self.code_editor_mut(id);
         }
         let id = *self.recent.first()?;
@@ -1056,6 +1061,25 @@ impl EditorGroup {
         input.modified_editor = self.side_editor(&input.modified);
     }
 
+    /// referencesWidget.ts `_preview.setModel`: the peek's preview shows the open model `scheme`/`path`, else
+    /// `missing()` (`_previewNotAvailableMessage`), a model of its own; its code editor keeps its id.
+    pub fn show_in_peek_editor(&mut self, scheme: &str, path: &Path, missing: impl FnOnce() -> TextDocument) {
+        let model_id = match &self.peek_editor {
+            Some(editor) => editor.model_id,
+            None => {
+                self.next_model_id += 1;
+                self.next_model_id
+            }
+        };
+        let mut editor = match self.model(scheme, path) {
+            Some(open) if self.peek_editor.as_ref().is_some_and(|editor| Rc::ptr_eq(&editor.model, &open.model)) => return,
+            Some(open) => OpenEditor::of_model(open.model.clone(), false, model_id),
+            None => OpenEditor::new(missing(), false, model_id, self.undo_redo.clone()),
+        };
+        editor.peek_preview = true;
+        self.peek_editor = Some(editor);
+    }
+
     pub fn side_editor(&mut self, side: &crate::diff_editor::Side) -> Option<OpenEditor> {
         let model = self.model(&side.scheme, &side.path)?.model.clone();
         self.next_model_id += 1;
@@ -1076,13 +1100,13 @@ impl EditorGroup {
     pub fn code_editors(&self) -> impl Iterator<Item = &OpenEditor> {
         let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten();
         let file_editors = self.multi_diffs.values().flat_map(MultiDiffInput::editors);
-        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors)
+        self.editors.iter().chain(&self.models).chain(side_editors).chain(file_editors).chain(&self.peek_editor)
     }
 
     pub fn code_editor_mut(&mut self, model_id: u32) -> Option<&mut OpenEditor> {
         let side_editors = self.diffs.values_mut().flat_map(|diff| [diff.original_editor.as_mut(), diff.modified_editor.as_mut()]).flatten();
         let file_editors = self.multi_diffs.values_mut().flat_map(MultiDiffInput::editors_mut);
-        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).chain(file_editors).find(|editor| editor.model_id == model_id)
+        self.editors.iter_mut().chain(&mut self.models).chain(side_editors).chain(file_editors).chain(&mut self.peek_editor).find(|editor| editor.model_id == model_id)
     }
 
     /// The active multi diff editor's file and side whose code editor is `model_id`.
@@ -1191,7 +1215,7 @@ impl EditorGroup {
     fn keep_or_dispose(&mut self, model: OpenEditor) {
         self.save_view_state(&model);
         // A diff's side editors hold the model too, but the model stays in `models` for `model` to find.
-        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors));
+        let side_editors = self.diffs.values().flat_map(|diff| [&diff.original_editor, &diff.modified_editor]).flatten().chain(self.multi_diffs.values().flat_map(MultiDiffInput::editors)).chain(&self.peek_editor);
         let diff_editors = side_editors.filter(|editor| Rc::ptr_eq(&editor.model, &model.model)).count();
         if Rc::strong_count(&model.model) - diff_editors > 1 {
             return;
@@ -1430,13 +1454,14 @@ impl EditorGroup {
         }
     }
 
-    /// textModelResolverService.ts `destroyReferencedObject`: a diff, multi diff or merge editor's side or an unexpired
-    /// host reference holds a model, and a dirty one waits for `canDispose`.
+    /// textModelResolverService.ts `destroyReferencedObject`: a diff, multi diff or merge editor's side, the references
+    /// peek's preview or an unexpired host reference holds a model, and a dirty one waits for `canDispose`.
     fn is_referenced(&self, model: &OpenEditor, now: Instant) -> bool {
         let shows = |side: &crate::diff_editor::Side| model.document().is(&side.scheme, &side.path);
         let shown_in_diff = self.diffs.values().any(|diff| shows(&diff.original) || shows(&diff.modified))
             || self.multi_diffs.values().any(|input| input.shows(model))
-            || self.merges.values().any(|merge| [&merge.base, &merge.input1.side, &merge.input2.side, &merge.result].into_iter().any(shows));
+            || self.merges.values().any(|merge| [&merge.base, &merge.input1.side, &merge.input2.side, &merge.result].into_iter().any(shows))
+            || self.peek_editor.as_ref().is_some_and(|editor| Rc::ptr_eq(&editor.model, &model.model));
         model.is_dirty() || shown_in_diff || model.text_model().host_reference.is_some_and(|opened| now.duration_since(opened) < HOST_REFERENCE_AGE)
     }
 

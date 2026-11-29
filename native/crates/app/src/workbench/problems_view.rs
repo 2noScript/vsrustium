@@ -359,9 +359,9 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("problems.action.showQuickFixes", |workbench, _, window, cx| {
-            if matches!(workbench.problems.selected, Some(Row::Marker(..))) {
+            if let Some(marker) = workbench.problems.selected.clone().and_then(|row| workbench.problems_row_marker(&row)) {
                 let anchor = workbench.problems.selected_light_bulb.get();
-                workbench.show_problems_quick_fixes(anchor, window, cx);
+                workbench.show_problems_quick_fixes(&marker, anchor, window, cx);
             }
             Outcome::done()
         });
@@ -515,11 +515,8 @@ impl Workbench {
 
     /// The selection moves to `row`; a marker's row asks for its quick fixes (`showLightBulb`).
     fn select_problems_row(&mut self, row: Option<Row>, cx: &mut Context<Self>) {
-        if let Some(Row::Marker(uri, index)) = &row {
-            let marker = self.problems_resources().into_iter().find(|resource| resource.resource == *uri).and_then(|resource| resource.markers.get(*index).cloned());
-            if let Some(marker) = marker {
-                self.problems_marker_hovered(&marker, cx);
-            }
+        if let Some(marker) = row.as_ref().and_then(|row| self.problems_row_marker(row)) {
+            self.show_problems_light_bulb(&marker, cx);
         }
         self.problems.selection = row.clone().into_iter().collect();
         self.problems.anchor = row.clone();
@@ -568,6 +565,11 @@ impl Workbench {
         }
         self.select_problems_row(Some(row), cx);
         self.open_problems_row(modifiers.control || modifiers.platform || modifiers.alt, window, cx);
+    }
+
+    fn problems_row_marker(&self, row: &Row) -> Option<Arc<Marker>> {
+        let Row::Marker(uri, index) = row else { return None };
+        self.problems_resources().into_iter().find(|resource| resource.resource == *uri).and_then(|resource| resource.markers.get(*index).cloned())
     }
 
     /// `getSelectedMarkers` over `getFocusedSelectedElements`: the selection when it holds the focused row, else the
@@ -977,6 +979,7 @@ impl Workbench {
         // markers.css: the selected row shows its light bulb without the pointer over it.
         let severity = severity.when(selected && quick_fix.is_some(), |icon| icon.invisible());
         let light_bulb = quick_fix.map(|light_bulb| {
+            let clicked = marker.clone();
             let bounds = if selected { self.problems.selected_light_bulb.clone() } else { Rc::default() };
             self.icon(light_bulb, 20., 20., self.foreground_or("foreground"))
                 .id("problems-quick-fix")
@@ -991,7 +994,7 @@ impl Workbench {
                 .child(super::output_view::bounds_tracker(bounds.clone()))
                 .on_click(cx.listener(move |workbench, _, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_problems_quick_fixes(bounds.get(), window, cx);
+                    workbench.show_problems_quick_fixes(&clicked, bounds.get(), window, cx);
                 }))
         });
         let hovered = marker.clone();
@@ -1011,8 +1014,9 @@ impl Workbench {
             .children(twistie)
             .child(div().relative().h(px(ROW_HEIGHT)).flex().items_center().child(severity).children(light_bulb))
             .on_hover(cx.listener(move |workbench, hovered_now: &bool, _, cx| {
-                if *hovered_now {
-                    workbench.problems_marker_hovered(&hovered, cx);
+                match *hovered_now {
+                    true => workbench.problems_marker_hovered(&hovered, cx),
+                    false => workbench.problems_marker_left(&hovered),
                 }
             }))
             .child(div().flex_1().min_w_0().flex().flex_col().child(first).children(rest))

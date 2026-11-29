@@ -88,6 +88,8 @@ pub enum Severity {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Item {
     pub handle: i64,
+    /// `IQuickPickItem.id`: what quickPickPin.ts matches pins by when set.
+    pub id: Option<String>,
     pub label: String,
     pub description: Option<String>,
     pub detail: Option<String>,

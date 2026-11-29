@@ -237,22 +237,27 @@ impl Workbench {
         self.focus_code_editor(model_id, window, cx);
     }
 
-    /// The reply's editor takes the focus for `model_id`, or another code editor does, which blurs the reply's.
-    pub(super) fn comment_editor_focus_moved(&mut self, model_id: u32, window: &Window, cx: &mut Context<Self>) -> bool {
-        let tab = self.editors.active_tab().map(|tab| tab.model_id);
-        if let Some(tab) = tab.filter(|_| self.comment_editor().is_some_and(|editor| editor.model_id == model_id)) {
-            self.editors.comment_editor = Some((tab, model_id));
-            return true;
-        }
-        if self.editors.comment_editor.take().is_some() {
+    /// The reply's editor or the references peek's preview takes the focus for `model_id`, or another code editor does,
+    /// which blurs the reply's.
+    pub(super) fn zone_editor_focus_moved(&mut self, model_id: u32, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.comment_editor_has_zone() && self.editors.zone_editor.is_some_and(|(_, id)| id != model_id) {
+            self.editors.zone_editor = None;
             self.comment_editor_blurred(window, cx);
         }
-        false
+        let comment = self.comment_editor().map(|editor| editor.model_id);
+        let peek = self.editors.peek_editor.as_ref().map(|editor| editor.model_id);
+        let tab = self.editors.active_tab().map(|tab| tab.model_id).filter(|_| [comment, peek].contains(&Some(model_id)));
+        self.editors.zone_editor = tab.map(|tab| (tab, model_id));
+        tab.is_some()
+    }
+
+    fn comment_editor_has_zone(&self) -> bool {
+        self.editors.zone_editor.is_some_and(|(_, id)| self.comment_editor().is_some_and(|editor| editor.model_id == id))
     }
 
     /// simpleCommentEditor.ts `ctxCommentEditorFocused`.
     pub(super) fn comment_editor_focused(&self, window: &Window) -> bool {
-        self.editors.comment_editor.is_some() && self.editor_focus.is_focused(window)
+        self.comment_editor_has_zone() && self.editor_focus.is_focused(window)
     }
 
     /// The model of the open reply or edit editor.
@@ -268,8 +273,10 @@ impl Workbench {
     /// The reply or edit form closes with its editor and model (`commentEditor.dispose`).
     pub(super) fn close_comment_editor(&mut self) -> Option<Reply> {
         let model_id = self.comment_editor().map(|editor| editor.model_id);
+        if self.comment_editor_has_zone() {
+            self.editors.zone_editor = None;
+        }
         let reply = self.comments.reply.take()?;
-        self.editors.comment_editor = None;
         self.editors.models.retain(|model| !model.document().is(INPUT_SCHEME, &reply.path));
         if let Some(model_id) = model_id {
             self.drop_code_editor(model_id);
@@ -293,7 +300,7 @@ impl Workbench {
     pub fn watch_comment_reply_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.editor_focus.clone();
         cx.on_blur(&focus, window, |workbench, window, cx| {
-            if workbench.editors.comment_editor.is_some() {
+            if workbench.comment_editor_has_zone() {
                 workbench.comment_editor_blurred(window, cx);
                 cx.notify();
             }

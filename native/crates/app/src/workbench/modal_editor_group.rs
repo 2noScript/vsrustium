@@ -133,9 +133,22 @@ impl Workbench {
         (self.editors.id == MODAL_GROUP || self.editors.group(MODAL_GROUP).is_some()) && !editors.is_empty()
     }
 
+    /// Focus in the modal part: its text or webview editor, or the Settings or Keyboard Shortcuts editor it shows.
     pub(super) fn modal_group_focused(&self, window: &Window) -> bool {
+        if self.modal_shows(SETTINGS_EDITOR_PATH) {
+            return self.settings_editor_focused(window);
+        }
+        if self.modal_shows(KEYBINDINGS_EDITOR_PATH) {
+            return self.keybindings_editor_focused(window);
+        }
         // A webview editor's keys come from its native view, which GPUI's focus does not see.
         self.editors.id == MODAL_GROUP && (self.editor_focus.is_focused(window) || self.editors.active().is_some_and(|editor| self.shows_webview(editor)))
+    }
+
+    /// Whether the modal part shows the Settings or Keyboard Shortcuts editor (`path`), which may also be open in a
+    /// group of the editor area.
+    pub(super) fn modal_shows(&self, path: &str) -> bool {
+        self.modal_active_editor().is_some_and(|editor| editor.document().is(PREFERENCES_EDITOR_SCHEME, Path::new(path)))
     }
 
     /// `ModalEditorPart.close`: its editors close, asking to save dirty ones; the group goes with the last.
@@ -148,7 +161,49 @@ impl Workbench {
         drop(self.close_editors(all, window, cx));
     }
 
-    /// The modal context keys while focus is in the modal group's editor.
+    /// editorCommands.ts `MoveModalEditorToMainWindowAction` and `ModalEditorPart.close({ mergeAllEditorsToMainPart })`:
+    /// the modal's editors join the main part's most recent unlocked group (a new one beside the active group when
+    /// all are locked), its active editor active there, and that group takes the focus. No port editor vetoes a move.
+    pub(super) fn move_modal_editor_to_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.modal_group_open() {
+            return;
+        }
+        let main_groups: Vec<_> = self.editors.group_ids_mru().into_iter().filter(|group| self.part_of_group(*group) == Some(super::editor_groups::MAIN_PART)).collect();
+        let target = match main_groups.iter().find(|group| !self.editors.locked.contains(group)) {
+            Some(group) => *group,
+            None => {
+                self.activate_group(main_groups[0]);
+                let direction = self.side_by_side_direction();
+                self.add_group_beside(direction)
+            }
+        };
+        let moved = self.with_group(MODAL_GROUP, |workbench| {
+            let active = workbench.editors.active_index().expect("an open modal group has an active editor");
+            (0..workbench.editors.editors.len()).map(|_| workbench.editors.take_editor(0)).enumerate().map(|(index, editor)| (index == active, editor)).collect::<Vec<_>>()
+        });
+        self.remove_group(MODAL_GROUP);
+        self.editor_groups.modal_previous_focus = None;
+        self.activate_group(target);
+        let mut active = self.editors.active_index();
+        for (was_active, editor) in moved {
+            self.insert_moved_editor(editor);
+            if was_active {
+                active = self.editors.active_index();
+            }
+        }
+        if let Some(active) = active {
+            self.editors.activate(active);
+        }
+        self.focus_group(target, window, cx);
+        let path = self.editors.active().filter(|editor| editor.document().scheme == PREFERENCES_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
+        match path.as_ref().and_then(|path| path.to_str()) {
+            Some(SETTINGS_EDITOR_PATH) => self.focus_settings_search(false, window, cx),
+            Some(KEYBINDINGS_EDITOR_PATH) => self.focus_keybindings_search(window, cx),
+            _ => {}
+        }
+    }
+
+    /// The modal context keys while focus is in the modal part.
     pub(super) fn modal_group_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
         if !self.modal_group_focused(window) {
             return;
@@ -156,6 +211,7 @@ impl Workbench {
         context.insert("editorPartModal".into(), json!(true));
         context.insert("editorPartModalVisible".into(), json!(true));
         context.insert("editorPartModalMaximized".into(), json!(self.keybindings_editor.maximized));
+        context.insert("editorPartModalCanMoveToEditorArea".into(), json!(true));
     }
 
     /// The modal part around the group's active editor.
@@ -176,7 +232,7 @@ impl Workbench {
             let (json_title, json_command) = workbench.modal_editor_title_action(&path);
             (workbench.modal_resource_label(editor), json_title, json_command)
         });
-        let header = ModalHeader { icon: "", title: "", json_title, json_command, resource: Some(resource) };
+        let header = ModalHeader { icon: "", title: "", json_title, json_command, resource: Some(resource), can_move_to_main: true };
         let focus = self.editor_focus.clone();
         Some(self.modal_editor_part(header, &focus, window, cx, |workbench, _, _, window, cx| {
             let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {

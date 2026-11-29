@@ -52,6 +52,8 @@ pub enum InputId {
     CommentsFilter,
     DebugConsoleFilter,
     TrustedPath,
+    /// One of the custom dialog's inputs (dialog.ts `inputs`).
+    Dialog(usize),
 }
 
 const INPUTS: [InputId; 28] = [
@@ -195,6 +197,7 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_view,
             InputId::Rename => &self.rename.view,
             InputId::TrustedPath => &self.trust_editor.path_view,
+            InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
 
@@ -233,6 +236,10 @@ impl Workbench {
             InputId::NotebookReplace => &mut self.notebook_views.find.replace_view,
             InputId::Rename => &mut self.rename.view,
             InputId::TrustedPath => &mut self.trust_editor.path_view,
+            InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
+                Some(input) => &mut input.view,
+                None => &mut self.rename.view,
+            },
         }
     }
 
@@ -268,6 +275,7 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_focus,
             InputId::Rename => &self.rename.focus,
             InputId::TrustedPath => self.trust_editor.path_focus.as_ref().unwrap_or(&self.rename.focus),
+            InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
 
@@ -303,17 +311,23 @@ impl Workbench {
             InputId::NotebookReplace => Some(&self.notebook_views.find.replace_input),
             InputId::Rename => self.rename.widget.as_ref().map(|widget| &widget.input),
             InputId::TrustedPath => self.trust_editor.edit.as_ref().map(|(_, input)| input),
+            InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
 
     /// The input element with the keyboard focus.
     pub(super) fn focused_input(&self, window: &Window) -> Option<InputId> {
-        INPUTS.into_iter().chain(SEARCH_FIELDS.map(InputId::Search)).chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor)).find(|id| self.input_focus(*id).is_focused(window))
+        self.input_ids().find(|id| self.input_focus(*id).is_focused(window))
     }
 
     /// Any input element in an IME composition: the IME owns the keys.
     pub(super) fn input_composing(&self) -> bool {
-        INPUTS.into_iter().chain(SEARCH_FIELDS.map(InputId::Search)).chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor)).any(|id| self.input_view(id).marked.is_some())
+        self.input_ids().any(|id| self.input_view(id).marked.is_some())
+    }
+
+    fn input_ids(&self) -> impl Iterator<Item = InputId> + use<> {
+        let dialog_inputs = self.dialogs.first().map_or(0, |shown| shown.inputs.len());
+        INPUTS.into_iter().chain(SEARCH_FIELDS.map(InputId::Search)).chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor)).chain((0..dialog_inputs).map(InputId::Dialog))
     }
 
     /// Runs `edit` on the element's value and restarts the caret blink.
@@ -426,6 +440,13 @@ impl Workbench {
             }
             InputId::TrustedPath => {
                 self.edit_trusted_path_input(edit, cx);
+                Outcome::done()
+            }
+            InputId::Dialog(index) => {
+                if let Some(input) = self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
+                    edit(&mut input.input);
+                    cx.notify();
+                }
                 Outcome::done()
             }
         }
@@ -682,6 +703,7 @@ impl Workbench {
                 InputId::NotebookReplace => "notebook-replace-text".into(),
                 InputId::Rename => "rename-input-text".into(),
                 InputId::TrustedPath => "trusted-path-input-text".into(),
+                InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()
             .h_full()

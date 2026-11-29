@@ -1,15 +1,17 @@
 //! A `custom` dialog of dialogHandler.ts: base/browser/ui/dialog/dialog.ts in a dimmed modal block, with a codicon,
-//! the message, markdown details, an optional checkbox and buttons with optional descriptions.
+//! the message, markdown details, optional inputs, an optional checkbox and buttons with optional descriptions.
 
 use futures::channel::oneshot;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement, Keystroke, MouseButton, ParentElement, StatefulInteractiveElement, Styled,
+    AnyElement, AnyWindowHandle, BoxShadow, ClickEvent, Context, FocusHandle, FontStyle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement, Keystroke, MouseButton, ParentElement, StatefulInteractiveElement, Styled,
     StyledText, TextRun, Window, div, point, px, rgba,
 };
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
+use super::input_box_view::{InputId, InputLook, InputView};
+use crate::input_box::InputBox;
 use crate::notifications::{Node, parse_linked_text};
 
 /// notificationsDialogs.css (modern UI, on in 1.147.0): `min-width: 440px` on the content box, plus 4px padding and
@@ -24,6 +26,13 @@ pub struct DialogButton {
     pub detail: Option<String>,
 }
 
+/// dialog.ts `IDialogInputOptions`.
+pub struct DialogInput {
+    pub placeholder: String,
+    pub password: bool,
+    pub value: String,
+}
+
 pub struct CustomDialog {
     pub icon: &'static str,
     pub message: String,
@@ -31,6 +40,7 @@ pub struct CustomDialog {
     pub detail: Option<String>,
     /// `custom.markdownDetails`: trusted markdown paragraphs, with `[label](href)` links and `` `code` `` spans.
     pub details: Vec<String>,
+    pub inputs: Vec<DialogInput>,
     pub checkbox: Option<String>,
     /// The checkbox's state when the dialog opens (`ICheckbox.checked`).
     pub checkbox_checked: bool,
@@ -43,22 +53,75 @@ pub struct CustomDialog {
 pub struct DialogResult {
     pub button: usize,
     pub checkbox_checked: bool,
+    /// The inputs' values, in their order.
+    pub values: Vec<String>,
 }
 
 pub(super) struct ShownDialog {
     pub(super) dialog: CustomDialog,
     checked: bool,
+    /// The focused element of the inputs followed by the buttons.
     focused: usize,
     reply: oneshot::Sender<DialogResult>,
+    pub(super) inputs: Vec<ShownInput>,
+    /// The window whose focus the inputs take, and the element that has it back when the dialog closes.
+    window: Option<(AnyWindowHandle, Option<FocusHandle>)>,
 }
+
+pub(super) struct ShownInput {
+    pub(super) input: InputBox,
+    pub(super) view: InputView,
+    pub(super) focus: FocusHandle,
+}
+
+/// workbench/browser/parts/dialogs/dialog.ts `defaultDialogAllowableCommands`: the commands a key may run while a
+/// dialog input has the focus.
+const ALLOWABLE_COMMANDS: [&str; 8] = [
+    "workbench.action.quit",
+    "workbench.action.reloadWindow",
+    "copy",
+    "cut",
+    "editor.action.selectAll",
+    "editor.action.clipboardCopyAction",
+    "editor.action.clipboardCutAction",
+    "editor.action.clipboardPasteAction",
+];
 
 impl Workbench {
     /// `IDialogService.prompt` with `custom`: the chosen button, once picked. Dialogs queue as the reference's do.
     pub(crate) fn show_custom_dialog(&mut self, dialog: CustomDialog, cx: &mut Context<Self>) -> oneshot::Receiver<DialogResult> {
         let (reply, receiver) = oneshot::channel();
-        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, focused: 0, reply });
+        let inputs = dialog.inputs.iter().map(|input| ShownInput { input: InputBox::new(input.value.clone()), view: InputView::default(), focus: cx.focus_handle() }).collect();
+        self.dialogs.push(ShownDialog { checked: dialog.checkbox_checked, dialog, focused: 0, reply, inputs, window: None });
         cx.notify();
         receiver
+    }
+
+    /// `IDialogService.input`: a dialog whose inputs take the focus of `window` once it shows.
+    pub(crate) fn show_input_dialog(&mut self, dialog: CustomDialog, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<DialogResult> {
+        let answer = self.show_custom_dialog(dialog, cx);
+        self.dialogs.last_mut().expect("just pushed").window = Some((window.window_handle(), None));
+        if self.dialogs.len() == 1 {
+            self.focus_first_dialog_input(window, cx);
+        }
+        answer
+    }
+
+    /// dialog.ts `show`: the first input takes the focus with its value selected.
+    fn focus_first_dialog_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.dialogs.first_mut() else { return };
+        let Some(first) = shown.inputs.first_mut() else { return };
+        first.input.select_all();
+        let focus = first.focus.clone();
+        if let Some((_, focus_to_return)) = shown.window.as_mut() {
+            *focus_to_return = window.focused(cx);
+        }
+        window.focus(&focus, cx);
+        self.blink_caret(InputId::Dialog(0), window, cx);
+    }
+
+    pub(super) fn dialog_input(&self, index: usize) -> Option<&ShownInput> {
+        self.dialogs.first()?.inputs.get(index)
     }
 
     pub(super) fn close_custom_dialog(&mut self, button: usize, cx: &mut Context<Self>) {
@@ -66,30 +129,87 @@ impl Workbench {
             return;
         }
         let shown = self.dialogs.remove(0);
-        let _ = shown.reply.send(DialogResult { button, checkbox_checked: shown.checked });
+        let values = shown.inputs.iter().map(|input| input.input.value.clone()).collect();
+        let _ = shown.reply.send(DialogResult { button, checkbox_checked: shown.checked, values });
+        // dialog.ts `dispose`: the focus returns to the element that had it before the dialog.
+        if let Some((window, focus_to_return)) = shown.window {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| match focus_to_return {
+                    Some(focus) => window.focus(&focus, cx),
+                    None => window.blur(cx),
+                });
+            });
+        }
+        if let Some(window) = self.dialogs.first().and_then(|next| next.window.as_ref().map(|(window, _)| *window)) {
+            let workbench = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| workbench.focus_first_dialog_input(window, cx)));
+            });
+        }
         cx.notify();
     }
 
-    /// dialog.ts's keydown handler on the modal block: it takes every key while the dialog shows.
-    pub(super) fn custom_dialog_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let Some(shown) = self.dialogs.first_mut() else { return false };
-        let count = shown.dialog.buttons.len();
+    /// dialog.ts's keydown handler on the modal block: it takes every key while the dialog shows, except the keys
+    /// of a focused input that no keybinding outside `ALLOWABLE_COMMANDS` takes.
+    pub(super) fn custom_dialog_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = self.dialogs.first() else { return false };
+        let inputs = shown.inputs.len();
+        let count = inputs + shown.dialog.buttons.len();
+        let focused = self.focused_dialog_element(window);
+        let in_input = focused < inputs;
+        let cancel = shown.dialog.cancel;
         match (keystroke.key.as_str(), keystroke.modifiers.shift) {
-            ("enter" | "space", _) => {
-                let button = shown.focused;
-                self.close_custom_dialog(button, cx);
+            // Enter in an input OKs the dialog: the first button in the row that is not the cancel one.
+            ("enter", _) if in_input => {
+                let ok = button_order(shown.dialog.buttons.len(), cancel).into_iter().find(|button| Some(*button) != cancel).unwrap_or(0);
+                self.close_custom_dialog(ok, cx);
             }
+            ("enter" | "space", _) if !in_input => self.close_custom_dialog(focused - inputs, cx),
             ("escape", _) => {
-                if let Some(cancel) = shown.dialog.cancel {
+                if let Some(cancel) = cancel {
                     self.close_custom_dialog(cancel, cx);
                 }
             }
-            ("tab", false) | ("right", _) => shown.focused = (shown.focused + 1) % count,
-            ("tab", true) | ("left", _) => shown.focused = (shown.focused + count - 1) % count,
+            ("tab", false) => self.focus_dialog_element((focused + 1) % count, window, cx),
+            ("tab", true) => self.focus_dialog_element((focused + count - 1) % count, window, cx),
+            ("right" | "left", _) if in_input => return false,
+            ("right", _) => self.focus_dialog_element((focused + 1) % count, window, cx),
+            ("left", _) => self.focus_dialog_element((focused + count - 1) % count, window, cx),
+            _ if in_input => return self.dialog_blocks_key(keystroke, window),
             _ => {}
         }
         cx.notify();
         true
+    }
+
+    /// The index of the focused input, else of the focused button after the inputs.
+    fn focused_dialog_element(&self, window: &Window) -> usize {
+        let shown = &self.dialogs[0];
+        shown.inputs.iter().position(|input| input.focus.is_focused(window)).unwrap_or(shown.focused)
+    }
+
+    fn focus_dialog_element(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.dialogs.first_mut() else { return };
+        shown.focused = index;
+        match shown.inputs.get(index) {
+            Some(input) => {
+                let focus = input.focus.clone();
+                window.focus(&focus, cx);
+                self.blink_caret(InputId::Dialog(index), window, cx);
+            }
+            None if !shown.inputs.is_empty() => window.blur(cx),
+            None => {}
+        }
+    }
+
+    /// workbench/browser/parts/dialogs/dialog.ts `keyEventProcessor`: a key bound to a command outside
+    /// `ALLOWABLE_COMMANDS` does nothing.
+    fn dialog_blocks_key(&self, keystroke: &Keystroke, window: &Window) -> bool {
+        let chord = crate::keyboard_mapper::event_chord(keystroke);
+        match self.keybindings.resolver.resolve(&self.key_context(window), &[], chord) {
+            crate::keybindings::Resolution::KbFound { command, .. } => !command.is_empty() && !ALLOWABLE_COMMANDS.contains(&command.as_str()),
+            _ => false,
+        }
     }
 
     pub(super) fn custom_dialog_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -98,12 +218,13 @@ impl Workbench {
         let foreground = self.color("editorWidget.foreground");
         let mut buttons = div().flex().justify_end().ml(px(BUTTONS_MARGIN_LEFT));
         let mut buttons_width = BUTTONS_MARGIN_LEFT;
+        let focused = self.focused_dialog_element(window);
         for index in button_order(dialog.buttons.len(), dialog.cancel) {
             let button = &dialog.buttons[index];
             let label_width = text_width(&button.label, 12., FontStyle::Normal, window) + 18.;
             let detail_width = button.detail.as_ref().map_or(0., |detail| text_width(detail, 11., FontStyle::Italic, window) + 40.);
             buttons_width += label_width.max(detail_width) + 8.;
-            buttons = buttons.child(self.dialog_button(index, button, index == shown.focused, cx));
+            buttons = buttons.child(self.dialog_button(index, button, shown.inputs.len() + index == focused, cx));
         }
         let width = (buttons_width + 10.).max(MIN_WIDTH).min(f32::from(window.viewport_size().width) * 0.9);
         // The details are markdown paragraphs, whose 13px margins also sit below the last one.
@@ -114,6 +235,14 @@ impl Workbench {
         for (index, detail) in dialog.details.iter().filter(|detail| !detail.is_empty()).enumerate() {
             body = body.child(div().mt(px(13.)).child(self.dialog_markdown(index, detail, cx)));
         }
+        // dialog.css `.dialog-message-input`: 15px above each input, which fills the row.
+        let inputs = dialog.inputs.iter().enumerate().map(|(index, input)| {
+            let focused = shown.inputs[index].focus.is_focused(window);
+            let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_default() };
+            let look = InputLook { password: input.password, placeholder: Some(input.placeholder.clone()), focused };
+            div().pt(px(15.)).flex().child(div().flex_1().h(px(26.)).flex().items_center().px(px(6.)).border_1().border_color(border).bg(self.color("input.background")).child(self.input_text(InputId::Dialog(index), look, cx)))
+        });
+        let inputs: Vec<_> = inputs.collect();
         let checkbox = dialog.checkbox.as_ref().map(|label| {
             div()
                 .id("dialog-checkbox")
@@ -144,6 +273,7 @@ impl Workbench {
                     .pr(px(20.))
                     .child(div().mt(px(2.)).mb(px(12.)).min_h(px(22.)).flex().items_center().font_weight(FontWeight::SEMIBOLD).child(dialog.message.clone()))
                     .child(body)
+                    .children(inputs)
                     .children(checkbox),
             );
         // dialog.ts: the close action resolves with the cancel button; notificationsDialogs.css puts it 8px from the corner.

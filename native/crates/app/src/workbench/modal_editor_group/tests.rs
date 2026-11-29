@@ -141,6 +141,34 @@ fn settings_json_joins_the_settings_editor_in_the_modal_group(cx: &mut TestAppCo
     workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open() && !workbench.settings_editor.open));
 }
 
+/// editorCommands.ts `MoveModalEditorToMainWindowAction`: the modal's editors join the main part's group, its active
+/// editor active and focused there; the Settings editor draws in that group once settings.json closes.
+#[gpui::test]
+fn open_modal_editor_in_main_window_moves_its_editors_to_the_main_part(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "move-to-main");
+    run(&workbench, "workbench.action.openSettings2", cx);
+    run(&workbench, "workbench.action.openSettingsJson", cx);
+    assert!(cx.debug_bounds("modal-editor").is_some());
+    assert!(cx.debug_bounds("workbench.action.moveModalEditorToMain").is_some());
+    run(&workbench, "workbench.action.moveModalEditorToMain", cx);
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(!workbench.modal_group_open());
+        assert_eq!(workbench.editors.id, 0);
+        let (editors, active) = workbench.editors.group_tabs(0);
+        let paths: Vec<_> = editors.iter().map(|editor| editor.document().path.clone()).collect();
+        assert_eq!(paths, [Path::new("/settingseditor").to_path_buf(), dir.join("settings.json")]);
+        assert_eq!(active, Some(1));
+        assert!(workbench.editor_focus.is_focused(window));
+    });
+    assert!(cx.debug_bounds("modal-editor").is_none());
+
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-sash").is_some(), "the Settings editor draws in the main part");
+    assert!(cx.debug_bounds("modal-editor").is_none());
+    workbench.read_with(cx, |workbench, _| assert!(workbench.settings_editor.open && !workbench.modal_group_open()));
+}
+
 /// The Keyboard Shortcuts and Settings editors share the modal group: opening one keeps the other behind it.
 #[gpui::test]
 fn the_settings_editor_joins_the_keyboard_shortcuts_editor(cx: &mut TestAppContext) {

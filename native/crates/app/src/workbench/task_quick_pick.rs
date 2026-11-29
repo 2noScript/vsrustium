@@ -212,18 +212,8 @@ impl Workbench {
 
     /// `showWithPinnedItems` with `runTaskStorageKey`.
     fn run_task_pins(&self, base: Vec<Entry>, picks: &mut Vec<TaskPick>) -> RunTaskPins {
-        let (without, with_pinned) = quick_pick_pin::format_pinned(base.clone(), picks, &self.stored_run_task_pins());
+        let (without, with_pinned) = quick_pick_pin::format_pinned(base.clone(), picks, &self.pinned_items(PINNED_KEY));
         RunTaskPins { base, without, with_pinned }
-    }
-
-    fn stored_run_task_pins(&self) -> Vec<Value> {
-        let storage = self.workspace_storage.lock().unwrap();
-        storage.get(PINNED_KEY).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default()
-    }
-
-    fn toggle_run_task_pin(&mut self, item: &Item, unpin: bool) {
-        let stored = quick_pick_pin::toggle_pin(self.stored_run_task_pins(), item, unpin);
-        self.workspace_storage.lock().unwrap().set(PINNED_KEY, Value::Array(stored).to_string());
     }
 
     /// `_createEntriesForGroup`: a separator, then each task with its Configure Task button.
@@ -277,7 +267,7 @@ impl Workbench {
                 let button = item.buttons[index as usize].handle;
                 if button == PIN_BUTTON || button == PINNED_BUTTON {
                     let Some(base) = picker.pins.map(|pins| pins.base) else { return };
-                    self.toggle_run_task_pin(&item, button == PINNED_BUTTON);
+                    self.toggle_pinned_item(PINNED_KEY, &item, button == PINNED_BUTTON);
                     let mut picks = picker.picks;
                     let pins = self.run_task_pins(base, &mut picks);
                     let input = self.quick_inputs.get_mut(id).expect("the picker is open");

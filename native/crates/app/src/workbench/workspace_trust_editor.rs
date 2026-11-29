@@ -75,7 +75,7 @@ impl Workbench {
         }
         let focus = self.trust_editor.focus.clone()?;
         let part_focus = self.trust_editor.part_focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        let header = ModalHeader { icon: "shield", title: "Workspace Trust", json_title: "", json_command: "", resource: None };
+        let header = ModalHeader { icon: "shield", title: "Workspace Trust", json_title: "", json_command: "", resource: None, can_move_to_main: false };
         Some(self.modal_editor_part(header, &part_focus, window, cx, |workbench, _, _, window, cx| workbench.workspace_trust_editor_body(&focus, window, cx).into_any_element()))
     }
 

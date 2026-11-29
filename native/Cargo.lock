@@ -255,6 +255,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "search",
+ "security-framework",
  "semver",
  "serde",
  "serde_json",

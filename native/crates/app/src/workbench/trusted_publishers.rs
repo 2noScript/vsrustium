@@ -104,6 +104,7 @@ impl Workbench {
             message: title(&publishers),
             detail: None,
             details: details(extension, &others, &publishers),
+            inputs: Vec::new(),
             checkbox: None,
             checkbox_checked: false,
             buttons: [install, "Learn More", "Cancel"].map(|label| DialogButton { label: label.into(), detail: None }).into(),
