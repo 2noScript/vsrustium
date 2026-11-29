@@ -90,7 +90,7 @@ impl OpenEditor {
         let text = &lines[position.line];
         let byte = |column: usize| text.char_indices().nth(column).map_or(text.len(), |(offset, _)| offset);
         let at_byte = |line: usize, offset: usize| Position::new(line, lines[line][..offset].chars().count());
-        let between = |[open, close]: [&BracketRange; 2]| Selection { anchor: at_byte(open.0, open.1.end), head: at_byte(close.0, close.1.start) };
+        let between = |[open, close]: [BracketRange; 2]| Selection { anchor: at_byte(open.0, open.1.end), head: at_byte(close.0, close.1.start) };
         let offset = byte(position.column);
         if position.column > 0
             && let Some(pair) = brackets.match_bracket(position.line, byte(position.column - 1))
