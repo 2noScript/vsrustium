@@ -2,18 +2,48 @@
 	"name": "menus",
 	"publisher": "port",
 	"version": "0.0.1",
-	"description": "Contributions to the contributes.menus ids of menusExtensionPoint.ts, one group per id, for port/tools/ui-pair (port/fixtures/ui-pair/menus).",
-	"engines": { "vscode": "^1.100.0" },
-	"enabledApiProposals": ["contribViewContainerTitle"],
+	"description": "Contributions to the contributes.menus ids of menusExtensionPoint.ts, for port/tools/ui-pair (port/fixtures/ui-pair/menus).",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"enabledApiProposals": [
+		"contribViewContainerTitle"
+	],
 	"contributes": {
 		"commands": [
-			{ "command": "port.menus.containerRun", "title": "Port Container Run", "icon": "$(rocket)" },
-			{ "command": "port.menus.containerMore", "title": "Port Container Action" }
+			{
+				"command": "port.menus.containerRun",
+				"title": "Port Container Run",
+				"icon": "$(rocket)"
+			},
+			{
+				"command": "port.menus.containerMore",
+				"title": "Port Container Action"
+			},
+			{
+				"command": "port.menus.extensionReport",
+				"title": "Port Extension Action"
+			}
 		],
 		"menus": {
 			"viewContainer/title": [
-				{ "command": "port.menus.containerRun", "group": "navigation", "when": "viewContainer == workbench.view.debug" },
-				{ "command": "port.menus.containerMore", "group": "1_port", "when": "viewContainer == workbench.view.debug" }
+				{
+					"command": "port.menus.containerRun",
+					"group": "navigation",
+					"when": "viewContainer == workbench.view.debug"
+				},
+				{
+					"command": "port.menus.containerMore",
+					"group": "1_port",
+					"when": "viewContainer == workbench.view.debug"
+				}
+			],
+			"extension/context": [
+				{
+					"command": "port.menus.extensionReport",
+					"group": "4_port",
+					"when": "extension == vscode.emmet"
+				}
 			]
 		}
 	}
