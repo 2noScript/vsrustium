@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
+mod codecs;
+
 use super::Workbench;
 use super::custom_editors::{Contribution, CustomEditor, RANK_BUILTIN};
 use super::webview_panels::{WEBVIEW_PANEL_SCHEME, WebviewPanel};
@@ -153,16 +155,30 @@ impl Workbench {
                 panel.html = page;
                 cx.notify();
             }
-            // shortcut: no codec or WebM type answers, mediaCodecs.ts (reading the container's tracks) is not ported;
-            // the page then warns of no codec and plays what WebKit plays.
-            "get-codecs" => {}
-            "get-webm-type" => {
-                if let Some(webview) = &mut panel.webview {
-                    webview.send("message", json!({ "message": { "type": "webm-type" }, "buffers": [] }));
-                }
+            request @ ("get-codecs" | "get-webm-type") => {
+                let (request, kind, path, handle) = (request.to_owned(), media.kind, media.path.clone(), handle.to_owned());
+                cx.spawn(async move |workbench, cx| {
+                    let info = cx.background_executor().spawn({
+                        let path = path.clone();
+                        async move { codecs::read_file_media_info(&path) }
+                    })
+                    .await;
+                    let message = match request.as_str() {
+                        "get-codecs" => codecs_message(kind, &path, info),
+                        _ => Some(webm_type_message(info)),
+                    };
+                    let _ = workbench.update(cx, |workbench, _| {
+                        if let Some(message) = message
+                            && let Some(webview) = workbench.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut())
+                        {
+                            webview.send("message", json!({ "message": message, "buffers": [] }));
+                        }
+                    });
+                })
+                .detach();
             }
             "reopen-as-text" => drop(self.reopen_active_editor_with(Some("default".into()), window, cx)),
-            "open-externally" => {
+            "open-externally" if can_open_externally(&media.path) => {
                 let path = media.path.clone();
                 cx.open_with_system(&path);
             }
@@ -267,6 +283,66 @@ impl MediaPreview {
     }
 }
 
+/// mediaPlayerEditorInput.ts `_postCodecs`: the video (of a video preview) and audio codecs as MIME types, with the
+/// warning the page shows when it can play none of a kind; None when the file has no such tracks.
+fn codecs_message(kind: MediaKind, path: &Path, info: Option<codecs::MediaInfo>) -> Option<Value> {
+    let info = info?;
+    let preview_kind = if kind == MediaKind::Audio { "audio" } else { "video" };
+    let open_externally: Vec<Value> = match can_open_externally(path) {
+        true => vec![json!({ "label": "Open File", "message": "open-externally" })],
+        false => Vec::new(),
+    };
+    let codecs = |track_kind: &str| {
+        let tracks: Vec<_> = info.tracks.iter().filter(|track| track.kind == track_kind).collect();
+        let first = tracks.first()?;
+        let mut actions = open_externally.clone();
+        // Only a file whose own kind of track cannot play fails to load.
+        if track_kind == preview_kind {
+            actions.push(json!({ "label": OPEN_IN_TEXT_EDITOR, "message": "reopen-as-text" }));
+        }
+        let mime_types: Vec<String> = tracks.iter().map(|track| format!("{track_kind}/{}; codecs=\"{}\"", info.container, track.codec)).collect();
+        Some(json!({ "mimeTypes": mime_types, "warning": unsupported_codec_warning(preview_kind, first), "actions": actions }))
+    };
+    let video = if kind == MediaKind::Video { codecs("video") } else { None };
+    let audio = codecs("audio");
+    if video.is_none() && audio.is_none() {
+        return None;
+    }
+    Some(json!({ "type": "codecs", "video": video, "audio": audio }))
+}
+
+/// mediaPlayerEditorInput.ts `_getUnsupportedCodecWarning`.
+fn unsupported_codec_warning(preview_kind: &str, track: &codecs::Track) -> String {
+    let (named, unnamed) = match (track.kind, preview_kind) {
+        ("video", _) => ("This video uses the {0} codec, which can't be played in the video preview.", "This video uses a codec that can't be played in the video preview."),
+        (_, "audio") => ("This audio file uses the {0} codec, which can't be played in the audio preview.", "This audio file uses a codec that can't be played in the audio preview."),
+        _ => ("This video's audio uses the {0} codec, which can't be played in the video preview.", "This video's audio uses a codec that can't be played in the video preview."),
+    };
+    match track.name {
+        Some(name) => named.replace("{0}", name),
+        None => unnamed.to_owned(),
+    }
+}
+
+/// mediaPlayerEditorInput.ts `_postWebmType`: a WebM file's type with the codecs of all its tracks, for Media Source
+/// Extensions.
+fn webm_type_message(info: Option<codecs::MediaInfo>) -> Value {
+    let mut codecs: Vec<String> = Vec::new();
+    for track in info.iter().filter(|info| info.container == "webm").flat_map(|info| &info.tracks) {
+        if !codecs.contains(&track.codec) {
+            codecs.push(track.codec.clone());
+        }
+    }
+    let mime_type = (!codecs.is_empty()).then(|| format!("video/webm; codecs=\"{}\"", codecs.join(",")));
+    json!({ "type": "webm-type", "mimeType": mime_type })
+}
+
+/// mediaPlayerEditorInput.ts `_canOpenExternally`: only files with a media extension, never ones the OS would run.
+fn can_open_externally(path: &Path) -> bool {
+    let mime_type = crate::webview::mime_type(path);
+    mime_type.starts_with("audio/") || mime_type.starts_with("video/")
+}
+
 /// mediaPreviewStatusBar.ts `getImageZoomLabel`, None for `fit`.
 fn zoom_label(scale: Option<f64>) -> String {
     match scale {
@@ -322,6 +398,24 @@ mod tests {
         assert_eq!(format_size(1536), "1.50KB");
         assert_eq!(format_size(5 * 1024 * 1024), "5.00MB");
         assert_eq!(encode_path(Path::new("/a b/c#.png")), "/a%20b/c%23.png");
+    }
+
+    /// mediaPlayerEditorInput.ts `_postCodecs` and `_postWebmType` over the tracks mediaCodecs.ts reads.
+    #[test]
+    fn answers_the_player_page_with_the_file_s_codecs() {
+        let track = |kind, codec: &str, name| codecs::Track { kind, codec: codec.into(), name };
+        let info = || Some(codecs::MediaInfo { container: "webm", tracks: vec![track("video", "vp9", Some("VP9")), track("audio", "opus", Some("Opus")), track("audio", "opus", Some("Opus"))] });
+        let message = codecs_message(MediaKind::Video, Path::new("/w/a.webm"), info()).unwrap();
+        assert_eq!(message["video"]["mimeTypes"], json!(["video/webm; codecs=\"vp9\""]));
+        assert_eq!(message["video"]["warning"], "This video uses the VP9 codec, which can't be played in the video preview.");
+        assert_eq!(message["video"]["actions"], json!([{ "label": "Open File", "message": "open-externally" }, { "label": "Open in Text Editor", "message": "reopen-as-text" }]));
+        assert_eq!(message["audio"]["warning"], "This video's audio uses the Opus codec, which can't be played in the video preview.");
+        assert_eq!(message["audio"]["actions"], json!([{ "label": "Open File", "message": "open-externally" }]));
+        let audio = codecs_message(MediaKind::Audio, Path::new("/w/a.wav"), Some(codecs::MediaInfo { container: "wav", tracks: vec![track("audio", "17", None)] })).unwrap();
+        assert_eq!((audio["video"].clone(), audio["audio"]["warning"].clone()), (Value::Null, json!("This audio file uses a codec that can't be played in the audio preview.")));
+        assert_eq!(codecs_message(MediaKind::Video, Path::new("/w/a.mp4"), Some(codecs::MediaInfo { container: "mp4", tracks: vec![] })), None);
+        assert_eq!(webm_type_message(info())["mimeType"], "video/webm; codecs=\"vp9,opus\"");
+        assert_eq!(webm_type_message(None)["mimeType"], Value::Null);
     }
 
     #[test]
