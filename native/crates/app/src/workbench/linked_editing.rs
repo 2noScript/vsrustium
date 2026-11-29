@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use gpui::{Context, HighlightStyle, Hsla, Task};
+use gpui::{Context, Div, HighlightStyle, Hsla, Styled, Task, div, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -173,7 +173,7 @@ impl Workbench {
         }
         let line = &document.lines[reference_start.0 - 1];
         let reference: String = utf16_slice(line, reference_start.1, reference_end.1);
-        let language_pattern = self.languages.rules(&document.language_id).and_then(|rules| rules.word_pattern.as_ref());
+        let language_pattern = self.languages.rules(&document.language_id).and_then(|rules| rules.word_pattern.as_deref());
         let pattern = self.linked_editing.word_pattern.as_ref().or(language_pattern).unwrap_or(&DEFAULT_WORD_REGEXP);
         let match_length = pattern.find(&reference).map_or(0, |(start, end)| end - start);
         if match_length != reference.len() {
@@ -271,28 +271,44 @@ impl Workbench {
     }
 
     /// `.linked-editing-decoration`: the ranges' background on line `index` as runs over the tab-expanded text.
-    // shortcut: an empty range draws nothing where upstream keeps `min-width: 1px`, needs a decoration box per range.
     pub(super) fn linked_editing_styles(&self, editor: &OpenEditor, index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
-        if self.linked_editing.model_id != Some(editor.model_id) || self.linked_editing.ranges.is_empty() {
-            return Vec::new();
-        }
         let Some(background) = self.theme.color("editor.linkedEditingBackground").map(Hsla::from) else { return Vec::new() };
         let text = &editor.document().lines[index];
-        let line = index + 1;
         let expanded = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
-        let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        let mut styles: Vec<(Range<usize>, HighlightStyle)> = self
+            .linked_ranges_on_line(editor, index)
+            .into_iter()
+            .filter(|range| !range.is_empty())
+            .map(|range| (expanded(range.start)..expanded(range.end), HighlightStyle { background_color: Some(background), ..HighlightStyle::default() }))
+            .collect();
+        styles.sort_by_key(|(range, _)| range.start);
+        styles
+    }
+
+    /// `.linked-editing-decoration { min-width: 1px }`: an empty range on line `index` is a 1px box at its column.
+    pub(super) fn linked_editing_empty_boxes(&self, editor: &OpenEditor, index: usize, x: impl Fn(usize) -> f32) -> Vec<Div> {
+        let Some(background) = self.theme.color("editor.linkedEditingBackground") else { return Vec::new() };
+        let empty = self.linked_ranges_on_line(editor, index).into_iter().filter(|range| range.is_empty());
+        empty.map(|range| div().absolute().top_0().h_full().left(px(x(range.start))).w(px(1.)).bg(background)).collect()
+    }
+
+    /// The linked ranges' char columns on line `index`, empty ones included.
+    fn linked_ranges_on_line(&self, editor: &OpenEditor, index: usize) -> Vec<Range<usize>> {
+        if self.linked_editing.model_id != Some(editor.model_id) {
+            return Vec::new();
+        }
+        let text = &editor.document().lines[index];
+        let line = index + 1;
+        let mut ranges = Vec::new();
         for &(start, end) in &self.linked_editing.ranges {
             if start.0 > line || end.0 < line {
                 continue;
             }
             let start = if start.0 == line { char_column(text, start.1 - 1) } else { 0 };
             let end = if end.0 == line { char_column(text, end.1 - 1) } else { text.chars().count() };
-            if start < end {
-                styles.push((expanded(start)..expanded(end), HighlightStyle { background_color: Some(background), ..HighlightStyle::default() }));
-            }
+            ranges.push(start..end);
         }
-        styles.sort_by_key(|(range, _)| range.start);
-        styles
+        ranges
     }
 
     /// `_executeLinkedEditingProvider`: the first provider's ranges with a non-empty list.

@@ -127,7 +127,8 @@ fn the_packaged_builds_verify_as_the_update_check_expects() {
     let packages = PathBuf::from(std::env::var("UPDATE_CHECK_PACKAGES").expect("UPDATE_CHECK_PACKAGES"));
     let installed_n = packages.join("N/VSRustium.app");
     let dir = scratch("packages");
-    let zip = |name: &str| packages.join(name).join("VSRustium-darwin-arm64.zip");
+    // package-app names the zip by version and platform: the one zip in the package's folder.
+    let zip = |name: &str| std::fs::read_dir(packages.join(name)).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "zip")).unwrap();
     let refused = |zip: &Path, hash: &str, staging: &str| format!("{:#}", verify_download(zip, hash, &dir.join(staging), &installed_n).unwrap_err());
 
     let staged = verify_download(&zip("N1"), &sha256_file(&zip("N1")).unwrap(), &dir.join("n1"), &installed_n).unwrap();

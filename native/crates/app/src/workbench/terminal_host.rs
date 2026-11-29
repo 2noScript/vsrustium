@@ -143,7 +143,9 @@ impl Workbench {
             ("MainThreadTerminalService", "$registerCompletionProvider") => self.register_terminal_completion_provider(&request.args),
             ("MainThreadTerminalService", "$unregisterCompletionProvider") => self.unregister_terminal_completion_provider(arg(0).as_str().unwrap_or_default()),
             ("MainThreadTerminalService", method @ ("$registerQuickFixProvider" | "$unregisterQuickFixProvider")) => self.handle_quick_fix_provider_request(method, &request.args),
-            // Profile, quick fix and link providers register here; the port has no UI that asks them yet.
+            ("MainThreadTerminalService", "$startLinkProvider") => self.terminal_view.extension_links.started = true,
+            ("MainThreadTerminalService", "$stopLinkProvider") => self.terminal_view.extension_links = Default::default(),
+            // Profile providers register here; the port has no UI that asks them yet.
             _ => {}
         }
         Outcome::done()

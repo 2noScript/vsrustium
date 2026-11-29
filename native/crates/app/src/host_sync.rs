@@ -748,6 +748,7 @@ mod tests {
             indentation: Indentation { tab_size: 4, indent_size: None, insert_spaces: true },
             off_side: false,
             folding_markers: None,
+            word_pattern: None,
             block_comment: None,
             too_large_for_tokenization: false,
             open_error: None,

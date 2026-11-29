@@ -21,7 +21,7 @@ impl OpenEditor {
         if selection.start().line != selection.end().line {
             return None;
         }
-        let word_pattern = languages.rules(&self.document().language_id).and_then(|rules| rules.word_pattern.as_ref());
+        let word_pattern = languages.rules(&self.document().language_id).and_then(|rules| rules.word_pattern.as_deref());
         let (start, end, value) = navigate_value_set(&self.document().lines, selection, up, word_pattern.unwrap_or(&DEFAULT_WORD_REGEXP))?;
         let value_len = value.chars().count();
         let diff = value_len as isize - (selection.end().column - selection.start().column) as isize;

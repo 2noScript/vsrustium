@@ -287,7 +287,7 @@ pub(super) fn open_new_window(path: Option<PathBuf>, cx: &mut App) {
 }
 
 /// `open_new_window` for a command line, with its `--profile` or `--profile-temp` and the files to open in it.
-fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profile: CliProfile, cx: &mut App) {
+pub(super) fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profile: CliProfile, cx: &mut App) {
     let mut request = WindowRequest { profile, ..WindowRequest::default() };
     match path.map(Openable::of) {
         Some(Openable::Workspace(path)) => request.workspace = Some(config::workspace::Workspace::open(path)),
@@ -304,7 +304,11 @@ fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profi
                 workbench.open_command_line_files(request.files, None, window, cx);
                 window.activate_window();
             })),
+            #[cfg(not(test))]
             None => open_window_or_log(request, cx),
+            // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
+            #[cfg(test)]
+            None => tests::open_request_window(request, cx),
         }
     });
 }
