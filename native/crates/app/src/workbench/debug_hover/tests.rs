@@ -309,6 +309,12 @@ fn alt_click_toggles_the_loaded_subtree(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.focused.clone()).as_deref(), Some("hover/alpha"));
     toggle("hover/alpha", 8, false, true, cx);
     assert!(expanded(cx).is_empty());
+
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_hover_focus, cx));
+    cx.simulate_keystrokes("alt-space");
+    assert_eq!(expanded(cx), ["hover/alpha", "hover/alpha/x"], "Alt+Space expands the focused row's loaded subtree");
+    cx.simulate_keystrokes("alt-space");
+    assert!(expanded(cx).is_empty());
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
