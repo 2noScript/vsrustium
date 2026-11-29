@@ -467,7 +467,7 @@ impl Workbench {
             for part in &ghost.parts {
                 let mut part_lines = part.text.split('\n');
                 let first = part_lines.next().unwrap_or_default();
-                injections.push(InjectedText { position: Position::new(ghost.line, part.column), columns: first.chars().count() as f32, owner: InjectionOwner::GhostText, id: injections.len(), at_range_start: false });
+                injections.push(InjectedText { position: Position::new(ghost.line, part.column), columns: first.chars().count() as f32, content: first.into(), owner: InjectionOwner::GhostText, id: injections.len(), at_range_start: false });
                 extra_lines.extend(part_lines.map(String::from));
             }
             // `additionalLinesOriginalSuffix`: the rest of the line after a multi-line ghost text moves to its last line.

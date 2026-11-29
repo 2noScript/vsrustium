@@ -32,7 +32,7 @@ impl Workbench {
                 let Some(progress) = workbench.paste_edits.progress.as_mut() else { return };
                 progress.shown = true;
                 // `inlineProgressDecoration`: `widthInEm: 1`, NeverGrowsWhenTypingAtEdges.
-                let room = InjectedText { position: progress.position, columns: 1. / EDITOR_CHAR_EM, owner: InjectionOwner::InlineProgress, id: 0, at_range_start: true };
+                let room = InjectedText { position: progress.position, columns: 1. / EDITOR_CHAR_EM, content: "\u{a0}".into(), owner: InjectionOwner::InlineProgress, id: 0, at_range_start: true };
                 if let Some(editor) = workbench.editors.code_editor_mut(progress.model_id) {
                     editor.set_injected_text(InjectionOwner::InlineProgress, vec![room]);
                 }

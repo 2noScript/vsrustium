@@ -568,6 +568,8 @@ pub struct Workbench {
     breakpoint_widget: Option<breakpoint_widget::BreakpointWidget>,
     pub testing: testing_service::TestingService,
     testing_view: testing_view::TestingView,
+    multi_diff_layout_logs: Vec<editor_view::multi_diff_editor_view::MultiDiffLayoutLog>,
+    multi_diff_sash: editor_view::multi_diff_editor_view::MultiDiffSash,
 }
 
 impl Render for Workbench {
@@ -582,6 +584,7 @@ impl Render for Workbench {
         self.follow_hierarchy_peek_editor(window, cx);
         // The floating widgets sit on the rows of each file's diff, recomputed after an edit.
         self.update_multi_diff_editor();
+        self.append_multi_diff_layout_logs();
         self.lay_out_floating_comment_widgets(window);
         self.follow_symbol_navigation();
         self.follow_definition_link(cx);
@@ -898,6 +901,8 @@ impl Workbench {
             breakpoint_widget: None,
             testing: Default::default(),
             testing_view: Default::default(),
+            multi_diff_layout_logs: Vec::new(),
+            multi_diff_sash: Default::default(),
         };
         crate::main_thread_commands::register_commands_documentation(&mut workbench);
         workbench.editors.disposed.settings = Some(workbench.settings.clone());

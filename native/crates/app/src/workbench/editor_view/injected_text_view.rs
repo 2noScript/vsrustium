@@ -7,13 +7,14 @@ use gpui::{AnyElement, Context, Div, HighlightStyle, StyledText, div, prelude::*
 
 use super::{EditorMetrics, Workbench};
 use crate::editor::injected_text::{InjectionOwner, LineLayout};
-use crate::editor::{OpenEditor, expand_tabs};
+use crate::editor::{OpenEditor, push_drawn_char};
 
-/// The drawn line `rendered` (tabs expanded, `runs` by its bytes) cut at the injected texts' columns of `text`.
-pub(super) fn line_text_pieces(rendered: String, runs: Vec<(Range<usize>, HighlightStyle)>, text: &str, layout: &LineLayout, tab_size: usize, char_width: f32) -> Vec<Div> {
+/// The drawn line of `text` cut at the injected texts' columns; `runs` are by bytes of `expand_tabs(text)`.
+pub(super) fn line_text_pieces(runs: Vec<(Range<usize>, HighlightStyle)>, text: &str, layout: &LineLayout, tab_size: usize, char_width: f32) -> Vec<Div> {
+    let (rendered, bytes, runs) = drawn_line(runs, text, layout, tab_size);
     let mut cuts: Vec<usize> = layout.injection_x().map(|(index, _)| layout.injection_column(index)).filter(|column| *column > 0).collect();
     cuts.dedup();
-    let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len().min(rendered.len());
+    let byte = |column: usize| bytes[column.min(bytes.len() - 1)];
     let mut pieces = Vec::new();
     let mut start_column = 0;
     for end_column in cuts.into_iter().chain([usize::MAX]) {
@@ -26,6 +27,28 @@ pub(super) fn line_text_pieces(rendered: String, runs: Vec<(Range<usize>, Highli
         start_column = end_column;
     }
     pieces
+}
+
+/// viewLineRenderer.ts `_renderLine`: the line with each tab expanded to the tab stop after the injected chars
+/// before it, the byte each char starts at in it, and `runs` moved there from the bytes of `expand_tabs(text)`.
+fn drawn_line(runs: Vec<(Range<usize>, HighlightStyle)>, text: &str, layout: &LineLayout, tab_size: usize) -> (String, Vec<usize>, Vec<(Range<usize>, HighlightStyle)>) {
+    let (mut rendered, mut plain) = (String::new(), String::new());
+    let (mut bytes, mut plain_bytes) = (vec![0], vec![0]);
+    let mut plain_visible = 0;
+    for (column, c) in text.chars().enumerate() {
+        push_drawn_char(&mut rendered, c, layout.visible(column), tab_size);
+        plain_visible += push_drawn_char(&mut plain, c, plain_visible, tab_size);
+        bytes.push(rendered.len());
+        plain_bytes.push(plain.len());
+    }
+    // A run edge inside a tab keeps its offset into the tab's spaces, as far as they reach.
+    let moved = |plain_byte: usize| {
+        let column = plain_bytes.partition_point(|&byte| byte <= plain_byte) - 1;
+        let char_len = bytes.get(column + 1).map_or(0, |next| next - bytes[column]);
+        bytes[column] + (plain_byte - plain_bytes[column]).min(char_len)
+    };
+    let runs = runs.into_iter().map(|(range, style)| (moved(range.start)..moved(range.end), style)).collect();
+    (rendered, bytes, runs)
 }
 
 impl Workbench {
@@ -46,5 +69,19 @@ impl Workbench {
             elements.extend(element);
         }
         elements
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tab_after_injected_chars_draws_to_their_tab_stop() {
+        // "a" + "xy" + "\tb": the tab takes one column where `expand_tabs` gives it three; `b` keeps its run.
+        let layout = LineLayout::new("a\tb", 4, [(1, 2., "xy")]);
+        let style = HighlightStyle::default();
+        let (rendered, bytes, runs) = drawn_line(vec![(4..5, style)], "a\tb", &layout, 4);
+        assert_eq!((rendered.as_str(), bytes, runs), ("a b", vec![0, 1, 2, 3], vec![(2..3, style)]));
     }
 }

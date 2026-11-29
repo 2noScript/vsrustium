@@ -57,7 +57,7 @@ impl Workbench {
         }
         let editor = self.editors.active().expect("a wrapped view line has an editor");
         let layout = editor.line_layout(segment.line);
-        let width = (layout.x(segment.end) - layout.x(segment.start)) * char_width;
+        let width = (segment.end_x(&layout) - segment.start_x(&layout)) * char_width;
         clip.w(px(width + 1.))
     }
 

@@ -2,12 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use exthost::scan::scan_extension;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
-use crate::multi_diff_editor::Row;
+use crate::multi_diff_editor::{FileListRow, Row};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
@@ -157,11 +157,93 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     assert_eq!(visible(&workbench, cx), json!(true));
     cx.run_until_parked();
 
-    // The layout debug state opens as a jsonl model.
+    // Files View & Position moves the list to the left of the diffs and back.
+    let positions = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::MultiDiffEditorFilesViewAndPosition, &context)
+    });
+    assert!(format!("{positions:?}").contains("On the Left") && format!("{positions:?}").contains("On the Right"), "{positions:?}");
+    let list_left = |cx: &mut VisualTestContext| cx.debug_bounds("multi-diff-file-list").expect("the file list draws").left();
+    let right = list_left(cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.positionFileListLeft", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListPosition"].clone()), json!("left"));
+    let left = list_left(cx);
+    assert!(left < right, "the list moved from x {right:?} to {left:?}");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.positionFileListRight", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(list_left(cx), right);
+
+    // The sash drags the list wider and stores the width; a double click gives back the default 260px.
+    let list_width = |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("multi-diff-file-list").unwrap().size.width);
+    assert_eq!(list_width(cx), 260.);
+    let sash = cx.debug_bounds("multi-diff-file-list-sash").expect("the sash draws").center();
+    cx.simulate_mouse_down(sash, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(sash - gpui::point(px(40.), px(0.)), Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(sash - gpui::point(px(40.), px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(list_width(cx), 300.);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("multiDiffEditor.fileListWidth").map(str::to_string)), Some("300".into()));
+    let sash = cx.debug_bounds("multi-diff-file-list-sash").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: sash, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
+    cx.simulate_mouse_up(sash, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(list_width(cx), 260.);
+
+    // A window too narrow for 400px of diffs and 160px of list hides the list, which comes back when it fits.
+    let size = cx.update(|window, _| window.bounds().size);
+    cx.simulate_resize(gpui::size(px(500.), size.height));
+    // The frame after the resize measures the width; the next one lays the list out without it.
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("multi-diff-file-list").is_none(), "the list hides in a narrow editor");
+    assert_eq!(visible(&workbench, cx), json!(false));
+    cx.simulate_resize(size);
+    cx.run_until_parked();
+    assert_eq!(visible(&workbench, cx), json!(true));
+
+    // The layout debug state opens as a jsonl model in the side group, which then logs each change as a JSON patch.
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.openLayoutDebug", Vec::new(), window, cx)));
-    let line = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[0].clone());
-    let state: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(state["items"][0]["collapsed"], false);
+    let lines = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone());
+    let first: Value = serde_json::from_str(&lines(cx)[0]).unwrap();
+    assert_eq!(first["set"]["items"][0]["collapsed"], false);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 2);
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.multi_diffs.values_mut().next().unwrap().files[0].collapsed = true;
+        workbench.append_multi_diff_layout_logs();
+    });
+    let written = lines(cx);
+    let last: Value = serde_json::from_str(&written[written.len() - 2]).unwrap();
+    assert!(last["patch"].as_array().unwrap().contains(&json!({ "op": "replace", "path": "/items/0/collapsed", "value": true })), "{written:?}");
+    workbench.update(cx, |workbench, _| workbench.append_multi_diff_layout_logs());
+    assert_eq!(lines(cx).len(), written.len(), "an unchanged state appends nothing");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// scmMultiDiffSourceResolver.ts `ScmResolvedMultiDiffSource` follows its group: a splice adds the new file, and a file
+/// that stays keeps its state (multiDiffEditorInput.ts keys items by their URIs).
+#[gpui::test]
+fn an_scm_group_editor_follows_the_group_and_keeps_each_file_state(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-scm-group", cx);
+    std::fs::write(dir.join("c.txt"), "c").unwrap();
+    let root = dir.to_string_lossy().to_string();
+    let raw = |handle: u64, name: &str| {
+        let uri = file_uri(&dir.join(name));
+        json!([handle, uri, [null, null], "Modified", false, false, "", null, null, uri])
+    };
+    let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+    let request = |cx: &mut VisualTestContext, method: &str, args: Vec<Value>| workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_scm_request(method, &args, window, cx)));
+    request(cx, "$registerSourceControl", vec![json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, json!(false), input]);
+    request(cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw(1, "a.txt")]]]]])]);
+    let options = json!({ "title": "Changes", "repositoryUri": { "scheme": "file", "path": root }, "resourceGroupId": "workingTree" });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openScmMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| workbench.active_multi_diff_mut().unwrap().files[0].collapsed = true);
+    request(cx, "$spliceResourceStates", vec![json!(0), json!([[2, [[1, 0, [raw(2, "c.txt")]]]]])]);
+    cx.run_until_parked();
+    let files = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.editors.active_multi_diff().unwrap();
+        input.files.iter().map(|file| (file.modified.as_ref().unwrap().path.file_name().unwrap().to_string_lossy().to_string(), file.collapsed)).collect::<Vec<_>>()
+    });
+    assert_eq!(files, [("a.txt".to_string(), true), ("c.txt".to_string(), false)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -212,12 +294,12 @@ fn focus_file_list_takes_the_keys_and_enter_opens_the_file(cx: &mut TestAppConte
         workbench.update_in(cx, |workbench, window, _| {
             let input = workbench.editors.active_multi_diff().unwrap();
             let context = workbench.key_context(window);
-            (input.cursor.map(|cursor| cursor.0), input.file_list_focus, context.get("multiDiffEditorFileListFocus") == Some(&json!(true)), workbench.editor_focus.is_focused(window))
+            (input.cursor.map(|cursor| cursor.0), input.file_list_focus.clone(), context.get("multiDiffEditorFileListFocus") == Some(&json!(true)), workbench.editor_focus.is_focused(window))
         })
     };
     assert_eq!(state(cx), (Some(0), None, true, false));
     cx.simulate_keystrokes("down");
-    assert_eq!(state(cx), (Some(0), Some(1), true, false), "the list's focus moves, the selection stays");
+    assert_eq!(state(cx), (Some(0), Some(FileListRow::File(1)), true, false), "the list's focus moves, the selection stays");
     cx.simulate_keystrokes("enter");
     assert_eq!(state(cx), (Some(1), None, false, true));
     std::fs::remove_dir_all(dir).unwrap();
@@ -543,5 +625,61 @@ fn the_find_widget_space_of_a_file_side_moves_its_rows_down(cx: &mut TestAppCont
     // Inline the original editor never draws: it has no area of its own, and no find space either.
     let find_space = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].find_space);
     assert_eq!(find_space, (0., 33.));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-tree", cx);
+    for path in ["src/deep/d.txt", "lib/e.txt"] {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), "x").unwrap();
+    }
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true));
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+    });
+    let resources: Vec<Value> = ["c.txt", "src/deep/d.txt", "a.txt", "lib/e.txt"].iter().map(|path| json!({ "modifiedUri": file_uri(&dir.join(path)) })).collect();
+    let options = json!({ "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/tree" }, "title": "Changes", "resources": resources });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    let order = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let input = workbench.editors.active_multi_diff().unwrap();
+            input.files.iter().map(|file| file.label_side().unwrap().path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+        })
+    };
+    // sortMultiDiffEditorFileListItems: by path as a list, a shallower path first.
+    assert_eq!(order(cx), ["a.txt", "c.txt", "e.txt", "d.txt"]);
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.viewFileListAsTree", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(order(cx), ["e.txt", "d.txt", "a.txt", "c.txt"]);
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListViewMode"].clone()), json!("tree"));
+    // The rows: lib, e.txt, src/deep (compressed), d.txt, a.txt, c.txt; collapsing lib hides e.txt.
+    let deep_top = |cx: &mut VisualTestContext| cx.debug_bounds("multi-diff-file-list-folder-src/deep").expect("the compressed folder draws").top();
+    let lib = cx.debug_bounds("multi-diff-file-list-folder-lib").expect("the folder draws");
+    assert_eq!(deep_top(cx) - lib.top(), px(44.));
+    cx.simulate_click(lib.center(), gpui::Modifiers::none());
+    assert_eq!(deep_top(cx), lib.top() + px(22.));
+
+    // The keys move over the folders too: Right opens lib, then goes to its file; Left back to lib; Enter closes it.
+    let focus = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().file_list_focus.clone());
+    assert_eq!(focus(cx), Some(FileListRow::Folder("lib".into())));
+    cx.simulate_keystrokes("right");
+    assert_eq!(deep_top(cx) - lib.top(), px(44.));
+    cx.simulate_keystrokes("right");
+    assert_eq!(focus(cx), Some(FileListRow::File(0)));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focus(cx), Some(FileListRow::Folder("src/deep".into())));
+    cx.simulate_keystrokes("up left");
+    assert_eq!(focus(cx), Some(FileListRow::Folder("lib".into())));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(deep_top(cx), lib.top() + px(22.));
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.viewFileListAsList", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(order(cx), ["a.txt", "c.txt", "e.txt", "d.txt"]);
+    assert!(cx.debug_bounds("multi-diff-file-list-folder-lib").is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
