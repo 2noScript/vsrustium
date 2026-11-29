@@ -1249,7 +1249,17 @@ impl Workbench {
         for (index, node) in line.iter().enumerate() {
             match node {
                 // One flex item per word, so a long sentence wraps inside the row next to its links.
-                Node::Text(text) => paragraph = paragraph.children(strip_formatting(text).split_inclusive(' ').map(str::to_owned).collect::<Vec<_>>()),
+                Node::Text(text) => {
+                    for (run, format) in formatted_runs(text) {
+                        paragraph = paragraph.children(run.split_inclusive(' ').map(|word| {
+                            div()
+                                .when(format.bold, |word| word.font_weight(FontWeight::BOLD))
+                                .when(format.italic, |word| word.italic())
+                                .when(format.code, |word| word.font_family("Menlo"))
+                                .child(word.to_owned())
+                        }));
+                    }
+                }
                 Node::Link { label, href, title } => {
                     let tooltip = title.clone().unwrap_or_else(|| href.clone());
                     let href = href.clone();
@@ -1546,10 +1556,45 @@ fn checked_on_expressions(html: &str) -> Vec<String> {
     pattern.captures_iter(html).map(|captures| captures[1].replace("&#39;", "'").replace("&amp;", "&")).collect()
 }
 
-/// `renderFormattedText` without its markup: `**bold**` and `__italic__` show as plain text.
-// shortcut: inline bold and italic runs inside a wrapping paragraph are not drawn; port with styled text runs when a step needs them.
-fn strip_formatting(text: &str) -> String {
-    text.replace("**", "").replace("__", "")
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TextFormat {
+    bold: bool,
+    italic: bool,
+    code: bool,
+}
+
+/// formattedTextRenderer.ts `parseFormattedText` and `_renderFormattedText` with code segments and no action handler:
+/// a doubled `*`, `_` or `` ` `` opens or closes bold, italic or code, text inside `[[` or `]]` is dropped, `\` escapes a mark.
+fn formatted_runs(text: &str) -> Vec<(String, TextFormat)> {
+    let is_mark = |char: char| matches!(char, '*' | '_' | '`' | '[' | ']');
+    let mut runs: Vec<(String, TextFormat)> = Vec::new();
+    let mut open: Vec<char> = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(mut next) = chars.next() {
+        let escaped = next == '\\' && chars.peek().is_some_and(|&peeked| is_mark(peeked));
+        if escaped {
+            next = chars.next().unwrap();
+        }
+        if !escaped && is_mark(next) && chars.peek() == Some(&next) {
+            chars.next();
+            let closes = open.last() == Some(&next) || (next == ']' && open.last() == Some(&'['));
+            if closes {
+                open.pop();
+            } else {
+                open.push(next);
+            }
+            continue;
+        }
+        if open.iter().any(|mark| matches!(mark, '[' | ']')) {
+            continue;
+        }
+        let format = TextFormat { bold: open.contains(&'*'), italic: open.contains(&'_'), code: open.contains(&'`') };
+        match runs.last_mut() {
+            Some((run, last)) if *last == format => run.push(next),
+            _ => runs.push((next.to_string(), format)),
+        }
+    }
+    runs
 }
 
 /// markdownDocumentRenderer.ts `DEFAULT_MARKDOWN_STYLES`, read from the shipped source.
@@ -1695,6 +1740,22 @@ mod tests {
         assert_eq!(checked_on_expressions(&rendered), ["config.workbench.colorTheme == 'Dark 2026'", "config.workbench.colorTheme == 'Light 2026'", "config.workbench.colorTheme == 'Default High Contrast'", "config.workbench.colorTheme == 'Default High Contrast Light'", "false"]);
         assert_eq!(command_args("a.b?%5B1%2C%22x%22%5D"), ("a.b".into(), vec![json!(1), json!("x")]));
         assert_eq!(command_args("notebook.setProfile?%7B%22profile%22%3A%22jupyter%22%7D"), ("notebook.setProfile".into(), vec![json!({ "profile": "jupyter" })]));
+    }
+
+    /// formattedTextRenderer.test.ts "simple formatting", "escaped formatting": nested bold and italic, code, an escaped mark, a dropped action.
+    #[test]
+    fn a_step_description_keeps_its_bold_italic_and_code_runs() {
+        let plain = TextFormat::default();
+        let bold = TextFormat { bold: true, ..plain };
+        let runs = formatted_runs(r"a **b __c__** ``d`` \**e [[f]]");
+        assert_eq!(runs, [
+            ("a ".to_owned(), plain),
+            ("b ".to_owned(), bold),
+            ("c".to_owned(), TextFormat { italic: true, ..bold }),
+            (" ".to_owned(), plain),
+            ("d".to_owned(), TextFormat { code: true, ..plain }),
+            (" **e ".to_owned(), plain),
+        ]);
     }
 
     #[gpui::test]
