@@ -9,9 +9,8 @@ use serde_json::{Map, Value, json};
 use crate::model::is_override_key;
 use crate::registry::{Registry, Scope};
 
-/// The schemas the settings schemas `$ref`, as the reference serves them (compressed), dumped by port/tools/dump-settings.
-// shortcut: built from the reference's color, token, size and debugger registries with its built-in extensions, so an
-// installed extension's colors or debuggers are missing; upgrade when those registries are ported.
+/// The schemas the settings schemas `$ref`, as the reference serves them (compressed), dumped by port/tools/dump-settings
+/// with its built-in extensions; `referenced_schema` adds the installed extensions' contributions.
 pub const REFERENCED_SCHEMAS: [(&str, &str); 9] = [
     ("vscode://schemas/workbench-colors", include_str!("../schemas/workbench-colors.json")),
     ("vscode://schemas/token-styling", include_str!("../schemas/token-styling.json")),
@@ -26,6 +25,155 @@ pub const REFERENCED_SCHEMAS: [(&str, &str); 9] = [
     ("vscode://schemas/snippets", include_str!("../schemas/snippets.json")),
     ("vscode://schemas/global-snippets", include_str!("../schemas/global-snippets.json")),
 ];
+
+/// The `REFERENCED_SCHEMAS` schema at `uri`. Its colors, token types and modifiers and debuggers include the ones
+/// the registry's extensions contribute.
+pub fn referenced_schema(registry: &Registry, uri: &str) -> Option<String> {
+    let content = REFERENCED_SCHEMAS.iter().find(|(id, _)| *id == uri)?.1;
+    let add_contributions = match uri {
+        "vscode://schemas/workbench-colors" => add_colors,
+        "vscode://schemas/token-styling" => add_token_types_and_modifiers,
+        "vscode://schemas/launch" => set_debuggers,
+        _ => return Some(content.to_owned()),
+    };
+    let mut schema: Value = serde_json::from_str(content).expect("a dumped schema is JSON");
+    let definitions = schema.as_object_mut().and_then(|schema| schema.shift_remove("$defs")).unwrap_or_default();
+    inline_definitions(&mut schema, &definitions);
+    add_contributions(&mut schema, registry);
+    Some(compressed_content(&schema))
+}
+
+/// Undoes `compressed_content`: each `#/$defs/` reference replaced by its definition.
+fn inline_definitions(node: &mut Value, definitions: &Value) {
+    if let Some(name) = node.get("$ref").and_then(Value::as_str).and_then(|reference| reference.strip_prefix("#/$defs/")) {
+        *node = definitions[name].clone();
+    }
+    match node {
+        Value::Object(map) => map.values_mut().for_each(|value| inline_definitions(value, definitions)),
+        Value::Array(items) => items.iter_mut().for_each(|item| inline_definitions(item, definitions)),
+        _ => {}
+    }
+}
+
+/// colorExtensionPoint.ts: a contributed color the dump lacks is registered as colorUtils.ts `registerColor` does.
+fn add_colors(schema: &mut Value, registry: &Registry) {
+    let default_color = schema["properties"]["editor.background"]["oneOf"][1].clone();
+    for color in &registry.colors {
+        let (Some(id), Some(description)) = (color["id"].as_str(), color["description"].as_str()) else { continue };
+        if !matches_id(id, '.') || !color["defaults"].is_object() || !schema["properties"][id].is_null() {
+            continue;
+        }
+        // shortcut: the snippet shows the dark default when it is a hex color, not the active theme's color (the dumped
+        // colors show the reference's Dark Modern ones); upgrade when the schema follows the theme.
+        let hex = color["defaults"]["dark"].as_str().and_then(snippet_hex).unwrap_or_else(|| "#ff0000".to_owned());
+        schema["properties"][id] = json!({
+            "description": description,
+            "oneOf": [{ "type": "string", "format": "color-hex", "defaultSnippets": [{ "body": format!("${{1:{hex}}}") }] }, default_color],
+        });
+    }
+}
+
+/// color.ts `Color.Format.CSS.formatHexA(color, true)` of a `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` value.
+fn snippet_hex(value: &str) -> Option<String> {
+    let digits = value.strip_prefix('#')?;
+    if !digits.chars().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut hex = match digits.len() {
+        3 | 4 => digits.chars().flat_map(|digit| [digit, digit]).collect(),
+        6 | 8 => digits.to_owned(),
+        _ => return None,
+    };
+    hex.make_ascii_lowercase();
+    if hex.ends_with("ff") && hex.len() == 8 {
+        hex.truncate(6);
+    }
+    Some(format!("#{hex}"))
+}
+
+/// tokenClassificationExtensionPoint.ts: tokenClassificationRegistry.ts `registerTokenType` sets `<id>` and
+/// `registerTokenModifier` sets `*.<id>` to `getStylingSchemeEntry`.
+fn add_token_types_and_modifiers(schema: &mut Value, registry: &Registry) {
+    let selector_entry = schema["patternProperties"].as_object().and_then(|patterns| patterns.values().next()).cloned().expect("token-styling has a selector pattern");
+    let contributions = registry.semantic_token_types.iter().map(|token_type| (token_type, "")).chain(registry.semantic_token_modifiers.iter().map(|modifier| (modifier, "*.")));
+    for (contribution, prefix) in contributions {
+        let (Some(id), Some(description)) = (contribution["id"].as_str(), contribution["description"].as_str()) else { continue };
+        if !matches_id(id, '-') {
+            continue;
+        }
+        let mut entry = Map::from_iter([("description".to_owned(), json!(description))]);
+        entry.extend(selector_entry.as_object().expect("an entry is an object").clone());
+        schema["properties"][format!("{prefix}{id}")] = Value::Object(entry);
+    }
+}
+
+/// colorUtils.ts `colorIdPattern` (`^\w+[.\w+]*$`) with `.`, tokenClassificationRegistry.ts
+/// `typeAndModifierIdPattern` (`^\w+[-_\w+]*$`) with `-`.
+fn matches_id(id: &str, separator: char) -> bool {
+    let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    id.starts_with(is_word) && id.chars().all(|character| is_word(character) || character == separator || character == '+')
+}
+
+/// debugAdapterManager.ts `updateDebugAdapterSchema` with debugger.ts `getSchemaAttributes` for each debugger.
+// shortcut: a debugger whose `when` is false gets no "disabled" deprecationMessage; upgrade when the schema is
+// rebuilt on context key changes.
+fn set_debuggers(schema: &mut Value, registry: &Registry) {
+    let common = schema["definitions"]["common"].clone();
+    let common_properties: Vec<String> = common["properties"].as_object().map(|properties| properties.keys().cloned().collect()).unwrap_or_default();
+    let mut definitions = Map::from_iter([("common".to_owned(), common)]);
+    let mut one_of = Vec::new();
+    let mut snippets = Vec::new();
+    for debugger in &registry.debuggers {
+        let contribution = &debugger.contribution;
+        for (request, attributes) in contribution["configurationAttributes"].as_object().into_iter().flatten() {
+            let Value::Object(mut attributes) = attributes.clone() else { continue };
+            let required = attributes.get("required").and_then(Value::as_array).cloned().unwrap_or_default();
+            attributes.insert("required".to_owned(), Value::Array([json!("name"), json!("type"), json!("request")].into_iter().chain(required).collect()));
+            attributes.insert("additionalProperties".to_owned(), json!(false));
+            attributes.insert("type".to_owned(), json!("object"));
+            let mut properties = attributes.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
+            let mut type_property = Map::from_iter([
+                ("enum".to_owned(), json!([debugger.debug_type])),
+                ("enumDescriptions".to_owned(), json!([debugger.label()])),
+                ("description".to_owned(), json!("Type of configuration.")),
+                ("pattern".to_owned(), json!("^(?!node2)")),
+            ]);
+            if let Some(deprecated) = contribution["deprecated"].as_str().filter(|deprecated| !deprecated.is_empty()) {
+                type_property.insert("deprecationMessage".to_owned(), json!(deprecated));
+            }
+            type_property.insert("doNotSuggest".to_owned(), json!(contribution["deprecated"].as_str().is_some_and(|deprecated| !deprecated.is_empty())));
+            type_property.insert("errorMessage".to_owned(), json!("The debug type is not recognized. Make sure that you have a corresponding debug extension installed and that it is enabled."));
+            type_property.insert("patternErrorMessage".to_owned(), json!("\"node2\" is no longer supported, use \"node\" instead and set the \"protocol\" attribute to \"inspector\"."));
+            properties.insert("type".to_owned(), Value::Object(type_property));
+            properties.insert("request".to_owned(), json!({ "enum": [request], "description": "Request type of configuration. Can be \"launch\" or \"attach\"." }));
+            for name in &common_properties {
+                properties.insert(name.clone(), json!({ "$ref": format!("#/definitions/common/properties/{name}") }));
+            }
+            for property in properties.values_mut().filter_map(Value::as_object_mut) {
+                // configurationResolverUtils.ts `applyDeprecatedVariableMessage`.
+                property.entry("pattern").or_insert(json!("^(?!.*\\$\\{(env|config|command)\\.)"));
+                property.entry("patternErrorMessage").or_insert(json!("'env.', 'config.' and 'command.' are deprecated, use 'env:', 'config:' and 'command:' instead."));
+            }
+            let definition_id = format!("{}:{request}", debugger.debug_type);
+            let platform_definition_id = format!("{definition_id}:platform");
+            attributes.insert("properties".to_owned(), Value::Object(properties.clone()));
+            definitions.insert(definition_id, Value::Object(attributes.clone()));
+            let platform_properties: Map<String, Value> = properties.iter().filter(|(name, _)| !["type", "request", "name"].contains(&name.as_str())).map(|(name, value)| (name.clone(), value.clone())).collect();
+            definitions.insert(platform_definition_id.clone(), json!({ "type": "object", "additionalProperties": false, "properties": platform_properties }));
+            let platform_ref = format!("#/definitions/{platform_definition_id}");
+            properties.insert("windows".to_owned(), json!({ "$ref": platform_ref, "description": "Windows specific launch configuration attributes." }));
+            properties.insert("osx".to_owned(), json!({ "$ref": platform_ref, "description": "OS X specific launch configuration attributes." }));
+            properties.insert("linux".to_owned(), json!({ "$ref": platform_ref, "description": "Linux specific launch configuration attributes." }));
+            attributes.insert("properties".to_owned(), Value::Object(properties));
+            one_of.push(Value::Object(attributes));
+        }
+        snippets.extend(contribution["configurationSnippets"].as_array().into_iter().flatten().cloned());
+    }
+    schema["definitions"] = Value::Object(definitions);
+    let items = &mut schema["properties"]["configurations"]["items"];
+    items["oneOf"] = Value::Array(one_of);
+    items["defaultSnippets"] = Value::Array(snippets);
+}
 /// `getCompressedContent`: the schema as JSON with each subschema that occurs more than once, and is 30 characters or
 /// longer, moved to `$defs` and replaced by a `$ref`. Subschemas are found by `traverseNodes`, and the first one
 /// found, in its stack order, is the one kept.
