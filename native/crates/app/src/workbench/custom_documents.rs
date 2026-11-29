@@ -26,7 +26,7 @@ pub(super) const CUSTOM_EDITOR_SCHEME: &str = "vscode-custom-editor";
 pub(in crate::workbench) struct CustomDocument {
     pub(super) resource: Value,
     pub(super) view_type: String,
-    editable: bool,
+    pub(super) editable: bool,
     edits: Vec<i64>,
     current_edit_index: isize,
     save_point: isize,

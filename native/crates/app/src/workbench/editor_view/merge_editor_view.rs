@@ -132,9 +132,9 @@ impl Workbench {
         self.commands.register("merge.dev.saveContentsToFolder", |workbench, _, window, cx| {
             let Some(contents) = workbench.merge_contents() else { return workbench.merge_info("No active merge editor") };
             let extension = workbench.merge_result().and_then(|result| result.document().path.extension().map(|extension| format!(".{}", extension.to_string_lossy()))).unwrap_or_default();
-            let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Select folder to save to".into()) });
+            let picked = workbench.show_open_dialog(select_folder_dialog(), cx);
             cx.spawn_in(window, async move |workbench, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Ok(paths) = picked.await else { return };
                 let Some(folder) = paths.first() else { return };
                 let written: std::io::Result<()> = ["base", "input1", "input2", "result", "initialResult"].into_iter().try_for_each(|name| std::fs::write(folder.join(format!("{name}{extension}")), contents[name].as_str().unwrap_or_default()));
                 drop(workbench.update(cx, |workbench, cx| {
@@ -148,15 +148,15 @@ impl Workbench {
             .detach();
             Outcome::done()
         });
-        self.commands.register("merge.dev.loadContentsFromFolder", |_, args, window, cx| {
+        self.commands.register("merge.dev.loadContentsFromFolder", |workbench, args, window, cx| {
             let options = args.first().cloned().unwrap_or(Value::Null);
             let folder = uri_parts(&options["folderUri"]).ok().map(|(_, path)| path);
-            let picked = folder.is_none().then(|| cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Select folder to save to".into()) }));
+            let picked = folder.is_none().then(|| workbench.show_open_dialog(select_folder_dialog(), cx));
             cx.spawn_in(window, async move |workbench, cx| {
                 let folder = match (folder, picked) {
                     (Some(folder), _) => folder,
                     (None, Some(picked)) => match picked.await {
-                        Ok(Ok(Some(paths))) if !paths.is_empty() => paths[0].clone(),
+                        Ok(paths) if !paths.is_empty() => paths[0].clone(),
                         _ => return,
                     },
                     (None, None) => return,
@@ -1168,6 +1168,11 @@ impl Workbench {
 const CLOSE_WITH_CONFLICTS_KEY: &str = "mergeEditorCloseWithConflicts";
 
 /// `JSON.stringify(contents, undefined, 4)`.
+/// devCommands.ts's folder picker, of both commands.
+fn select_folder_dialog() -> crate::file_dialog::FileDialog {
+    crate::file_dialog::FileDialog { title: Some("Select folder to save to".into()), folders: true, ..Default::default() }
+}
+
 fn pretty_json(value: &Value) -> String {
     use serde::Serialize;
     let mut buffer = Vec::new();

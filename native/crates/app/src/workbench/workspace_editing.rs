@@ -165,7 +165,7 @@ impl Workbench {
         self.start_file_watcher(cx);
         self.sync_settings_watches();
         if let Some(window) = window.filter(|_| first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"))) {
-            self.restart_extension_host(window, cx);
+            self.restart_extension_host("Changing workspace folders", window, cx);
         }
         cx.notify();
     }
@@ -241,11 +241,21 @@ impl Workbench {
         Ok(())
     }
 
-    /// nativeWorkspaceEditingService.ts `enterWorkspace`: the extension host stops, the window's configuration,
-    /// backups and storage move to the workspace in place (`doEnterWorkspace`, workspacesManagementMainService.ts
-    /// `doEnterWorkspace`, `storageService.switch(workspace, true)`), then the host starts again on it.
+    /// nativeWorkspaceEditingService.ts `enterWorkspace`: the extension host stops unless vetoed, the window's
+    /// configuration, backups and storage move to the workspace in place (`doEnterWorkspace`,
+    /// workspacesManagementMainService.ts `doEnterWorkspace`, `storageService.switch(workspace, true)`), then the host
+    /// starts again on it.
     fn enter_workspace(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop_extension_host(cx);
+        let stopped = self.stop_extension_hosts("Opening a multi-root workspace", window, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            if stopped.await {
+                let _ = workbench.update_in(cx, |workbench, window, cx| workbench.do_enter_workspace(file, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn do_enter_workspace(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let old_workspace = self.workspace().cloned();
         let workspace = Workspace::open(file.clone());
         if old_workspace.as_ref().is_some_and(|workspace| workspace.file.is_none())

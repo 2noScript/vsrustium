@@ -1,7 +1,6 @@
 //! `nativeHostService.showMessageBox` with a checkbox: Electron's macOS message box is an NSAlert sheet whose
 //! suppression button carries `checkboxLabel`. GPUI's `Window::prompt` has no suppression button.
 
-#[cfg(target_os = "macos")]
 use std::cell::Cell;
 
 #[cfg(target_os = "macos")]
@@ -19,6 +18,31 @@ use objc2_foundation::NSString;
 #[cfg(target_os = "macos")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+thread_local! {
+    /// dialogMainService.ts's dialog queues: the native message boxes and file panels showing, all on the main thread.
+    static OPEN_DIALOGS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A native dialog that `has_open_dialogs` counts until it is dropped.
+pub struct OpenDialog(());
+
+impl OpenDialog {
+    pub fn new() -> Self {
+        OPEN_DIALOGS.set(OPEN_DIALOGS.get() + 1);
+        OpenDialog(())
+    }
+}
+
+impl Drop for OpenDialog {
+    fn drop(&mut self) {
+        OPEN_DIALOGS.set(OPEN_DIALOGS.get() - 1);
+    }
+}
+
+/// dialogMainService.ts `hasOpenDialogs`, the unattended restart's `app.dialogOpen`.
+pub fn has_open_dialogs() -> bool {
+    OPEN_DIALOGS.get() > 0
+}
 
 /// How a dialog answers while extension tests run (dialogService.ts `skipDialogs`).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -78,7 +102,7 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
 
 #[cfg(target_os = "macos")]
 fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[String], checkbox: Option<(String, bool)>, sender: oneshot::Sender<(usize, bool)>) {
-    let sender = Cell::new(Some(sender));
+    let sender = Cell::new(Some((sender, OpenDialog::new())));
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
     let alert = NSAlert::new(mtm);
     // Electron's message_box_mac.mm: warning and error types take the critical style, the caution icon with an app
@@ -112,7 +136,7 @@ fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, de
         let checked = suppression.as_ref().is_some_and(|suppression| suppression.state() == NSControlStateValueOn);
         // A negative response (NSModalResponseAbort) is a sheet closed without a button: cancel.
         let index = usize::try_from(response).ok().filter(|index| *index < count).unwrap_or(count - 1);
-        if let Some(sender) = sender.take() {
+        if let Some((sender, _open)) = sender.take() {
             let _ = sender.send((index, checked));
         }
     });
