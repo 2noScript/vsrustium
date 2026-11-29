@@ -113,7 +113,7 @@ Class 4: notebook "Add Cell Output to Chat" (AI).
 - [ ] workbench/services/workspaces: workspace_editing.rs:243 window reopens in place L; :379 S
 - [ ] workbench/contrib/url: opener.rs:268 fromWorkspace S
 - [ ] workbench/services/preferences: side-by-side editor type for custom editors and media, copied/reopened opens as primary, host sees primary only M
-- [ ] Callers landed, port now: unsupported_settings.rs:116 (remote part class 4); welcome_page.rs:148, :1405; url_handlers.rs:49; search_editor_view.rs:270; menubar.rs:193 (Check for Updates, Switch Window, Always on Top: port if GPUI sets window level, else class 2 naming the API) S each
+- [ ] Callers landed, port now: welcome_page.rs:1426 (`onView:` for panel and auxiliary bar views) S
 - [ ] Small: actions.rs:277, :287 (MainThreadEditorTabs); command_line.rs:159, :197; workspace_actions.rs:129; relauncher.rs:49; walkthrough_part.rs:324; scroll_locking.rs:21; quick_pick_pin.rs:72; keyboard.rs:53, :173; configuration.rs:19; language_status.rs:525; terminal_editor.rs:35; inlay_hints.rs:21, :659; code_lens.rs:67, :312; settings_editor_view.rs:1346, :1381; extension_editor.rs:544; welcome_page.rs:207, :1469; proxy_auth.rs:98; problems_quick_fix.rs:4; view_panes.rs:510; editor_groups.rs:1051
 - [ ] Large: modal_editor_group.rs:25 and keybindings_editor_view.rs:1009 editor pane registry; references_peek.rs:67 embedded editor preview; terminal_editor.rs:249 panel terminal persistence; extension_editor.rs:485 feature tables; proxy_auth.rs:48 proxy login dialog
 - [ ] Need hover.rs (after the item-focus session): hover.rs:720; language_status.rs:243, :294
