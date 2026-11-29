@@ -177,10 +177,7 @@ impl Workbench {
     fn register_scm_graph_actions(&mut self) {
         self.commands.register(PICK_HISTORY_ITEM_REFS, |workbench, _, window, cx| workbench.show_graph_ref_picker(window, cx));
         self.commands.register("workbench.scm.action.graph.refresh", |workbench, _, _, cx| {
-            workbench.scm_graph.loaded_for = None;
-            workbench.scm_graph.scroll.set_offset(gpui::point(px(0.), px(0.)));
-            workbench.update_scm_graph(cx);
-            cx.notify();
+            workbench.refresh_scm_graph(cx);
             Outcome::done()
         });
         self.commands.register("workbench.scm.action.graph.revealCurrentHistoryItem", |workbench, _, _, cx| {
