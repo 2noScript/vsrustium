@@ -14,6 +14,70 @@ pub fn report(extensions: &[ScannedExtension]) {
     json_validation_registry(extensions);
     colors(extensions);
     icons(extensions);
+    semantic_token_types_and_modifiers(extensions, "semanticTokenTypes", "semanticTokenType");
+    semantic_token_types_and_modifiers(extensions, "semanticTokenModifiers", "semanticTokenModifier");
+    semantic_token_scopes(extensions);
+}
+
+/// tokenClassificationExtensionPoint.ts `tokenTypeExtPoint` and `tokenModifierExtPoint` handlers with `validateTypeOrModifier`.
+fn semantic_token_types_and_modifiers(extensions: &[ScannedExtension], point: &str, name: &str) {
+    let id_pattern = regex::Regex::new("^[A-Za-z0-9_]+[-_A-Za-z0-9_+]*$").expect("valid");
+    for extension in extensions {
+        let Some(value) = extension.description["contributes"].get(point) else { continue };
+        let report = |message: String| crate::perf::extension_point_message(&extension.id, Severity::Error, message);
+        let Some(contributions) = value.as_array() else {
+            return report(format!("'configuration.{name}' must be an array"));
+        };
+        for contribution in contributions {
+            let Some(id) = contribution["id"].as_str().filter(|id| !id.is_empty()) else {
+                report(format!("'configuration.{name}.id' must be defined and can not be empty"));
+                continue;
+            };
+            if !id_pattern.is_match(id) {
+                report(format!("'configuration.{name}.id' must follow the pattern letterOrDigit[-_letterOrDigit]*"));
+                continue;
+            }
+            if contribution["superType"].as_str().is_some_and(|super_type| !super_type.is_empty() && !id_pattern.is_match(super_type)) {
+                report(format!("'configuration.{name}.superType' must follow the pattern letterOrDigit[-_letterOrDigit]*"));
+                continue;
+            }
+            if !contribution["description"].is_string() {
+                report(format!("'configuration.{name}.description' must be defined and can not be empty"));
+            }
+        }
+    }
+}
+
+/// tokenClassificationExtensionPoint.ts `tokenStyleDefaultsExtPoint` handler. Its selector message is unreachable:
+/// `parseTokenSelector` does not throw.
+fn semantic_token_scopes(extensions: &[ScannedExtension]) {
+    for extension in extensions {
+        let Some(value) = extension.description["contributes"].get("semanticTokenScopes") else { continue };
+        let report = |message: &str| crate::perf::extension_point_message(&extension.id, Severity::Error, message.into());
+        let Some(contributions) = value.as_array() else {
+            return report("'configuration.semanticTokenScopes' must be an array");
+        };
+        for contribution in contributions {
+            let language = &contribution["language"];
+            if is_truthy(language) && !language.is_string() {
+                report("'configuration.semanticTokenScopes.language' must be a string");
+                continue;
+            }
+            let scopes: Vec<&Value> = match &contribution["scopes"] {
+                Value::Object(map) => map.values().collect(),
+                Value::Array(items) => items.iter().collect(),
+                _ => {
+                    report("'configuration.semanticTokenScopes.scopes' must be defined as an object");
+                    continue;
+                }
+            };
+            for tm_scopes in scopes {
+                if !tm_scopes.as_array().is_some_and(|scopes| scopes.iter().all(Value::is_string)) {
+                    report("'configuration.semanticTokenScopes.scopes' values must be an array of strings");
+                }
+            }
+        }
+    }
 }
 
 /// colorExtensionPoint.ts handler; its `return`s end the handler, not the contribution.
@@ -260,5 +324,40 @@ mod tests {
             "icons": { "my-icon": { "description": "d", "default": "gear" }, "my-font-icon": { "description": "d", "default": { "fontPath": "./f.woff2", "fontCharacter": "\\E001" } } },
         }))]);
         assert!(crate::perf::messages("test.theme-point-valid").is_empty());
+    }
+
+    #[test]
+    fn invalid_semantic_token_contributions_are_extension_messages() {
+        report(&[extension("test.semantic-tokens", json!({
+            "semanticTokenTypes": [
+                { "description": "d" },
+                { "id": "bad.id", "description": "d" },
+                { "id": "type", "superType": "bad super", "description": "d" },
+                { "id": "type" },
+                { "id": "good-type_1", "superType": "base", "description": "d" },
+            ],
+            "semanticTokenModifiers": [{ "id": "", "description": "d" }],
+            "semanticTokenScopes": [
+                { "language": 1, "scopes": {} },
+                { "scopes": "x" },
+                { "language": "rust", "scopes": { "type": ["a b"], "type.mod": "c", "other": [1] } },
+            ],
+        }))]);
+        report(&[extension("test.semantic-tokens-2", json!({ "semanticTokenModifiers": {}, "semanticTokenScopes": null }))]);
+        let messages = |id| crate::perf::messages(id).into_iter().map(|(_, message)| message).collect::<Vec<_>>();
+        assert_eq!(messages("test.semantic-tokens"), [
+            "'configuration.semanticTokenType.id' must be defined and can not be empty",
+            "'configuration.semanticTokenType.id' must follow the pattern letterOrDigit[-_letterOrDigit]*",
+            "'configuration.semanticTokenType.superType' must follow the pattern letterOrDigit[-_letterOrDigit]*",
+            "'configuration.semanticTokenType.description' must be defined and can not be empty",
+            "'configuration.semanticTokenModifier.id' must be defined and can not be empty",
+            "'configuration.semanticTokenScopes.language' must be a string",
+            "'configuration.semanticTokenScopes.scopes' must be defined as an object",
+            "'configuration.semanticTokenScopes.scopes' values must be an array of strings",
+        ]);
+        assert_eq!(messages("test.semantic-tokens-2"), [
+            "'configuration.semanticTokenModifier' must be an array",
+            "'configuration.semanticTokenScopes' must be an array",
+        ]);
     }
 }
