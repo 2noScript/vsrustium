@@ -104,6 +104,15 @@ fn reads_the_container_and_track_codecs() {
     assert_eq!(read_file_media_info(std::path::Path::new("/missing.mp4")), None);
 }
 
+/// A track entry cut to 5 bytes, so its track type header runs past it: the field is empty, not a negative length.
+#[test]
+fn reads_a_field_that_starts_past_its_parent() {
+    let mut file = webm(&[(1, "V_VP9")]);
+    let entry = file.windows(3).position(|window| window == [0xAE, 0x40, 0x10]).expect("the track entry");
+    file[entry + 2] = 5;
+    assert_eq!(info(&file).map(|info| info.tracks), Some(vec![]));
+}
+
 #[test]
 fn stops_at_the_read_limit() {
     // Box headers in 33 chunks before the track descriptions.

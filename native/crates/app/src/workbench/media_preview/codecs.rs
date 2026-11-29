@@ -281,7 +281,7 @@ fn read_mp4_audio_sample_entry<F: FnMut(u64, u64) -> std::io::Result<Vec<u8>>>(r
         }
     }
     let Some(esds) = esds else { return Ok(None) };
-    let Some((object_type, audio_object_type)) = parse_esds(&reader.read(esds.content_start, (esds.end - esds.content_start).min(256))?) else { return Ok(None) };
+    let Some((object_type, audio_object_type)) = parse_esds(&reader.read(esds.content_start, esds.end.saturating_sub(esds.content_start).min(256))?) else { return Ok(None) };
     if object_type == MPEG4_AUDIO_OBJECT_TYPE {
         return Ok(Some(match audio_object_type {
             None => Track { kind: "audio", codec: "mp4a.40".into(), name: None },
@@ -455,10 +455,10 @@ fn read_webm_tracks<F: FnMut(u64, u64) -> std::io::Result<Vec<u8>>>(reader: &mut
         let mut fields = EbmlElements::new(entry.content_start, entry.end);
         while let Some(element) = fields.next(reader)? {
             if element.id == TRACK_TYPE_ID {
-                let value = reader.read(element.content_start, (element.end - element.content_start).min(8))?;
+                let value = reader.read(element.content_start, element.end.saturating_sub(element.content_start).min(8))?;
                 track_type = Some(value.iter().fold(0u64, |result, &byte| result * 256 + byte as u64));
             } else if element.id == CODEC_ID_ID {
-                let value = reader.read(element.content_start, (element.end - element.content_start).min(64))?;
+                let value = reader.read(element.content_start, element.end.saturating_sub(element.content_start).min(64))?;
                 codec_id = Some(ascii(&value, 0, value.len()).trim_end_matches('\0').to_owned());
             }
         }
