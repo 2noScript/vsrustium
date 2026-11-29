@@ -1504,6 +1504,7 @@ impl Workbench {
         self.minimap_scrolled(cx);
         self.code_lens_scrolled(cx);
         self.inlay_hints_scrolled(cx);
+        self.debug_inline_values_scrolled(cx);
         cx.notify();
     }
 

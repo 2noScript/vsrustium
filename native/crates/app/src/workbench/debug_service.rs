@@ -856,6 +856,7 @@ impl Workbench {
             self.debug.scopes.clear();
             self.debug.children.clear();
             self.send_stack_frame_focus();
+            self.update_debug_inline_values(cx);
         }
         cx.notify();
     }
@@ -878,6 +879,7 @@ impl Workbench {
             self.reveal_stack_frame(&frame, window, cx);
         }
         self.toggle_exception_widget(cx);
+        self.update_debug_inline_values(cx);
         self.refresh_focus(window, cx);
     }
 
@@ -1177,6 +1179,7 @@ impl Workbench {
             let dto = self.debug.focused_session().map(|session| self.debug.session_dto(session));
             self.host.send("ExtHostDebugService", "$acceptDebugSessionActiveChanged", vec![dto.unwrap_or(Value::Null)]);
             self.send_stack_frame_focus();
+            self.update_debug_inline_values(cx);
             // repl.ts `onDidFocusSession(undefined)` keeps the console's session in the tree.
             self.debug_console.selected_session = if self.debug.focus.session.is_some() { None } else { shown_repl };
         }

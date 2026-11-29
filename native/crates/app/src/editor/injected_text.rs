@@ -18,6 +18,8 @@ pub enum InjectionOwner {
     DecorationContent,
     /// The room of the inline progress widget, which draws itself.
     InlineProgress,
+    /// A debug inline value after its line (debugEditorContribution.ts `createInlineValueDecoration`).
+    DebugInlineValue,
 }
 
 /// One injected text before the char at `position` (after the line's last char at its length).

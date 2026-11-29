@@ -439,7 +439,7 @@ pub fn resolve_snippet_completion(snippet: &Snippet) -> Value {
 }
 
 /// `appendEscapedMarkdownCodeBlockFence`: a fence longer than any backtick run starting a line of `code`.
-fn escaped_code_block_fence(code: &str, language: &str) -> String {
+pub(crate) fn escaped_code_block_fence(code: &str, language: &str) -> String {
     let longest = code
         .split(['\n', '\r'])
         .filter_map(|line| {

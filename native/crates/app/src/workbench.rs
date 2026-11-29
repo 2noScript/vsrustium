@@ -207,6 +207,7 @@ mod comments_view;
 mod color_picker;
 mod standalone_color_picker;
 mod inlay_hints;
+mod debug_inline_values;
 mod rename;
 mod links;
 mod selection_ranges;
@@ -407,6 +408,7 @@ pub struct Workbench {
     paste_edits: paste_edits::PasteEdits,
     code_lenses: code_lens::CodeLenses,
     inlay_hints: inlay_hints::InlayHints,
+    debug_inline_values: debug_inline_values::DebugInlineValues,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -782,6 +784,7 @@ impl Workbench {
             paste_edits: Default::default(),
             code_lenses: Default::default(),
             inlay_hints: Default::default(),
+            debug_inline_values: Default::default(),
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),
@@ -1191,6 +1194,7 @@ impl Workbench {
         self.sync_comment_widgets();
         self.refresh_commenting_ranges(false, cx);
         self.inlay_hints_model_changed(cx);
+        self.update_debug_inline_values(cx);
         self.color_detector_model_changed(cx);
         self.inline_completions_model_changed(cx);
         self.language_detection_model_changed(cx);
