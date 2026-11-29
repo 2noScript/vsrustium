@@ -749,6 +749,7 @@ mod tests {
             let widget = workbench.quick_diffs.widget.as_ref().unwrap();
             assert_eq!(widget.deleted_zones.len(), 1, "`two` is a view zone of the embedded editor");
             assert!(embedded.view_zone(widget.deleted_zones[0].0).is_some());
+            assert_eq!(embedded.highlights, vec![(1, 0..3)], "the outer cursor's word highlight is drawn in every editor of the model");
             embedded.model_id
         });
         run("toggleQuickDiffWidgetFocus", cx);

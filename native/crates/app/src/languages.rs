@@ -65,8 +65,17 @@ impl Languages {
         // files.contribution.ts: BINARY_TEXT_FILE_MODE, the language of a binary file opened as text anyway.
         languages.register(&serde_json::json!({ "id": BINARY_TEXT_FILE_MODE, "aliases": ["Binary"], "mimetypes": ["text/x-code-binary"] }), None);
         for extension in extensions {
-            for language in extension.description["contributes"]["languages"].as_array().into_iter().flatten() {
-                languages.register(language, Some(&extension.location));
+            let Some(contribution) = extension.description["contributes"].get("languages") else { continue };
+            let error = |message: String| crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, message);
+            let Some(contributed) = contribution.as_array() else {
+                error("Invalid `contributes.languages`. Expected an array.".into());
+                continue;
+            };
+            for language in contributed {
+                match language_reject(language) {
+                    Some(reject) => error(reject),
+                    None => languages.register(language, Some(&extension.location)),
+                }
             }
         }
         languages
@@ -342,6 +351,27 @@ impl Languages {
     }
 }
 
+/// languageService.ts `isValidLanguageExtensionPoint`: why the contributed language is rejected.
+fn language_reject(language: &Value) -> Option<String> {
+    if !crate::contextkey::truthy(Some(language)) {
+        return Some("Empty value for `contributes.languages`".into());
+    }
+    if !language["id"].is_string() {
+        return Some("property `id` is mandatory and must be of type `string`".into());
+    }
+    let optional = |key: &str, valid: fn(&Value) -> bool| language.get(key).is_none_or(valid);
+    let string_array = |value: &Value| value.as_array().is_some_and(|items| items.iter().all(Value::is_string));
+    for (key, valid, kind) in [("extensions", string_array as fn(&Value) -> bool, "string[]"), ("filenames", string_array, "string[]"), ("firstLine", Value::is_string, "string"), ("configuration", Value::is_string, "string"), ("aliases", string_array, "string[]"), ("mimetypes", string_array, "string[]")] {
+        if !optional(key, valid) {
+            return Some(format!("property `{key}` can be omitted and must be of type `{kind}`"));
+        }
+    }
+    if !optional("icon", |icon| icon["light"].is_string() && icon["dark"].is_string()) {
+        return Some("property `icon` can be omitted and must be of type `object` with properties `light` and `dark` of type `string`".into());
+    }
+    None
+}
+
 /// languageConfigurationExtensionPoint.ts `_parseRegex`: a pattern string, or `{ pattern, flags }`.
 pub(crate) fn marker_pattern(value: &Value) -> Option<(&str, &str)> {
     match value {
@@ -401,6 +431,19 @@ mod tests {
         languages.remove_extension_configuration(1);
         assert_eq!(line(&languages).as_deref(), Some("#"));
         assert_eq!(languages.remove_extension_configuration(1), None);
+    }
+
+    /// languageService.ts `languagesExtPoint.setHandler`: an invalid contribution is an error message of the extension,
+    /// and its language stays unregistered.
+    #[test]
+    fn invalid_contributed_languages_are_extension_messages() {
+        let extension = |id: &str, languages: Value| ScannedExtension { id: id.into(), location: "/x".into(), description: serde_json::json!({ "contributes": { "languages": languages } }) };
+        let extensions = [extension("test.languages-object", serde_json::json!({ "id": "a" })), extension("test.languages-invalid", serde_json::json!([{ "id": "b", "extensions": ".b" }, { "id": "c", "icon": "c.svg" }, { "id": "d" }]))];
+        let languages = Languages::new(&extensions);
+        assert!(languages.ids.iter().any(|id| id == "d") && !languages.ids.iter().any(|id| ["a", "b", "c"].contains(&id.as_str())));
+        let messages = |id: &str| crate::perf::messages(id).into_iter().map(|(_, message)| message).collect::<Vec<_>>();
+        assert_eq!(messages("test.languages-object"), ["Invalid `contributes.languages`. Expected an array."]);
+        assert_eq!(messages("test.languages-invalid"), ["property `extensions` can be omitted and must be of type `string[]`", "property `icon` can be omitted and must be of type `object` with properties `light` and `dark` of type `string`"]);
     }
 
     #[test]
