@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::extension_point_messages::is_truthy;
+use crate::contextkey::truthy;
 use crate::notifications::Severity;
 
 /// What `ProblemPatternParser` and `ProblemMatcherParser` report, in order.
@@ -183,7 +183,7 @@ impl Registry {
                 messages.push((Severity::Error, format!("Error: the pattern property {name} is not a valid pattern variable name.")));
                 None
             }
-            pattern if is_truthy(pattern) => parse_problem_pattern(pattern, messages),
+            pattern if truthy(Some(pattern)) => parse_problem_pattern(pattern, messages),
             _ => None,
         };
         let severity = description["severity"].as_str().filter(|severity| !severity.is_empty()).map(|severity| {
@@ -481,7 +481,7 @@ fn parse_watching(description: &Value, messages: &mut Messages) -> Option<Watchi
     if let (Some(begins), Some(ends)) = (old_begins, old_ends) {
         return Some(Watching { active_on_start: false, begins: WatchingPattern { regexp: begins, file: 1 }, ends: WatchingPattern { regexp: ends, file: 1 } });
     }
-    let monitor = if is_truthy(&description["background"]) { &description["background"] } else { &description["watching"] };
+    let monitor = if truthy(Some(&description["background"])) { &description["background"] } else { &description["watching"] };
     if monitor.is_null() {
         return None;
     }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use exthost::scan::ScannedExtension;
 use serde_json::Value;
 
+use crate::contextkey::truthy;
 use crate::notifications::Severity;
 
 /// Reports every point's messages for the running extensions.
@@ -59,7 +60,7 @@ fn semantic_token_scopes(extensions: &[ScannedExtension]) {
         };
         for contribution in contributions {
             let language = &contribution["language"];
-            if is_truthy(language) && !language.is_string() {
+            if truthy(Some(language)) && !language.is_string() {
                 report("'configuration.semanticTokenScopes.language' must be a string");
                 continue;
             }
@@ -104,7 +105,7 @@ fn colors(extensions: &[ScannedExtension]) {
                 return report("'configuration.colors.defaults' must be defined and must contain 'light' and 'dark'");
             };
             for (key, name) in [("highContrast", "configuration.colors.defaults.highContrast"), ("highContrastLight", "configuration.colors.defaults.highContrastLight")] {
-                if is_truthy(&defaults[key]) && !defaults[key].is_string() {
+                if truthy(Some(&defaults[key])) && !defaults[key].is_string() {
                     return report(&format!("If defined, '{name}' must be a string."));
                 }
             }
@@ -156,16 +157,6 @@ fn icons(extensions: &[ScannedExtension]) {
                 return report(Severity::Warning, format!("Expected `contributes.icons.default.fontPath` ({0}) to be included inside extension's folder ({0}).", location.display()));
             }
         }
-    }
-}
-
-pub fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
     }
 }
 
