@@ -13,9 +13,12 @@ use gpui::Context;
 use serde_json::{Value, json};
 
 use super::Workbench;
-use crate::markers::{HINT, ReadOptions, UNNECESSARY};
+use crate::markers::{HINT, ReadOptions, UNNECESSARY, WARNING};
 
 const OWNER: &str = "UnsupportedSettingsRenderer";
+const UNTRUSTED_SETTING_MESSAGE: &str = "This setting can only be applied in a trusted workspace.";
+/// The handle of the renderer's code action provider, below the snippet providers'.
+pub(in crate::workbench) const UNSUPPORTED_SETTINGS_PROVIDER: u64 = u64::MAX - 5;
 /// `renderingDelayer`.
 const RENDER_DELAY: Duration = Duration::from_millis(200);
 const PREVIEW_INDICATOR_DESCRIPTION: &str =
@@ -44,13 +47,14 @@ impl Workbench {
 
     fn render_unsupported_settings_markers(&mut self, cx: &mut Context<Self>) {
         let settings = self.settings.lock().unwrap();
+        let trusted = self.workspace_trust.is_trusted();
         let mut rendered = Vec::new();
         for editor in &self.editors.editors {
             let document = &editor.document();
             let Some((target, in_workspace_file)) = settings_file_target(&settings, &document.scheme, &document.path) else { continue };
             let text = document.lines.join("\n");
             let profile_file = profile_file(&settings, &document.path);
-            let markers = unsupported_settings_markers(&text, target, in_workspace_file, &settings.registry, &settings.configuration.policy, &profile_file);
+            let markers = unsupported_settings_markers(&text, target, in_workspace_file, trusted, &settings.registry, &settings.configuration.policy, &profile_file);
             rendered.push((document.uri_string(), document.uri(), markers));
         }
         drop(settings);
@@ -69,6 +73,45 @@ impl Workbench {
         for (_, uri, markers) in rendered {
             self.change_workbench_markers(OWNER, uri, &markers, cx);
         }
+    }
+
+    /// The renderer's code action provider, registered for the settings files it renders.
+    pub(in crate::workbench) fn has_unsupported_settings_code_actions(&self, editor: &crate::editor::OpenEditor) -> bool {
+        let document = editor.document();
+        settings_file_target(&self.settings.lock().unwrap(), &document.scheme, &document.path).is_some()
+    }
+
+    /// `provideCodeActions`: Manage Workspace Trust for each untrusted setting marker touching `range`
+    /// (`generateUntrustedSettingCodeActions`).
+    pub(in crate::workbench) fn unsupported_settings_code_actions(&self, editor: &crate::editor::OpenEditor, range: &Value) -> Option<(u64, Value)> {
+        if !self.has_unsupported_settings_code_actions(editor) {
+            return None;
+        }
+        let position = |line: &Value, column: &Value| (line.as_u64().unwrap_or_default() as usize, column.as_u64().unwrap_or_default() as usize);
+        let (start, end) = (position(&range["startLineNumber"], &range["startColumn"]), position(&range["endLineNumber"], &range["endColumn"]));
+        let markers = self.diagnostics.service.read(ReadOptions { owner: Some(OWNER), resource: Some(&editor.document().uri_string()), ..Default::default() });
+        let mut actions = Vec::new();
+        for marker in markers.iter().filter(|marker| marker.message == UNTRUSTED_SETTING_MESSAGE) {
+            // `Range.areIntersectingOrTouching`.
+            if (marker.end_line, marker.end_column) < start || end < (marker.start_line, marker.start_column) {
+                continue;
+            }
+            let diagnostic = json!({
+                "severity": WARNING,
+                "startLineNumber": marker.start_line,
+                "startColumn": marker.start_column,
+                "endLineNumber": marker.end_line,
+                "endColumn": marker.end_column,
+                "message": UNTRUSTED_SETTING_MESSAGE,
+            });
+            actions.push(json!({
+                "title": "Manage Workspace Trust",
+                "command": { "id": "workbench.trust.manage", "title": "Manage Workspace Trust" },
+                "diagnostics": [diagnostic],
+                "kind": "quickfix",
+            }));
+        }
+        Some((UNSUPPORTED_SETTINGS_PROVIDER, json!({ "actions": actions })))
     }
 }
 
@@ -113,9 +156,9 @@ fn profile_file(settings: &Settings, path: &Path) -> ProfileFile {
     }
 }
 
-/// `generateMarkerData`; `policy` holds the values set by system policy. shortcut: no untrusted-workspace markers
-/// until workspace trust reaches the settings files; remote windows are removed.
-pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_file: bool, registry: &Registry, policy: &ConfigurationModel, profile_file: &ProfileFile) -> Vec<Value> {
+/// `generateMarkerData`; `policy` holds the values set by system policy. The port has no remote windows, so no
+/// remote markers.
+pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_file: bool, trusted: bool, registry: &Registry, policy: &ConfigurationModel, profile_file: &ProfileFile) -> Vec<Value> {
     let mut markers = Vec::new();
     for setting in parse_settings(text, in_workspace_file) {
         if is_override_key(&setting.key) {
@@ -185,6 +228,16 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
                 "This setting cannot be applied in this workspace. It will be applied when you open the containing workspace folder directly.",
                 true,
             ));
+        }
+        if matches!(target, Target::Workspace | Target::WorkspaceFolder) && !trusted && property.restricted {
+            markers.push(json!({
+                "severity": WARNING,
+                "startLineNumber": setting.range[0],
+                "startColumn": setting.range[1],
+                "endLineNumber": setting.range[2],
+                "endColumn": setting.range[3],
+                "message": UNTRUSTED_SETTING_MESSAGE,
+            }));
         }
     }
     markers

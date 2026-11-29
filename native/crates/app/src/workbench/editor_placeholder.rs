@@ -15,7 +15,10 @@ impl Workbench {
     pub(super) fn editor_placeholder(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let editor = self.editors.active().expect("drawn for the active editor");
         let error = editor.document().open_error.clone().expect("drawn for an editor with an open error");
+        // A search editor's read error is no EditorOpenError: the generic actions, not Create File.
+        let search_editor = editor.document().scheme == super::search_editor_view::SEARCH_EDITOR_SCHEME;
         let (icon, color, label, buttons): (&str, &str, String, &[&'static str]) = match error {
+            OpenError::NotFound if search_editor => ("error", "editorError.foreground", "The editor could not be opened because the file was not found.".into(), &["Try Again", "Show Logs"]),
             OpenError::Binary(_) => ("warning", "editorWarning.foreground", "The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding.".into(), &["Open Anyway"]),
             OpenError::TooLarge(size) => (
                 "warning",
@@ -84,6 +87,12 @@ impl Workbench {
     pub(super) fn run_placeholder_action(&mut self, label: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let (error, scheme, path, uri) = (editor.document().open_error.clone(), editor.document().scheme.clone(), editor.document().path.clone(), editor.document().uri());
+        if scheme == super::search_editor_view::SEARCH_EDITOR_SCHEME {
+            return match label {
+                "Try Again" => self.reopen_search_editor_file(&path, cx),
+                _ => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
+            };
+        }
         match (error, label) {
             // binaryFileEditor.ts `openInternal`: the Open With picker; its text editor reopens the file as text.
             (Some(OpenError::Binary(_)), _) => self.show_open_with_picker(uri, super::custom_editors::TEXT_EDITOR_ID.into(), false, true, window, cx),
