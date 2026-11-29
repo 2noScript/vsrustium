@@ -452,7 +452,7 @@ impl OpenEditor {
     }
 
     /// The typed text replaces `ranges`, one per selection; spaces and other text group into undo steps as upstream does.
-    fn type_into(&mut self, text: &str, ranges: Vec<(Position, Position)>, kind: &'static str) -> Option<ContentChanged> {
+    pub(super) fn type_into(&mut self, text: &str, ranges: Vec<(Position, Position)>, kind: &'static str) -> Option<ContentChanged> {
         let text = normalize_line_breaks(text);
         let last_kind = self.text_model().history.last_kind;
         let typing = match text.as_str() {
@@ -481,7 +481,7 @@ impl OpenEditor {
         if ch == '\n' {
             return self.enter(auto).into_iter().collect();
         }
-        if let Some(changes) = self.auto_indent_type(ch, auto).or_else(|| self.auto_closing_open_type(ch, auto)) {
+        if let Some(changes) = self.auto_indent_type(ch, auto).or_else(|| self.auto_closing_overtype(ch, auto)).or_else(|| self.auto_closing_open_type(ch, auto)) {
             return changes;
         }
         let text = ch.to_string();

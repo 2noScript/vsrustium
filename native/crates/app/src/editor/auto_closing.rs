@@ -53,12 +53,14 @@ pub struct Options<'a> {
     pub brackets: AutoClose,
     pub quotes: AutoClose,
     pub comments: AutoClose,
+    /// `editor.autoClosingOvertype`: "always", "auto" or "never".
+    pub overtype: &'a str,
     pub word_separators: &'a str,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options { brackets: AutoClose::LanguageDefined, quotes: AutoClose::LanguageDefined, comments: AutoClose::LanguageDefined, word_separators: DEFAULT_WORD_SEPARATORS }
+        Options { brackets: AutoClose::LanguageDefined, quotes: AutoClose::LanguageDefined, comments: AutoClose::LanguageDefined, overtype: "auto", word_separators: DEFAULT_WORD_SEPARATORS }
     }
 }
 
@@ -167,6 +169,39 @@ impl AutoClosedAction {
 }
 
 impl OpenEditor {
+    /// `AutoClosingOvertypeOperation`: typing the close char that sits after every empty cursor types over it.
+    pub(super) fn auto_closing_overtype(&mut self, ch: char, auto: AutoIndent) -> Option<Vec<ContentChanged>> {
+        if !self.is_auto_closing_overtype(ch, auto) {
+            return None;
+        }
+        let ranges = self.selections.iter().map(|selection| (selection.head, Position::new(selection.head.line, selection.head.column + 1))).collect();
+        Some(self.type_into(&ch.to_string(), ranges, "type").into_iter().collect())
+    }
+
+    /// `isAutoClosingOvertype`.
+    fn is_auto_closing_overtype(&self, ch: char, auto: AutoIndent) -> bool {
+        let overtype = auto.closing.overtype;
+        if overtype == "never" {
+            return false;
+        }
+        let document = self.document();
+        let Some(rules) = auto.languages.rules(&document.language_id) else { return false };
+        let closes_single_char = |pair: &Pair| pair.open.chars().count() == 1 && pair.close.chars().eq([ch]);
+        if !rules.character_pairs.pairs.iter().any(closes_single_char) {
+            return false;
+        }
+        self.selections.iter().all(|selection| {
+            let position = selection.head;
+            let text: Vec<char> = document.lines[position.line].chars().collect();
+            // `beforeCharacter` is read only from upstream's 1-based column 3 on.
+            let after_backslash = position.column > 1 && text[position.column - 1] == '\\';
+            selection.is_empty()
+                && text.get(position.column) == Some(&ch)
+                && !(after_backslash && is_quote(ch))
+                && (overtype != "auto" || self.auto_closed.iter().any(|action| action.characters.iter().any(|&(start, _)| start == position)))
+        })
+    }
+
     /// `AutoClosingOpenCharTypeOperation`: typing the last char of an auto-closing pair's open at every cursor also
     /// inserts the close after it.
     pub(super) fn auto_closing_open_type(&mut self, ch: char, auto: AutoIndent) -> Option<Vec<ContentChanged>> {
