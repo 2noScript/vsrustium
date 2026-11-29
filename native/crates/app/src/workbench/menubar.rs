@@ -7,8 +7,11 @@ mod tests;
 use std::collections::BTreeMap;
 
 use gpui::{Action, AnyWindowHandle, App, Context, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
+#[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, sel};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSApplication, NSMenuItem};
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
 use serde_json::{Value, json};
 
@@ -169,6 +172,7 @@ impl Workbench {
         cx.bind_keys(key_equivalents);
         cx.set_menus(menus);
         // AppKit retitles the app menu's first "Preferences" item to "Settings…" on a later main-queue turn.
+        #[cfg(target_os = "macos")]
         cx.spawn(async |_, _| fix_up_app_kit_menus()).detach();
         self.installed_menubar = Some(menubar);
     }
@@ -326,6 +330,7 @@ fn action_item<A: Action + Clone>(label: String, action: A, os_action: Option<Os
 }
 
 /// What GPUI's menus cannot express, set on the AppKit menus gpui_macos `create_menu_bar` built.
+#[cfg(target_os = "macos")]
 fn fix_up_app_kit_menus() {
     // Test threads have no AppKit menus.
     let Some(mtm) = MainThreadMarker::new() else { return };

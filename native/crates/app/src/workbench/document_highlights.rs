@@ -41,7 +41,7 @@ impl Workbench {
                 return Outcome::error("Illegal argument");
             };
             let request = workbench.occurrences_at_position(editor, position.clone());
-            let textual = textual_highlights(editor, position);
+            let textual = textual_highlights(editor, &workbench.languages, position);
             let (sender, receiver) = oneshot::channel();
             cx.spawn(async move |_, _| {
                 let answer = match request {
@@ -191,11 +191,12 @@ impl Workbench {
 }
 
 /// textualHighlightProvider.ts: the whole-word occurrences of the word at a 1-based UTF-16 position, kind Text.
-fn textual_highlights(editor: &OpenEditor, position: &Value) -> Vec<Value> {
-    let lines = &editor.document().lines;
+fn textual_highlights(editor: &OpenEditor, languages: &crate::languages::Languages, position: &Value) -> Vec<Value> {
+    let document = editor.document();
+    let lines = &document.lines;
     let line = (position["lineNumber"].as_u64().unwrap_or(1) as usize).saturating_sub(1).min(lines.len() - 1);
     let column = char_column(&lines[line], (position["column"].as_u64().unwrap_or(1) as usize).saturating_sub(1));
-    let Some(word) = crate::editor::word_at(&lines[line], column) else { return Vec::new() };
+    let Some(word) = document.word_at(languages, line, column) else { return Vec::new() };
     let word: String = lines[line].chars().skip(word.start).take(word.len()).collect();
     let mut highlights = Vec::new();
     for (line, columns) in crate::editor::word_occurrences(lines, &word) {

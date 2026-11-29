@@ -50,6 +50,9 @@ impl Target {
 pub struct OpenOptions {
     pub open_external: bool,
     pub allow_commands: bool,
+    /// A link in workspace content (an editor's links, a webview): command links need workspace trust, web links
+    /// skip the trusted domains prompt in a trusted workspace.
+    pub from_workspace: bool,
     pub contributed_openers: ContributedOpeners,
 }
 
@@ -151,7 +154,7 @@ async fn open(workbench: &WeakEntity<Workbench>, target: Target, options: OpenOp
     if contributed && open_with_contributed_openers(workbench, &href, &uri, &options.contributed_openers, cx).await {
         return true;
     }
-    if !validate(workbench, &target, &uri, cx).await {
+    if !validate(workbench, &target, &uri, &options, cx).await {
         return false;
     }
     if !options.open_external && open_folder_link(workbench, &uri, cx) {
@@ -264,11 +267,23 @@ pub(super) fn extract_selection(uri: Uri) -> (Option<Value>, Uri) {
     (Some(selection), uri)
 }
 
-/// trustedDomainsValidator.ts `validateLink`: a web link outside the trusted domains asks first.
-// shortcut: no `fromWorkspace` callers yet, so neither the command link trust request nor
-// `workbench.trustedDomains.promptInTrustedWorkspace` applies; upgrade with markdown hovers in the editor.
-async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri, cx: &mut AsyncWindowContext) -> bool {
+/// trustedDomainsValidator.ts `validateLink`: a command link from the workspace asks for workspace trust, a web link
+/// outside the trusted domains asks first.
+async fn validate(workbench: &WeakEntity<Workbench>, target: &Target, uri: &Uri, options: &OpenOptions, cx: &mut AsyncWindowContext) -> bool {
+    if uri.scheme == "command" && options.allow_commands && options.from_workspace {
+        let message = json!({ "message": "Running a command from a link requires trusting this workspace." });
+        let Ok(trust) = workbench.update_in(cx, |workbench, window, cx| workbench.request_workspace_trust(&message, window, cx)) else { return false };
+        let answer = match trust {
+            Outcome::Ready(answer) => answer,
+            Outcome::Pending(answer) => answer.await.unwrap_or(Ok(Value::Null)),
+        };
+        return answer == Ok(json!(true));
+    }
     if uri.scheme != "http" && uri.scheme != "https" {
+        return true;
+    }
+    let Ok(skip_prompt) = workbench.update(cx, |workbench, _| options.from_workspace && workbench.workspace_trust.is_trusted() && workbench.setting("workbench.trustedDomains.promptInTrustedWorkspace") != json!(true)) else { return false };
+    if skip_prompt {
         return true;
     }
     let Ok(trusted) = workbench.update(cx, |workbench, _| workbench.trusted_domains()) else { return false };
@@ -570,5 +585,37 @@ mod tests {
         assert_eq!(requested(None, json!({ "localhost:3000": "a" })), "a");
         assert_eq!(requested(None, json!({ "localhost:*": "default" })), "default");
         assert_eq!(requested(None, json!({ "example.com": "a", "localhost:3000": "missing" })), "none");
+    }
+
+    // trustedDomainsValidator.test.ts: a workspace command link asks for trust, a trusted workspace skips the domain prompt.
+    #[gpui::test]
+    fn a_workspace_link_follows_workspace_trust(cx: &mut gpui::TestAppContext) {
+        use std::sync::{Arc, Mutex};
+
+        use crate::workspace_trust::{Startup, WorkspaceTrust};
+
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            let mut storage = storage::Storage::in_memory();
+            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+            workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
+            workbench
+        });
+        let mut open = |link: &str, from_workspace: bool, button: Option<usize>| {
+            let options = OpenOptions { allow_commands: true, from_workspace, ..OpenOptions::default() };
+            let mut opened = workbench.update_in(cx, |workbench, window, cx| workbench.open_link(Target::Text(link.into()), options, window, cx));
+            cx.run_until_parked();
+            if let Some(button) = button {
+                workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
+                cx.run_until_parked();
+            }
+            opened.try_recv().unwrap().unwrap().unwrap()
+        };
+        assert_eq!(open("command:noop", true, Some(2)), json!(false), "refused trust");
+        assert_eq!(open("command:noop", true, Some(0)), json!(true), "granted trust");
+        assert_eq!(open("https://example.com", true, None), json!(true), "trusted workspace link");
+        assert_eq!(open("https://example.com", false, None), json!(false), "the domain prompt refuses in tests");
     }
 }

@@ -363,6 +363,9 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let lines = editor.document().lines.clone();
         let head = editor.selection().head;
+        // `getDefaultRange`: the word part before the cursor.
+        let word_start = editor.document().word_at(&self.languages, head.line, head.column).map_or(head.column, |word| word.start);
+        let default_range = (Position::new(head.line, word_start), head);
         let mut items = Vec::new();
         let mut list_ids = Vec::new();
         for (handle, list) in &lists {
@@ -374,7 +377,7 @@ impl Workbench {
                 if completion["isInlineEdit"] == json!(true) {
                     continue;
                 }
-                if let Some(item) = completion_item(&lines, head, editor.document().indentation, *handle, pid, completion) {
+                if let Some(item) = completion_item(&lines, default_range, editor.document().indentation, *handle, pid, completion) {
                     items.push(Item { forward_stable, suppress_suggestions, ..item });
                 }
             }
@@ -855,8 +858,8 @@ fn next_word(text: &str) -> String {
     text[..until].to_owned()
 }
 
-/// One `InlineCompletion` DTO: its range (or the word before the cursor, `getDefaultRange`) and insert text.
-fn completion_item(lines: &[String], head: Position, indentation: crate::editor::Indentation, handle: u64, pid: u64, completion: &Value) -> Option<Item> {
+/// One `InlineCompletion` DTO: its range (or the request's `defaultReplaceRange`) and insert text.
+fn completion_item(lines: &[String], default_range: (Position, Position), indentation: crate::editor::Indentation, handle: u64, pid: u64, completion: &Value) -> Option<Item> {
     let (text, snippet) = match &completion["insertText"] {
         Value::String(text) => (text.clone(), None),
         // `snippet.toString()`: the placeholders' text, unresolved variables empty.
@@ -878,11 +881,7 @@ fn completion_item(lines: &[String], head: Position, indentation: crate::editor:
     let range = &completion["range"];
     let (start, end) = match range.is_object() {
         true => positions(range),
-        // `getDefaultRange`: the word part before the cursor.
-        false => {
-            let start = crate::editor::word_at(&lines[head.line], head.column).filter(|word| word.start < head.column).map_or(head.column, |word| word.start);
-            (Position::new(head.line, start), head)
-        }
+        false => default_range,
     };
     let mut additional_edits = Vec::new();
     for edit in completion["additionalTextEdits"].as_array().into_iter().flatten() {

@@ -1,12 +1,16 @@
 //! platform/meteredConnection on macOS: whether the OS reports the network path as metered, the native side of
 //! meteredConnection.ts `getIsBrowserConnectionMetered`, and the `network.meteredConnection` setting over it.
 
+#[cfg(target_os = "macos")]
 use std::ffi::c_void;
+#[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 
+#[cfg(target_os = "macos")]
 use block2::RcBlock;
 use futures::channel::mpsc::UnboundedSender;
 
+#[cfg(target_os = "macos")]
 #[link(name = "Network", kind = "framework")]
 unsafe extern "C" {
     fn nw_path_monitor_create() -> *mut c_void;
@@ -17,15 +21,18 @@ unsafe extern "C" {
     fn nw_path_is_constrained(path: *mut c_void) -> bool;
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     static _dispatch_main_q: c_void;
 }
 
+#[cfg(target_os = "macos")]
 static UPDATES: OnceLock<UnboundedSender<bool>> = OnceLock::new();
 
 /// Sends whether the current path is metered, first when the monitor starts, then on every path change.
 /// Chromium's `navigator.connection` on macOS reports neither `metered` nor `saveData`; the OS knows a path is
 /// metered when it is expensive (cellular, a personal hotspot) or constrained (Low Data Mode).
+#[cfg(target_os = "macos")]
 pub fn watch(updates: UnboundedSender<bool>) {
     if UPDATES.set(updates).is_err() {
         return;
@@ -44,6 +51,10 @@ pub fn watch(updates: UnboundedSender<bool>) {
         nw_path_monitor_start(monitor);
     }
 }
+
+/// Chromium's `navigator.connection` on Linux reports no metered state either; the setting alone decides.
+#[cfg(target_os = "linux")]
+pub fn watch(_updates: UnboundedSender<bool>) {}
 
 /// `AbstractMeteredConnectionService`: `on` always, `off` never, `auto` (or any other value) the OS state.
 pub fn is_metered(setting: Option<&str>, os_metered: bool) -> bool {

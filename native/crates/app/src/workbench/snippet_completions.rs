@@ -30,6 +30,8 @@ struct FileSource {
     source: SnippetSource,
     default_scopes: Option<Vec<String>>,
     extension: Option<(String, PathBuf)>,
+    /// `badVariableUse`, logged for an extension's file with bogus variables when developing extensions.
+    bogus_warning: Option<String>,
 }
 
 impl Workbench {
@@ -117,7 +119,8 @@ impl Workbench {
             for error in add_extension_snippet_files(&mut locations, name, &extension.location, contributions, |language| self.languages.is_registered(language)) {
                 eprintln!("[{}]: {error}", extension.id);
             }
-            sources.extend(locations.into_iter().map(|file| FileSource { location: file.location, source: SnippetSource::Extension, default_scopes: file.default_scopes, extension: Some((label.clone(), extension.location.clone())) }));
+            let bogus_warning = self.extension_development.then(|| format!("[{}]: One or more snippets from the extension '{name}' very likely confuse snippet-variables and snippet-placeholders (see https://code.visualstudio.com/docs/editor/userdefinedsnippets#_snippet-syntax for more details)", extension.id));
+            sources.extend(locations.into_iter().map(|file| FileSource { location: file.location, source: SnippetSource::Extension, default_scopes: file.default_scopes, extension: Some((label.clone(), extension.location.clone())), bogus_warning: bogus_warning.clone() }));
         }
         let user_folder = self.settings.lock().unwrap().user_home().join("snippets");
         sources.extend(folder_sources(&user_folder, SnippetSource::User));
@@ -140,6 +143,11 @@ impl Workbench {
             let Ok(text) = std::fs::read_to_string(&source.location) else { continue };
             let extension = source.extension.as_ref().map(|(label, root)| (label.as_str(), root.as_path()));
             let file = SnippetFile::parse(source.source, &source.location, source.default_scopes, extension, &text);
+            if let Some(warning) = &source.bogus_warning
+                && file.data.iter().any(Snippet::is_bogus)
+            {
+                eprintln!("{warning}");
+            }
             files.push((source.location, modified, file));
         }
         self.snippet_files.files = files;
@@ -170,8 +178,7 @@ impl Workbench {
         let path = (editor.document().scheme == "file").then(|| editor.document().path.to_string_lossy().into_owned());
         let snippets = filter_and_sort_snippets(bucket, path.as_deref(), SnippetGetOptions::default(), &ignored, &usages);
         let pairs = self.languages.rules(&language).map(|rules| rules.auto_closing_pairs.clone()).unwrap_or_default();
-        let text = &editor.document().lines[head.line];
-        let mut list = snippet_completions(text, head.line, head.column, trigger_character, &pairs, &snippets);
+        let mut list = snippet_completions(&editor.document(), &self.languages, head.line, head.column, trigger_character, &pairs, &snippets);
         for item in list["b"].as_array_mut().into_iter().flatten() {
             let index = item["x"].take().as_u64().unwrap_or(0) as usize;
             item["d"] = resolve_snippet_completion(snippets[index])["d"].take();
@@ -185,7 +192,7 @@ fn folder_sources(folder: &Path, source: SnippetSource) -> Vec<FileSource> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut paths: Vec<PathBuf> = entries.filter_map(|entry| entry.ok()).map(|entry| entry.path()).collect();
     paths.sort();
-    paths.iter().filter_map(|path| folder_snippet_file(path, source)).map(|file| FileSource { location: file.location, source, default_scopes: file.default_scopes, extension: None }).collect()
+    paths.iter().filter_map(|path| folder_snippet_file(path, source)).map(|file| FileSource { location: file.location, source, default_scopes: file.default_scopes, extension: None, bogus_warning: None }).collect()
 }
 
 /// `_getLanguageIdAtPosition`: the embedded language at the cursor when it is a known one, else the model's.

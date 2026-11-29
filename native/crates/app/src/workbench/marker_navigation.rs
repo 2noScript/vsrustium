@@ -10,7 +10,8 @@ use super::Workbench;
 use super::hover::HoverOptions;
 use crate::commands::Outcome;
 use crate::editor::marker_decorations::validate;
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, utf16_column, visible_column, word_at};
+use crate::editor::{LINE_HEIGHT, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, visible_column};
+use crate::languages::Languages;
 use crate::markers::{ERROR, INFO, Marker, MarkerService, ReadOptions, WARNING};
 
 /// zoneWidget.ts: the arrow is a third of a line high, the frame `frameWidth` 1.
@@ -62,7 +63,7 @@ impl MarkerList {
 
     /// `_initIdx`: in the model's resource, the marker at or after `position` (an empty marker spans its word);
     /// in another resource, the first marker of the resource after it, or the last one before it going back.
-    fn init_index(&mut self, forward: bool, resource: &str, lines: &[String], position: MarkerPosition) {
+    fn init_index(&mut self, forward: bool, resource: &str, document: &TextDocument, languages: &Languages, position: MarkerPosition) {
         let count = self.markers.len();
         let next = match self.markers.iter().position(|marker| marker.resource == resource) {
             None => {
@@ -75,7 +76,7 @@ impl MarkerList {
                     if marker.resource != resource {
                         break;
                     }
-                    let (start, end) = word_range(marker, lines);
+                    let (start, end) = word_range(marker, document, languages);
                     if contains((start, end), position) || position <= start {
                         found = Some((index, !contains((start, end), position)));
                         break;
@@ -95,14 +96,14 @@ impl MarkerList {
     }
 
     /// `move`: whether the selected marker changed.
-    fn move_to(&mut self, forward: bool, resource: &str, lines: &[String], position: MarkerPosition) -> bool {
+    fn move_to(&mut self, forward: bool, resource: &str, document: &TextDocument, languages: &Languages, position: MarkerPosition) -> bool {
         let count = self.markers.len();
         if count == 0 {
             return false;
         }
         let old = self.next;
         match self.next {
-            None => self.init_index(forward, resource, lines, position),
+            None => self.init_index(forward, resource, document, languages, position),
             Some(index) if forward => self.next = Some((index + 1) % count),
             Some(index) => self.next = Some((index + count - 1) % count),
         }
@@ -127,14 +128,15 @@ fn contains((start, end): (MarkerPosition, MarkerPosition), position: MarkerPosi
 }
 
 /// An empty marker's range grows to `getWordAtPosition` of its start.
-fn word_range(marker: &Marker, lines: &[String]) -> (MarkerPosition, MarkerPosition) {
+fn word_range(marker: &Marker, document: &TextDocument, languages: &Languages) -> (MarkerPosition, MarkerPosition) {
+    let lines = &document.lines;
     let (start, end) = range_of(marker);
     if start != end {
         return (start, end);
     }
     let Some(line) = lines.get(start.0 - 1) else { return (start, end) };
     let column = validate(lines, start.0, start.1).column;
-    match word_at(line, column) {
+    match document.word_at(languages, start.0 - 1, column) {
         Some(word) => ((start.0, utf16_column(line, word.start) + 1), (start.0, utf16_column(line, word.end) + 1)),
         None => (start, end),
     }
@@ -199,13 +201,13 @@ impl Workbench {
             let mut list = MarkerList::new(filter, &self.diagnostics.service, by_position);
             let editor = self.editors.active().expect("checked above");
             if reuse_position {
-                list.move_to(true, &resource, &editor.document().lines, position);
+                list.move_to(true, &resource, &editor.document(), &self.languages, position);
             }
             self.marker_navigation.session = Some(Session { list, model_id, widget: None });
         }
         let editor = self.editors.active().expect("checked above");
         let session = self.marker_navigation.session.as_mut().expect("created above");
-        session.list.move_to(forward, &resource, &editor.document().lines, position);
+        session.list.move_to(forward, &resource, &editor.document(), &self.languages, position);
         let Some((marker, index, total)) = session.list.selected() else { return cx.notify() };
         if marker.resource == resource {
             return self.show_at_marker(marker, index, total, window, cx);
@@ -242,7 +244,7 @@ impl Workbench {
         let editor = self.editors.active().expect("checked above");
         let session = self.marker_navigation.session.as_mut().expect("created above");
         session.list.next = None;
-        session.list.move_to(true, &resource, &editor.document().lines, (marker.start_line, marker.start_column));
+        session.list.move_to(true, &resource, &editor.document(), &self.languages, (marker.start_line, marker.start_column));
         if let Some((marker, index, total)) = session.list.selected() {
             self.show_at_marker(marker, index, total, window, cx);
         }
@@ -619,24 +621,25 @@ mod tests {
         service
     }
 
-    fn lines() -> Vec<String> {
-        (0..20).map(|_| "let value = 1;".to_string()).collect()
+    fn document() -> TextDocument {
+        let text = vec!["let value = 1;"; 20].join("\n");
+        TextDocument::untitled(std::path::Path::new("Untitled-1"), &text, Some("plaintext"), &Languages::new(&[]), &crate::default_settings().lock().unwrap())
     }
 
     #[test]
     fn moves_from_the_cursor_and_wraps() {
         let service = service(&[("file:///a", ERROR, [2, 1, 2, 4]), ("file:///a", WARNING, [5, 1, 5, 4]), ("file:///a", INFO, [9, 1, 9, 4])]);
         let mut list = MarkerList::new(Some("file:///a".into()), &service, true);
-        assert!(list.move_to(true, "file:///a", &lines(), (3, 1)));
+        assert!(list.move_to(true, "file:///a", &document(), &Languages::new(&[]), (3, 1)));
         assert_eq!(list.selected().map(|(marker, index, total)| (marker.start_line, index, total)), Some((5, 2, 3)));
-        list.move_to(true, "file:///a", &lines(), (3, 1));
-        list.move_to(true, "file:///a", &lines(), (3, 1));
+        list.move_to(true, "file:///a", &document(), &Languages::new(&[]), (3, 1));
+        list.move_to(true, "file:///a", &document(), &Languages::new(&[]), (3, 1));
         assert_eq!(list.selected().map(|(marker, ..)| marker.start_line), Some(2));
         list.next = None;
-        list.move_to(false, "file:///a", &lines(), (3, 1));
+        list.move_to(false, "file:///a", &document(), &Languages::new(&[]), (3, 1));
         assert_eq!(list.selected().map(|(marker, ..)| marker.start_line), Some(2));
         list.next = None;
-        list.move_to(false, "file:///a", &lines(), (12, 1));
+        list.move_to(false, "file:///a", &document(), &Languages::new(&[]), (12, 1));
         assert_eq!(list.selected().map(|(marker, ..)| marker.start_line), Some(9));
     }
 
@@ -647,10 +650,10 @@ mod tests {
         assert_eq!(list.markers.iter().map(|marker| (marker.resource.as_str(), marker.start_line)).collect::<Vec<_>>(), [("file:///a", 5), ("file:///a", 1), ("file:///c", 1)]);
         let mut list = MarkerList::new(None, &service, true);
         assert_eq!(list.markers[0].start_line, 1);
-        list.move_to(true, "file:///b", &lines(), (1, 1));
+        list.move_to(true, "file:///b", &document(), &Languages::new(&[]), (1, 1));
         assert_eq!(list.selected().map(|(marker, ..)| marker.resource.clone()), Some("file:///c".to_string()));
         list.next = None;
-        list.move_to(false, "file:///b", &lines(), (1, 1));
+        list.move_to(false, "file:///b", &document(), &Languages::new(&[]), (1, 1));
         assert_eq!(list.selected().map(|(marker, index, _)| (marker.resource.clone(), index)), Some(("file:///a".to_string(), 2)));
         assert_eq!(list.find("file:///a", (5, 2)).map(|(_, index, _)| index), Some(2));
     }
@@ -660,7 +663,7 @@ mod tests {
         let service = service(&[("file:///a", ERROR, [1, 6, 1, 6])]);
         let mut list = MarkerList::new(Some("file:///a".into()), &service, true);
         // The cursor at the end of `value` is inside the word, so going back selects the marker itself.
-        list.move_to(false, "file:///a", &lines(), (1, 10));
+        list.move_to(false, "file:///a", &document(), &Languages::new(&[]), (1, 10));
         assert_eq!(list.selected().map(|(_, index, _)| index), Some(1));
     }
 }

@@ -10,7 +10,7 @@ use super::Workbench;
 use super::editor_message::{MessagePart, horizontal_in_page};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::{Outcome, error_value};
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, VerticalReveal, char_column, utf16_column, word_at};
+use crate::editor::{LINE_HEIGHT, OpenEditor, Position, VerticalReveal, char_column, utf16_column};
 use crate::host_sync::FileJob;
 use crate::input_box::InputBox;
 use crate::language_features::Candidate;
@@ -150,6 +150,7 @@ impl Workbench {
     fn resolve_rename_location(&self, editor: &OpenEditor, handles: &[u64], position: Position) -> impl Future<Output = Result<(Location, usize), ()>> + use<> {
         let uri = editor.document().uri();
         let lines = editor.document().lines.clone();
+        let word = editor.document().word_at(&self.languages, position.line, position.column);
         let supports_resolve: Vec<bool> = handles.iter().map(|handle| self.language_features.registration(*handle).is_some_and(|registration| registration.args.get(2) == Some(&json!(true)))).collect();
         let call = self.host.caller();
         let handles = handles.to_vec();
@@ -172,7 +173,7 @@ impl Workbench {
                 return Ok((Location { start, end, text: answer["text"].as_str().unwrap_or_default().to_owned(), reject_reason: None }, index));
             }
             let reject_reason = (!rejects.is_empty()).then(|| rejects.join("\n"));
-            let location = match word_at(&lines[position.line], position.column) {
+            let location = match word {
                 Some(word) => {
                     let text = lines[position.line].chars().skip(word.start).take(word.len()).collect();
                     Location { start: Position::new(position.line, word.start), end: Position::new(position.line, word.end), text, reject_reason }

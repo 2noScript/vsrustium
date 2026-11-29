@@ -19,9 +19,10 @@ use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
 use crate::editor::{
     CursorEdit, EditReason, OpenEditor, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
-    on_disk, selections_after, text_between, uri_string, word_at,
+    on_disk, selections_after, text_between, uri_string,
 };
 use crate::commands::Outcome;
+use crate::languages::Languages;
 use crate::host_sync::snapshot_id;
 
 /// The requests `host_request` answers; every other one stays with the session.
@@ -680,12 +681,12 @@ impl Workbench {
 
 /// `SnippetSession`: each template, with whitespace adjusted unless kept, replaces its range; the selections are
 /// each copy's first tab stop. The expanded templates come back in the order given.
-pub(super) fn snippet_edits(editor: &OpenEditor, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
+pub(super) fn snippet_edits(editor: &OpenEditor, languages: &Languages, snippets: &[(Position, Position, &str, bool)], clipboard: Option<&str>) -> (Vec<(Position, Position, String, bool)>, Vec<Selection>, Vec<SnippetText>) {
     let mut cursor_edits = Vec::new();
     let mut texts = Vec::new();
     for &(start, end, template, keep_whitespace) in snippets {
         let line_indent: String = editor.document().lines[start.line].chars().take(start.column).take_while(|c| *c == ' ' || *c == '\t').collect();
-        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| snippet_variable(name, editor, start, end, clipboard));
+        let snippet = expand_snippet(template, &line_indent, !keep_whitespace, editor.document().indentation, |name| snippet_variable(name, editor, languages, start, end, clipboard));
         let prefix = |chars: usize| snippet.text.chars().take(chars).collect::<String>();
         let selection = Selection { anchor: end_of(start, &prefix(snippet.selection.start)), head: end_of(start, &prefix(snippet.selection.end)) };
         cursor_edits.push(CursorEdit::new(vec![Replace::new(start, end, snippet.text.clone())], selection));
@@ -707,14 +708,14 @@ fn css_hex_alpha(color: &str) -> String {
 }
 
 /// snippetVariables.ts: the selection, model and file variables; the rest insert their default.
-fn snippet_variable(name: &str, editor: &OpenEditor, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
+fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, start: Position, end: Position, clipboard: Option<&str>) -> Option<String> {
     let lines = &editor.document().lines;
     let path = &editor.document().path;
     match name {
         "CLIPBOARD" => clipboard.map(str::to_owned),
         "SELECTION" | "TM_SELECTED_TEXT" => Some(text_between(lines, start, end)).filter(|text| !text.is_empty()),
         "TM_CURRENT_LINE" => Some(lines[end.line].clone()),
-        "TM_CURRENT_WORD" => word_at(&lines[end.line], end.column).map(|word| lines[end.line].chars().skip(word.start).take(word.len()).collect()),
+        "TM_CURRENT_WORD" => editor.document().word_at(languages, end.line, end.column).map(|word| lines[end.line].chars().skip(word.start).take(word.len()).collect()),
         "TM_LINE_INDEX" => Some(end.line.to_string()),
         "TM_LINE_NUMBER" => Some((end.line + 1).to_string()),
         "TM_FILENAME" => Some(editor.document().name()),

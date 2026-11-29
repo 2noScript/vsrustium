@@ -6,7 +6,7 @@ Rule for every milestone (Artur): a feature ships end to end and 1:1 with VS Cod
 
 Mouse cursors are part of the look (Artur): every element gets the cursor the reference CSS gives it (`rg 'cursor:' src/vs --glob '*.css'`): `pointer` on clickable items (activity bar, tabs, list rows, status bar items with a command, buttons, links), `text` over editor text and input fields, the resize cursors on sashes, `default` elsewhere. GPUI: `.cursor_pointer()`, `.cursor_text()`, `.cursor_ew_resize()` and the like on the element, never a window-wide cursor.
 
-Ledger today: 368 verified, 71 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
+Ledger today: 372 verified, 67 ported, 0 stub, 0 todo, 126 removed, 28 n/a (of 593 rows).
 
 ## Open work
 
@@ -17,11 +17,11 @@ Classes from the gap audit: 1 stale (prove with a named test, drop the comment),
 | section | open | owner |
 |---|---:|---|
 | [Decisions waiting on Artur](#decisions-waiting-on-artur) | 2 | Artur |
-| [Gap audit: editor](#gap-audit-editor) | 38 | branch `port-audit-editor` |
-| [Gap audit: views](#gap-audit-views) | 17 | branch `port-audit-views` |
-| [Gap audit: shell](#gap-audit-shell) | 30 | branch `port-audit-shell` |
-| [Gap audit: platform](#gap-audit-platform) | 10 | branch `port-audit-platform` |
-| [Linux](#linux) | 0 | branch `port-linux` (milestone 23) |
+| [Gap audit: editor](#gap-audit-editor) | 41 | branch `port-audit-editor` |
+| [Gap audit: views](#gap-audit-views) | 18 | branch `port-audit-views` |
+| [Gap audit: shell](#gap-audit-shell) | 27 | branch `port-audit-shell` |
+| [Gap audit: platform](#gap-audit-platform) | 7 | branch `port-audit-platform` |
+| [Linux](#linux) | 18 | branch `port-linux` (milestone 23) |
 | [Later](#later) | 8 | manager |
 
 ### Decisions waiting on Artur
@@ -49,7 +49,9 @@ Inputs at 5e5b1b0a915. Scheduling items (manager's rule): accepted as "Schedulin
 | linked_editing.rs:274 | empty range 1px | editor/contrib/linkedEditing | 3 | S |
 | semantic_tokens.rs:87, :89, :136 | per-model tokens (M); reset on language change (S); setting vs theme split (S) | semanticTokens | 3 | M |
 | brackets.rs:423 | unclosed pair range | editor/contrib/bracketMatching | 3 | M |
-| `word_at` callers: suggest_controller.rs, snippets.rs, goto_definition_link.rs, marker_decorations.rs, goto_symbol.rs | `model.getWordAtPosition` takes the language's `wordPattern` through `getWordAtText`; the port matches `DEFAULT_WORD_REGEXP` | editor/common | 3 | M |
+| edit.rs:348 | the word highlighter seeds with `DEFAULT_WORD_REGEXP`, not the language's `wordPattern` (`OpenEditor` has no `Languages`) | editor/contrib/wordHighlighter | 3 | S |
+| folding.rs:302 | Oniguruma rejects the JS class `[\w-?]` of css `wordPattern`; the language falls back to `DEFAULT_WORD_REGEXP` | editor/common | 3 | S |
+| inline_completions.rs:368 | `getDefaultRange` ends at the line's max column; the port's ends at the cursor | editor/contrib/inlineCompletions | 3 | S |
 | find/controller.rs:101 | model EOL in the seed string | editor/contrib/find | 3 | S |
 | edit.rs:795 | pushEOL on the undo stack | editor/common, platform/undoRedo | 3 | M |
 | unchanged_regions.rs:170 | regions tracked through edits | diff editor | 3 | M |
@@ -110,10 +112,7 @@ Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays
 | contributes.menus | about 38 unmapped ids: debug/*, terminal/*, testing/*, scm/repository*, scm/artifact*, viewContainer/title, webview/context, extension/context, editor/title/run, modalEditor/editorTitle, notebook/cell/execute, notebook/kernelSource, mergeEditor/result/title, comments peek, issue/reporter; chat/*, agents/*, ports/*, statusBar/remoteIndicator class 4; touchBar class 2 | workbench/services/actions | 3 | L |
 | view_locations.rs:523 | extension containers take no added views, hidden state keyed by Explorer | workbench/services/views | 3 | M |
 | workspace_editing.rs:243, :379 | window reopens in place (L); (S) | workbench/services/workspaces | 3 | L |
-| opener.rs:268 | fromWorkspace | workbench/contrib/url | 3 | S |
 | side-by-side editor | editor type for custom editors and media, copied/reopened opens as primary, host sees primary only | workbench/services/preferences | 3 | M |
-| actions.rs:277, :287 | small | MainThreadEditorTabs | 3 | S |
-| command_line.rs:159, :197 | small | | 3 | S |
 | workspace_actions.rs:129 | small | | 3 | S |
 | relauncher.rs:49 | small | | 3 | S |
 | scroll_locking.rs:21 | small | | 3 | S |
@@ -134,7 +133,6 @@ Class 2, accepted: webview_panels.rs:276 and the notebook webview under overlays
 | terminal_editor.rs:249 | panel terminal persistence | | 3 | L |
 | extension_editor.rs:485 | feature tables | | 3 | L |
 | proxy_auth.rs:48 | proxy login dialog | | 3 | L |
-| welcome_page.rs, walkthrough_part.rs | tests for bold/italic/code runs (422615446e4) and h4 uppercase (f65b6c41a04) go through the rendered path, fail without the call | welcomeGettingStarted, welcomeWalkthrough | 1 | S |
 | language_status.rs | hover 4 px wider; no background under the hovered item | languageStatus | 3 | S |
 
 Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs:928, search_editor_view.rs:436 (dotted borders); context_menu.rs:406, quick_input_view.rs:420 (transforms); middle_scroll.rs:77 (all-scroll cursor); dialog_view.rs:285; settings_editor_view.rs:1451; search_editor_view.rs:487 (screen reader alert); localization.rs:260. Class 4: editor_group_watermark.rs:69 (chat); workspace_trust_view.rs:53 (branding); release_notes.rs:5 (GitHub release feed).
@@ -146,12 +144,9 @@ Class 2 (done on `port-audit-shell-wip`): workbench.rs:1695, quick_input_view.rs
 | exthost/session.rs:755 | generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe | seam/rpc | 3 | L |
 | config/workspace.rs:101 | folders of non-file schemes, with the `notSupportedInWorkspace` message for a dependency disabled by a virtual workspace | platform/workspace, MainThreadExtensionService | 3 | L |
 | config/json_schema.rs:13 | schema registries of installed extensions | platform/jsonschemas | 3 | L |
-| host_sync.rs:179 | notebook cells: only rendered ones | MainThreadTextEditors | 3 | M |
+| host_sync.rs:179 | notebook cells: only the ones a ListView template holds (rowCache.ts keeps a released template's model, listView.ts `render` order; markup cells only after edit mode) | MainThreadTextEditors | 3 | L |
 | nls.rs:29 | per-module messages: 353 English strings have more than one German translation; needs (module, key) per call from a build-time source map, no heuristic (manager), last | workbench/services/localization | 3 | L |
-| settings_editor.rs:935 | `@lang:` value | workbench/contrib/preferences | 3 | M |
-| webview.rs:398 | non-file resources | workbench/contrib/webview | 3 | M |
-| output.rs:265 | logger group and `when` | workbench/services/output | 3 | M |
-| snippets.rs:29 | SnippetBodyInsights | workbench/contrib/snippets | 3 | M |
+| webview.rs:398 | non-file resources: `localResourceRoots` as URIs, the scheme handler answers from the provider's `$readFile` | workbench/contrib/webview | 3 | L |
 | output/filter.rs:100 | hidden areas: last, after the editor audit lands hidden areas; report if it never does | workbench/contrib/output | 3 | M |
 
 ### Linux
@@ -160,6 +155,24 @@ Gaps of the Linux build (roadmap milestone 23): a macOS feature the Linux build 
 
 | where | gap | Linux shows now | size |
 |---|---|---|---|
+| app/src/webview/linux.rs:14 | webviews through WebKitGTK (wry): webview panels and views, editor insets, notebook outputs, extension details, release notes | no webview: `supported()` is false and each webview surface stays empty | L |
+| exthost/src/main_thread_secret_state.rs:46 | secrets in the Secret Service (libsecret) | secrets kept in memory, lost on quit | M |
+| app/src/clipboard.rs:97 | clipboard file lists, HTML and other custom formats, the find text | text only; the other formats read empty | M |
+| app/src/workbench/themes.rs:47 | host color scheme and high contrast from the xdg-desktop-portal Settings | always light, never high contrast | S |
+| app/src/dialog.rs:63 | native message box (GTK) | the custom workbench dialog | M |
+| app/src/system_wide_keybindings/linux.rs:20 | system-wide keybindings (xdg-desktop-portal GlobalShortcuts, X11 grabs) | registration fails | M |
+| app/src/power/linux.rs:8 | powerMonitor: idle time, lock state, battery, sleep and resume events, power save blockers (logind) | idle 0, never locked, on AC, no events, blockers return an id but hold nothing | M |
+| app/src/accessibility_signals.rs:119 | accessibility signal sounds | no sound, an error in the log | S |
+| app/src/metered_connection.rs:57 | metered connection (NetworkManager) | never metered | S |
+| app/src/keyboard_layout/linux.rs:8 | keyboard layout info and raw mapping (xkbcommon) | empty layout, US scan code fallback | M |
+| app/src/workbench/host.rs:330 | always on top | the commands do nothing, the context key stays false | S |
+| app/src/workbench/accessibility.rs:531 | screen reader and reduced motion detection (AT-SPI, portal) | never on | S |
+| app/src/file_dialog.rs:28 | dialog title, button label, filters and default folder in the portal file chooser | the portal chooser with its defaults | S |
+| exthost/src/request/linux.rs:24 | the `<local>` proxy bypass rule | left out of `--noproxy` | S |
+| app/src/workbench/shell_command.rs:65 | `code` CLI install to `~/.local/bin` | the macOS osascript install | S |
+| app/src/update/install.rs:51 | updates as a download link (no in-place install) | the macOS ditto and codesign install | M |
+| app/src/diagnostics.rs:308 | machine info from `/proc` (CPU model, memory, release) | sysctl fails, fields empty | S |
+| app/src/workbench/menubar.rs:173 | menu bar in the custom title bar | not checked yet (step 3 run) | M |
 
 ### Later
 
@@ -176,7 +189,7 @@ Gaps of the Linux build (roadmap milestone 23): a macOS feature the Linux build 
 
 ## Milestones
 
-Status of every milestone. Built means its scope works end to end and its done-when checks ran; the rows it left `ported` name their gaps, and those gaps are the "Open work" tables above. Ported counts are from the ledger today.
+Status of every milestone. Built means its scope works end to end and its done-when checks ran; the rows it left `ported` name their gaps, and those gaps are the "Open work" tables above. The ledger counts are in "Ledger today" at the top.
 
 | milestone | status | evidence or what is left |
 |---|---|---|
@@ -185,21 +198,21 @@ Status of every milestone. Built means its scope works end to end and its done-w
 | 3 open a folder | done | `port/results/pixels.md` milestone 3 |
 | 4 open a file | done | `port/results/pixels.md` milestone 4 |
 | 5 edit and save | done | `port/notes.md` milestone 5, `cargo test -p app` with `live_host` |
-| 6 API test harness | done | `port/tools/api-tests`, `port/results/api-tests.md`; 1 row ported |
-| 7 syntax colors and themes | done | colorize fixtures match the reference; 1 row ported |
-| 8 editor viewport and editing | built, gaps open | 11 rows ported |
-| 9 commands, keybindings, menus, quick input | built, gaps open | 3 rows ported |
-| 10 settings, storage, profiles | built, gaps open | 4 rows ported |
-| 11 workbench layout and chrome | built, gaps open | 5 rows ported |
-| 12 files, explorer, search, workspace | built, gaps open | 6 rows ported |
-| 13 language features | built, gaps open | 19 rows ported |
-| 14 source control and diff | built, gaps open | 4 rows ported |
-| 15 terminal, tasks, output | built, gaps open | 3 rows ported |
-| 16 debug and testing | built, gaps open | 2 rows ported |
-| 17 webviews and notebooks | built, gaps open | 6 rows ported |
-| 18 extensions: install, update, gallery | built, gaps open | 3 rows ported |
-| 19 product shell, privacy, accessibility, release | built, gaps open | 2 rows ported; signed and notarized `v1.147.0-insider` published |
-| 20 parity | partly met | api-tests 318/28/0 and 4/0/0 met, pixel-check met; ledger not met: 71 rows ported |
+| 6 API test harness | done | `port/tools/api-tests`, `port/results/api-tests.md`; 1 row left `ported` |
+| 7 syntax colors and themes | done | colorize fixtures match the reference; 1 row left `ported` |
+| 8 editor viewport and editing | built, gaps open | rows left `ported` in the ledger |
+| 9 commands, keybindings, menus, quick input | built, gaps open | rows left `ported` in the ledger |
+| 10 settings, storage, profiles | built, gaps open | rows left `ported` in the ledger |
+| 11 workbench layout and chrome | built, gaps open | rows left `ported` in the ledger |
+| 12 files, explorer, search, workspace | built, gaps open | rows left `ported` in the ledger |
+| 13 language features | built, gaps open | rows left `ported` in the ledger |
+| 14 source control and diff | built, gaps open | rows left `ported` in the ledger |
+| 15 terminal, tasks, output | built, gaps open | rows left `ported` in the ledger |
+| 16 debug and testing | built, gaps open | rows left `ported` in the ledger |
+| 17 webviews and notebooks | built, gaps open | rows left `ported` in the ledger |
+| 18 extensions: install, update, gallery | built, gaps open | rows left `ported` in the ledger |
+| 19 product shell, privacy, accessibility, release | built, gaps open | rows left `ported` in the ledger; signed and notarized `v1.147.0-insider` published |
+| 20 parity | partly met | api-tests 318/28/0 and 4/0/0 met, pixel-check met; ledger not met: rows left `ported` (count in "Ledger today") |
 | 21 uplift to 1.148.0 | waiting | starts when milestone 20 closes; what changed and what it needs: `port/notes.md` "VS Code 1.148.0" |
 | 22 split from the VS Code tree | done | `main` holds the port only, `upstream/` at 1.147.0; clean clone build and api-tests (release check) |
 | 23 Linux build | in progress | branch `port-linux`: build container done, `cargo check` on Linux next |

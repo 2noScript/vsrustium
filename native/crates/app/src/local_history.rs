@@ -231,14 +231,9 @@ pub fn all_files(history_home: &Path) -> Vec<Resource> {
 /// localHistoryCommands.ts `toLocalHistoryEntryDateLabel`: `Intl.DateTimeFormat('en', { year: 'numeric', month:
 /// 'long', day: 'numeric', hour: 'numeric', minute: 'numeric' })` in the local time zone, `/` replaced by `-`.
 pub fn date_label(timestamp: i64) -> String {
-    use objc2::AllocAnyThread;
-    use objc2_foundation::{NSDate, NSDateFormatter, NSLocale, NSString};
-    let formatter = NSDateFormatter::new();
-    formatter.setLocale(Some(&NSLocale::initWithLocaleIdentifier(NSLocale::alloc(), &NSString::from_str("en"))));
-    formatter.setLocalizedDateFormatFromTemplate(&NSString::from_str("yMMMMdjmm"));
-    let date = NSDate::dateWithTimeIntervalSince1970(timestamp as f64 / 1000.);
-    // Apple's ICU puts U+202F before "PM"; V8's Intl prints a plain space.
-    formatter.stringFromDate(&date).to_string().replace('\u{202f}', " ").replace('/', "-")
+    use chrono::TimeZone;
+    let date = chrono::Local.timestamp_millis_opt(timestamp).single().expect("a local history timestamp is a valid time");
+    date.format("%B %-d, %Y at %-I:%M %p").to_string()
 }
 
 fn write_listing(folder: &Path, resource: &str, entries: Vec<Entry>) -> io::Result<()> {

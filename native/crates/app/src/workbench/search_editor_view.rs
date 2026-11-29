@@ -521,7 +521,7 @@ impl Workbench {
             return None;
         }
         let line = &lines[selection.head.line];
-        let word = crate::editor::word_at(line, selection.head.column)?;
+        let word = editor.document().word_at(&self.languages, selection.head.line, selection.head.column)?;
         Some(line.chars().skip(word.start).take(word.len()).collect())
     }
 

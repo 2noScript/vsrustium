@@ -1256,6 +1256,7 @@ impl Workbench {
                                 .when(format.bold, |word| word.font_weight(FontWeight::BOLD))
                                 .when(format.italic, |word| word.italic())
                                 .when(format.code, |word| word.font_family("Menlo"))
+                                .debug_selector(|| format!("welcome-word {word:?} {format:?}"))
                                 .child(word.to_owned())
                         }));
                     }
@@ -1330,7 +1331,7 @@ impl Workbench {
     fn update_welcome_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wide = f32::from(self.welcome.size.get().width) > 950.;
         let step = self.welcome.step.clone().filter(|_| wide && self.welcome_page_active() && self.welcome.category.is_some());
-        let media = step.as_deref().and_then(|id| self.walkthroughs().step(id)).map(|(_, step)| step.media.clone()).filter(|media| !matches!(media, Media::Image { .. }));
+        let media = step.as_deref().and_then(|id| self.walkthroughs().step(id)).map(|(_, step)| step.media.clone()).filter(|media| !matches!(media, Media::Image { .. }) && webview::supported());
         let (Some(step), Some(media)) = (step, media) else {
             self.welcome.media = None;
             return;
@@ -1756,6 +1757,25 @@ mod tests {
             ("d".to_owned(), TextFormat { code: true, ..plain }),
             (" **e ".to_owned(), plain),
         ]);
+    }
+
+    /// gettingStarted.ts `buildMarkdownDescription` renders a step's text through `renderFormattedText`.
+    #[gpui::test]
+    fn a_step_description_draws_its_bold_run(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "D", "steps": [
+            { "id": "one", "title": "One", "description": "a **b**", "media": { "image": "x.png", "altText": "x" } },
+        ] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench
+        });
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        let selector = format!("welcome-word {:?} {:?}", "b", TextFormat { bold: true, ..TextFormat::default() });
+        assert!(cx.debug_bounds(selector.leak()).is_some());
     }
 
     #[gpui::test]

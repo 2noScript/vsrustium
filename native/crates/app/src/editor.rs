@@ -473,35 +473,53 @@ pub(crate) fn is_word_char(c: char) -> bool {
     !c.is_whitespace() && !WORD_SEPARATORS.contains(c)
 }
 
-/// The word at or touching a cursor before char `column`, as `getWordAtPosition` finds it with
-/// `DEFAULT_WORD_REGEXP`: the first match from the line start that touches the column.
-pub fn word_at(line: &str, column: usize) -> Option<Range<usize>> {
-    let chars: Vec<char> = line.chars().collect();
-    let column = column.min(chars.len());
-    let mut start = 0;
-    while start < chars.len() && start <= column {
-        let rest = &chars[start..];
-        let len = number_len(rest).unwrap_or_else(|| rest.iter().take_while(|&&c| is_word_char(c)).count());
-        if len == 0 {
-            start += 1;
-            continue;
+impl TextDocument {
+    /// `TokenizationTextModelPart.getWordAtPosition`: the word touching char `column` of `line`, found with the
+    /// `wordPattern` of the language there, inside that language's tokens; at a boundary between two
+    /// languages, the word of the language on the left.
+    pub fn word_at(&self, languages: &Languages, line: usize, column: usize) -> Option<Range<usize>> {
+        let text = &self.lines[line];
+        let column = column.min(text.chars().count());
+        let mut runs: Vec<(usize, usize, String)> = Vec::new();
+        let mut start = 0;
+        for (end, _, language) in self.tokens.line_tokens(&self.lines, line) {
+            let language = language.map_or_else(|| self.language_id.clone(), |language| language.to_string());
+            match runs.last_mut() {
+                Some(run) if run.2 == language => run.1 = end,
+                _ => runs.push((start, end, language)),
+            }
+            start = end;
         }
-        if column <= start + len {
-            return Some(start..start + len);
-        }
-        start += len;
+        let offset = text.char_indices().nth(column).map_or(text.len(), |(offset, _)| offset);
+        let run = runs.iter().position(|run| offset < run.1).unwrap_or(runs.len() - 1);
+        let word_in = |run: usize| {
+            let (start, end, language) = &runs[run];
+            let first = text[..*start].chars().count();
+            let word = smart_select::pattern_word_at(word_definition(languages, language), &text[*start..*end], column - first)?;
+            Some(first + word.start..first + word.end)
+        };
+        word_in(run).or_else(|| if run > 0 && runs[run].0 == offset { word_in(run - 1) } else { None })
     }
-    None
 }
 
-/// The length of a match of `-?\d*\.\d\w*`, the number branch of `DEFAULT_WORD_REGEXP`, at the start of `chars`.
-fn number_len(chars: &[char]) -> Option<usize> {
-    let sign = usize::from(chars.first() == Some(&'-'));
-    let dot = sign + chars[sign..].iter().take_while(|c| c.is_ascii_digit()).count();
-    if chars.get(dot) != Some(&'.') || !chars.get(dot + 1).is_some_and(char::is_ascii_digit) {
-        return None;
+/// `getLanguageConfiguration(language).getWordDefinition()`: the language's `wordPattern`, else `DEFAULT_WORD_REGEXP`.
+pub fn word_definition<'a>(languages: &'a Languages, language: &str) -> &'a onig::Regex {
+    languages.rules(language).and_then(|rules| rules.word_pattern.as_ref()).unwrap_or(&in_place_replace::DEFAULT_WORD_REGEXP)
+}
+
+/// `_wordenize` (textModelSync.impl.ts): the char ranges of the matches of `pattern` in `line`, up to the first
+/// empty one.
+pub fn pattern_words(pattern: &onig::Regex, line: &str) -> Vec<Range<usize>> {
+    // Not `find_iter`: it skips the empty match right after a word, where `exec` returns it.
+    let mut words = Vec::new();
+    let mut region = onig::Region::new();
+    let mut from = 0;
+    while pattern.search_with_options(line, from, line.len(), onig::SearchOptions::SEARCH_OPTION_NONE, Some(&mut region)).is_some() {
+        let Some((start, end)) = region.pos(0).filter(|(start, end)| start < end) else { break };
+        words.push(line[..start].chars().count()..line[..end].chars().count());
+        from = end;
     }
-    Some(dot + 2 + chars[dot + 2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count())
+    words
 }
 
 /// Whole-word, case-sensitive occurrences of `word` in char ranges, as `TextualDocumentHighlightProvider` finds them.
@@ -1584,9 +1602,17 @@ mod tests {
         split_lines(text).0
     }
 
+    fn editor_in(text: &str, language_id: &str) -> OpenEditor {
+        let mut editor = edit::tests::editor(text, "\n");
+        editor.document_mut().language_id = language_id.to_string();
+        editor
+    }
+
     #[test]
     fn the_word_at_a_column_takes_numbers_with_their_fraction() {
         // model.test.ts 'Get word at position', columns from 0.
+        let languages = Languages::new(&[]);
+        let word_at = |text: &str, column: usize| editor_in(text, "plaintext").document().word_at(&languages, 0, column);
         let text = "This text has some  words. ";
         assert_eq!(word_at(text, 0), Some(0..4));
         assert_eq!(word_at(text, 4), Some(0..4));
@@ -1595,12 +1621,47 @@ mod tests {
         assert_eq!(word_at(text, 19), None);
         assert_eq!(word_at(text, 25), Some(20..25));
         assert_eq!(word_at(text, 26), None);
+        assert_eq!(word_at(text, 27), None);
         // The number branch of DEFAULT_WORD_REGEXP, `-?\d*\.\d\w*`.
         assert_eq!(word_at("x = 3.14;", 5), Some(4..8));
         assert_eq!(word_at("x = -1.5e3", 6), Some(4..10));
         assert_eq!(word_at("a.5", 2), Some(1..3));
         assert_eq!(word_at("ab.5", 2), Some(0..2));
         assert_eq!(word_at("1.x", 1), Some(0..1));
+    }
+
+    #[test]
+    fn the_word_at_a_column_takes_the_word_pattern_of_the_language() {
+        // model.test.ts 'issue #61296: VS code freezes when editing CSS file with emoji', columns in chars from 0;
+        // `[\w\-?]` for upstream's `[\w-?]`, which Oniguruma rejects.
+        let mut languages = Languages::new(&[]);
+        languages.configure("testMode", &serde_json::json!({ "wordPattern": r"(#?-?\d*\.\d\w*%?)|(::?[\w-]*(?=[^,{;]*[,{]))|(([@#.!])?[\w\-?]+%?|[@#!.])" }));
+        let editor = editor_in(".🐷-a-b", "testMode");
+        let document = editor.document();
+        assert_eq!(document.word_at(&languages, 0, 0), Some(0..1));
+        assert_eq!(document.word_at(&languages, 0, 1), Some(0..1));
+        for column in 2..=6 {
+            assert_eq!(document.word_at(&languages, 0, column), Some(2..6), "column {column}");
+        }
+    }
+
+    #[test]
+    fn the_word_at_a_column_stays_inside_its_embedded_language() {
+        // model.test.ts 'getWordAtPosition at embedded language boundaries': each `x` is the inner language.
+        let folder = std::env::temp_dir().join(format!("code-gpui-word-at-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("grammar.json"), r#"{ "scopeName": "source.outer", "patterns": [{ "match": "x+", "name": "meta.embedded.inner" }] }"#).unwrap();
+        let package = serde_json::json!({ "contributes": { "grammars": [{ "language": "outerMode", "scopeName": "source.outer", "path": "grammar.json", "embeddedLanguages": { "meta.embedded.inner": "innerMode" } }] } });
+        let registry = textmate::Registry::new([(folder.as_path(), &package)]);
+        let mut languages = Languages::new(&[]);
+        // Without the language boundaries this pattern would take the whole line.
+        languages.configure("outerMode", &serde_json::json!({ "wordPattern": r"\S+" }));
+        let mut editor = editor_in("ab<xx>ab<x>", "outerMode");
+        editor.document_mut().tokens = Tokenization::new(registry.grammar("outerMode"));
+        let document = editor.document();
+        let words: Vec<_> = (0..=6).map(|column| document.word_at(&languages, 0, column)).collect();
+        assert_eq!(words, [Some(0..3), Some(0..3), Some(0..3), Some(3..5), Some(3..5), Some(5..9), Some(5..9)]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -1704,11 +1765,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_words_and_their_whole_word_occurrences() {
-        assert_eq!(word_at("Port notes", 0), Some(0..4));
-        assert_eq!(word_at("Port notes", 4), Some(0..4));
-        assert_eq!(word_at("a, b", 2), None);
-        assert_eq!(word_at("foo.bar", 5), Some(4..7));
+    fn finds_whole_word_occurrences() {
         let text = lines("Port port Port.\nexport Port");
         assert_eq!(word_occurrences(&text, "Port"), [(0, 0..4), (0, 10..14), (1, 7..11)]);
     }
