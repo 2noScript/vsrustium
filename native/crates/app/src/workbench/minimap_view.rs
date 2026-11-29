@@ -338,10 +338,11 @@ impl Workbench {
         let document = &editor.document();
         let tab_size = document.indentation.tab_size;
         let renderer = CharRenderer::create(info.scale);
+        let token_colors = crate::syntax::Tokenization::minimap_colors(&self.theme);
         let mut image = render_lines(info, layout, &renderer, &colors, tab_size, |minimap_line| {
             let view_line = sampled_view_line(sampling, minimap_line);
             let index = editor.model_line(view_line - 1);
-            editor.view_line_minimap_data(view_line - 1, document.tokens.minimap_runs(&self.theme, &document.lines, index))
+            editor.view_line_minimap_data(view_line - 1, document.tokens.minimap_runs(&self.theme, &token_colors, &document.lines, index))
         });
         // RenderImage holds BGRA.
         for pixel in image.data.chunks_exact_mut(4) {
@@ -378,8 +379,13 @@ impl Workbench {
         let mut selections: Vec<MinimapRange> = cursor_selections.iter().map(|selection| MinimapRange { start: view(selection.start().line, selection.start().column), end: view(selection.end().line, selection.end().column) }).collect();
         selections.sort_by_key(|range| range.start);
         let mut decorations = Vec::new();
+        // `_getMinimapDecorationsInViewport`: a word highlighted all over a long file costs a view column per line.
+        let in_viewport = |line: usize| {
+            let view_line = editor.view_line(line) + 1;
+            (layout.start_line_number..=layout.end_line_number).contains(&sampling.map_or(view_line, |sampling| sampling.minimap_line(view_line)))
+        };
         if let Some(color) = self.theme.color("minimap.selectionOccurrenceHighlight") {
-            for (line, columns) in &editor.highlights {
+            for (line, columns) in editor.highlights.iter().filter(|(line, _)| in_viewport(*line)) {
                 decorations.push((MinimapRange { start: view(*line, columns.start), end: view(*line, columns.end) }, color));
             }
         }

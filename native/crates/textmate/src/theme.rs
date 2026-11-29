@@ -1,9 +1,9 @@
 //! Token colors as vscode-textmate's theme.ts resolves them: the theme's `tokenColors` rules in a
 //! trie by scope segment, the most specific rule (longest scope, then parent scopes) winning.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use serde_json::Value;
 
@@ -29,6 +29,9 @@ pub struct Theme {
     defaults: Style,
     root: TrieElement,
     match_cache: RefCell<HashMap<String, Rc<Vec<TrieRule>>>>,
+    style_cache: RefCell<HashMap<*const ScopeStack, (Weak<ScopeStack>, Style)>>,
+    /// The size at which `style_cache` drops the entries of dropped stacks.
+    style_cache_limit: Cell<usize>,
     rules: Vec<Value>,
 }
 
@@ -67,7 +70,7 @@ impl Theme {
             let style = Style { font_style: rule.font_style, foreground: color_id(&mut color_map, rule.foreground.as_deref()), background: color_id(&mut color_map, rule.background.as_deref()) };
             root.insert(0, &rule.scope, rule.parent_scopes.as_deref(), style);
         }
-        Theme { color_map, defaults, root, match_cache: RefCell::default(), rules: rules.to_vec() }
+        Theme { color_map, defaults, root, match_cache: RefCell::default(), style_cache: RefCell::default(), style_cache_limit: Cell::new(4096), rules: rules.to_vec() }
     }
 
     pub fn color_map(&self) -> &[String] {
@@ -91,8 +94,25 @@ impl Theme {
     }
 
     /// The style a token with these scopes gets: each scope's match merged over its parent's, as
-    /// `AttributedScopeStack.pushAttributed` merges token attributes.
-    pub fn style(&self, path: &ScopeStack) -> Style {
+    /// `AttributedScopeStack.pushAttributed` merges token attributes. Kept per stack while it lives, as vscode-textmate
+    /// keeps it in the stack's token metadata.
+    pub fn style(&self, path: &Rc<ScopeStack>) -> Style {
+        let key = Rc::as_ptr(path);
+        if let Some((_, style)) = self.style_cache.borrow().get(&key) {
+            return *style;
+        }
+        let style = self.resolve_style(path);
+        let mut cache = self.style_cache.borrow_mut();
+        if cache.len() >= self.style_cache_limit.get() {
+            cache.retain(|_, (stack, _)| stack.strong_count() > 0);
+            self.style_cache_limit.set((cache.len() * 2).max(4096));
+        }
+        // The Weak keeps the allocation, so no other stack takes this address while the entry lives.
+        cache.insert(key, (Rc::downgrade(path), style));
+        style
+    }
+
+    fn resolve_style(&self, path: &ScopeStack) -> Style {
         let mut style = match &path.parent {
             Some(parent) => self.style(parent),
             None => self.defaults,
@@ -336,7 +356,7 @@ mod tests {
             json!({ "scope": "meta.tag string", "settings": { "foreground": "#aaaaaa", "fontStyle": "italic" } }),
             json!({ "scope": ["string.quoted"], "settings": { "fontStyle": "bold" } }),
         ]);
-        let color = |path: &ScopeStack| theme.color_map()[theme.style(path).foreground].clone();
+        let color = |path: &Rc<ScopeStack>| theme.color_map()[theme.style(path).foreground].clone();
         let plain = ScopeStack::from_names(&["source.js", "string.quoted.double"]);
         assert_eq!(color(&plain), "#E6DB74");
         assert_eq!(theme.style(&plain).font_style, BOLD);
@@ -345,5 +365,16 @@ mod tests {
         // The deeper `string.quoted` node wins over the parent-scoped rule, as in vscode-textmate.
         assert_eq!(color(&ScopeStack::from_names(&["source.js", "meta.tag", "string.quoted.double"])), "#E6DB74");
         assert_eq!(color(&ScopeStack::from_names(&["source.js"])), "#F8F8F2");
+    }
+
+    #[test]
+    fn style_cache_drops_dropped_stacks_and_keeps_styles_right() {
+        let theme = Theme::new(&[json!({ "settings": { "foreground": "#F8F8F2" } }), json!({ "scope": "string", "settings": { "foreground": "#E6DB74" } })]);
+        let color = |path: &Rc<ScopeStack>| theme.color_map()[theme.style(path).foreground].clone();
+        for index in 0..10_000 {
+            let names = if index % 2 == 0 { ["source.js", "string"] } else { ["source.js", "comment"] };
+            assert_eq!(color(&ScopeStack::from_names(&names)), if index % 2 == 0 { "#E6DB74" } else { "#F8F8F2" });
+        }
+        assert!(theme.style_cache.borrow().len() <= 4096, "{}", theme.style_cache.borrow().len());
     }
 }
