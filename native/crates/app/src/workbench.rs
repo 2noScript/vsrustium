@@ -370,6 +370,7 @@ pub struct Workbench {
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
     auto_save: auto_save::AutoSave,
     text_files: text_files::TextFiles,
+    settings_watcher: configuration::SettingsWatcher,
     find: find_widget::FindWidget,
     /// The line and whether on its folding control a press may toggle a fold (folding.ts `mouseDownInfo`).
     fold_mouse_down: Option<(usize, bool)>,
@@ -728,6 +729,7 @@ impl Workbench {
             unusual_line_terminators: Default::default(),
             auto_save: Default::default(),
             text_files: Default::default(),
+            settings_watcher: Default::default(),
             find: find_widget::FindWidget::new(cx),
             fold_mouse_down: None,
             text_area_left: Rc::default(),
