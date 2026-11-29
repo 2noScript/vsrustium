@@ -247,7 +247,7 @@ mod text_input;
 mod timeline_view;
 mod title_bar_actions;
 mod type_navigation;
-mod unattended_restart;
+pub(crate) mod unattended_restart;
 mod unicode_highlight;
 mod unusual_line_terminators;
 pub(crate) mod scm_actions;

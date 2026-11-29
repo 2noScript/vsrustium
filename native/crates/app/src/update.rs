@@ -3,6 +3,7 @@
 //! by a helper after the app quits. The feed format is in port/notes.md ("Update feed").
 
 pub mod install;
+pub mod unattended_restart;
 
 use std::io::Read;
 use std::path::PathBuf;
