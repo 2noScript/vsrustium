@@ -190,7 +190,7 @@ pub fn window_bounds(ui: UiState, cx: &App) -> Option<(DisplayId, WindowBounds)>
     Some((display.id(), window_bounds))
 }
 
-fn storage_file(user_data: &Path) -> PathBuf {
+pub(crate) fn storage_file(user_data: &Path) -> PathBuf {
     user_data.join("User/globalStorage/storage.json")
 }
 
