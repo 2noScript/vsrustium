@@ -305,7 +305,37 @@ pub(crate) fn marker_regex(pattern: &str, flags: &str) -> Result<onig::Regex, on
     if flags.contains('i') {
         options |= onig::RegexOptions::REGEX_OPTION_IGNORECASE;
     }
-    onig::Regex::with_options(pattern, options, onig::Syntax::default())
+    onig::Regex::with_options(&literal_class_hyphens(pattern), options, onig::Syntax::default())
+}
+
+/// A JavaScript regex without the `u` flag reads a `-` next to a class escape (css `[\w-?]`) as a literal
+/// hyphen (ECMAScript Annex B); Oniguruma rejects it as a range, so it is escaped.
+fn literal_class_hyphens(pattern: &str) -> String {
+    let is_class_escape = |item: &[char]| matches!(item, ['\\', 'w' | 'W' | 'd' | 'D' | 's' | 'S']);
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len());
+    let mut in_class = false;
+    let mut previous: &[char] = &[];
+    let mut index = 0;
+    while index < chars.len() {
+        let len = if chars[index] == '\\' && index + 1 < chars.len() { 2 } else { 1 };
+        let item = &chars[index..index + len];
+        match item {
+            ['['] if !in_class => in_class = true,
+            [']'] if in_class => in_class = false,
+            ['-'] if in_class => {
+                let next = chars.get(index + 1..index + 3).unwrap_or(&[]);
+                if is_class_escape(previous) || is_class_escape(next) {
+                    out.push('\\');
+                }
+            }
+            _ => {}
+        }
+        out.extend(item);
+        previous = item;
+        index += len;
+    }
+    out
 }
 
 struct PreviousRegion {

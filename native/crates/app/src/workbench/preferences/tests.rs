@@ -120,7 +120,7 @@ fn the_raw_default_settings_open_read_only(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_default_keybindings_file_lists_the_defaults_then_the_unbound_commands(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = workbench(cx, "keybindings");
-    workbench.update(cx, |workbench, cx| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"), cx));
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
 
     run(&workbench, cx, "workbench.action.openDefaultKeybindingsFile", vec![]);
 
@@ -145,8 +145,8 @@ fn export_default_keybindings_writes_the_core_then_the_built_in_extension_rules(
     let (workbench, cx, dir) = workbench(cx, "export");
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let markdown = scan_extension(&app_root.join("extensions/markdown-language-features"), true).unwrap();
-    let written = workbench.update(cx, |workbench, cx| {
-        workbench.load_keybindings(crate::keybindings::default_keybindings(std::slice::from_ref(&markdown)), dir.join("User/keybindings.json"), cx);
+    let written = workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(std::slice::from_ref(&markdown)), dir.join("User/keybindings.json"));
         workbench.extensions = vec![markdown];
         workbench.export_default_keybindings(&dir.join("doc")).unwrap()
     });

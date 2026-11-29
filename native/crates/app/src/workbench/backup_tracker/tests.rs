@@ -114,6 +114,26 @@ fn quit_backs_up_and_the_next_window_restores(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// textFileEditorModel.ts `doResolveFromBackup`: the backup of a file that is gone still opens, dirty with the
+/// backed up text, and orphaned when its meta says so.
+#[gpui::test]
+fn a_backup_of_a_deleted_file_restores_as_an_orphaned_model(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, vcx) = open(cx, &dir, "{}");
+    let home = workbench.read_with(vcx, |workbench, _| workbench.lifecycle.backups.home.clone().unwrap());
+    let gone = dir.join("folder/gone.txt");
+    let resource = crate::uri::Uri::new("file", "", &gone.to_string_lossy(), "", "").unwrap();
+    backups::write(&home, &resource, "", Some(&json!({ "mtime": 1, "ctime": 1, "size": 1, "etag": "x", "orphaned": true })), b"kept").unwrap();
+
+    let (restored, vcx) = open(cx, &dir, "{}");
+    let state = restored.read_with(vcx, |workbench, _| {
+        let model = workbench.editors.model("file", &gone).unwrap();
+        (model.is_dirty(), model.document().lines.join("\n"), workbench.text_files.orphaned.contains(&gone))
+    });
+    assert_eq!(state, (true, "kept".to_owned(), true));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// untitledTextEditorHandler.ts: with hot exit the editor part keeps an untitled editor in its place, and the
 /// restored window shows it there with its backed up text instead of opening it again at the end.
 #[gpui::test]
@@ -174,6 +194,8 @@ fn open_with_notebooks<'a>(cx: &'a mut TestAppContext, dir: &Path) -> (gpui::Ent
         workbench.host.notebooks.serializers.push(crate::notebook::Serializer { handle: 1, view_type: NOTEBOOK.into(), options: json!({}), registration: Value::Null });
         // A REPL editor's notebook type (ReplEditorInput).
         workbench.host.notebooks.serializers.push(crate::notebook::Serializer { handle: 2, view_type: "jupyter-notebook".into(), options: json!({}), registration: json!({}) });
+        // The interactive window's notebook type (extHostInteractive.ts registers its serializer).
+        workbench.host.notebooks.serializers.push(crate::notebook::Serializer { handle: 3, view_type: "interactive".into(), options: json!({}), registration: json!({}) });
         workbench.start_backups(&user_data, None, window, cx);
         workbench.open_file(folder.join("a.txt"), true, window, cx);
         workbench
@@ -291,5 +313,38 @@ fn a_repl_backup_opens_a_repl_editor(cx: &mut TestAppContext) {
     answer(next_message(&receiver, "$notebookToData"), json!({ "$vsbuffer": "QkFDS1VQ" }), cx);
     let backups: Vec<(String, Vec<u8>)> = backups::list(&home).iter().filter_map(|path| backups::resolve(path)).map(|backup| (backup.type_id, backup.content)).collect();
     assert_eq!(backups, [("notebook/jupyter-notebook/repl".to_owned(), b"BACKUP".to_vec())]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// interactive.contribution.ts `InteractiveWindowWorkingCopyEditorHandler`: a `notebook/interactive/interactive`
+/// backup opens an interactive window on its notebook, resolved from it, with the input of its number
+/// (`createEditor`), and the window's scratchpad notebook, modified but not dirty, backs up again.
+#[gpui::test]
+fn an_interactive_window_backup_opens_an_interactive_window(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let uri = crate::uri::Uri::new("untitled", "", "/Interactive-2.interactive", "", "").unwrap();
+    let key = crate::notebook::uri_string(&uri.to_json());
+    let home = {
+        let (workbench, _, cx) = open_with_notebooks(cx, &dir);
+        workbench.read_with(cx, |workbench, _| workbench.lifecycle.backups.home.clone().unwrap())
+    };
+    backups::write(&home, &uri, "notebook/interactive/interactive", None, b"IW").unwrap();
+
+    let (workbench, receiver, cx) = open_with_notebooks(cx, &dir);
+    let from_backup = next_message(&receiver, "$dataToNotebook");
+    assert_eq!(from_backup.args[1], json!({ "$vsbuffer": "SVc=" }));
+    answer(from_backup, notebook_data("print(1)"), cx);
+    let (input, dirty, tabs) = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.host.notebooks.interactives.iter().find(|interactive| !interactive.repl && interactive.notebook == key).map(|interactive| interactive.input.clone());
+        (input, workbench.host.notebooks.model(&key).unwrap().dirty, workbench.editors.editors.len())
+    });
+    assert_eq!(input, Some(json!({ "$mid": 1, "scheme": "vscode-interactive-input", "path": "/InteractiveInput-2" })));
+    assert_eq!((dirty, tabs), (false, 2), "a scratchpad, next to a.txt");
+
+    cx.executor().advance_clock(BACKUP_DELAY);
+    cx.run_until_parked();
+    answer(next_message(&receiver, "$notebookToData"), json!({ "$vsbuffer": "QkFDS1VQ" }), cx);
+    let backups: Vec<(String, Vec<u8>)> = backups::list(&home).iter().filter_map(|path| backups::resolve(path)).map(|backup| (backup.type_id, backup.content)).collect();
+    assert_eq!(backups, [("notebook/interactive/interactive".to_owned(), b"BACKUP".to_vec())]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

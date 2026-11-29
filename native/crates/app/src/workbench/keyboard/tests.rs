@@ -142,3 +142,33 @@ fn a_focused_text_editor_is_an_input(cx: &mut TestAppContext) {
     });
     assert_eq!(input, Some(Value::Bool(true)));
 }
+
+/// keybindingService.ts `UserKeybindings`: an edit of keybindings.json made outside the app reaches the file watcher
+/// and applies 50 ms later.
+#[gpui::test]
+fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
+    let items = || vec![kb_item("cmd+k", "first", None), kb_item("cmd+j", "second", None)];
+    let (workbench, cx, calls) = workbench_with(items(), cx);
+    let dir = std::env::temp_dir().join(format!("vsrustium-keybindings-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let user_file = dir.join("keybindings.json");
+    std::fs::write(&user_file, "[]").unwrap();
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(items(), user_file.clone()));
+    assert_eq!(press(&workbench, "cmd-k", cx, &calls).0, vec!["first".to_string()]);
+    cx.executor().allow_parking();
+    workbench.update(cx, |workbench, cx| workbench.start_keybindings_watcher(cx));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::fs::write(&user_file, r#"[{ "key": "cmd+k", "command": "second" }]"#).unwrap();
+    let mut ran = Vec::new();
+    // 15 steps of 60 ms stay under the 1 s of a polling reload.
+    for _ in 0..15 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.executor().advance_clock(std::time::Duration::from_millis(60));
+        ran = press(&workbench, "cmd-k", cx, &calls).0;
+        if ran == ["second"] {
+            break;
+        }
+    }
+    assert_eq!(ran, vec!["second".to_string()]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

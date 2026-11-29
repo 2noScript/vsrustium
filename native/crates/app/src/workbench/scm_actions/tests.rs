@@ -164,3 +164,35 @@ fn the_more_actions_menu_shows_view_and_sort(cx: &mut TestAppContext) {
     });
     assert_eq!(context["scmViewAreAllRepositoriesCollapsed"], json!(true));
 }
+
+#[gpui::test]
+fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-graph-ref-changes", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let stale = Some((0, [Some(json!("stale")), None, None]));
+    let graph = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.scm_graph.outdated, workbench.scm_graph.loaded_for.clone(), workbench.scm_graph_outdated_badge().is_some()));
+    let refs_changed = |silent: bool| vec![json!(0), json!({ "added": [], "modified": [], "removed": [], "silent": silent })];
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    // A collapsed Graph pane keeps the stale load: nothing reloads it behind the test's back.
+    workbench.update(cx, |workbench, cx| {
+        workbench.layout_view_panes(700., cx);
+        workbench.set_pane_expanded(crate::workbench::view_panes::PaneContainer::Scm, 1, false, cx);
+        workbench.scm_graph.loaded_for = stale.clone();
+        workbench.scm_graph.scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-40.)));
+    });
+
+    request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", vec![json!(1), refs_changed(false)[1].clone()]);
+    assert_eq!(graph(&workbench, cx), (false, stale.clone(), false), "another repository's refs leave the graph alone");
+    request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", refs_changed(true));
+    assert_eq!(graph(&workbench, cx), (true, stale.clone(), true), "a background change while scrolled shows Outdated");
+
+    request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", refs_changed(false));
+    let (outdated, loaded_for, badge) = graph(&workbench, cx);
+    assert!(!outdated && !badge && loaded_for != stale, "a foreground change refreshes the graph");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.scm_graph.scroll.offset().y), gpui::px(0.));
+
+    workbench.update(cx, |workbench, _| workbench.scm_graph.loaded_for = stale.clone());
+    request(&workbench, cx, "$onDidChangeHistoryProviderHistoryItemRefs", refs_changed(true));
+    assert_eq!(graph(&workbench, cx).0, false, "at the top a background change refreshes too");
+    assert_ne!(graph(&workbench, cx).1, stale);
+}

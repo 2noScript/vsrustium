@@ -12,7 +12,8 @@ use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::terminal_view::{EXIT_REASON_EXTENSION, EXIT_REASON_PROCESS};
+use super::terminal_editor::EditorTarget;
+use super::terminal_view::{EXIT_REASON_EXTENSION, EXIT_REASON_PROCESS, TerminalLocation};
 use crate::commands::Outcome;
 use crate::host_sync::HostSync;
 use crate::terminal::environment_collection::{EnvironmentCollections, STORAGE_KEY};
@@ -64,8 +65,21 @@ impl Workbench {
         let arg = |index: usize| request.args.get(index).cloned().unwrap_or(Value::Null);
         match (request.proxy, request.method.as_str()) {
             ("MainThreadTerminalService", "$createTerminal") => {
-                let launch = self.extension_launch_config(arg(0).as_str().unwrap_or_default(), &arg(1));
-                let split_from = self.extension_terminal_parent(&arg(1)["location"]);
+                let config = arg(1);
+                let launch = self.extension_launch_config(arg(0).as_str().unwrap_or_default(), &config);
+                let location = &config["location"];
+                // TerminalLocation.Editor, or `{ viewColumn }` (terminalService.ts `resolveLocation`).
+                if *location == 2 || !location["viewColumn"].is_null() {
+                    let mut target = EditorTarget::Active;
+                    if let Some(group) = self.webview_target_group(&location["viewColumn"]) {
+                        self.activate_group(group);
+                        target = EditorTarget::SameGroup;
+                    }
+                    let id = self.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
+                    self.open_terminal_editor(id, target, window, cx);
+                    return Outcome::done();
+                }
+                let split_from = self.extension_terminal_parent(location);
                 self.add_terminal(launch, split_from, window, cx);
             }
             ("MainThreadTerminalService", "$show") => {
@@ -145,7 +159,11 @@ impl Workbench {
             ("MainThreadTerminalService", method @ ("$registerQuickFixProvider" | "$unregisterQuickFixProvider")) => self.handle_quick_fix_provider_request(method, &request.args),
             ("MainThreadTerminalService", "$startLinkProvider") => self.terminal_view.extension_links.started = true,
             ("MainThreadTerminalService", "$stopLinkProvider") => self.terminal_view.extension_links = Default::default(),
-            // Profile providers register here; the port has no UI that asks them yet.
+            ("MainThreadTerminalService", "$registerProfileProvider") => {
+                let provider = (arg(1).as_str().unwrap_or_default().to_owned(), arg(0).as_str().unwrap_or_default().to_owned());
+                self.terminal_view.host.profile_providers.push(provider);
+            }
+            ("MainThreadTerminalService", "$unregisterProfileProvider") => self.terminal_view.host.profile_providers.retain(|(_, id)| *id != arg(0)),
             _ => {}
         }
         Outcome::done()

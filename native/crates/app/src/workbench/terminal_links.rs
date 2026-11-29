@@ -22,9 +22,12 @@ use crate::editor::{Selection, VerticalReveal};
 use crate::link_computer::compute_links;
 use crate::terminal::link_parsing::detect_links;
 
+/// The element id name of a terminal link's hover.
+pub(super) const TERMINAL_LINK_HOVER: &str = "terminal-link";
+
 /// What a click in the terminal opens.
 #[derive(Clone, Debug, PartialEq)]
-enum TerminalLink {
+pub(super) enum TerminalLink {
     Url(String),
     File { path: PathBuf, line: Option<u32>, column: Option<u32> },
     /// mainThreadTerminalService.ts `ExtensionTerminalLinkProvider`: activating calls `$activateLink`.
@@ -69,7 +72,7 @@ impl Workbench {
         true
     }
 
-    fn activate_terminal_link(&mut self, link: TerminalLink, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_terminal_link(&mut self, link: TerminalLink, window: &mut Window, cx: &mut Context<Self>) {
         match link {
             TerminalLink::Url(url) => cx.open_url(&url),
             TerminalLink::File { path, line, column } => self.open_terminal_file_link(path, line, column, window, cx),
@@ -172,9 +175,9 @@ impl Workbench {
         let bottom_right = cell((last.0, last.1 + 1)) + point(px(0.), px(metrics.cell_height));
         let bounds = Bounds { origin: top_left, size: size(bottom_right.x - top_left.x, bottom_right.y - top_left.y) };
         let markdown = self.terminal_link_hover_text(&hovered);
-        // An extension link's target is terminal output: untrusted, so a `command:` text stays text.
-        let trusted = !matches!(hovered.link, TerminalLink::Extension { .. });
-        self.show_managed_hover(("terminal-link", hovered.cells[0].0 as usize * 10_000 + hovered.cells[0].1), HoverContent::Markdown(serde_json::json!({ "value": markdown, "isTrusted": trusted })), HoverOptions::element(), bounds, window, cx);
+        // Trusted as upstream: the hover's link handler activates `link_in_hover` and never opens the href.
+        self.terminal_view.link_in_hover = Some(hovered.link);
+        self.show_managed_hover((TERMINAL_LINK_HOVER, hovered.cells[0].0 as usize * 10_000 + hovered.cells[0].1), HoverContent::Markdown(serde_json::json!({ "value": markdown, "isTrusted": true })), HoverOptions::element(), bounds, window, cx);
     }
 
     /// `modifierDownCallback` and `modifierUpCallback`: the hovered link's underline follows the modifier.
@@ -201,7 +204,6 @@ impl Workbench {
         let (target, label) = match &hovered.link {
             TerminalLink::Url(url) => (url.clone(), None),
             TerminalLink::File { path, .. } => (crate::editor_history::file_uri_string(path), None),
-            // shortcut: a click on this hover link opens `text` as a URI (never a command), upstream's TerminalHover link handler activates the link; needs a link handler in hover.rs.
             TerminalLink::Extension { text, label, .. } => {
                 let target = if text.chars().any(char::is_whitespace) { "Link".to_owned() } else { text.clone() };
                 (target, label.as_deref().map(escape_markdown))
@@ -387,6 +389,10 @@ mod tests {
         let id = workbench.update_in(cx, |workbench, window, cx| {
             let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
             let id = workbench.add_terminal(launch, None, window, cx);
+            // The hover anchors on the painted pane.
+            workbench.terminal_view.pane_bounds.insert(id, Bounds::new(point(px(0.), px(0.)), size(px(400.), px(200.))));
+            let (bold_weight, normal_weight) = (gpui::FontWeight::BOLD, gpui::FontWeight::NORMAL);
+            workbench.terminal_view.metrics = Some(grid::CellMetrics { family: "Menlo".into(), font_size: 12., bold_weight, normal_weight, line_height: 1., letter_spacing: 0., cell_width: 7., cell_height: 16., descent: 3.3, scale: 2. });
             workbench.terminal_data(id, "go \u{1F980} run:task now".as_bytes(), window, cx);
             let start = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$startLinkProvider".into(), args: Vec::new() };
             drop(workbench.handle_terminal_request(start, window, cx));
@@ -403,6 +409,10 @@ mod tests {
         let hovered = workbench.read_with(cx, |workbench, _| workbench.terminal_view.hovered_link.clone()).expect("the extension link");
         assert_eq!(hovered.link, TerminalLink::Extension { instance: id, id: 3, text: "run:task".into(), label: Some("Run task".into()) });
         assert_eq!((hovered.cells[0], *hovered.cells.last().unwrap()), ((0, 6), (0, 13)));
+        // terminalLinkManager.ts `_showHover`: the hover's link activates the link, its href is never opened.
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_hover_link("run:task", window, cx));
+        let activated = messages.try_iter().find(|message| message.method == "$activateLink").expect("the hover link activated");
+        assert_eq!(activated.args, [json!(id), json!(3)]);
         assert!(workbench.update_in(cx, |workbench, window, cx| workbench.open_terminal_link(id, 0, 7, window, cx)));
         let activated = messages.try_iter().find(|message| message.method == "$activateLink").expect("activated");
         assert_eq!(activated.args, [json!(id), json!(3)]);

@@ -1,6 +1,7 @@
 //! The proxy requests of MainThreadWorkspace: `$loadCertificates` (requestService.ts `loadCertificates`, the macOS
-//! keychain certificates proxyResolver.ts adds to the host's TLS connections) and `$lookupAuthorization`
-//! (auth.ts `ProxyAuthService`: credentials for a proxy that answered 407).
+//! keychain certificates proxyResolver.ts adds to the host's TLS connections), `$resolveProxy` and
+//! `$lookupKerberosAuthorization` (exthost::request), and `$lookupAuthorization` (auth.ts `ProxyAuthService`:
+//! credentials for a proxy that answered 407).
 
 use std::collections::HashMap;
 
@@ -30,6 +31,32 @@ impl Workbench {
         cx.background_executor()
             .spawn(async move {
                 let _ = sender.send(Ok(json!(read_mac_ca_certificates())));
+            })
+            .detach();
+        Outcome::Pending(receiver)
+    }
+
+    /// `$resolveProxy(url)`: off the UI thread, as the system settings may name a PAC script to fetch and run.
+    pub(crate) fn resolve_proxy(&self, url: &Value, cx: &mut gpui::Context<Self>) -> Outcome {
+        let url = url.as_str().unwrap_or_default().to_owned();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = sender.send(Ok(json!(exthost::request::resolve_proxy(&url))));
+            })
+            .detach();
+        Outcome::Pending(receiver)
+    }
+
+    /// `$lookupKerberosAuthorization(url)`, with requestService.ts `getConfigValue`'s user or default principal.
+    pub(crate) fn lookup_kerberos_authorization(&self, url: &Value, cx: &mut gpui::Context<Self>) -> Outcome {
+        let url = url.as_str().unwrap_or_default().to_owned();
+        let inspected = self.settings.lock().unwrap().configuration.inspect("http.proxyKerberosServicePrincipal", &Default::default());
+        let spn = inspected.user_local.value.or(inspected.default_value).and_then(|spn| spn.as_str().map(str::to_owned));
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = sender.send(Ok(json!(exthost::request::kerberos_authorization(&url, spn.as_deref()))));
             })
             .detach();
         Outcome::Pending(receiver)
@@ -125,6 +152,23 @@ mod tests {
 
     fn info(realm: &str, attempt: u64) -> Value {
         json!({ "isProxy": true, "scheme": "basic", "host": "127.0.0.1", "port": 8080, "realm": realm, "attempt": attempt })
+    }
+
+    /// requestService.ts `resolveProxy` behind `MainThreadWorkspace.$resolveProxy`: the host's request answers with
+    /// the system's PAC result for the URL.
+    #[gpui::test]
+    fn the_host_request_resolves_the_proxy(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, _messages) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let url = "https://example.com/";
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadWorkspace", method: "$resolveProxy".into(), args: vec![json!(url)] };
+        let Outcome::Pending(mut answer) = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) else {
+            panic!("the proxy resolves off the UI thread")
+        };
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap(), Some(Ok(json!(exthost::request::resolve_proxy(url)))));
     }
 
     #[test]

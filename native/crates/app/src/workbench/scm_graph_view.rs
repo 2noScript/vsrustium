@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use gpui::{Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, Rgba, Window, canvas, div, point, prelude::*, px, size};
+use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, Rgba, Window, canvas, div, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::hover::{HoverContent, HoverOptions};
 use super::scm_view::ROW_HEIGHT;
 use super::view_panes::{PaneContainer, SCM_HISTORY_VIEW, ViewPane};
 use crate::scm::Provider;
@@ -46,6 +47,8 @@ pub struct ScmGraph {
     /// The selected history item's id.
     pub(super) selected: Option<String>,
     pub(super) scroll: gpui::ScrollHandle,
+    /// `_repositoryOutdated`: refs changed in the background while the list was scrolled down.
+    pub(super) outdated: bool,
 }
 
 /// scmHistoryViewPane.ts `HistoryItemRefsFilter`: all refs, the current refs, or the refs by id.
@@ -130,6 +133,54 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// `SCMHistoryViewPane.refresh`: the graph reloads from the top and the Outdated badge goes.
+    pub(super) fn refresh_scm_graph(&mut self, cx: &mut Context<Self>) {
+        self.scm_graph.loaded_for = None;
+        self.scm_graph.outdated = false;
+        self.scm_graph.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.update_scm_graph(cx);
+        cx.notify();
+    }
+
+    /// `$onDidChangeHistoryProviderHistoryItemRefs` (`historyItemRefChanges` of the graph's repository): the graph
+    /// refreshes; a silent change (auto fetch) while the list is scrolled down shows the Outdated badge instead.
+    pub(super) fn scm_history_item_refs_changed(&mut self, handle: u64, silent: bool, cx: &mut Context<Self>) {
+        if self.scm_graph.loaded_for.as_ref().map(|(loaded, _)| *loaded) != Some(handle) {
+            return;
+        }
+        if silent && self.scm_graph.scroll.offset().y != px(0.) {
+            self.scm_graph.outdated = true;
+            cx.notify();
+            return;
+        }
+        self.refresh_scm_graph(cx);
+    }
+
+    /// scmHistoryViewPane.ts `renderHeaderTitle`: the Outdated badge after the title (scm.css
+    /// `.scm-graph-view-badge`, a long `monaco-count-badge`).
+    pub(super) fn scm_graph_outdated_badge(&self) -> Option<AnyElement> {
+        if !self.scm_graph.outdated {
+            return None;
+        }
+        let hover = HoverContent::Markdown(json!({ "value": "Please refresh the graph using the refresh action ($(refresh)).", "supportThemeIcons": true }));
+        let badge = div()
+            .id("scm-graph-view-badge")
+            .relative()
+            .flex_none()
+            .mx(px(6.))
+            .px(px(4.))
+            .py(px(2.))
+            .rounded(px(2.))
+            .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))
+            .text_size(px(11.))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .bg(self.color("badge.background"))
+            .text_color(self.color("badge.foreground"))
+            .child("Outdated")
+            .child(self.hover_target("scm-graph-view-badge-hover", hover, HoverOptions::action_item()));
+        Some(badge.into_any_element())
     }
 
     /// `SCMHistoryViewModel.setHistoryItemsFilter`: stores the active repository's filter and reloads the graph.

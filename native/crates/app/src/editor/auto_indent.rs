@@ -96,7 +96,7 @@ pub struct LanguageRules {
     /// `autoClosingPairs` (or the brackets) as (open, close).
     pub auto_closing_pairs: Vec<(String, String)>,
     /// `wordPattern`: `getWordAtPosition` falls back to the default word pattern without one.
-    pub word_pattern: Option<onig::Regex>,
+    pub word_pattern: Option<std::sync::Arc<onig::Regex>>,
 }
 
 fn is_match(regex: &onig::Regex, text: &str) -> bool {
@@ -128,7 +128,7 @@ impl LanguageRules {
             None => brackets.unwrap_or_default(),
         };
         let auto_closing_open_ends = auto_closing_pairs.iter().filter_map(|(open, _)| open.chars().last()).collect();
-        let word_pattern = (!config["wordPattern"].is_null()).then(|| parse_regex(language, "wordPattern", &config["wordPattern"])).flatten();
+        let word_pattern = (!config["wordPattern"].is_null()).then(|| parse_regex(language, "wordPattern", &config["wordPattern"])).flatten().map(std::sync::Arc::new);
         LanguageRules { on_enter, indent, electric, auto_closing_open_ends, auto_closing_pairs, word_pattern }
     }
 

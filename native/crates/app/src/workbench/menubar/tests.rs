@@ -20,7 +20,7 @@ fn workbench<'a>(file: Option<&Path>, cx: &'a mut TestAppContext) -> (gpui::Enti
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
     cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings, cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings);
         if let Some(file) = file {
             workbench.open_file(file.to_path_buf(), true, window, cx);
         }
@@ -218,7 +218,7 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
         cx.set_global(profiles);
         let mut workbench = Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.set_user_data_profiles(profile, cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
         if let Some(file) = file {
             workbench.open_file(file.to_path_buf(), true, window, cx);
         }

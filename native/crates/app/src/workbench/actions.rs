@@ -166,10 +166,16 @@ impl Workbench {
     /// mainThreadWorkspace.ts `$saveAll`: the dirty editors, untitled ones only with `include_untitled`; true once
     /// every one is saved.
     pub(crate) fn save_all(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Outcome {
+        let saves = self.save_all_editors(include_untitled, cx);
+        when_saved(saves, Value::Bool, cx)
+    }
+
+    /// editorService.ts `saveAll`: the dirty editors, untitled ones only with `include_untitled`.
+    pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
         let dirty: Vec<usize> = self.dirty_editors().into_iter().filter(|index| include_untitled || self.editors.editors[*index].document().scheme != "untitled").collect();
         let mut saves: Vec<_> = dirty.into_iter().map(|index| self.save_editor(index, cx)).collect();
         saves.extend(self.save_dirty_notebooks(cx));
-        when_saved(saves, Value::Bool, cx)
+        saves
     }
 
     pub(super) fn dirty_editors(&self) -> Vec<usize> {

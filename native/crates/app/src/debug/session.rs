@@ -38,6 +38,9 @@ pub struct StackFrame {
     pub source: Value,
     pub line: u32,
     pub column: u32,
+    /// `range`'s end: `endLine` and `endColumn`, else the start.
+    pub end_line: u32,
+    pub end_column: u32,
     pub presentation_hint: Option<String>,
     pub can_restart: bool,
 }
@@ -177,6 +180,8 @@ pub struct Session {
     pub exited: bool,
     pub threads: Vec<Thread>,
     pub loaded_sources: Vec<Value>,
+    /// `_waitToResume`: the dependent breakpoints of the last stop, still being sent.
+    pub wait_to_resume: Option<futures::future::Shared<gpui::Task<()>>>,
     seq: i64,
     pending: HashMap<i64, Pending>,
 }
@@ -200,6 +205,7 @@ impl Session {
             exited: false,
             threads: Vec::new(),
             loaded_sources: Vec::new(),
+            wait_to_resume: None,
             seq: 1,
             pending: HashMap::new(),
         }

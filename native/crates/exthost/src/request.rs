@@ -11,9 +11,9 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-use linux::send;
+use linux::{lookup_kerberos_authorization, resolve_proxy_with, send};
 #[cfg(target_os = "macos")]
-use macos::send;
+use macos::{lookup_kerberos_authorization, resolve_proxy_with, send};
 
 /// Electron's `session.setProxy({ proxyRules, proxyBypassRules })`; never set means the system settings.
 static SESSION_PROXY: Mutex<Option<SessionProxy>> = Mutex::new(None);
@@ -65,6 +65,39 @@ pub fn current_session_proxy() -> Option<SessionProxy> {
 
 pub fn set_session_proxy(proxy: SessionProxy) {
     *SESSION_PROXY.lock().unwrap() = Some(proxy);
+}
+
+/// Electron's `session.resolveProxy(url)`: the proxies for `url` as a PAC result (`PROXY host:port;DIRECT`).
+pub fn resolve_proxy(url: &str) -> Option<String> {
+    resolve_proxy_with(url, current_session_proxy().as_ref())
+}
+
+/// requestService.ts `lookupKerberosAuthorization`: the `Negotiate` header for the proxy at `url`, from the
+/// Kerberos ticket the user holds; None when there is none.
+pub fn kerberos_authorization(url: &str, spn_config: Option<&str>) -> Option<String> {
+    let spn = kerberos_spn(url, spn_config)?;
+    match lookup_kerberos_authorization(&spn) {
+        Ok(token) => Some(format!("Negotiate {token}")),
+        Err(error) => {
+            eprintln!("[request] Kerberos authentication failed for {spn}: {error}");
+            None
+        }
+    }
+}
+
+/// `http.proxyKerberosServicePrincipal`, else `HTTP@<hostname>`.
+fn kerberos_spn(url: &str, spn_config: Option<&str>) -> Option<String> {
+    if let Some(spn) = spn_config.filter(|spn| !spn.is_empty()) {
+        return Some(spn.to_owned());
+    }
+    let host = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    // `URL.hostname`: lowercase, an IPv6 address keeps its brackets.
+    let hostname = match host.find(']') {
+        Some(end) => &host[..=end],
+        None => host.split(':').next()?,
+    };
+    Some(format!("HTTP@{}", hostname.to_ascii_lowercase()))
 }
 
 pub fn set_proxy_authorization(authorization: Option<String>) {
@@ -244,6 +277,13 @@ mod tests {
         assert_eq!(response.status, 404);
         assert_eq!(response.as_json().unwrap_err().to_string(), "Server returned 404");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn kerberos_spn_is_the_setting_else_the_proxy_host() {
+        assert_eq!(kerberos_spn("http://user@Proxy.Corp.test:8080/", None).as_deref(), Some("HTTP@proxy.corp.test"));
+        assert_eq!(kerberos_spn("http://[::1]:3128", Some("")).as_deref(), Some("HTTP@[::1]"));
+        assert_eq!(kerberos_spn("http://proxy:3128", Some("HTTP/proxy.corp")).as_deref(), Some("HTTP/proxy.corp"));
     }
 
     #[test]

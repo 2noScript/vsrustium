@@ -423,8 +423,10 @@ fn glob_pattern_filters_files_not_folders() {
     let fx = Fixture::new("glob");
     fx.dir("/test/src").file("/test/a.ts", false).file("/test/b.md", false);
     let options = TerminalCompletionResourceOptions { glob_pattern: Some(json!("**/*.ts")), ..fx.options("/test", true) };
-    let labels: Vec<String> = resolve(&options, "ls ", 3, &no_env).expect("completions").into_iter().map(|completion| completion.label).collect();
-    assert_eq!(labels, [".", "./a.ts", "./src/", "../", "~"]);
+    let mut labels: Vec<String> = resolve(&options, "ls ", 3, &no_env).expect("completions").into_iter().map(|completion| completion.label).collect();
+    // The entries come in readdir order: APFS sorts, ext4 and overlayfs do not.
+    labels.sort();
+    assert_eq!(labels, [".", "../", "./a.ts", "./src/", "~"]);
 }
 
 #[test]

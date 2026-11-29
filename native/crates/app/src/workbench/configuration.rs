@@ -2,31 +2,78 @@
 //! the extension host (mainThreadConfiguration.ts), the color theme (ThemeService) and the text models
 //! (modelService.ts `_updateModelOptions`).
 
-use std::time::Duration;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 use config::indentation::{CreationOptions, creation_options};
 use config::model::Change;
+use files::watcher::Watcher;
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui::{Context, Window};
 
 use crate::editor::{Indentation, guess_indentation};
 use crate::workbench::Workbench;
 
-/// Upstream batches settings file watcher events by 100 ms.
-const SETTINGS_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+/// The watches of the settings files' folders, by folder.
+#[derive(Default)]
+pub(super) struct SettingsWatcher {
+    watcher: Option<Watcher>,
+    watched: HashMap<PathBuf, u64>,
+    next_watch: u64,
+}
 
 impl Workbench {
-    /// Checks the settings files every 100 ms for edits made outside the port.
-    // shortcut: polled by size and modification time; the files crate's FSEvents watcher covers workspace folders only.
-    pub fn watch_settings_files(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `FileUserDataProvider.watch` and the workspace watcher of configuration.ts: the folders of the settings, tasks,
+    /// launch and mcp files are watched and a change reloads the files that changed. Started from main.rs only: the
+    /// watcher's thread wakes the window from outside the test scheduler.
+    pub fn watch_settings_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (sender, mut receiver) = mpsc::unbounded();
+        let watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
+            Ok(watcher) => watcher,
+            Err(error) => return eprintln!("[Configuration] {error}"),
+        };
+        self.settings_watcher.watcher = Some(watcher);
+        self.sync_settings_watches();
         cx.spawn_in(window, async move |workbench, cx| {
-            loop {
-                cx.background_executor().timer(SETTINGS_CHECK_INTERVAL).await;
-                if workbench.update_in(cx, |workbench, window, cx| workbench.reload_settings_files(Some(window), cx)).is_err() {
+            while receiver.next().await.is_some() {
+                let reloaded = workbench.update_in(cx, |workbench, window, cx| {
+                    workbench.sync_settings_watches();
+                    workbench.reload_settings_files(Some(window), cx);
+                });
+                if reloaded.is_err() {
                     return;
                 }
             }
         })
         .detach();
+    }
+
+    /// Watches the folder of each settings file, or the folder above it while it is missing (a folder's `.vscode`), so
+    /// its creation is seen; runs again when a profile switch or a folder change moves the files.
+    pub(super) fn sync_settings_watches(&mut self) {
+        let files = self.settings.lock().unwrap().watched_files();
+        let mut folders = BTreeSet::new();
+        for file in &files {
+            let folder = file.parent().expect("a settings file has a folder");
+            folders.insert(if folder.exists() { folder } else { folder.parent().unwrap_or(folder) }.to_path_buf());
+        }
+        let state = &mut self.settings_watcher;
+        let Some(watcher) = state.watcher.as_mut() else { return };
+        state.watched.retain(|folder, id| {
+            let keep = folders.remove(folder);
+            if !keep {
+                watcher.unwatch(*id);
+            }
+            keep
+        });
+        for folder in folders {
+            state.next_watch += 1;
+            match watcher.watch(state.next_watch, &folder, false, &[]) {
+                Ok(()) => drop(state.watched.insert(folder, state.next_watch)),
+                Err(error) => eprintln!("[Configuration] {}: {error}", folder.display()),
+            }
+        }
     }
 
     /// nativePolicyService.ts `_onDidPolicyChange`: a managed preferences change reads the policies again and applies

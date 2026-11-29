@@ -363,9 +363,9 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let lines = editor.document().lines.clone();
         let head = editor.selection().head;
-        // `getDefaultRange`: the word part before the cursor.
+        // `getDefaultRange`: from the word's start to the line end.
         let word_start = editor.document().word_at(&self.languages, head.line, head.column).map_or(head.column, |word| word.start);
-        let default_range = (Position::new(head.line, word_start), head);
+        let default_range = (Position::new(head.line, word_start), Position::new(head.line, lines[head.line].chars().count()));
         let mut items = Vec::new();
         let mut list_ids = Vec::new();
         for (handle, list) in &lists {
