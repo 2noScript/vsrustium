@@ -42,8 +42,8 @@ Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed
 
 | Mac | file |
 |---|---|
-| Apple silicon (M1 and later) | `VSRustium-<version>-darwin-arm64.zip` |
-| Intel | `VSRustium-<version>-darwin-x64.zip` |
+| Apple silicon (arm64), M1 and later | `VSRustium-<version>-darwin-arm64.zip` |
+| Intel (x64) | `VSRustium-<version>-darwin-x64.zip` |
 
 The app updates itself from there, with the build for its Mac:
 
