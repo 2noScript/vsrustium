@@ -1503,7 +1503,7 @@ impl Workbench {
         if inline.text.len() > end {
             runs.push(run(inline.text.len() - end, None));
         }
-        // shortcut: GPUI text runs carry no font size, so code spans keep 13px where settingsEditor2.css sets 11px.
+        // GPUI text runs carry no font size: code spans keep 13px where settingsEditor2.css sets 11px.
         let weak = cx.entity().downgrade();
         InteractiveText::new(id.to_owned(), StyledText::new(inline.text.clone()).with_runs(runs))
             .on_click(links, move |link, window, cx| {

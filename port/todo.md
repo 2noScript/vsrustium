@@ -135,7 +135,7 @@ Session audit-platform (branch `port-audit-platform`). Classified and accepted b
 Class 3:
 - [ ] exthost/session.rs:755 generic fallback: list the 1.147.0 MainThread* methods that still answer `undefined`, port the ones an extension can observe (seam/rpc) L
 - [ ] main_thread_errors: workspace trust and virtual workspace messages for a disabled dependency (MainThreadExtensionService) S
-- [ ] exthost/request.rs:3 `http.proxy*` settings not applied (platform/request) M
+- [ ] exthost/request.rs `http.proxyStrictSSL` not applied: needs an NSURLSession delegate accepting the server trust (platform/request) S
 - [ ] exthost/main_thread_files.rs:29 provider call timeout, upstream waits (MainThreadFileSystem) S
 - [ ] config/workspace.rs:101 folders of non-file schemes (platform/workspace) L
 - [ ] exthost/settings_file_system.rs:3 `vscode://defaultsettings` only through openTextDocument (MainThreadFileSystem) M
