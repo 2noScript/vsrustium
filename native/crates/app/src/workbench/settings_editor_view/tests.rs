@@ -215,7 +215,10 @@ fn dragging_the_toc_sash_resizes_the_toc_and_stores_its_width(cx: &mut TestAppCo
 
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.profile_storage.lock().unwrap().set(SPLIT_VIEW_WIDTH_KEY, "150".to_string());
-        workbench.close_settings_editor(window, cx);
+        drop(workbench.execute_command("workbench.action.closeModalEditor", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
         drop(workbench.execute_command("workbench.action.openSettings2", Vec::new(), window, cx));
     });
     cx.run_until_parked();
