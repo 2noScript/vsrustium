@@ -95,6 +95,10 @@ pub enum MenuId {
     ScmHistoryTitle,
     ScmHistoryItemContext,
     ScmHistoryItemChangeContext,
+    /// `MenuId.SCMHistoryItemRefContext`: read per ref by a history item's context menu, never shown itself.
+    ScmHistoryItemRefContext,
+    /// `MenuId.for(actionId)`: the refs submenu of the `index`th `ScmHistoryItemRefContext` item.
+    ScmHistoryItemRefAction(usize),
     ScmChangeContext,
     DiffEditorHunkToolbar,
     /// `MenuId.MultiDiffEditorFileToolbar`: a multi diff editor file header's toolbar.
@@ -876,7 +880,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 45] = [
+const API_MENUS: [(&str, MenuId); 46] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -902,6 +906,7 @@ const API_MENUS: [(&str, MenuId); 45] = [
     ("scm/artifact/context", MenuId::ScmArtifactContext),
     ("scm/history/title", MenuId::ScmHistoryTitle),
     ("scm/historyItem/context", MenuId::ScmHistoryItemContext),
+    ("scm/historyItemRef/context", MenuId::ScmHistoryItemRefContext),
     ("timeline/title", MenuId::TimelineTitle),
     ("timeline/item/context", MenuId::TimelineItemContext),
     ("testing/item/context", MenuId::TestItem),
@@ -1022,6 +1027,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
             let proposal = match key.as_str() {
                 "editor/content" => Some("contribEditorContentMenu"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
+                "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 _ => None,
             };
             if let Some(proposal) = proposal.filter(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {

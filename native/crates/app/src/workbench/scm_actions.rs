@@ -20,7 +20,7 @@ use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::menus::{CommandIcon, Entry, MenuAction, MenuId, MenuItem, Toggled, menu_actions};
 use crate::scm::Provider;
-use crate::scm_history::{HistoryItem, HistoryItemKind, SCM_INCOMING_HISTORY_ITEM_ID, SCM_OUTGOING_HISTORY_ITEM_ID};
+use crate::scm_history::{HistoryItem, HistoryItemKind, HistoryItemRef, SCM_INCOMING_HISTORY_ITEM_ID, SCM_OUTGOING_HISTORY_ITEM_ID};
 
 const VIEW_PANE_ID: &str = "workbench.scm";
 const HISTORY_VIEW_PANE_ID: &str = "workbench.scm.history";
@@ -572,10 +572,51 @@ impl Workbench {
         let current = self.scm_graph.refs[0].as_ref().map(|reference| reference.id.as_str());
         context.insert("scmHistoryItemHasCurrentHistoryItemRef".into(), json!(history_item.references.iter().any(|reference| Some(reference.id.as_str()) == current)));
         let args = vec![Self::provider_arg(provider), history_item_arg(history_item)];
-        let id = history_item.id.clone();
-        self.scm_graph.selected = Some(id);
-        let actions = self.menu_actions_outside(MenuId::ScmHistoryItemContext, "inline", &context);
+        let references = history_item.references.clone();
+        self.scm_graph.selected = Some(history_item.id.clone());
+        let mut registry: Vec<MenuItem> = self.menus.iter().filter(|item| item.menu != MenuId::ScmHistoryItemContext || item.group != "inline").cloned().collect();
+        registry.extend(self.register_scm_history_item_ref_actions(&references, &context));
+        let actions = menu_actions(&registry, MenuId::ScmHistoryItemContext, &context);
         self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), args, window, cx);
+    }
+
+    /// `_onContextMenu`'s history item refs: each `MenuId.SCMHistoryItemRefContext` command that some of the item's refs
+    /// show becomes a submenu of those refs, each running the command with the ref id after the menu's arguments.
+    /// Returns the submenus' menu items; the commands of the previous menu are disposed.
+    fn register_scm_history_item_ref_actions(&mut self, references: &[HistoryItemRef], context: &HashMap<String, Value>) -> Vec<MenuItem> {
+        for (id, registration) in std::mem::take(&mut self.scm_graph.ref_commands) {
+            self.commands.dispose(&id, registration);
+        }
+        let mut refs_by_action: HashMap<String, Vec<&HistoryItemRef>> = HashMap::new();
+        for reference in references {
+            let mut overlay = context.clone();
+            overlay.insert("scmHistoryItemRef".into(), json!(reference.id));
+            for action in menu_actions(&self.menus, MenuId::ScmHistoryItemRefContext, &overlay) {
+                if let MenuAction::Command { id, .. } = action {
+                    refs_by_action.entry(id).or_default().push(reference);
+                }
+            }
+        }
+        let ref_menu_items: Vec<MenuItem> = self.menus.iter().filter(|item| item.menu == MenuId::ScmHistoryItemRefContext).cloned().collect();
+        let mut items = Vec::new();
+        for (index, item) in ref_menu_items.into_iter().enumerate() {
+            let Entry::Command { id: action, .. } = &item.entry else { continue };
+            let Some(refs) = refs_by_action.get(action) else { continue };
+            let submenu = MenuId::ScmHistoryItemRefAction(index);
+            items.push(MenuItem { menu: MenuId::ScmHistoryItemContext, entry: Entry::Submenu { submenu, toggled: None }, title: item.title.clone(), group: item.group.clone(), order: item.order, when: None });
+            for reference in refs {
+                let id = format!("{action}.{}", reference.id);
+                let (action, ref_id) = (action.clone(), reference.id.clone());
+                let registration = self.commands.register(id.clone(), move |workbench, mut args, window, cx| {
+                    args.push(json!(ref_id));
+                    workbench.execute_command(&action, args, window, cx)
+                });
+                self.scm_graph.ref_commands.push((id.clone(), registration));
+                let group = reference.category.clone().unwrap_or_default();
+                items.push(MenuItem { menu: submenu, entry: Entry::Command { id, precondition: None, toggled: None, alt: None }, title: reference.name.clone(), group, order: 0., when: None });
+            }
+        }
+        items
     }
 
     /// `_onContextMenu` of a history item change: `MenuId.SCMHistoryItemChangeContext` run with the item and the change.

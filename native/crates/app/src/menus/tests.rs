@@ -185,9 +185,12 @@ fn api_menu_keys_reach_their_menus() {
         ("terminal/context", MenuId::TerminalInstanceContext),
         ("terminal/title/context", MenuId::TerminalTabContext),
         ("scm/resourceFolder/context", MenuId::ScmResourceFolderContext),
+        ("scm/historyItemRef/context", MenuId::ScmHistoryItemRefContext),
     ];
     for (key, menu) in keys {
-        let items = extension_menus(&[extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [{ "command": "k.run" }] } }))]);
+        let mut contributor = extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [{ "command": "k.run" }] } }));
+        contributor.description["enabledApiProposals"] = json!(["contribSourceControlHistoryItemMenu"]);
+        let items = extension_menus(&[contributor]);
         let reached: Vec<_> = items.iter().map(|item| item.menu).collect();
         assert_eq!(reached, [menu], "{key}");
     }

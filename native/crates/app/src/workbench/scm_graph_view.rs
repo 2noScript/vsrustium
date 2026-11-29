@@ -49,6 +49,8 @@ pub struct ScmGraph {
     pub(super) scroll: gpui::ScrollHandle,
     /// `_repositoryOutdated`: refs changed in the background while the list was scrolled down.
     pub(super) outdated: bool,
+    /// The per-ref commands of the last history item menu (`_contextMenuDisposables`), disposed by the next one.
+    pub(super) ref_commands: Vec<(String, crate::commands::Registration)>,
 }
 
 /// scmHistoryViewPane.ts `HistoryItemRefsFilter`: all refs, the current refs, or the refs by id.
