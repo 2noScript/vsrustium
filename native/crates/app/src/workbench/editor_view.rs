@@ -1765,7 +1765,7 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
-        range
+        let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
                 let index = segment.line;
@@ -2191,7 +2191,9 @@ impl Workbench {
                     .child(content)
                     .children(show_more)
             })
-            .collect()
+            .collect();
+        schedule_background_tokenization(&editor.model, cx);
+        drawn
     }
 
     /// The line decorations lane with the folding control of a region starting on `index`, collapsed or not
@@ -3238,6 +3240,33 @@ pub(super) fn erfc(x: f32) -> f32 {
     let t = 1. / (1. + 0.327_591_1 * x);
     let poly = t * (0.254_829_6 + t * (-0.284_496_74 + t * (1.421_413_7 + t * (-1.453_152_1 + t * 1.061_405_4))));
     poly * (-x * x).exp()
+}
+
+
+/// textModelTokens.ts `DefaultBackgroundTokenizer`: the lines of a drawn model still waiting for tokens are tokenized
+/// in 1 ms chunks with input and frames let in between, then the editor is drawn again.
+fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut Context<Workbench>) {
+    let scheduled = {
+        let model = model.borrow();
+        model.document.tokens.begin_background_tokenization(&model.document.lines)
+    };
+    if !scheduled {
+        return;
+    }
+    let model = Rc::downgrade(model);
+    cx.spawn(async move |workbench, cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(1)).await;
+            let Some(shared) = model.upgrade() else { return };
+            let mut model = shared.borrow_mut();
+            let document = &mut model.document;
+            if !document.tokens.tokenize_in_background(&document.lines, Duration::from_millis(1)) {
+                break;
+            }
+        }
+        let _ = workbench.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
 }
 
 #[cfg(test)]
