@@ -659,14 +659,16 @@ impl Workbench {
             workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info_json(), window, cx);
             Outcome::done()
         });
-        self.commands.register("_setContext", |workbench, args, _, _| {
+        self.commands.register("_setContext", |workbench, args, _, cx| {
             let mut args = args.into_iter();
             let key = match args.next() {
                 Some(Value::String(key)) => key,
                 Some(key) => key.to_string(),
                 None => return Outcome::error("setContext needs a key"),
             };
-            workbench.context_keys.insert(key, args.next().unwrap_or(Value::Null));
+            workbench.context_keys.insert(key, stringify_uris(args.next().unwrap_or(Value::Null)));
+            // contextKeyService.ts fires `onDidChangeContext`: menus with `when` clauses update.
+            cx.notify();
             Outcome::done()
         });
         // contextKeyService.ts `getContextKeyInfo`: the reference's RawContextKey.all() (port/tools/ref-commands).
@@ -679,6 +681,16 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
+    }
+}
+
+/// contextKeyService.ts `stringifyURIs`: a context value's URIs become their `toString()`, which `in` compares.
+fn stringify_uris(value: Value) -> Value {
+    match value {
+        Value::Object(uri) if uri.get("$mid") == Some(&json!(1)) => Value::String(crate::debug::uri_string(&Value::Object(uri))),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, value)| (key, stringify_uris(value))).collect()),
+        Value::Array(items) => Value::Array(items.into_iter().map(stringify_uris).collect()),
+        other => other,
     }
 }
 
