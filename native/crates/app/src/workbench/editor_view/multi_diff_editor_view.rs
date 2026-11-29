@@ -37,8 +37,12 @@ const FILE_LIST_SETTING: &str = "multiDiffEditor.experimental.fileList";
 const FILE_LIST_HIDDEN_KEY: &str = "multiDiffEditor.fileListHidden";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListPositionStorageKey` (StorageScope.PROFILE): `left`, else right.
 const FILE_LIST_POSITION_KEY: &str = "multiDiffEditor.fileListPosition";
-/// multiDiffEditorWithFileListWidget.ts `DEFAULT_FILE_LIST_WIDTH`.
+/// multiDiffEditorWithFileListWidget.ts `DEFAULT_FILE_LIST_WIDTH`, `MIN_FILE_LIST_WIDTH`, `MIN_DIFF_EDITOR_WIDTH` and
+/// `FILE_LIST_WIDTH_STORAGE_KEY` (StorageScope.PROFILE).
 const FILE_LIST_WIDTH: f32 = 260.;
+const MIN_FILE_LIST_WIDTH: f32 = 160.;
+const MIN_DIFF_EDITOR_WIDTH: f32 = 400.;
+const FILE_LIST_WIDTH_KEY: &str = "multiDiffEditor.fileListWidth";
 /// editorOptions.ts defaults of the item's DiffEditorWidget, which unlike textEditor.ts and textDiffEditor.ts sets
 /// neither `lineNumbersMinChars` nor `lineDecorationsWidth`.
 const LINE_NUMBERS_MIN_CHARS: usize = 5;
@@ -71,6 +75,15 @@ impl std::ops::Deref for SideLines<'_> {
 }
 /// scmMultiDiffSourceResolver.ts `ScmMultiDiffSourceResolver.scheme`.
 const SCM_MULTI_DIFF_SOURCE: &str = "scm-multi-diff-source";
+
+/// The `.monaco-sash` between the diffs and the file list: hovered after the hover delay, and while dragged the
+/// pointer's x and the list's width at the press.
+#[derive(Default)]
+pub(in crate::workbench) struct MultiDiffSash {
+    hovered: bool,
+    hover: Option<gpui::Task<()>>,
+    drag: Option<(f32, f32)>,
+}
 
 /// An open layout debug log: the multi diff editor's model id, the log model's path and the state it last wrote.
 pub(in crate::workbench) struct MultiDiffLayoutLog {
@@ -151,6 +164,18 @@ impl Workbench {
     /// `observableMultiDiffEditorFileListVisible`: the setting is on and the user has not hidden the list.
     fn multi_diff_file_list_visible(&self) -> bool {
         self.multi_diff_file_list_enabled() && self.profile_storage.lock().unwrap().get(FILE_LIST_HIDDEN_KEY) != Some("true")
+    }
+
+    /// `isFileListVisible`: the list is visible and the editor fits both the diffs' and the list's minimum widths.
+    fn multi_diff_file_list_shown(&self, input: &MultiDiffInput) -> bool {
+        self.multi_diff_file_list_visible() && input.body_width.get() >= MIN_DIFF_EDITOR_WIDTH + MIN_FILE_LIST_WIDTH
+    }
+
+    /// The split view's size of the list: the width the user dragged it to (`_preferredFileListWidth`), squeezed while
+    /// the diffs need the room.
+    fn multi_diff_file_list_width(&self, input: &MultiDiffInput) -> f32 {
+        let preferred = self.profile_storage.lock().unwrap().get(FILE_LIST_WIDTH_KEY).and_then(|width| width.parse().ok()).unwrap_or(FILE_LIST_WIDTH);
+        preferred.min(input.body_width.get() - MIN_DIFF_EDITOR_WIDTH).max(MIN_FILE_LIST_WIDTH)
     }
 
     /// `observableMultiDiffEditorFileListPosition`.
@@ -523,7 +548,8 @@ impl Workbench {
         context.insert(format!("config.{FILE_LIST_SETTING}"), json!(enabled));
         context.insert("multiDiffEditorFileListAvailable".into(), json!(enabled));
         context.insert("multiDiffEditorFileListEnabled".into(), json!(self.multi_diff_file_list_visible()));
-        context.insert("multiDiffEditorFileListVisible".into(), json!(self.multi_diff_file_list_visible()));
+        let shown = self.editors.active_multi_diff().is_some_and(|input| self.multi_diff_file_list_shown(input));
+        context.insert("multiDiffEditorFileListVisible".into(), json!(shown));
         context.insert("multiDiffEditorFileListPosition".into(), json!(if self.multi_diff_file_list_on_left() { "left" } else { "right" }));
         if self.multi_diff_file_list_focus.is_focused(window) {
             context.insert("listFocus".into(), json!(true));
@@ -784,17 +810,120 @@ impl Workbench {
 
     /// multiDiffEditorWithFileListWidget.ts: the diffs, with the file list on its side of them while it is visible.
     pub(super) fn multi_diff_editor_body(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let input = self.editors.active_multi_diff().expect("drawn for the active multi diff editor");
+        let body_width = input.body_width.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                // The list shows or hides with the width, as the widget's `_width` autorun does.
+                if body_width.replace(f32::from(bounds.size.width)) != f32::from(bounds.size.width) {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let body = div().flex_1().min_h_0().flex().relative().child(measure);
         let list = self.multi_diff_list(window, cx);
-        let file_list = self.multi_diff_file_list_visible().then(|| self.multi_diff_file_list(window, cx));
-        match self.multi_diff_file_list_on_left() {
-            true => div().flex_1().min_h_0().flex().children(file_list).child(list),
-            false => div().flex_1().min_h_0().flex().child(list).children(file_list),
+        if !self.multi_diff_file_list_shown(input) {
+            return body.child(list);
         }
+        let width = self.multi_diff_file_list_width(input);
+        let left = self.multi_diff_file_list_on_left();
+        let file_list = self.multi_diff_file_list(width, window, cx);
+        let boundary = if left { width } else { input.body_width.get() - width };
+        let body = match left {
+            true => body.child(file_list).child(list),
+            false => body.child(list).child(file_list),
+        };
+        // splitview.css `.separator-border`: a 1px line on the left of the second view.
+        body.child(div().absolute().top_0().bottom_0().left(px(boundary)).w(px(1.)).bg(self.color("multiDiffEditor.border")))
+            .child(self.multi_diff_file_list_sash(boundary, width, cx))
+            .when(self.multi_diff_sash.drag.is_some(), |body| body.child(self.multi_diff_file_list_sash_drag(left, cx)))
+    }
+
+    /// The split view's sash at `boundary`: drags the list's width and stores it (`onDidSashChange`); a double click
+    /// gives back the default width (`onDidSashReset`).
+    fn multi_diff_file_list_sash(&self, boundary: f32, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let size = self.sash_size();
+        let active = self.multi_diff_sash.hovered || self.multi_diff_sash.drag.is_some();
+        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
+        let hover = self.sash_hover_size();
+        div()
+            .id("multi-diff-file-list-sash")
+            .debug_selector(|| "multi-diff-file-list-sash".into())
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(boundary - size / 2.))
+            .w(px(size))
+            .cursor(gpui::CursorStyle::ResizeColumn)
+            .when(active, |sash| sash.child(div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).bg(hover_border)))
+            .on_hover(cx.listener(|workbench, over: &bool, window, cx| {
+                workbench.multi_diff_sash.hovered = false;
+                workbench.multi_diff_sash.hover = None;
+                if *over {
+                    let delay = workbench.sash_hover_delay();
+                    workbench.multi_diff_sash.hover = Some(cx.spawn_in(window, async move |workbench, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = workbench.update(cx, |workbench, cx| {
+                            workbench.multi_diff_sash.hovered = true;
+                            cx.notify();
+                        });
+                    }));
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |workbench, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        workbench.profile_storage.lock().unwrap().delete(FILE_LIST_WIDTH_KEY);
+                    } else {
+                        workbench.multi_diff_sash.drag = Some((f32::from(event.position.x), width));
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// Follows the pointer anywhere in the window while the sash drags.
+    fn multi_diff_file_list_sash_drag(&self, left: bool, cx: &mut Context<Self>) -> AnyElement {
+        let workbench = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moved = workbench.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, _, cx| {
+                    moved.update(cx, |workbench, cx| workbench.drag_multi_diff_file_list_sash(f32::from(event.position.x), left, cx));
+                });
+                let released = workbench.clone();
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, _, _, cx| {
+                    released.update(cx, |workbench, cx| {
+                        workbench.multi_diff_sash.drag = None;
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .size_0()
+        .into_any_element()
+    }
+
+    fn drag_multi_diff_file_list_sash(&mut self, x: f32, left: bool, cx: &mut Context<Self>) {
+        let Some((start, start_width)) = self.multi_diff_sash.drag else { return };
+        let Some(input) = self.editors.active_multi_diff() else { return };
+        let moved = if left { x - start } else { start - x };
+        let width = (start_width + moved).min(input.body_width.get() - MIN_DIFF_EDITOR_WIDTH).max(MIN_FILE_LIST_WIDTH);
+        self.profile_storage.lock().unwrap().set(FILE_LIST_WIDTH_KEY, width.to_string());
+        cx.notify();
     }
 
     /// multiDiffEditorFileList.ts: one row per file, its label and status letter; a click reveals the file.
-    // shortcut: a flat list in input order at the default width, without the tree view mode or a sash; until requested.
-    fn multi_diff_file_list(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    // shortcut: a flat list in input order, without the tree view mode; until requested.
+    fn multi_diff_file_list(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let input = self.editors.active_multi_diff().expect("drawn for the active multi diff editor");
         let (foreground, description) = (self.color("foreground"), self.color("descriptionForeground"));
         let active = input.cursor.map(|cursor| cursor.0);
@@ -836,7 +965,7 @@ impl Workbench {
             .id("multi-diff-file-list")
             .debug_selector(|| "multi-diff-file-list".into())
             .track_focus(&self.multi_diff_file_list_focus)
-            .w(px(FILE_LIST_WIDTH))
+            .w(px(width))
             .flex_none()
             .h_full()
             .overflow_y_scroll()

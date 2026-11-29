@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use exthost::scan::scan_extension;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
 use crate::host_sync::{HostMessage, HostSync};
@@ -173,6 +173,32 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.positionFileListRight", Vec::new(), window, cx)));
     cx.run_until_parked();
     assert_eq!(list_left(cx), right);
+
+    // The sash drags the list wider and stores the width; a double click gives back the default 260px.
+    let list_width = |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("multi-diff-file-list").unwrap().size.width);
+    assert_eq!(list_width(cx), 260.);
+    let sash = cx.debug_bounds("multi-diff-file-list-sash").expect("the sash draws").center();
+    cx.simulate_mouse_down(sash, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(sash - gpui::point(px(40.), px(0.)), Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    cx.simulate_mouse_up(sash - gpui::point(px(40.), px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(list_width(cx), 300.);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("multiDiffEditor.fileListWidth").map(str::to_string)), Some("300".into()));
+    let sash = cx.debug_bounds("multi-diff-file-list-sash").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: sash, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
+    cx.simulate_mouse_up(sash, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(list_width(cx), 260.);
+
+    // A window too narrow for 400px of diffs and 160px of list hides the list, which comes back when it fits.
+    let size = cx.update(|window, _| window.bounds().size);
+    cx.simulate_resize(gpui::size(px(500.), size.height));
+    // The frame after the resize measures the width; the next one lays the list out without it.
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("multi-diff-file-list").is_none(), "the list hides in a narrow editor");
+    assert_eq!(visible(&workbench, cx), json!(false));
+    cx.simulate_resize(size);
+    cx.run_until_parked();
+    assert_eq!(visible(&workbench, cx), json!(true));
 
     // The layout debug state opens as a jsonl model in the side group, which then logs each change as a JSON patch.
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.openLayoutDebug", Vec::new(), window, cx)));
