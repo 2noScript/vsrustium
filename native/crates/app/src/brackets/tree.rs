@@ -98,6 +98,32 @@ fn pair(open: Arc<Node>, child: Option<Arc<Node>>, close: Option<Arc<Node>>) -> 
 }
 
 /// `ListAstNode.create` and `create23`: children of one height.
+/// bracketPairsTree.ts `hasUnmatchedClosingBracketAfter`: a closing bracket at or after `position` that closes one of
+/// `ids` and none of the brackets open around it.
+pub fn has_unmatched_closing_after(root: &Arc<Node>, position: Length, ids: &BracketIds) -> bool {
+    if !root.missing().intersects(ids) {
+        return false;
+    }
+    let mut to_visit = vec![(root, Length::ZERO)];
+    while let Some((node, offset)) = to_visit.pop() {
+        if let Node::Unexpected { .. } = **node {
+            if offset >= position {
+                return true;
+            }
+            continue;
+        }
+        let mut child_offset = offset;
+        for child in node.children() {
+            let child_end = child_offset + child.length();
+            if child_end >= position && child.missing().intersects(ids) {
+                to_visit.push((child, child_offset));
+            }
+            child_offset = child_end;
+        }
+    }
+    false
+}
+
 pub fn list(children: Vec<Arc<Node>>) -> Arc<Node> {
     let mut length = Length::ZERO;
     let mut missing = BracketIds::EMPTY;

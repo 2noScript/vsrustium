@@ -61,7 +61,7 @@ pub enum EditReason {
 
 /// How many replaces a model keeps for its other editors to follow (`sync_with_model`).
 const MAX_LOGGED_EDITS: usize = 1000;
-const TYPED: EditReason = EditReason::Cursor { kind: "type", detailed_source: "keyboard" };
+pub(super) const TYPED: EditReason = EditReason::Cursor { kind: "type", detailed_source: "keyboard" };
 
 pub(super) fn command(id: &'static str) -> EditReason {
     EditReason::Cursor { kind: "executeCommands", detailed_source: id }
@@ -94,7 +94,7 @@ pub struct ContentChanged {
 /// The version ids dirty state is measured by (textModel.ts); the undo elements are the undo/redo service's.
 #[derive(Debug)]
 pub struct History {
-    last_kind: EditKind,
+    pub(super) last_kind: EditKind,
     /// `getAlternativeVersionId`: undo returns to the id the text had, so undoing to the saved text is clean.
     pub(super) alternative_version_id: u32,
     saved_alternative_version_id: u32,
@@ -147,7 +147,7 @@ impl CursorEdit {
         CursorEdit { replaces, after }
     }
 
-    fn replace(start: Position, end: Position, text: String, caret: Position) -> Self {
+    pub(super) fn replace(start: Position, end: Position, text: String, caret: Position) -> Self {
         CursorEdit { replaces: vec![Replace { start, end, text }], after: Selection::caret(caret) }
     }
 }
@@ -209,6 +209,7 @@ impl OpenEditor {
             }
         }
         self.leftovers = leftovers;
+        self.validate_auto_closed();
         if self.selections != previous {
             self.cursor_changed = true;
             self.record_cursor_state(previous);
@@ -472,36 +473,44 @@ impl OpenEditor {
     /// the indentation rules outdent reindents its line, and a closing bracket takes its opening line's indent.
     /// Each char is its own model change, as upstream.
     pub fn type_keyboard(&mut self, text: &str, auto: AutoIndent, overtype: bool) -> Vec<ContentChanged> {
-        let mut changes = Vec::new();
-        for ch in normalize_line_breaks(text).chars() {
-            let ch = ch.to_string();
-            let change = match ch.as_str() {
-                "\n" => self.enter(auto),
-                _ => match self.auto_indent_type(&ch, auto).or_else(|| self.electric_type(&ch, auto)) {
-                    Some(change) => change,
-                    None if overtype => self.type_overtyping(&ch),
-                    None => self.type_text(&ch),
-                },
-            };
-            changes.extend(change);
-        }
-        changes
+        normalize_line_breaks(text).chars().flat_map(|ch| self.type_with_interceptors(ch, auto, overtype)).collect()
     }
 
-    /// `AutoIndentOperation`: typing `ch` reindents every cursor's line, or `None` when one keeps its indentation.
-    fn auto_indent_type(&mut self, ch: &str, auto: AutoIndent) -> Option<Option<ContentChanged>> {
+    /// `typeWithInterceptors` for one char.
+    fn type_with_interceptors(&mut self, ch: char, auto: AutoIndent, overtype: bool) -> Vec<ContentChanged> {
+        if ch == '\n' {
+            return self.enter(auto).into_iter().collect();
+        }
+        if let Some(changes) = self.auto_indent_type(ch, auto).or_else(|| self.auto_closing_open_type(ch, auto)) {
+            return changes;
+        }
+        let text = ch.to_string();
+        let change = match self.electric_type(&text, auto) {
+            Some(change) => change,
+            None if overtype => self.type_overtyping(&text),
+            None => self.type_text(&text),
+        };
+        change.into_iter().collect()
+    }
+
+    /// `AutoIndentOperation`: typing `ch` reindents every cursor's line, and auto-closes as
+    /// `TypeWithIndentationAndAutoClosingCommand`, or `None` when one keeps its indentation.
+    fn auto_indent_type(&mut self, ch: char, auto: AutoIndent) -> Option<Vec<ContentChanged>> {
         let document = self.document();
         let model = auto.model(&document);
         let mut edits = Vec::new();
         for selection in &self.selections {
-            let (start, end, text, caret) = model.type_edit(selection.start(), selection.end(), ch)?;
+            let (start, end, text, caret) = model.type_edit(selection.start(), selection.end(), &ch.to_string())?;
             edits.push(CursorEdit::replace(start, end, text, caret));
         }
         drop(document);
+        if let Some((open, close)) = self.auto_closing_pair(ch, auto) {
+            return Some(self.type_and_auto_close(edits, &open, &close));
+        }
         self.push_undo_stop();
         let change = self.apply_cursor_edits(edits, TYPED);
         self.text_model_mut().history.last_kind = EditKind::TypingOther;
-        Some(change)
+        Some(change.into_iter().collect())
     }
 
     /// `InterceptorElectricCharOperation`, for one cursor only: an undo stop after the reindented line.
@@ -1129,6 +1138,9 @@ impl OpenEditor {
             for injection in &mut self.injected_text {
                 injection.position = folding::tracked(injection.position, start, end, new_end, injection.at_range_start);
             }
+            for action in &mut self.auto_closed {
+                action.track(start, end, new_end);
+            }
         }
         let lines = &model.document.lines;
         let clamp = |position: Position| {
@@ -1148,6 +1160,7 @@ impl OpenEditor {
         self.seen_version = version;
         self.selections = selections;
         cursor::normalize(&mut self.selections, &mut self.last_added);
+        self.validate_auto_closed();
         self.leftovers.clear();
         self.highlights.clear();
         if !logged {
@@ -1163,6 +1176,7 @@ impl OpenEditor {
         self.cursor_changed = true;
         self.clear_cursor_states();
         cursor::normalize(&mut self.selections, &mut self.last_added);
+        self.validate_auto_closed();
         self.leftovers.clear();
         self.highlights.clear();
         let mut model = self.text_model_mut();
@@ -1206,6 +1220,9 @@ impl OpenEditor {
         self.track_markers(start, end, text);
         self.track_view_zones(start, end, text);
         self.track_injected_text(start, end, text);
+        for action in &mut self.auto_closed {
+            action.track(start, end, end_of(start, text));
+        }
         if let Some(session) = self.snippet_session.as_mut() {
             session.track(start, end, text);
         }
@@ -1459,7 +1476,7 @@ pub(super) mod tests {
 
     /// `TestLanguageConfigurationService` with no language registered.
     pub(in crate::editor) fn no_rules(strategy: Strategy) -> AutoIndent<'static> {
-        AutoIndent { languages: Box::leak(Box::new(Languages::new(&[]))), strategy }
+        AutoIndent { languages: Box::leak(Box::new(Languages::new(&[]))), strategy, closing: Default::default() }
     }
 
     #[test]

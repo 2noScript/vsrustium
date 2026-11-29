@@ -1,0 +1,414 @@
+//! The auto-closing cases of cursor.test.ts ('Editor Controller'). Positions are upstream's 1-based (line, column).
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::editor::auto_indent::Strategy;
+use crate::editor::cursor::Selection;
+use crate::editor::edit::tests::editor;
+use crate::languages::Languages;
+use crate::syntax::Tokenization;
+
+/// The suite's setup: the configuration of `autoClosingLanguageId`.
+fn auto_closing_language() -> Value {
+    json!({
+        "comments": { "blockComment": ["/*", "*/"] },
+        "autoClosingPairs": [
+            { "open": "{", "close": "}" },
+            { "open": "[", "close": "]" },
+            { "open": "(", "close": ")" },
+            { "open": "'", "close": "'", "notIn": ["string", "comment"] },
+            { "open": "\"", "close": "\"", "notIn": ["string"] },
+            { "open": "`", "close": "`", "notIn": ["string", "comment"] },
+            { "open": "/**", "close": " */", "notIn": ["string"] },
+            { "open": "begin", "close": "end", "notIn": ["string"] },
+        ],
+    })
+}
+
+/// `usingCursor`: a model in a language with the configuration `config`, `editor.autoIndent` full.
+struct Cursor {
+    editor: OpenEditor,
+    languages: Languages,
+    options: Options<'static>,
+}
+
+impl Cursor {
+    fn new(config: Value, lines: &[&str]) -> Self {
+        let mut languages = Languages::new(&[]);
+        languages.configure("testLanguage", &config);
+        let mut editor = editor(&lines.join("\n"), "\n");
+        editor.document_mut().language_id = "testLanguage".into();
+        Cursor { editor, languages, options: Options::default() }
+    }
+
+    fn brackets(mut self, brackets: AutoClose) -> Self {
+        self.options.brackets = brackets;
+        self
+    }
+
+    fn quotes(mut self, quotes: AutoClose) -> Self {
+        self.options.quotes = quotes;
+        self
+    }
+
+    fn comments(mut self, comments: AutoClose) -> Self {
+        self.options.comments = comments;
+        self
+    }
+
+    /// `setupAutoClosingLanguageTokenization`: strings, comments and `${}` in strings tokenized by grammar.json.
+    fn tokenized(mut self) -> Self {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor/auto_closing");
+        let package = json!({ "contributes": { "grammars": [{ "language": "testLanguage", "scopeName": "source.auto-closing-test", "path": "grammar.json" }] } });
+        let registry = textmate::Registry::new([(folder.as_path(), &package)]);
+        self.editor.document_mut().tokens = Tokenization::new(registry.grammar("testLanguage"));
+        self
+    }
+
+    fn select(&mut self, carets: &[(usize, usize)]) {
+        self.editor.set_selections(carets.iter().map(|&(line, column)| Selection::caret(Position::new(line - 1, column - 1))).collect());
+    }
+
+    /// `viewModel.type(text, 'keyboard')`.
+    fn type_text(&mut self, text: &str) {
+        let auto = AutoIndent { languages: &self.languages, strategy: Strategy::Full, closing: self.options };
+        self.editor.type_keyboard(text, auto, false);
+    }
+
+    fn carets(&self) -> Vec<(usize, usize)> {
+        self.editor.selections.iter().map(|selection| (selection.head.line + 1, selection.head.column + 1)).collect()
+    }
+
+    fn line(&self, line: usize) -> String {
+        self.editor.document().lines[line - 1].clone()
+    }
+
+    fn value(&self) -> String {
+        self.editor.document().lines.join("\n")
+    }
+
+    /// `assertType`: typing `ch` at (line, column) inserts `expected`, then undo.
+    fn assert_type(&mut self, line: usize, column: usize, ch: &str, expected: &str, message: &str) {
+        let content = self.line(line);
+        let (before, after) = content.split_at(byte_offset(&content, column - 1));
+        self.select(&[(line, column)]);
+        self.type_text(ch);
+        assert_eq!(self.line(line), format!("{before}{expected}{after}"), "{message} @ ({line}, {column})");
+        self.editor.undo();
+    }
+
+    /// The loop over `extractAutoClosingSpecialColumns`: typing `ch` before each column of each line inserts `closed`
+    /// where the annotation has a `|`, else only `ch`.
+    fn assert_annotated(&mut self, annotated: &[&str], ch: &str, closed: &str) {
+        for (index, annotation) in annotated.iter().enumerate() {
+            let line = index + 1;
+            let special = special_columns(self.line(line).chars().count() + 1, annotation);
+            for (column, special) in special.into_iter().enumerate().skip(1) {
+                match special {
+                    true => self.assert_type(line, column, ch, closed, "auto closes"),
+                    false => self.assert_type(line, column, ch, ch, "does not auto close"),
+                }
+            }
+        }
+    }
+}
+
+/// `extractAutoClosingSpecialColumns`: index `column` (1-based, up to `max_column`) is true where a `|` precedes it.
+fn special_columns(max_column: usize, annotated: &str) -> Vec<bool> {
+    let mut result = vec![false; max_column + 1];
+    let mut column = 1;
+    for ch in annotated.chars() {
+        match ch {
+            '|' => result[column] = true,
+            _ => column += 1,
+        }
+    }
+    result
+}
+
+const LINES: [&str; 8] = ["var a = [];", "var b = `asd`;", "var c = 'asd';", "var d = \"asd\";", "var e = /*3*/\t3;", "var f = /** 3 */3;", "var g = (3+5);", "var h = { a: 'value' };"];
+
+#[test]
+fn issue_61070_backtick_auto_closes_after_a_word_character() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["const markup = highlight"]);
+    cursor.assert_type(1, 25, "`", "``", "auto closes `");
+}
+
+#[test]
+fn issue_132912_quotes_do_not_auto_close_when_closing_a_string() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["const t2 = `something ${t1}"]).tokenized();
+    cursor.assert_type(1, 28, "`", "`", "does not auto close `");
+}
+
+#[test]
+fn open_parens_default() {
+    let mut cursor = Cursor::new(auto_closing_language(), &LINES);
+    let annotated = [
+        "var| a| |=| [|]|;|",
+        "var| b| |=| |`asd|`|;|",
+        "var| c| |=| |'asd|'|;|",
+        "var| d| |=| |\"asd|\"|;|",
+        "var| e| |=| /*3*/|\t3|;|",
+        "var| f| |=| /**| 3| */3|;|",
+        "var| g| |=| (3+5|)|;|",
+        "var| h| |=| {| a|:| |'value|'| |}|;|",
+    ];
+    cursor.assert_annotated(&annotated, "(", "()");
+}
+
+#[test]
+fn open_parens_whitespace() {
+    let mut cursor = Cursor::new(auto_closing_language(), &LINES).brackets(AutoClose::BeforeWhitespace);
+    let annotated = [
+        "var| a| =| [|];|",
+        "var| b| =| `asd`;|",
+        "var| c| =| 'asd';|",
+        "var| d| =| \"asd\";|",
+        "var| e| =| /*3*/|\t3;|",
+        "var| f| =| /**| 3| */3;|",
+        "var| g| =| (3+5|);|",
+        "var| h| =| {| a:| 'value'| |};|",
+    ];
+    cursor.assert_annotated(&annotated, "(", "()");
+}
+
+#[test]
+fn open_parens_disabled_or_enabled_with_open_quotes_enabled_or_disabled() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["var a = [];"]).brackets(AutoClose::BeforeWhitespace).quotes(AutoClose::Never);
+    cursor.assert_annotated(&["var| a| =| [|];|"], "(", "()");
+    cursor.assert_annotated(&["var a = [];"], "'", "''");
+
+    let mut cursor = Cursor::new(auto_closing_language(), &["var b = [];"]).brackets(AutoClose::Never).quotes(AutoClose::BeforeWhitespace);
+    cursor.assert_annotated(&["var b =| [|];|"], "'", "''");
+    cursor.assert_annotated(&["var b = [];"], "(", "()");
+}
+
+#[test]
+fn configurable_open_parens() {
+    let mut config = auto_closing_language();
+    config["autoCloseBefore"] = json!("abc");
+    let mut cursor = Cursor::new(config, &LINES).brackets(AutoClose::LanguageDefined);
+    let annotated = [
+        "v|ar |a = [|];|",
+        "v|ar |b = `|asd`;|",
+        "v|ar |c = '|asd';|",
+        "v|ar d = \"|asd\";|",
+        "v|ar e = /*3*/\t3;|",
+        "v|ar f = /** 3| */3;|",
+        "v|ar g = (3+5|);|",
+        "v|ar h = { |a: 'v|alue' |};|",
+    ];
+    cursor.assert_annotated(&annotated, "(", "()");
+}
+
+#[test]
+fn auto_pairing_can_be_disabled() {
+    let mut cursor = Cursor::new(auto_closing_language(), &LINES).brackets(AutoClose::Never).quotes(AutoClose::Never);
+    cursor.assert_annotated(&LINES, "(", "()");
+    cursor.assert_annotated(&LINES, "\"", "\"\"");
+}
+
+#[test]
+fn quote() {
+    let mut cursor = Cursor::new(auto_closing_language(), &LINES);
+    let annotated = [
+        "var a |=| [|]|;|",
+        "var b |=| `asd`|;|",
+        "var c |=| 'asd'|;|",
+        "var d |=| \"asd\"|;|",
+        "var e |=| /*3*/|\t3;|",
+        "var f |=| /**| 3 */3;|",
+        "var g |=| (3+5)|;|",
+        "var h |=| {| a:| 'value'| |}|;|",
+    ];
+    cursor.assert_annotated(&annotated, "'", "''");
+}
+
+#[test]
+fn multi_character_autoclose() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["begi"]);
+    cursor.select(&[(1, 5)]);
+    cursor.type_text("n");
+    assert_eq!(cursor.line(1), "beginend");
+
+    let mut cursor = Cursor::new(auto_closing_language(), &["/*"]);
+    cursor.select(&[(1, 3)]);
+    cursor.type_text("*");
+    assert_eq!(cursor.line(1), "/** */");
+}
+
+#[test]
+fn issue_338693_undo_after_multi_character_autoclose_first_removes_only_the_auto_closed_characters() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["begi begi"]);
+    cursor.select(&[(1, 5), (1, 10)]);
+    cursor.type_text("n");
+    let mut states = vec![(cursor.line(1), cursor.carets())];
+    cursor.editor.undo();
+    states.push((cursor.line(1), cursor.carets()));
+    cursor.editor.undo();
+    states.push((cursor.line(1), cursor.carets()));
+    let expected = [("beginend beginend", vec![(1, 6), (1, 15)]), ("begin begin", vec![(1, 6), (1, 12)]), ("begi begi", vec![(1, 5), (1, 10)])];
+    assert_eq!(states, expected.map(|(line, carets)| (line.to_string(), carets)));
+}
+
+#[test]
+fn issue_338693_undo_after_multi_character_autoclose_with_auto_indentation_first_removes_only_the_auto_closed_characters() {
+    let config = json!({
+        "autoClosingPairs": [{ "open": "begin", "close": "end" }],
+        "indentationRules": { "increaseIndentPattern": r"^\s*procedure\b", "decreaseIndentPattern": r"^\s*begin\b" },
+    });
+    let mut cursor = Cursor::new(config, &["\tfoo", "\tbegi"]);
+    cursor.select(&[(2, 6)]);
+    cursor.type_text("n");
+    let mut states = vec![(cursor.line(2), cursor.carets())];
+    cursor.editor.undo();
+    states.push((cursor.line(2), cursor.carets()));
+    cursor.editor.undo();
+    states.push((cursor.line(2), cursor.carets()));
+    let expected = [("beginend", vec![(2, 6)]), ("begin", vec![(2, 6)]), ("\tbegi", vec![(2, 6)])];
+    assert_eq!(states, expected.map(|(line, carets)| (line.to_string(), carets)));
+}
+
+#[test]
+fn before_text() {
+    let config = json!({ "autoClosingPairs": [{ "open": "begin", "close": "end", "beforeText": r"(?:^|\s)begin$" }] });
+    let mut cursor = Cursor::new(config.clone(), &["begi", "begi"]);
+    cursor.select(&[(1, 5), (2, 5)]);
+    cursor.type_text("n");
+    let mut results = vec![cursor.value()];
+    for text in ["prefixbegi", "prefix begi"] {
+        let mut cursor = Cursor::new(config.clone(), &[text]);
+        cursor.select(&[(1, text.len() + 1)]);
+        cursor.type_text("n");
+        results.push(cursor.value());
+    }
+    assert_eq!(results, ["beginend\nbeginend", "prefixbegin", "prefix beginend"]);
+}
+
+#[test]
+fn before_text_falls_back_to_a_shorter_pair() {
+    let config = json!({ "autoClosingPairs": [{ "open": "begin", "close": "end", "beforeText": r"(?:^|\s)begin$" }, { "open": "n", "close": "]" }] });
+    let mut cursor = Cursor::new(config, &["prefixbegi"]);
+    cursor.select(&[(1, 11)]);
+    cursor.type_text("n");
+    assert_eq!(cursor.value(), "prefixbegin]");
+}
+
+#[test]
+fn doc_comments_can_be_turned_off() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["/*"]).comments(AutoClose::Never);
+    cursor.select(&[(1, 3)]);
+    cursor.type_text("*");
+    assert_eq!(cursor.line(1), "/**");
+}
+
+#[test]
+fn issue_72177_multi_character_autoclose_with_conflicting_patterns() {
+    let config = json!({ "autoClosingPairs": [{ "open": "(", "close": ")" }, { "open": "(*", "close": "*)" }, { "open": "<@", "close": "@>" }, { "open": "<@@", "close": "@@>" }] });
+    let mut cursor = Cursor::new(config.clone(), &[""]);
+    cursor.type_text("(");
+    assert_eq!(cursor.line(1), "()");
+    cursor.type_text("*");
+    assert_eq!(cursor.line(1), "(**)", "doesn't add entire close when already closed substring is there");
+
+    let mut cursor = Cursor::new(config.clone(), &["("]);
+    cursor.select(&[(1, 2)]);
+    cursor.type_text("*");
+    assert_eq!(cursor.line(1), "(**)", "does add entire close if not already there");
+
+    let mut cursor = Cursor::new(config, &[""]);
+    cursor.type_text("<@");
+    assert_eq!(cursor.line(1), "<@@>");
+    cursor.type_text("@");
+    assert_eq!(cursor.line(1), "<@@@@>", "autocloses when before multi-character closing brace");
+    cursor.type_text("(");
+    assert_eq!(cursor.line(1), "<@@()@@>", "autocloses when before multi-character closing brace");
+}
+
+#[test]
+fn issue_55314_do_not_auto_close_when_ending_with_open() {
+    let config = json!({ "autoClosingPairs": [
+        { "open": "{", "close": "}" },
+        { "open": "[", "close": "]" },
+        { "open": "(", "close": ")" },
+        { "open": "'", "close": "'", "notIn": ["string", "comment"] },
+        { "open": "\"", "close": "\"", "notIn": ["string"] },
+        { "open": "B\"", "close": "\"", "notIn": ["string", "comment"] },
+        { "open": "`", "close": "`", "notIn": ["string", "comment"] },
+        { "open": "/**", "close": " */", "notIn": ["string"] },
+    ] });
+    let mut cursor = Cursor::new(config, &["little goat", "little LAMB", "little sheep", "Big LAMB"]);
+    for (line, column) in [(1, 4), (2, 4), (3, 4), (4, 2), (4, 3)] {
+        cursor.assert_type(line, column, "\"", "\"", "does not double quote when ending with open");
+    }
+}
+
+#[test]
+fn issue_27937_adding_an_item_to_the_front_of_a_list() {
+    let mut cursor = Cursor::new(auto_closing_language(), &["var arr = [\"b\", \"c\"];"]);
+    cursor.assert_type(1, 12, "\"", "\"", "does not over type and will not auto close");
+}
+
+#[test]
+fn issue_6841_auto_closing_brackets_balance_brackets() {
+    let config = json!({
+        "brackets": [["{", "}"], ["[", "]"], ["(", ")"]],
+        "autoClosingPairs": [{ "open": "{", "close": "}" }, { "open": "[", "close": "]" }, { "open": "(", "close": ")" }],
+    });
+    let cases = [
+        ("\n}", (1, 1), "{", "{\n}"),
+        ("", (1, 1), "{", "{}"),
+        ("{}", (1, 2), "{", "{{}}"),
+        ("{\n", (2, 1), "{", "{\n{}"),
+        ("\n]", (1, 1), "{", "{}\n]"),
+        (")\n", (2, 1), "(", ")\n()"),
+        ("function foo() {\n\n}", (2, 1), "{", "function foo() {\n{}\n}"),
+        ("someFunction);", (1, 13), "(", "someFunction();"),
+        ("someFunction;", (1, 13), "(", "someFunction();"),
+        ("someFunctionsomeParam);", (1, 13), "(", "someFunction(someParam);"),
+    ];
+    for (text, caret, ch, expected) in cases {
+        let mut cursor = Cursor::new(config.clone(), &[text]);
+        cursor.select(&[caret]);
+        cursor.type_text(ch);
+        assert_eq!(cursor.value(), expected, "{text:?}");
+    }
+
+    let mut cursor = Cursor::new(config.clone(), &["", "}", ""]);
+    cursor.select(&[(1, 1), (3, 1)]);
+    cursor.type_text("{");
+    assert_eq!(cursor.value(), "{\n}\n{");
+
+    let mut cursor = Cursor::new(config, &["", ")"]).brackets(AutoClose::Always);
+    cursor.type_text("(");
+    assert_eq!(cursor.value(), "()\n)");
+
+    let mut config = auto_closing_language();
+    config["brackets"] = json!([["{", "}"]]);
+    let mut cursor = Cursor::new(config.clone(), &["", "\"}\""]).tokenized();
+    cursor.type_text("{");
+    assert_eq!(cursor.value(), "{}\n\"}\"");
+
+    let mut cursor = Cursor::new(config, &["", "\"}\"", "// }"]).tokenized();
+    let lines = cursor.editor.document().lines.clone();
+    cursor.editor.document().tokens.line_tokens(&lines, 2);
+    cursor.type_text("{");
+    assert_eq!(cursor.value(), "{}\n\"}\"\n// }");
+}
+
+#[test]
+fn issue_25658_do_not_auto_close_quotes_after_word_characters() {
+    let mut cursor = Cursor::new(auto_closing_language(), &[""]);
+    let steps = [("teste1 = teste' ok", "teste1 = teste' ok"), ("teste2 = teste 'ok", "teste2 = teste 'ok'"), ("teste3 = teste\" ok", "teste3 = teste\" ok"), ("teste4 = teste \"ok", "teste4 = teste \"ok\""), ("teste '", "teste ''"), ("teste \"", "teste \"\""), ("teste'", "teste'"), ("teste\"", "teste\"")];
+    for (line, (typed, expected)) in steps.into_iter().enumerate() {
+        if line > 0 {
+            cursor.select(&[(line, cursor.line(line).chars().count() + 1)]);
+            cursor.type_text("\n");
+        }
+        for ch in typed.chars() {
+            cursor.type_text(&ch.to_string());
+        }
+        assert_eq!(cursor.line(line + 1), expected);
+    }
+}

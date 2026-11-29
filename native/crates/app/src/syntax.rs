@@ -270,6 +270,19 @@ impl Tokenization {
         tokens.iter().find(|token| token.end > offset).or(tokens.last()).map_or(textmate::StandardTokenType::Other, |token| token.token_type)
     }
 
+    /// `getTokenTypeIfInsertingCharacter`: the standard type at byte `offset` of line `index` once `ch` is inserted there,
+    /// the line tokenized again from its start state.
+    pub fn token_type_if_inserting(&self, lines: &[String], index: usize, offset: usize, ch: char) -> textmate::StandardTokenType {
+        let Some(grammar) = self.grammar.as_ref() else { return textmate::StandardTokenType::Other };
+        self.tokenize_to(lines, index);
+        let store = self.lines.borrow();
+        let previous = index.checked_sub(1).and_then(|line| store.end_states[line].as_ref());
+        let mut text = lines[index].clone();
+        text.insert(offset, ch);
+        let Ok((tokens, _)) = grammar.tokenize_line(&text, previous) else { return textmate::StandardTokenType::Other };
+        tokens.iter().find(|token| token.end > offset).or(tokens.last()).map_or(textmate::StandardTokenType::Other, |token| token.token_type)
+    }
+
     /// inspectEditorTokens.ts `_getTokensAtPosition`: the token at byte `offset` of line `index` (the last one starting
     /// at or before it, else the first) from a fresh tokenization of the lines up to it, with no line length limit:
     /// its byte range, scopes and standard type; none without a grammar or tokens.
@@ -319,6 +332,15 @@ impl Tokenization {
     /// The bracket pairs of the document in `language`, also without a grammar.
     pub fn pairs(&self, languages: &Languages, lines: &[String], language: &str) -> DocumentBrackets {
         self.document_brackets(&textmate::Theme::new(&[]), languages, lines, language, true)
+    }
+
+    /// bracketPairsImpl.ts `hasUnmatchedClosingBracketAfter` at (line, byte), false until every line has its tokens.
+    pub fn has_unmatched_closing_bracket_after(&self, languages: &Languages, lines: &[String], language: &str, open: &str, line: usize, offset: usize) -> bool {
+        if self.grammar.is_some() && self.synced(lines).invalid.min().is_some() {
+            return false;
+        }
+        let Some(config) = languages.brackets.get(language) else { return false };
+        self.pairs(languages, lines, language).has_unmatched_closing_after(config, open, line, offset)
     }
 
     /// `bracket_guides` of lines `range` over the pairs the brackets were colored with, or `pairs` without a grammar.

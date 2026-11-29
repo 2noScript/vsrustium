@@ -262,6 +262,13 @@ impl DocumentBrackets {
         })
     }
 
+    /// `hasUnmatchedClosingBracketAfter`: a closing bracket of the opening bracket `open` at or after the position
+    /// (line, byte) closes none of the brackets open around it.
+    pub fn has_unmatched_closing_after(&self, brackets: &LanguageBrackets, open: &str, line: usize, offset: usize) -> bool {
+        let Some(token) = brackets.token(open).filter(|token| token.opening) else { return false };
+        tree::has_unmatched_closing_after(&self.root, Length::new(line, offset), &token.ids)
+    }
+
     /// Every bracket of a pair, in document order.
     pub fn pair_brackets(&self) -> Vec<PairBracket> {
         let mut brackets = Vec::new();

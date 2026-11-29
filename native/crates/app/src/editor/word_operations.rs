@@ -11,7 +11,7 @@ use super::{Position, Selection};
 pub const DEFAULT_WORD_SEPARATORS: &str = super::WORD_SEPARATORS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum CharClass {
+pub(super) enum CharClass {
     Regular,
     Whitespace,
     Separator,
@@ -53,7 +53,7 @@ impl WordClassifier {
         WordClassifier { separators: separators.chars().collect(), segment: !segmenter_locales.is_empty() }
     }
 
-    fn get(&self, c: char) -> CharClass {
+    pub(super) fn get(&self, c: char) -> CharClass {
         match c {
             ' ' | '\t' => CharClass::Whitespace,
             c if self.separators.contains(&c) => CharClass::Separator,
