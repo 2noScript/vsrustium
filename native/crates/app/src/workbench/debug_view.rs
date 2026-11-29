@@ -12,8 +12,10 @@ use super::Workbench;
 use super::call_stack_menu::CallStackItem;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
+use super::variable_menu::VariableMenuRow;
 use crate::debug::session::{Session, StackFrame, State, Variable};
 use crate::input_box::InputBox;
+use crate::menus::MenuId;
 
 pub(super) const DEBUG_CONTAINER: &str = "workbench.view.debug";
 /// debug.ts view ids and welcomeView.ts `WelcomeView.ID`.
@@ -432,13 +434,13 @@ impl Workbench {
                     .into_any_element(),
             );
             if expanded {
-                self.variable_children(&session, reference, &key, 1, &mut rows, cx);
+                self.variable_children(&session, reference, &key, 1, false, &mut rows, cx);
             }
         }
         rows
     }
 
-    fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, rows: &mut Vec<gpui::AnyElement>, cx: &mut Context<Self>) {
+    fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, rows: &mut Vec<gpui::AnyElement>, cx: &mut Context<Self>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
         for variable in children {
             let key = format!("{parent}/{}", variable.name);
@@ -450,9 +452,18 @@ impl Workbench {
             if expandable {
                 row = row.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, child_reference, window, cx)));
             }
+            let (menu_session, menu_variable) = (session.to_owned(), variable.clone());
+            row = row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                let row = if in_watch {
+                    VariableMenuRow::WatchVariable(menu_variable.clone())
+                } else {
+                    VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: menu_session.clone(), parent_reference: reference, variable: menu_variable.clone() }
+                };
+                workbench.show_variable_menu(row, gpui::Bounds::new(event.position, Default::default()), window, cx);
+            }));
             rows.push(row.into_any_element());
             if expanded {
-                self.variable_children(session, variable.variables_reference, &key, depth + 1, rows, cx);
+                self.variable_children(session, variable.variables_reference, &key, depth + 1, in_watch, rows, cx);
             }
         }
     }
@@ -500,9 +511,14 @@ impl Workbench {
                     workbench.toggle_debug_row(&row_key, expanded, &session_id, reference, window, cx);
                 }
             }));
+            let (menu_id, menu_name) = (expression.id.clone(), expression.name.clone());
+            row = row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                let row = VariableMenuRow::WatchExpression { id: menu_id.clone(), name: menu_name.clone() };
+                workbench.show_variable_menu(row, gpui::Bounds::new(event.position, Default::default()), window, cx);
+            }));
             rows.push(row.into_any_element());
             if expanded {
-                self.variable_children(&session, value.variables_reference, &key, 1, &mut rows, cx);
+                self.variable_children(&session, value.variables_reference, &key, 1, true, &mut rows, cx);
             }
         }
         if self.debug_view.editing == Some(Editing::NewWatch) {
@@ -729,7 +745,7 @@ impl Workbench {
         })))
     }
 
-    fn start_debug_view_edit(&mut self, editing: Editing, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_debug_view_edit(&mut self, editing: Editing, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = InputBox::default();
         if let Editing::Watch(id) = &editing
             && let Some(expression) = self.debug.model.watch_expressions.iter().find(|expression| expression.id == *id)

@@ -121,6 +121,12 @@ pub enum MenuId {
     TestItem,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
+    /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
+    DebugVariablesContext,
+    /// `MenuId.DebugWatchContext`: a Watch row's context menu.
+    DebugWatchContext,
+    /// `MenuId.DebugHoverContext`: a debug hover tree row's context menu.
+    DebugHoverContext,
     /// timeline.contribution.ts "Filter Timeline": a toggle per timeline source.
     TimelineFilterSubMenu,
     ViewTitle,
@@ -450,6 +456,22 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.restartFrame", "Restart Frame", "navigation", 10., Some("callStackItemType == 'stackFrame' && restartFrameSupported"), Some("stackFrameSupportsRestart")),
     (MenuId::DebugCallStackContext, None, "debug.copyStackTrace", "Copy Call Stack", "3_modification", 20., Some("callStackItemType == 'stackFrame'"), None),
     (MenuId::DebugCallStackContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "z_commands", 50., Some("inDebugMode && debugState == 'stopped' && callStackItemType == 'stackFrame' && disassembleRequestSupported"), Some("focusedStackFrameHasInstructionReference")),
+    // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugVariablesContext/DebugHoverContext/DebugWatchContext, ...)`.
+    // shortcut: Set Value, View Binary Data and Break on Value Read/Change/Access wait for their commands (ledger debug row).
+    (MenuId::DebugVariablesContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "5_cutcopypaste", 10., None, None),
+    (MenuId::DebugVariablesContext, None, "debug.copyEvaluatePath", "Copy as Expression", "5_cutcopypaste", 20., Some("variableEvaluateNamePresent"), None),
+    (MenuId::DebugVariablesContext, None, "debug.addToWatchExpressions", "Add to Watch", "z_commands", 100., Some("variableEvaluateNamePresent"), None),
+    (MenuId::DebugHoverContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "5_cutcopypaste", 10., None, None),
+    (MenuId::DebugHoverContext, None, "debug.copyEvaluatePath", "Copy as Expression", "5_cutcopypaste", 20., Some("variableEvaluateNamePresent"), None),
+    (MenuId::DebugHoverContext, None, "debug.addToWatchExpressions", "Add to Watch", "z_commands", 100., Some("variableEvaluateNamePresent"), None),
+    (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.addWatchExpression", "Add Expression", "3_modification", 10., None, None),
+    (MenuId::DebugWatchContext, None, "debug.copyWatchExpression", "Copy Expression", "3_modification", 20., Some("watchItemType == 'expression'"), Some("watchExpressionsExist")),
+    (MenuId::DebugWatchContext, None, "debug.renameWatchExpression", "Edit Expression", "3_modification", 20., Some("watchItemType == 'expression'"), None),
+    (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "3_modification", 40., Some("watchItemType == 'expression' || watchItemType == 'variable'"), Some("inDebugMode")),
+    (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.copyAllWatchExpressions", "Copy All", "3_modification", 45., None, Some("watchExpressionsExist")),
+    (MenuId::DebugWatchContext, None, "debug.copyEvaluatePath", "Copy as Expression", "3_modification", 50., Some("variableEvaluateNamePresent"), Some("inDebugMode")),
+    (MenuId::DebugWatchContext, None, "debug.removeWatchExpression", "Remove Expression", "inline", 20., Some("watchItemType == 'expression'"), None),
+    (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.removeAllWatchExpressions", "Remove All Expressions", "z_commands", 20., None, None),
     // output.contribution.ts and viewsService.ts `openCommandActionDescriptor.mnemonicTitle`
     (MenuId::EditorContext, None, "workbench.output.action.clearOutput", "Clear Output", "", 0., Some("inOutput"), None),
     // markers.contribution.ts: Problems before Output in the panel group.
@@ -874,7 +896,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 42] = [
+const API_MENUS: [(&str, MenuId); 44] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -903,6 +925,8 @@ const API_MENUS: [(&str, MenuId); 42] = [
     ("timeline/item/context", MenuId::TimelineItemContext),
     ("testing/item/context", MenuId::TestItem),
     ("debug/callstack/context", MenuId::DebugCallStackContext),
+    ("debug/variables/context", MenuId::DebugVariablesContext),
+    ("debug/watch/context", MenuId::DebugWatchContext),
     ("view/title", MenuId::ViewTitle),
     ("view/item/context", MenuId::ViewItemContext),
     ("editor/context/copy", MenuId::EditorContextCopy),

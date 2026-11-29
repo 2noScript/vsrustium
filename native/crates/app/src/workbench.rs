@@ -23,6 +23,7 @@ mod configuration_resolver;
 mod context_menu;
 pub mod custom_editors;
 mod call_stack_menu;
+mod variable_menu;
 mod debug_commands;
 mod debug_console;
 mod problems_quick_fix;
