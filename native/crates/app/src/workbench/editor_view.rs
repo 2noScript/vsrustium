@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use std::time::{Duration, Instant};
@@ -76,7 +76,7 @@ enum TabRow {
     /// The sticky tabs' bar above it (`pinnedTabsOnSeparateRow`).
     Upper,
 }
-const BREADCRUMBS_HEIGHT: f32 = 22.;
+pub(super) const BREADCRUMBS_HEIGHT: f32 = 22.;
 /// scrollableElement.ts `HIDE_TIMEOUT`; scrollbars.css fades in over 100ms and out over 800ms.
 const SCROLLBAR_HIDE_TIMEOUT: Duration = Duration::from_millis(500);
 const SCROLLBAR_FADE_IN: Duration = Duration::from_millis(100);
@@ -833,16 +833,20 @@ impl Workbench {
         self.breadcrumbs_widget(editor, true).ml(px(13. * 0.45)).h_full().text_color(self.color("breadcrumb.foreground")).when(editor.preview, |crumbs| crumbs.italic())
     }
 
-    fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool) -> Div {
-        let foreground = self.color("breadcrumb.foreground");
-        let line_height = if inline { SINGLE_TAB_TITLE_HEIGHT } else { BREADCRUMBS_HEIGHT };
-        // A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
+    /// A notebook editor's breadcrumbs are its notebook's resource and the notebook outline (notebookOutline.ts).
+    pub(super) fn notebook_breadcrumbs_of(&self, editor: &OpenEditor, foreground: Rgba, line_height: f32) -> Option<(PathBuf, Vec<(Option<Div>, String)>)> {
         let is_notebook = matches!(editor.document().scheme.as_str(), crate::notebook::CELL_SCHEME | crate::notebook::NOTEBOOK_EDITOR_SCHEME);
-        let (notebook_path, notebook_items) = self.notebook_breadcrumbs(foreground, line_height).filter(|_| is_notebook).unzip();
-        let document = editor.document();
-        // A custom editor's breadcrumbs are its resource's (`EditorResourceAccessor.getOriginalUri`).
-        let custom_resource = self.webview_resource(&document.path);
-        let path = notebook_path.as_ref().or(custom_resource.as_ref()).unwrap_or(&document.path);
+        self.notebook_breadcrumbs(foreground, line_height).filter(|_| is_notebook)
+    }
+
+    /// The resource the breadcrumbs show: a custom editor's is its resource's (`EditorResourceAccessor.getOriginalUri`).
+    pub(super) fn breadcrumbs_resource(&self, editor: &OpenEditor, notebook_path: Option<PathBuf>) -> PathBuf {
+        notebook_path.or_else(|| self.webview_resource(&editor.document().path)).unwrap_or_else(|| editor.document().path.clone())
+    }
+
+    /// breadcrumbsModel.ts `_initFilePathInfo`: the path's items as labels, whether the first is relative to a folder or
+    /// the home, and whether the first is a root folder.
+    pub(super) fn breadcrumb_file_segments(&self, path: &Path) -> (Vec<String>, bool, bool) {
         let workspace = self.workspace();
         let folder = workspace.and_then(|workspace| workspace.folder_of(path));
         let home = std::env::home_dir().filter(|home| folder.is_none() && path.starts_with(home));
@@ -860,6 +864,15 @@ impl Workbench {
         }
         // The `~` and a workspace's folder are FileKind.ROOT_FOLDER items.
         let has_root_folder = home.is_some() || folder.is_some_and(|_| workspace.is_some_and(|workspace| workspace.file.is_some()));
+        (segments, is_relative, has_root_folder)
+    }
+
+    fn breadcrumbs_widget(&self, editor: &OpenEditor, inline: bool) -> Div {
+        let foreground = self.color("breadcrumb.foreground");
+        let line_height = if inline { SINGLE_TAB_TITLE_HEIGHT } else { BREADCRUMBS_HEIGHT };
+        let (notebook_path, notebook_items) = self.notebook_breadcrumbs_of(editor, foreground, line_height).unzip();
+        let path = self.breadcrumbs_resource(editor, notebook_path.clone());
+        let (segments, is_relative, has_root_folder) = self.breadcrumb_file_segments(&path);
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
             Some(items) => items,
@@ -888,14 +901,23 @@ impl Workbench {
         });
         // breadcrumbsWidget.css: an item is its icon, its label and the 16px separator codicon, without gaps; the
         // first one starts 16px in, measured against the reference with ui-pair.
+        let focused = self.breadcrumbs_focused();
+        // breadcrumbsWidget.ts `_style`: the focused item and a hovered other one in `breadcrumb.focusForeground`.
+        let focus_foreground = self.color("breadcrumb.focusForeground");
         let items = file_items.chain(symbol_items).enumerate().map(|(index, (icon, segment))| {
             let root_folder = has_root_folder && index == 0;
             let slash = !root_folder && !(index == 0 && is_relative) && !(index == 1 && has_root_folder);
+            let is_focused = focused == Some(index);
+            // breadcrumbscontrol.css: the focused item's label is underlined.
+            let segment = div().when(is_focused, |label| label.underline()).child(segment);
+            let foreground = if is_focused { focus_foreground } else { foreground };
             div()
                 .debug_selector(move || format!("breadcrumb-item-{index}"))
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
+                .text_color(foreground)
+                .when(!is_focused, |item| item.hover(|item| item.text_color(focus_foreground)))
                 .map(|item| match inline {
                     true => item.when(slash, |item| item.child(div().text_size(px(13. * 0.9)).child("/"))),
                     false => item.when(index == 0, |item| item.pl(px(16.))),
@@ -912,6 +934,7 @@ impl Workbench {
             .min_w_0()
             .h_full()
             .overflow_hidden()
+            .when(focused.is_some(), |widget| widget.track_focus(&self.breadcrumbs.focus))
             // The breadcrumbs sit in the title (editortabscontrol.css) and each item is pointer (breadcrumbsWidget.css).
             .cursor_pointer()
             .flex()
@@ -2843,7 +2866,7 @@ impl Workbench {
 
     /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff
     /// editor's modified side, also while its original side has the focus.
-    fn active_text_editor_control(&self) -> Option<&OpenEditor> {
+    pub(super) fn active_text_editor_control(&self) -> Option<&OpenEditor> {
         if let Some(modified) = self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
             return Some(modified);
         }

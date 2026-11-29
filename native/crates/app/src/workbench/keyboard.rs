@@ -496,10 +496,10 @@ impl Workbench {
             context.insert("activeEditorIsPinned".into(), json!(self.editors.editors[index].sticky));
         }
         if let Some(editor) = self.editors.active() {
-            // breadcrumbsControl.ts `update`: every editor with a resource has breadcrumbs but untitled and merge editors.
-            let breadcrumbs_possible = !matches!(editor.document().scheme.as_str(), "untitled" | super::terminal_editor::TERMINAL_EDITOR_SCHEME) && self.editors.active_merge().is_none();
+            let breadcrumbs_possible = self.breadcrumbs_possible(editor);
             context.insert("breadcrumbsPossible".into(), json!(breadcrumbs_possible));
-            context.insert("breadcrumbsVisible".into(), json!(breadcrumbs_possible && !self.drawing_compact_part() && self.setting("breadcrumbs.enabled") != json!(false)));
+            context.insert("breadcrumbsVisible".into(), json!(self.breadcrumbs_visible(editor)));
+            context.insert("breadcrumbsActive".into(), json!(self.breadcrumbs.focus.is_focused(window)));
             context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && !self.breadcrumb_symbols(editor).is_empty()));
             let pane = match editor.document().scheme.as_str() {
                 _ if self.playground_active() => "workbench.editor.walkThroughPart",
