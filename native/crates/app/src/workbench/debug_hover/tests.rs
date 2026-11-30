@@ -433,3 +433,29 @@ fn a_lazy_row_takes_its_value_from_the_eye_button(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.expanded.contains("hover/size")));
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+/// The eye button's "Click to expand" hover shows over the debug hover it sits in, so the mouse reaches it.
+#[gpui::test]
+fn a_workbench_hover_draws_over_the_debug_hover(cx: &mut TestAppContext) {
+    let file = temp_file("over", "function f(obj) {\n  return obj;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 10))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
+    respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "size", "value": "3", "variablesReference": 0 }] }))], cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let tree = cx.debug_bounds("debug-hover-tree").expect("the debug hover's tree");
+    let eye = gpui::Bounds { origin: tree.origin, size: gpui::size(gpui::px(16.), gpui::px(16.)) };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.show_managed_hover("eye", crate::workbench::hover::HoverContent::Text("Click to expand".into()), crate::workbench::hover::HoverOptions::mouse(), eye, window, cx);
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let tooltip = cx.debug_bounds("workbench-hover").expect("the tooltip");
+    assert!(tree.intersects(&tooltip), "{tree:?} {tooltip:?}");
+    cx.simulate_mouse_move(tooltip.center(), None, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.hovers.mouse_in_hover));
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}

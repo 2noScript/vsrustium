@@ -710,7 +710,8 @@ impl Render for Workbench {
             .children(context_menu)
             .children(dialog)
             .children(action_widget)
-            .children(hover)
+            // Above the editor's deferred content widgets (priority 1), as the debug hover's eye button's "Click to expand".
+            .children(hover.map(|hover| gpui::deferred(hover).with_priority(2)))
             .child(self.cross_window_drag(cx))
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
