@@ -113,6 +113,8 @@ pub enum MenuId {
     DiffEditorSelectionToolbar,
     /// `MenuId.MultiDiffEditorFileToolbar`: a multi diff editor file header's toolbar.
     MultiDiffEditorFileToolbar,
+    /// `MenuId.MultiDiffEditorContent`: the floating toolbar over the multi diff editor.
+    MultiDiffEditorContent,
     /// `MenuId.MergeInputResultToolbar`: the merge editor result's title toolbar.
     MergeInputResultToolbar,
     EditorTitle,
@@ -1011,6 +1013,7 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("scm/change/title", MenuId::ScmChangeContext),
     ("diffEditor/gutter/hunk", MenuId::DiffEditorHunkToolbar),
     ("diffEditor/gutter/selection", MenuId::DiffEditorSelectionToolbar),
+    ("multiDiffEditor/content", MenuId::MultiDiffEditorContent),
     ("multiDiffEditor/resource/title", MenuId::MultiDiffEditorFileToolbar),
     ("editor/title", MenuId::EditorTitle),
     ("editor/title/run", MenuId::EditorTitleRun),
@@ -1160,7 +1163,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
             let api_menu = API_MENUS.iter().find(|(api_key, _)| api_key == key).map(|(_, menu)| *menu);
             // menusExtensionPoint.ts: the `proposed` menus need their API proposal.
             let proposal = match key.as_str() {
-                "editor/content" => Some("contribEditorContentMenu"),
+                "editor/content" | "multiDiffEditor/content" => Some("contribEditorContentMenu"),
                 "debug/createConfiguration" => Some("contribDebugCreateConfiguration"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
                 "comments/comment/editorActions" => Some("contribCommentEditorActionsMenu"),

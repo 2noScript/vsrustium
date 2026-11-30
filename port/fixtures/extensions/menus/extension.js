@@ -4,6 +4,11 @@ const COMPLETIONS = ['port inline one', 'port inline two'];
 
 exports.activate = function (context) {
 	context.subscriptions.push(vscode.commands.registerCommand('port.menus.inlineAction', () => {}));
+	context.subscriptions.push(vscode.commands.registerCommand('port.menus.openMultiDiff', () => {
+		const root = vscode.workspace.workspaceFolders[0].uri;
+		const pair = (original, modified) => ({ originalUri: vscode.Uri.joinPath(root, original), modifiedUri: vscode.Uri.joinPath(root, modified) });
+		return vscode.commands.executeCommand('_workbench.openMultiDiffEditor', { multiDiffSourceUri: vscode.Uri.parse('port-menus:/changes'), title: 'Port Changes', resources: [pair('notes.txt', 'README.md')] });
+	}));
 	context.subscriptions.push(vscode.languages.registerInlineCompletionItemProvider({ language: 'plaintext' }, {
 		provideInlineCompletionItems(document, position) {
 			const typed = document.lineAt(position.line).text.slice(0, position.character);

@@ -1217,6 +1217,11 @@ impl Workbench {
             let widgets = self.floating_comment_widgets(&side.host, side.content_left, window, cx);
             div().absolute().top(px(side.top - scroll_top)).left(px(side.left)).w(px(side.content_left + side.host.viewport.width)).h(px(side.host.viewport.height)).children(widgets)
         }).collect();
+        let resource = match &input.source {
+            Some(source) => crate::editor::uri_value(&source.scheme, &source.path),
+            None => self.editors.active_tab().expect("drawn for the active tab").document().uri(),
+        };
+        let content_menu = self.multi_diff_floating_menu(&toolbar_context, resource, window, cx);
         div()
             .id("multi-diff-editor")
             .flex_1()
@@ -1243,6 +1248,7 @@ impl Workbench {
             .children(floating)
             .children(headers)
             .children(lines)
+            .children(content_menu)
     }
 
     /// A file's editor metrics: line numbers as wide as the longer side's last number.
