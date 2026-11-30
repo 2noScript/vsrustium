@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::input_box_view::{InputId, InputLook};
 use super::extensions_view::{Pane, SEARCH_HEADER_HEIGHT};
+use super::themes::ThemeType;
 use super::view_panes::{PaneContainer, ViewPane};
 use crate::extension_enablement::EnablementState;
 use crate::extensions_model::{Extension, ExtensionState};
@@ -301,7 +302,7 @@ impl Workbench {
                 cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     workbench.extensions_viewlet.focused = Some(key);
                     window.focus(&workbench.extensions_viewlet.list_focus.clone(), cx);
-                    workbench.show_manage_extension_menu(&id, event.position, window, cx);
+                    workbench.show_manage_extension_menu(&id, false, event.position, window, cx);
                 }),
             );
         div().w_full().h(px(ROW_HEIGHT)).px(px(self.pane_row_inset())).flex().child(row_element).into_any_element()
@@ -407,7 +408,7 @@ impl Workbench {
                     MouseButton::Left,
                     cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        workbench.show_manage_extension_menu(&id, event.position, window, cx);
+                        workbench.show_manage_extension_menu(&id, false, event.position, window, cx);
                     }),
                 );
             bar = bar.child(gear);
@@ -530,16 +531,16 @@ impl Workbench {
     }
 
     /// `ManageExtensionAction`: enablement, auto update, install and uninstall, then the extension context menu.
-    pub(super) fn show_manage_extension_menu(&mut self, id: &str, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_manage_extension_menu(&mut self, id: &str, in_editor: bool, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(extension) = self.find_extension(id) else { return };
-        let actions = self.manage_extension_actions(&extension, window);
+        let actions = self.manage_extension_actions(&extension, in_editor, window);
         let anchor = gpui::Bounds::new(position, gpui::size(px(0.), px(0.)));
         self.show_context_menu_actions(actions, &Default::default(), anchor, vec![json!(extension.identifier().id)], window, cx);
     }
 
     /// extensionsActions.ts `getContextMenuActionsGroups`: the keys `MenuId.ExtensionContext` is read with, those the
     /// port can tell.
-    fn extension_context(&self, extension: &Extension, window: &Window) -> std::collections::HashMap<String, Value> {
+    fn extension_context(&self, extension: &Extension, in_editor: bool, window: &Window) -> std::collections::HashMap<String, Value> {
         let manifest = extension.local.as_ref().map(|local| &local.description["contributes"]);
         let contributes = |key: &str| manifest.is_some_and(|contributes| !contributes[key].is_null());
         let status = match extension.state {
@@ -549,7 +550,13 @@ impl Workbench {
             ExtensionState::Uninstalled => "uninstalled",
         };
         let mut context = self.key_context(window);
-        context.insert("extension".into(), json!(extension.identifier().id));
+        let id = extension.identifier().id;
+        let has_themes = |theme_type| !self.extension_themes(theme_type, &id).is_empty();
+        context.insert("inExtensionEditor".into(), json!(in_editor));
+        context.insert("extensionHasColorThemes".into(), json!(has_themes(ThemeType::Color)));
+        context.insert("extensionHasFileIconThemes".into(), json!(has_themes(ThemeType::FileIcon)));
+        context.insert("extensionHasProductIconThemes".into(), json!(has_themes(ThemeType::ProductIcon)));
+        context.insert("extension".into(), json!(id));
         context.insert("isBuiltinExtension".into(), json!(extension.is_builtin()));
         context.insert("isGalleryExtension".into(), json!(extension.gallery.is_some()));
         // extensions.contribution.ts sets it from product.json `extensionsGallery.itemUrl`; every gallery entry of the port has its `detail_link`.
@@ -562,9 +569,9 @@ impl Workbench {
         context
     }
 
-    fn manage_extension_actions(&self, extension: &Extension, window: &Window) -> Vec<MenuAction> {
+    fn manage_extension_actions(&self, extension: &Extension, in_editor: bool, window: &Window) -> Vec<MenuAction> {
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
-        let context = self.extension_context(extension, window);
+        let context = self.extension_context(extension, in_editor, window);
         let menu = |keep: &dyn Fn(&str) -> bool| crate::menus::menu_group_actions(&self.menus, MenuId::ExtensionContext, &context, keep);
         let installed = extension.state == ExtensionState::Installed;
         let gallery = extension.gallery.is_some();
