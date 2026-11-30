@@ -783,6 +783,8 @@ impl Workbench {
 
     /// `doSearch`: the views of the normalized query, each with its model.
     pub(super) fn show_extensions_views(&mut self, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // suggestEnabledInput.ts:197: the search box's `createModel('', null)` is a plaintext model.
+        self.host.request_rich_language_features("plaintext");
         let value = model::normalized_query(&self.extensions_viewlet.search.value);
         let descriptors = visible_views(&value, self.extensions_viewlet.has_installed(), self.folder.is_some());
         let unchanged = !refresh && self.extensions_viewlet.panes.iter().map(|pane| pane.descriptor).eq(descriptors.iter().copied());

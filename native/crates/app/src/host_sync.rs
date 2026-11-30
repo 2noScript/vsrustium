@@ -564,6 +564,13 @@ impl HostSync {
         activation
     }
 
+    /// languageService.ts `onDidRequestRichLanguageFeatures`: a text model outside an editor, such as a
+    /// suggestEnabledInput.ts search box, activates its language's extensions too.
+    pub fn request_rich_language_features(&mut self, language_id: &str) {
+        drop(self.activate_by_event(&format!("onLanguage:{language_id}")));
+        drop(self.activate_by_event("onLanguage"));
+    }
+
     /// Sends a request whose answer arrives on the receiver; a host that is gone drops the sender.
     pub fn call(&self, proxy: &'static str, method: &'static str, args: Vec<Value>) -> oneshot::Receiver<Result<Value, Value>> {
         let (reply, receiver) = oneshot::channel();
