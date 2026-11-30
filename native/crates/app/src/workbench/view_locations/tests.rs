@@ -329,8 +329,8 @@ fn the_explorer_item_menu_moves_it_to_the_panel_and_its_tab_menu_resets_it(cx: &
     let (workbench, cx) = open(profile.clone(), cx);
     right_click(EXPLORER_CONTAINER, cx);
     let (items, args) = context_menu(&workbench, cx);
-    assert_eq!(items[0], ("Move To >".to_string(), "Secondary Side Bar, Panel".to_string()));
-    assert_eq!(items[1].0, "---", "no Reset Location at the default location, then the activity bar's menu");
+    assert_eq!(items[4], ("Move To >".to_string(), "Secondary Side Bar, Panel".to_string()));
+    assert_eq!(items[5].0, "---", "no Reset Location at the default location, then the activity bar's menu");
     assert_eq!(args, [json!(EXPLORER_CONTAINER)]);
     let move_to_panel = format!("moveViewContainerTo{}", location_code(Part::Panel));
     cx.simulate_keystrokes("escape");
@@ -341,12 +341,43 @@ fn the_explorer_item_menu_moves_it_to_the_panel_and_its_tab_menu_resets_it(cx: &
 
     right_click("active-composite-tab", cx);
     let (items, args) = context_menu(&workbench, cx);
-    assert_eq!(items[..2], [("Move To >".to_string(), "Primary Side Bar, Secondary Side Bar".to_string()), ("Reset Location".to_string(), "resetLocationAction".to_string())]);
-    assert_eq!(items.len(), 2, "the panel's own menu is not ported");
+    assert_eq!(items[4..7], [("Move To >".to_string(), "Primary Side Bar, Secondary Side Bar".to_string()), ("Reset Location".to_string(), "resetLocationAction".to_string()), ("---".to_string(), String::new())]);
     workbench.update(cx, |workbench, cx| workbench.hide_panel(cx));
     run_menu_item(&workbench, &items, args, "Reset Location", cx);
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
+}
+
+/// compositeBarActions.ts `showContextMenu`: an item's menu opens with Configure Keybinding, Hide '{name}' and Hide
+/// Badge, which unpin the item and turn its badges off (`viewContainerBadgeEnablementStates`). A panel tab's menu
+/// ends with its bar's: the tabs checked while pinned, then panelPart.ts `fillExtraContextMenuActions`.
+#[gpui::test]
+fn an_item_menu_hides_the_item_and_its_badge_and_a_tab_menu_ends_with_the_panels(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile.clone(), cx);
+    right_click(EXPLORER_CONTAINER, cx);
+    let (items, args) = context_menu(&workbench, cx);
+    let item = |title: &str, id: &str| (title.to_string(), id.to_string());
+    let head = [item("Configure Keybinding", "configureKeybinding/workbench.view.explorer"), item("Hide 'Explorer'", "show.toggleCompositePinned"), item("Hide Badge", "show.toggleCompositeBadge")];
+    assert_eq!(items[..3], head);
+    // paneCompositeBar.ts `getContextMenuActionsForComposite` opens with a separator.
+    assert_eq!(items[3..5].iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["---", "Move To >"]);
+    run_menu_item(&workbench, &items, args.clone(), "Hide Badge", cx);
+    assert_eq!(stored(&profile)["viewContainerBadgeEnablementStates"], json!({ EXPLORER_CONTAINER: false }));
+    right_click(EXPLORER_CONTAINER, cx);
+    assert_eq!(context_menu(&workbench, cx).0[2], item("Show Badge", "show.toggleCompositeBadge"));
+    run_menu_item(&workbench, &items, args, "Hide 'Explorer'", cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds(EXPLORER_CONTAINER).is_none(), "a hidden item leaves the activity bar");
+
+    workbench.update(cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    right_click("active-composite-tab", cx);
+    let (items, args) = context_menu(&workbench, cx);
+    assert_eq!(items[..3], [item("Configure Keybinding", "configureKeybinding/workbench.actions.view.problems"), item("Hide 'Problems'", "show.toggleCompositePinned"), item("Hide Badge", "show.toggleCompositeBadge")]);
+    let tail: Vec<_> = items[items.len() - 5..].iter().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(tail, ["---", "Panel Position >", "Align Panel >", "Show Icons", "Hide Panel"]);
+    run_menu_item(&workbench, &items, args, "Output", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.part_tabs(Part::Panel).iter().any(|tab| tab.id == crate::workbench::output_view::OUTPUT_VIEW_ID)), "an unpinned tab leaves the panel");
 }
 
 fn drag(from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
@@ -377,6 +408,112 @@ fn the_explorer_item_drags_to_the_secondary_side_bar_and_its_tab_back_to_the_act
     drag(tab, search, cx);
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
+}
+
+/// compositeBar.ts `CompositeDragAndDrop.drop`: an item dropped on a tab's first half lands before it and opens
+/// focused; an item dropped on its own bar's item moves there and stays there on restart.
+#[gpui::test]
+fn a_dropped_composite_takes_the_drop_index_and_reorders_its_own_bar(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, window_cx) = open(profile.clone(), cx);
+    workbench.update(window_cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    window_cx.update(|window, cx| drop(window.draw(cx)));
+    let output = workbench.read_with(window_cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("panel-composite-bar", crate::workbench::output_view::OUTPUT_VIEW_ID, cx));
+    let item = window_cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    drag(item, output.left_center() + gpui::point(gpui::px(3.), gpui::px(0.)), window_cx);
+    let tabs: Vec<_> = workbench.read_with(window_cx, |workbench, _| workbench.part_tabs(Part::Panel).iter().map(|tab| tab.id).collect());
+    let search = tabs.iter().position(|id| *id == SEARCH_CONTAINER).unwrap();
+    assert_eq!(tabs[search + 1], crate::workbench::output_view::OUTPUT_VIEW_ID, "{tabs:?}");
+    assert_eq!(window_cx.update(|window, cx| workbench.read(cx).focused_part(window, cx)), Some(crate::workbench::part_navigation::FocusPart::Panel));
+
+    window_cx.update(|window, cx| drop(window.draw(cx)));
+    let explorer = window_cx.debug_bounds(EXPLORER_CONTAINER).unwrap();
+    let scm = window_cx.debug_bounds(SCM_CONTAINER).unwrap();
+    drag(scm.center(), explorer.center() - gpui::point(gpui::px(0.), gpui::px(5.)), window_cx);
+    let bar: Vec<_> = workbench.read_with(window_cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect());
+    assert_eq!(bar[..2], [SCM_CONTAINER, EXPLORER_CONTAINER]);
+    let (restarted, window_cx) = open(profile, cx);
+    assert_eq!(restarted.read_with(window_cx, |workbench, _| workbench.activity_bar_containers()[0].0), SCM_CONTAINER);
+}
+
+/// A browser fires no mouse events during a drag and drop, so the item under the pointer shows no hover after the
+/// drop until the pointer moves.
+#[gpui::test]
+fn a_composite_drop_leaves_no_hover_under_the_pointer(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    workbench.update(cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let output = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("panel-composite-bar", crate::workbench::output_view::OUTPUT_VIEW_ID, cx));
+    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    drag(item, output.center(), cx);
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)), None);
+}
+
+/// compositeBarActions.ts `updateActivity`: a container moved to the panel shows its `ProgressBadge` on its tab.
+#[gpui::test]
+fn a_moved_container_tab_shows_its_progress_badge(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    let extensions = crate::workbench::extensions_view::VIEWLET_ID;
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command(&format!("moveViewContainerTo{}", location_code(Part::Panel)), vec![json!(extensions)], window, cx));
+        workbench.start_activity_progress(1, &json!(5), None, None, window, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert_eq!(cx.debug_bounds("panel-tab-status-badge").map(|bounds| bounds.size), Some(gpui::size(gpui::px(16.), gpui::px(16.))));
+}
+
+/// An activity item drags as the browser's image of its element: its icon, not its title.
+#[gpui::test]
+fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let item = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
+    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert_eq!(cx.debug_bounds("dragged-composite-icon").map(|bounds| bounds.size), Some(gpui::size(gpui::px(36.), gpui::px(36.))));
+    let icon = workbench.read_with(cx, |workbench, _| workbench.codicon_svg("explorer-view-icon"));
+    assert!(Path::new(icon.as_ref()).exists(), "{icon} is the registered icon's codicon");
+}
+
+/// paneCompositePart.ts: with `workbench.activityBar.location` `top`, the side bar's compact composite bar is the
+/// activity bar's `PaneCompositeBar`: its tabs have the item menu and drag, reordering along the bar.
+#[gpui::test]
+fn the_compact_activity_bar_tabs_have_the_item_menu_and_drag(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    let user = dir.join("User");
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        cx.notify();
+    });
+    right_click(SEARCH_CONTAINER, cx);
+    assert_eq!(cx.debug_bounds(SEARCH_CONTAINER).unwrap().size.height, gpui::px(32.), "the compact bar's tab");
+    let (items, _) = context_menu(&workbench, cx);
+    assert!(items.iter().any(|(title, _)| title == "Hide 'Search'"), "{items:?}");
+    workbench.update_in(cx, |workbench, window, cx| workbench.hide_context_menu(window, cx));
+    let focused = cx.update(|window, cx| {
+        window.focus(&workbench.read(cx).action_bar_focus(crate::workbench::side_bar::COMPACT_ACTIVITY_BAR, SEARCH_CONTAINER, cx), cx);
+        workbench.read(cx).focused_part(window, cx)
+    });
+    assert_eq!(focused, Some(crate::workbench::part_navigation::FocusPart::SideBar));
+
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let explorer = cx.debug_bounds(EXPLORER_CONTAINER).unwrap();
+    let search = cx.debug_bounds(SEARCH_CONTAINER).unwrap();
+    drag(search.center(), explorer.left_center() + gpui::point(gpui::px(3.), gpui::px(0.)), cx);
+    let bar: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect());
+    assert_eq!(bar[..2], [SEARCH_CONTAINER, EXPLORER_CONTAINER]);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// extensions.contribution.ts and testing.contribution.ts register their containers without a fixed location: Move

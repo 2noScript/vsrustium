@@ -8,11 +8,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder, px, svg,
 };
 use serde_json::json;
 
 use super::Workbench;
+use super::activity::{BadgeContent, visible_badge};
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{Alignment, Part, Position};
 use super::view_locations::{is_generated_container, location_code};
@@ -97,17 +98,23 @@ type GlobalAction = (&'static str, &'static str, &'static str, bool);
 /// The title width, the tabs, the active view and whether it has a filter box.
 type TabLayoutKey = (Pixels, Vec<&'static str>, Option<&'static str>, bool);
 
-/// A composite bar tab being dragged (`CompositeDragAndDropData` of type `composite`), drawn as its label.
+/// A composite bar item being dragged (`CompositeDragAndDropData` of type `composite`), drawn as the browser's drag
+/// image of its element: an activity item's icon, a tab's label.
 #[derive(Clone)]
 pub(super) struct DraggedComposite {
     pub id: &'static str,
     pub label: SharedString,
+    /// The SVG of an activity item's icon.
+    pub icon: Option<SharedString>,
     pub foreground: Rgba,
     pub background: Rgba,
 }
 
 impl Render for DraggedComposite {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(icon) = &self.icon {
+            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(svg().external_path(icon.clone()).size(px(24.)).text_color(self.foreground));
+        }
         div().h(px(TITLE_HEIGHT)).px(px(16.)).flex().items_center().text_size(px(13.)).text_color(self.foreground).bg(self.background).opacity(0.8).child(self.label.clone())
     }
 }
@@ -197,7 +204,10 @@ impl Workbench {
         self.leave_moved_side_bar_container();
         match self.panel.views.iter().find(|view| view.id == id) {
             Some(view) => (view.open)(self, window, cx),
-            None => self.show_view_container(id, cx),
+            None => {
+                self.show_view_container(id, cx);
+                self.focus_pane_composite(part, window, cx);
+            }
         }
     }
 
@@ -315,10 +325,19 @@ impl Workbench {
         self.is_part_visible(Part::Panel).then(|| self.active_container_in(Part::Panel)).flatten()
     }
 
-    /// The containers with a tab in the part's composite bar: the built-in ones by registration order while their
-    /// view is in them, then the generated ones.
+    /// The tabs of the part's composite bar: its pinned items and the active one (compositeBar.ts
+    /// `updateCompositeSwitcher`).
     pub(super) fn part_tabs(&self, part: Part) -> Vec<CompositeTab> {
-        self.part_containers(part).into_iter().filter(|tab| self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))).collect()
+        let unpinned = self.unpinned_containers(part);
+        let active = self.active_container_in(part);
+        self.part_composites(part).into_iter().filter(|tab| !unpinned.iter().any(|id| id == tab.id) || Some(tab.id) == active).collect()
+    }
+
+    /// The part's composite bar items, pinned or not (`visibleItems`): the built-in containers by registration order
+    /// while their view is in them, then the generated ones.
+    pub(super) fn part_composites(&self, part: Part) -> Vec<CompositeTab> {
+        let tabs = self.part_containers(part).into_iter().filter(|tab| self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))).collect();
+        self.in_bar_order(part, tabs, |tab| tab.id)
     }
 
     /// The part's containers that hold a view, shown or not.
@@ -422,7 +441,8 @@ impl Workbench {
             match shown.contains(&tab.id) {
                 true => {
                     let item = self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, Some(tab.id) == active, tabs.is_empty(), background, window, cx), cx);
-                    tabs.push(self.with_composite_menu(item, tabs_bar, tab.id, part, cx).into_any_element());
+                    let item = self.with_composite_menu(item, tabs_bar, tab.id, part, cx);
+                    tabs.push(self.with_composite_drop(item, tabs_bar, tab.id, part, cx).into_any_element());
                 }
                 false => overflowing.push(MenuAction::Command { id: format!("{}.focus", tab.view), title: panel_tab_label(&tab, self), enabled: true, checked: Some(tab.id) == active, alt: None }),
             }
@@ -454,10 +474,17 @@ impl Workbench {
             }))
             .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
                 workbench.panel.drop_target = None;
-                workbench.move_view_container(dragged.id, part, window, cx);
+                workbench.drop_composite(dragged.id, part, None, window, cx);
             }))
             .child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx).on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
                 workbench.drop_view_on_location(dragged.id, part, cx);
+            }))
+            // compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite dropped past the tabs goes after the last one.
+            .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
+                cx.stop_propagation();
+                workbench.panel.drop_target = None;
+                let last = workbench.part_tabs(part).last().map(|tab| (tab.id, false));
+                workbench.drop_composite(dragged.id, part, last, window, cx);
             })))
             .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars))
     }
@@ -483,7 +510,7 @@ impl Workbench {
         let content = self.composite_bar(part).content_bounds.get().size;
         let size = f32::from(if horizontal { content.width } else { content.height });
         let panes_of = super::view_locations::pane_container(container);
-        self.layout_panes(panes_of, size, views.iter().map(|&view| (view, false)).collect(), horizontal, cx);
+        self.layout_panes(panes_of, size, views.iter().map(|&view| (view, self.contributed_view_collapsed(view))).collect(), horizontal, cx);
         let panes = views.into_iter().map(|view| self.movable_view_pane(view, window, cx)).collect();
         let ordered = self.ordered_panes(&self.panes(panes_of).view.as_ref().expect("laid out above").ids(), panes, window, cx);
         let more = self.has_view_toggle(panes_of.key()).then(|| self.action_bar_item(container, "more", self.view_container_more_actions(panes_of.key(), cx), cx).into_any_element());
@@ -522,6 +549,7 @@ impl Workbench {
             .pr(px(4.))
             .bg(background)
             .debug_selector(|| "pane-composite-title".into())
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_bar_context_menu(part, event.position, window, cx)))
             // connectedPaneTabs.css: the title inherits the part's 8px radius inside its 1px border, which leaves a
             // dark sliver between the two arcs; the card clips at its border box (overflow-clip-margin), not tighter.
             .when(!self.compact_density(), |title| title.rounded_t(px(8.)))
@@ -549,8 +577,19 @@ impl Workbench {
     fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, background: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
-        let dragged = DraggedComposite { id, label: view.title.into(), foreground, background: self.color(background) };
-        let badge = self.tab_badge(view).map(|badge| {
+        let dragged = DraggedComposite { id, label: view.title.into(), icon: None, foreground, background: self.color(background) };
+        let status_badge = self.tab_status_badge(view).and_then(|content| {
+            let foreground = self.foreground_or("activityBarBadge.foreground");
+            // paneCompositePart.css: a progress badge's 16px circle around the 13px mask, an icon badge's 3px padding
+            // around the codicon at the `.badge-content` 10px font size.
+            let glyph = match content {
+                BadgeContent::Progress => super::activity::progress_badge_icon(foreground),
+                BadgeContent::Icon(icon) => self.badge_icon(icon, 10., foreground),
+                BadgeContent::Text(_) => return None,
+            };
+            Some(div().debug_selector(|| "panel-tab-status-badge".into()).ml(px(2.)).flex_none().size(px(16.)).flex().items_center().justify_center().rounded(px(8.)).bg(self.color("activityBarBadge.background")).child(glyph))
+        });
+        let badge = self.painted_tab_badge(view).filter(|_| status_badge.is_none()).map(|badge| {
             let count = badge.number;
             let text = count.to_string();
             let text_width = text_width(&text, 10., window);
@@ -587,6 +626,7 @@ impl Workbench {
             // connectedPaneTabs.css: the first tab's top left corner is the part's, square in compact density.
             .when(active && !(first && self.compact_density()), |tab| tab.rounded_tl(px(7.)))
             .child(div().flex_none().w(px(text_width(view.title, 13., window))).whitespace_nowrap().line_height(px(24.)).child(view.title))
+            .children(status_badge)
             .children(badge)
             .child(self.panel_tab_hover(view, window))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -773,6 +813,21 @@ impl Workbench {
             _ => None,
         }
     }
+
+    /// compositeBarActions.ts `getVisibleBadges`: the container's progress badge, else its first icon badge, over its
+    /// number badges.
+    fn tab_status_badge(&self, tab: &CompositeTab) -> Option<BadgeContent> {
+        let mut badges = self.container_badges(tab.id);
+        if tab.id == super::view_locations::TESTING_CONTAINER {
+            badges.extend(self.testing_badge());
+        }
+        visible_badge(&badges).filter(|content| !matches!(content, BadgeContent::Text(_)) && self.badges_enabled(tab.id))
+    }
+
+    /// compositeBarActions.ts `updateActivity`: the badge shows while the container's badges are enabled.
+    fn painted_tab_badge(&self, tab: &CompositeTab) -> Option<NumberBadge> {
+        self.tab_badge(tab).filter(|_| self.badges_enabled(tab.id))
+    }
 }
 
 /// compositeBarActions.ts `getActions`: a tab's name with its number badge, "{0} ({1})".
@@ -785,7 +840,10 @@ fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
 
 /// The width `panel_tab` paints: 16px padding each side, the title, and the badge 2px after it.
 fn panel_tab_width(view: &CompositeTab, workbench: &Workbench, window: &Window) -> f32 {
-    let badge = workbench.tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), 10., window)));
+    let badge = match workbench.tab_status_badge(view) {
+        Some(_) => 18.,
+        None => workbench.painted_tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), 10., window))),
+    };
     32. + text_width(view.title, 13., window) + badge
 }
 

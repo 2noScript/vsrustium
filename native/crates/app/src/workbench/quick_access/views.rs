@@ -82,7 +82,7 @@ impl Workbench {
         let mut picks = Vec::new();
 
         // The containers the composite bars show (`hideIfEmpty` ones while they have a view), the pinned ones first.
-        let unpinned = self.unpinned_containers();
+        let unpinned = self.unpinned_containers(Part::SideBar);
         let mut side_bar = self.activity_bar_containers();
         side_bar.sort_by_key(|(id, _)| unpinned.iter().any(|other| other == id));
         for (id, title) in side_bar {

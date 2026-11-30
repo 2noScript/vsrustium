@@ -299,8 +299,8 @@ fn a_folder_row_shows_the_resource_folder_menu_with_its_resources(cx: &mut TestA
     });
 }
 
-/// abstractTree.ts indent guides in the Changes view: the group's children draw its guide 16px in from the rows'
-/// 4px modernUI inset.
+/// abstractTree.ts indent guides in the Changes view: the group's children draw its guide 16px in from the group
+/// row, which modernUI padding.css insets with every row.
 #[gpui::test]
 fn the_changes_tree_draws_indent_guides(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-folder-guides", cx);
@@ -317,7 +317,9 @@ fn the_changes_tree_draws_indent_guides(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let group = cx.debug_bounds("scm-group-0-2").expect("the view shows the group");
     let guide = cx.debug_bounds("tree-guide").expect("the group's children draw its guide");
-    assert_eq!(f32::from(guide.origin.x - group.origin.x), 4. + 16.);
+    assert_eq!(f32::from(guide.origin.x - group.origin.x), 16.);
+    let pane = cx.debug_bounds("scm-list").expect("the view draws its list");
+    assert_eq!(f32::from(group.origin.x - pane.origin.x), 4.);
 }
 
 /// scmViewPane.ts `onListContextMenu` and util.ts `collectContextMenuActions`: a repository, resource group or
@@ -354,6 +356,42 @@ fn row_context_menus_leave_out_the_inline_group(cx: &mut TestAppContext) {
             }).collect();
             assert!(ids.contains(&"git.stage") && !ids.contains(&"git.clean"), "{row}: {ids:?}");
         });
+    }
+}
+
+/// scmViewPane.ts `ResourceRenderer` and `ResourceGroupRenderer`: a hovered row shows its `inline` actions, which run
+/// on click.
+#[gpui::test]
+fn a_hovered_row_shows_its_inline_actions(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-row-inline", cx);
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = json!([1, { "scheme": "file", "path": "/w/repo/a.ts" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (menu, id) in [(MenuId::ScmResourceGroupContext, "git.stageAll"), (MenuId::ScmResourceStateContext, "git.stage")] {
+            workbench.menus.push(MenuItem { menu, entry: Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None }, title: id.into(), group: "inline".into(), order: 0., when: None });
+            let ran = ran.clone();
+            workbench.commands.register(id, move |_, _, _, _| {
+                ran.borrow_mut().push(id);
+                crate::commands::Outcome::done()
+            });
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    for (row, command, right) in [("scm-group-0-2", "git.stageAll", 8. + 18. + 4. + 11.), ("scm-resource-0-2-1", "git.stage", 8. + 11.)] {
+        let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("the view shows {row}"));
+        // The 22px button's center: past the row's 8px padding and, on the group row, its count badge.
+        let button = gpui::point(bounds.right() - gpui::px(right), bounds.center().y);
+        cx.simulate_mouse_move(button, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(ran.borrow_mut().pop(), Some(command), "{row}: the hovered row's inline action runs on click");
     }
 }
 

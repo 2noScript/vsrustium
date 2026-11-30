@@ -109,6 +109,7 @@ pub struct Variable {
     pub presentation_hint: Value,
     pub named_variables: Option<u64>,
     pub indexed_variables: Option<u64>,
+    pub memory_reference: Option<String>,
     /// A scope the adapter marks `expensive` starts collapsed.
     pub expensive: bool,
     /// An evaluation that failed: its message shows in `debugTokenExpression.error`.
@@ -127,6 +128,7 @@ impl Variable {
             presentation_hint: variable["presentationHint"].clone(),
             named_variables: variable["namedVariables"].as_u64(),
             indexed_variables: variable["indexedVariables"].as_u64(),
+            memory_reference: text("memoryReference"),
             expensive: variable["expensive"] == true,
             error: false,
         }

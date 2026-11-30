@@ -23,6 +23,8 @@ pub(super) struct Comments {
     /// The drawn height of each comment's body by controller, thread, editor model and `uniqueIdInThread`, which sizes
     /// its zone in that editor.
     pub(super) body_heights: std::collections::HashMap<(u64, u64, u32, u64), f32>,
+    /// The drawn height of each thread's additional actions by controller, thread and editor model, 0 while hidden.
+    pub(super) additional_heights: std::collections::HashMap<(u64, u64, u32), f32>,
     /// commentThreadBody.ts `.comments-container` (tabIndex 0): the body `CommentWidgetFocus.Widget` focuses, of the
     /// thread `focused_thread` names (controller, thread, the comment the arrows moved to).
     pub(super) thread_focus: gpui::FocusHandle,
@@ -43,7 +45,7 @@ pub(super) struct Comments {
 impl Comments {
     pub(super) fn new(cx: &mut Context<Workbench>) -> Comments {
         let view = super::comments_view::ViewState::new(cx);
-        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), forms: Vec::new(), body_heights: Default::default(), thread_focus: cx.focus_handle(), focused_thread: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, input_models: 0 }
+        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), forms: Vec::new(), body_heights: Default::default(), additional_heights: Default::default(), thread_focus: cx.focus_handle(), focused_thread: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, input_models: 0 }
     }
 }
 

@@ -77,7 +77,8 @@ impl Workbench {
                 let forms: Vec<(Option<u64>, f32)> = self.comments.forms.iter().filter(|form| form.controller == controller.handle && form.thread == thread.handle).map(|form| (form.comment, self.comment_editor_height(form))).collect();
                 for editor in self.editors.code_editors().filter(|editor| same_resource(&editor.document().uri(), &thread.resource)) {
                     let drawn_body = |id| self.comments.body_heights.get(&(controller.handle, thread.handle, editor.model_id, id)).copied();
-                    let height = widget_height(thread, &forms, drawn_body, controller.reaction_handler, line_height);
+                    let additional = self.comments.additional_heights.get(&(controller.handle, thread.handle, editor.model_id)).copied().unwrap_or_default();
+                    let height = widget_height(thread, &forms, drawn_body, controller.reaction_handler, additional, line_height);
                     wanted.push((controller.handle, thread.handle, editor.model_id, arrow_position(range), height));
                 }
             }
@@ -556,7 +557,7 @@ impl Workbench {
         if thread.can_reply != false {
             body = body.child(self.comment_reply_form(widget, thread, window, cx));
         }
-        body.into_any_element()
+        body.children(self.comment_thread_additional_actions(widget, thread, window, cx)).into_any_element()
     }
 
     /// commentThreadBody.ts `.comments-container`: the comments of the focused thread in the active editor carry the
@@ -628,6 +629,90 @@ impl Workbench {
         }
         let editor_actions = self.comment_editor_actions(&context, controller, thread_handle, None, cx);
         form.child(input).child(div().my(px(10.)).flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
+    }
+
+    /// commentThreadAdditionalActions.ts: a separator and the `comments/commentThread/additionalActions` buttons under
+    /// the body, every one secondary, a submenu as a `ButtonWithDropdown` running its first action; None while no
+    /// action is enabled. A zone records its height, which sizes it (the reference observes the DOM).
+    pub(super) fn comment_thread_additional_actions(&self, widget: &ThreadWidget, thread: &Thread, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let context = self.comment_thread_context(widget.controller, thread, window);
+        let actions = additional_actions(menu_actions(&self.menus, MenuId::CommentThreadAdditionalActions, &context));
+        let key = (widget.controller, widget.thread, widget.model_id);
+        let height = if actions.is_empty() { 0. } else { additional_actions_height(thread, self.comment_form(widget.controller, widget.thread, None).is_some()) };
+        if matches!(widget.place, Place::Zone(_)) && self.comments.additional_heights.get(&key).copied().unwrap_or_default() != height {
+            let entity = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = entity.update(cx, |workbench, cx| {
+                    workbench.comments.additional_heights.insert(key, height);
+                    workbench.sync_comment_widgets();
+                    cx.notify();
+                });
+            });
+        }
+        if actions.is_empty() {
+            return None;
+        }
+        let marshalled = json!({ "$mid": 7, "commentControlHandle": widget.controller, "commentThreadHandle": widget.thread });
+        let argument = json!({ "thread": marshalled, "$mid": 8 });
+        let mut buttons = Vec::new();
+        for action in actions {
+            match action {
+                MenuAction::Command { id, title, enabled, .. } => {
+                    let args = vec![argument.clone()];
+                    let button = self.comment_form_button(format!("comment-additional-action-{id}"), title, enabled, false, move |workbench, window, cx| workbench.run_code_lens_command(&id, args.clone(), window, cx), cx);
+                    buttons.push(button.ml(px(0.)).mr(px(10.)).into_any_element());
+                }
+                MenuAction::Submenu { actions, .. } => buttons.extend(self.comment_button_with_dropdown(actions, &context, argument.clone(), cx)),
+                MenuAction::Separator => {}
+            }
+        }
+        let bar = div()
+            .debug_selector(|| "comment-additional-actions".into())
+            .mx(px(20.))
+            .pt(px(height - (1. + 14. + 22. + 10.)))
+            .pb(px(10.))
+            .child(div().h(px(1.)).bg(self.color("menu.separatorBackground")))
+            .child(div().mt(px(14.)).flex().whitespace_nowrap().children(buttons));
+        Some(bar.into_any_element())
+    }
+
+    /// button.ts `ButtonWithDropdown` in the secondary colors: the submenu's first action as a small text button, a
+    /// separator, and a chevron that opens all its actions below it.
+    fn comment_button_with_dropdown(&self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, argument: Value, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(MenuAction::Command { id, title, enabled, .. }) = actions.first().cloned() else { return None };
+        let args = vec![argument.clone()];
+        let primary = self
+            .comment_form_button(format!("comment-additional-action-{id}"), title, enabled, false, move |workbench, window, cx| workbench.run_code_lens_command(&id, args.clone(), window, cx), cx)
+            .ml(px(0.))
+            .rounded_r(px(0.))
+            .border_r_0();
+        let border = self.theme.color("button.secondaryBorder").or(self.theme.color("button.border"));
+        let separator = div()
+            .py(px(4.))
+            .bg(self.color("button.secondaryBackground"))
+            .when_some(border, |separator, border| separator.border_t_1().border_b_1().border_color(border))
+            .child(div().w(px(1.)).h_full().bg(self.color("button.separator")));
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let measured = bounds.clone();
+        let context = context.clone();
+        let dropdown = div()
+            .id("comment-additional-dropdown")
+            .debug_selector(|| "comment-additional-dropdown".into())
+            .relative()
+            .px(px(4.))
+            .flex()
+            .items_center()
+            .rounded_r(px(4.))
+            .bg(self.color("button.secondaryBackground"))
+            .when_some(border, |button, border| button.border_1().border_l_0().border_color(border))
+            .cursor_pointer()
+            .hover(|button| button.bg(self.color("button.secondaryHoverBackground")))
+            .child(self.icon("drop-down-button", 16., 16., self.color("button.secondaryForeground")))
+            .child(self.hover_target("comment-additional-dropdown-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+            .child(canvas(move |element, _, _| measured.set(element), |_, _, _, _| ()).absolute().inset_0())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |workbench, _, window, cx| workbench.show_context_menu_actions(actions.clone(), &context, bounds.get(), vec![argument.clone()], window, cx)));
+        Some(div().flex().mr(px(10.)).child(primary).child(separator).child(dropdown).into_any_element())
     }
 
     /// commentFormActions.ts: a `small` text button (button.css `.monaco-text-button.small`) in the primary or the
@@ -752,11 +837,37 @@ fn arrow_position(range: &Value) -> Position {
     Position::new(end_line.max(1) - 1, column - 1)
 }
 
+/// `CommentFormActions.setActions` with `maxActions` 4 and dropdowns, and `_enableDisableMenu`: the commands and
+/// submenus up to 4, none while neither one nor a submenu's action is enabled.
+pub(super) fn additional_actions(actions: Vec<MenuAction>) -> Vec<MenuAction> {
+    let enabled = |action: &MenuAction| matches!(action, MenuAction::Command { enabled: true, .. });
+    let shown = actions.iter().any(|action| match action {
+        MenuAction::Submenu { actions, .. } => actions.iter().any(enabled),
+        action => enabled(action),
+    });
+    if !shown {
+        return Vec::new();
+    }
+    actions.into_iter().filter(|action| !matches!(action, MenuAction::Separator)).take(4).collect()
+}
+
+/// review.css `.comment-additional-actions`: its 10px top margin and the separator's collapse with the reply form's
+/// bottom margin (8px under the "Reply..." button, 10px under the form's buttons); then the 1px separator, 14px, the
+/// 22px small buttons and the 10px bottom margin.
+pub(super) fn additional_actions_height(thread: &Thread, replying: bool) -> f32 {
+    let gap = match (thread.can_reply != false, replying) {
+        (false, _) => 10.,
+        (true, false) => 2.,
+        (true, true) => 0.,
+    };
+    gap + 1. + 14. + 22. + 10.
+}
+
 /// `_refresh`: the head (1.2 lines), the comments and the form, the arrow, the frame and 8px, in whole lines.
 /// `forms` are the thread's open forms with their editor heights: None the reply, Some(id) the edit of comment `id`;
 /// `drawn_body` the drawn height of comment `id`'s body (the reference measures the DOM). With a reaction handler
-/// every comment has a reactions row, for the picker.
-fn widget_height(thread: &Thread, forms: &[(Option<u64>, f32)], drawn_body: impl Fn(u64) -> Option<f32>, reaction_handler: bool, line_height: f32) -> f32 {
+/// every comment has a reactions row, for the picker. `additional` is the additional actions' height.
+fn widget_height(thread: &Thread, forms: &[(Option<u64>, f32)], drawn_body: impl Fn(u64) -> Option<f32>, reaction_handler: bool, additional: f32, line_height: f32) -> f32 {
     let form_height = |comment: Option<u64>| forms.iter().find(|(id, _)| *id == comment).map(|(_, height)| *height);
     let mut body = 1.;
     for comment in &thread.comments {
@@ -773,6 +884,7 @@ fn widget_height(thread: &Thread, forms: &[(Option<u64>, f32)], drawn_body: impl
     if thread.can_reply != false {
         body += form_height(None).map_or(REPLY_BUTTON_FORM, |input_height| REPLY_EDITOR_FORM + input_height);
     }
+    body += additional;
     let head = (line_height * 1.2).ceil();
     let arrow = (line_height / 3.).round();
     let frame = (line_height / 9.).round() * 2.;

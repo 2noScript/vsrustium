@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder, px, relative, svg};
+use gpui::{Animation, AnimationExt, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder, px, relative, svg};
 use serde_json::Value;
 
 use super::Workbench;
@@ -17,6 +17,10 @@ const PROGRESS_DELAY: Duration = Duration::from_millis(300);
 const PROGRESS_MIN_TIME: Duration = Duration::from_millis(300);
 /// progressService.css `.progress-badge > .badge-content::before`: the 13px sync glyph of its data URL mask.
 const PROGRESS_ICON: &str = include_str!("activity/progress-badge.svg");
+
+pub(super) fn progress_badge_icon(color: gpui::Rgba) -> AnyElement {
+    svg().external_path(progress_icon_path()).size(px(13.)).text_color(color).into_any_element()
+}
 
 /// gpui draws svgs from paths: the glyph is written once to the temporary folder.
 fn progress_icon_path() -> &'static str {
@@ -139,6 +143,9 @@ impl Workbench {
     }
 
     pub(super) fn container_activity_badge(&self, container: &str) -> Option<Div> {
+        if !self.badges_enabled(container) {
+            return None;
+        }
         Some(self.activity_badge(visible_badge(&self.container_badges(container))?))
     }
 
@@ -158,23 +165,21 @@ impl Workbench {
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border));
         match content {
             BadgeContent::Text(text) => badge.min_w(px(16.)).px(px(4.)).text_size(px(9.)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(16.)).child(text),
-            BadgeContent::Progress => badge.w(px(16.)).child(svg().external_path(progress_icon_path()).size(px(13.)).text_color(foreground).into_any_element()),
-            // activityaction.css `.badge .codicon.badge-content`: the 13px glyph; codicon-animations.css `spin`: one turn
-            // in 1.5s in 30 steps.
-            BadgeContent::Icon(icon) => {
-                let (name, spin) = icon.strip_suffix("~spin").map_or((icon, false), |name| (name, true));
-                let glyph = match spin {
-                    true => svg()
-                        .external_path(crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(name)).to_string_lossy().into_owned())
-                        .size(px(13.))
-                        .text_color(foreground)
-                        .with_animation("activity-badge-spin", Animation::new(Duration::from_millis(1500)).repeat(), |icon, delta| icon.with_transformation(Transformation::rotate(percentage((delta * 30.).floor() / 30.))))
-                        .into_any_element(),
-                    false => self.icon(name, 13., 13., foreground).into_any_element(),
-                };
-                badge.w(px(16.)).child(glyph)
-            }
+            BadgeContent::Progress => badge.w(px(16.)).child(progress_badge_icon(foreground)),
+            // activityaction.css `.badge .codicon.badge-content`: the 13px glyph.
+            BadgeContent::Icon(icon) => badge.w(px(16.)).child(self.badge_icon(icon, 13., foreground)),
         }
+    }
+
+    /// An `IconBadge`'s codicon; codicon-animations.css `spin`: one turn in 1.5s in 30 steps.
+    pub(super) fn badge_icon(&self, icon: &'static str, size: f32, color: gpui::Rgba) -> AnyElement {
+        let Some(name) = icon.strip_suffix("~spin") else { return self.icon(icon, size, size, color).into_any_element() };
+        svg()
+            .external_path(crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(name)).to_string_lossy().into_owned())
+            .size(px(size))
+            .text_color(color)
+            .with_animation("activity-badge-spin", Animation::new(Duration::from_millis(1500)).repeat(), |icon, delta| icon.with_transformation(Transformation::rotate(percentage((delta * 30.).floor() / 30.))))
+            .into_any_element()
     }
 
     /// `showOnActivityBar` and `withCompositeProgress` for `$startProgress` at a view container or view location

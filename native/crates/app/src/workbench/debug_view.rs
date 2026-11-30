@@ -26,11 +26,15 @@ pub(super) const BREAKPOINTS_VIEW: &str = "workbench.debug.breakPointsView";
 pub(super) const LOADED_SCRIPTS_VIEW: &str = "workbench.debug.loadedScriptsView";
 pub(super) const DEBUG_WELCOME_VIEW: &str = "workbench.debug.welcome";
 
-/// The inline input of the Watch or Breakpoints view.
+/// The inline input of the Variables, Watch or Breakpoints view.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Editing {
     NewWatch,
     Watch(String),
+    /// A variable's value by its session, parent `variablesReference` and name; `watch` for a row under a watch expression.
+    Variable { session: String, parent_reference: i64, name: String, watch: bool },
+    /// A watch expression's value (`setSelectedExpression(expression, settingWatch: true)`).
+    WatchValue(String),
     NewFunctionBreakpoint,
 }
 
@@ -61,6 +65,12 @@ pub struct DebugView {
     /// A focus change expands the first scope only when the Variables view exists by then: `renderBody` sets the
     /// input it finds without expanding (variablesView.ts).
     pub expand_first_scope: bool,
+    /// variablesView.ts `variableInternalContext`: the variable row of the last variable menu, which Set Value edits.
+    pub menu_variable: Option<Editing>,
+    /// debugCommands.ts `dataBreakpointInfoResponse`: the last variable menu's `dataBreakpointInfo` answer.
+    pub data_breakpoint_info: Option<serde_json::Value>,
+    /// `Variable.errorMessage`: the adapter's setVariable error, the input's validation message until it closes.
+    pub edit_error: Option<String>,
 }
 
 impl DebugView {
@@ -83,11 +93,18 @@ impl DebugView {
             exception: None,
             variables_view_created: false,
             expand_first_scope: false,
+            menu_variable: None,
+            data_breakpoint_info: None,
+            edit_error: None,
         }
     }
 }
 
 const ROW_HEIGHT: f32 = 22.;
+/// debug.contribution.css: `.debug-pane` and `.debug-hover-widget` `.expression` labels use `--monaco-monospace-font` at 11px on
+/// macOS; its first family, SF Mono, GPUI cannot load by name, so the editor's Menlo stands in as in walkthrough_part.rs.
+pub(super) const EXPRESSION_FONT: &str = "Menlo";
+pub(super) const EXPRESSION_FONT_SIZE: f32 = 11.;
 const INDENT: f32 = 8.;
 
 impl Workbench {
@@ -328,7 +345,7 @@ impl Workbench {
         let menu_return = self.context_menu.as_ref().and_then(|menu| menu.focus_to_return.as_ref());
         let list_focused = list_focus.is_some_and(|focus| focus.is_focused(window) || menu_return == Some(focus));
         let rows = match id {
-            VARIABLES_VIEW => self.variables_rows(list_focused, cx),
+            VARIABLES_VIEW => self.variables_rows(list_focused, window, cx),
             WATCH_VIEW => self.watch_rows(list_focused, window, cx),
             CALL_STACK_VIEW => self.call_stack_rows(list_focused, cx),
             BREAKPOINTS_VIEW => self.breakpoint_rows(list_focused, window, cx),
@@ -477,7 +494,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn variables_rows(&self, list_focused: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn variables_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let Some(session) = self.debug.focus.session.clone() else { return Vec::new() };
         let mut rows = Vec::new();
         let first_cheap = self.debug.scopes.iter().position(|scope| !scope.expensive);
@@ -494,29 +511,42 @@ impl Workbench {
                     .into_any_element(),
             );
             if expanded {
-                self.variable_children(&session, reference, &key, 1, false, list_focused, &mut rows, cx);
+                self.variable_children(&session, reference, &key, 1, false, list_focused, &mut rows, window, cx);
             }
         }
         rows
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, list_focused: bool, rows: &mut Vec<gpui::AnyElement>, cx: &mut Context<Self>) {
+    fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, list_focused: bool, rows: &mut Vec<gpui::AnyElement>, window: &Window, cx: &mut Context<Self>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
         for variable in children {
             let key = format!("{parent}/{}", variable.name);
             let expandable = variable.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, child_reference) = (key.clone(), session.to_owned(), variable.variables_reference);
-            let lazy_button = variable.is_lazy().then(|| self.lazy_button(session, reference, variable, &key, cx));
-            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(variable, &[], lazy_button));
-            if expandable {
-                row = row.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, child_reference, window, cx)));
+            let edit = Editing::Variable { session: session.to_owned(), parent_reference: reference, name: variable.name.clone(), watch: in_watch };
+            if self.debug_view.editing.as_ref() == Some(&edit) {
+                rows.push(self.debug_input_row(key, depth, list_focused, window, cx));
+                continue;
             }
+            let lazy_button = variable.is_lazy().then(|| self.lazy_button(session, reference, variable, &key, cx));
+            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)));
+            // variablesView.ts `onMouseDblClick`: a variable that `canSetExpressionValue` opens its value's input.
+            let editable = !in_watch && self.can_set_variable_value(variable);
+            row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+                if editable && event.click_count() == 2 {
+                    workbench.start_debug_view_edit(edit.clone(), window, cx);
+                    return;
+                }
+                if expandable {
+                    workbench.toggle_debug_row(&row_key, expanded, &session_id, child_reference, window, cx);
+                }
+            }));
             let (menu_session, menu_variable) = (session.to_owned(), variable.clone());
             row = row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 let row = if in_watch {
-                    VariableMenuRow::WatchVariable(menu_variable.clone())
+                    VariableMenuRow::WatchVariable { session: menu_session.clone(), parent_reference: reference, variable: menu_variable.clone() }
                 } else {
                     VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: menu_session.clone(), parent_reference: reference, variable: menu_variable.clone() }
                 };
@@ -524,7 +554,7 @@ impl Workbench {
             }));
             rows.push(row.into_any_element());
             if expanded {
-                self.variable_children(session, variable.variables_reference, &key, depth + 1, in_watch, list_focused, rows, cx);
+                self.variable_children(session, variable.variables_reference, &key, depth + 1, in_watch, list_focused, rows, window, cx);
             }
         }
     }
@@ -558,15 +588,15 @@ impl Workbench {
         let session = self.debug.focus.session.clone().unwrap_or_default();
         for expression in &self.debug.model.watch_expressions {
             let key = format!("watch/{}", expression.id);
-            if self.debug_view.editing == Some(Editing::Watch(expression.id.clone())) {
-                rows.push(self.debug_input_row(key, list_focused, window, cx));
+            if [Some(Editing::Watch(expression.id.clone())), Some(Editing::WatchValue(expression.id.clone()))].contains(&self.debug_view.editing) {
+                rows.push(self.debug_input_row(key, 0, list_focused, window, cx));
                 continue;
             }
             let value = self.debug.watch_values.get(&expression.id).cloned().unwrap_or_else(|| Variable { name: expression.name.clone(), value: "not available".into(), ..Variable::default() });
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
-            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None));
+            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None).debug_selector(|| format!("{key}/label")).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)));
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     workbench.start_debug_view_edit(Editing::Watch(id.clone()), window, cx);
@@ -583,11 +613,11 @@ impl Workbench {
             }));
             rows.push(row.into_any_element());
             if expanded {
-                self.variable_children(&session, value.variables_reference, &key, 1, true, list_focused, &mut rows, cx);
+                self.variable_children(&session, value.variables_reference, &key, 1, true, list_focused, &mut rows, window, cx);
             }
         }
         if self.debug_view.editing == Some(Editing::NewWatch) {
-            rows.push(self.debug_input_row("watch/new".into(), list_focused, window, cx));
+            rows.push(self.debug_input_row("watch/new".into(), 0, list_focused, window, cx));
         }
         rows
     }
@@ -664,7 +694,7 @@ impl Workbench {
                         .debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None, focused, list_focused, cx)
                         .when(frame.deemphasized(), |row| row.opacity(0.7))
                         .overflow_hidden()
-                        .child(div().flex_1().flex_shrink_0().whitespace_nowrap().child(frame.name.clone()))
+                        .child(div().flex_1().flex_shrink_0().whitespace_nowrap().font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)).child(frame.name.clone()))
                         .child(self.frame_file(frame, focused))
                         .on_mouse_down(MouseButton::Right, frame_menu)
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -743,7 +773,7 @@ impl Workbench {
             );
         }
         if self.debug_view.editing == Some(Editing::NewFunctionBreakpoint) {
-            rows.push(self.debug_input_row("function/new".into(), list_focused, window, cx));
+            rows.push(self.debug_input_row("function/new".into(), 0, list_focused, window, cx));
         }
         for breakpoint in &model.breakpoints {
             let id = breakpoint.id().to_owned();
@@ -838,10 +868,14 @@ impl Workbench {
 
     pub(super) fn start_debug_view_edit(&mut self, editing: Editing, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = InputBox::default();
-        if let Editing::Watch(id) = &editing
-            && let Some(expression) = self.debug.model.watch_expressions.iter().find(|expression| expression.id == *id)
-        {
-            input.set_value(expression.name.clone());
+        let initial_value = match &editing {
+            Editing::Watch(id) => self.debug.model.watch_expressions.iter().find(|expression| expression.id == *id).map(|expression| expression.name.clone()),
+            Editing::WatchValue(id) => self.debug.watch_values.get(id).map(|value| value.value.clone()),
+            Editing::Variable { session, parent_reference, name, .. } => self.debug.children.get(&(session.clone(), *parent_reference)).and_then(|children| children.iter().find(|child| child.name == *name)).map(|variable| variable.value.clone()),
+            Editing::NewWatch | Editing::NewFunctionBreakpoint => None,
+        };
+        if let Some(value) = initial_value {
+            input.set_value(value);
             input.select_all();
         }
         self.debug_view.input = input;
@@ -850,14 +884,34 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The inline input of the Watch and Breakpoints views: Enter accepts, Escape cancels, as the trees'
-    /// `renderInputBox` does.
-    fn debug_input_row(&self, key: String, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The inline input of the Variables, Watch and Breakpoints views: Enter accepts, Escape cancels, as the trees'
+    /// `renderInputBox` does; a failed setVariable's message shows under it (inputBox.css `.monaco-inputbox-message`).
+    fn debug_input_row(&self, key: String, depth: usize, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let focused = self.debug_view.input_focus.is_focused(window);
-        let border = self.color("focusBorder");
-        self.debug_row(key, 0, None, false, list_focused, cx)
+        let error = self.debug_view.edit_error.as_ref().filter(|_| matches!(self.debug_view.editing, Some(Editing::Variable { .. })));
+        let border = self.color(if error.is_some() { "inputValidation.errorBorder" } else { "focusBorder" });
+        let message = error.map(|message| {
+            // Deferred, so it paints over the rows below as the reference's context view does.
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .top(px(21.))
+                    .left_0()
+                    .right_0()
+                    .p(px(4.8))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .bg(self.color("inputValidation.errorBackground"))
+                    .text_color(self.foreground_or("inputValidation.errorForeground"))
+                    .border_1()
+                    .border_color(border)
+                    .child(message.clone()),
+            )
+        });
+        self.debug_row(key, depth, None, false, list_focused, cx)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .h(px(20.))
                     .mr(px(4.))
@@ -870,16 +924,19 @@ impl Workbench {
                         "enter" => workbench.accept_debug_view_input(window, cx),
                         "escape" => {
                             workbench.debug_view.editing = None;
+                            workbench.debug_view.edit_error = None;
                             cx.notify();
                         }
                         _ => {}
                     }))
-                    .child(self.input_text(InputId::DebugView, InputLook { password: false, placeholder: None, focused }, cx)),
+                    .child(self.input_text(InputId::DebugView, InputLook { password: false, placeholder: None, focused }, cx))
+                    .children(message),
             )
             .into_any_element()
     }
 
     fn accept_debug_view_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.edit_error = None;
         let value = self.debug_view.input.value.trim().to_owned();
         match self.debug_view.editing.take() {
             Some(Editing::NewWatch) if !value.is_empty() => _ = self.debug.model.add_watch_expression(&value),
@@ -888,6 +945,10 @@ impl Workbench {
             Some(Editing::NewFunctionBreakpoint) if !value.is_empty() => {
                 let change = self.debug.model.add_function_breakpoint(&value, &json!({}), None);
                 self.breakpoints_changed(change, true, cx);
+            }
+            Some(target @ (Editing::Variable { .. } | Editing::WatchValue(_))) => {
+                let value = self.debug_view.input.value.clone();
+                return self.set_variable_value(target, value, window, cx);
             }
             _ => {}
         }
@@ -1072,6 +1133,35 @@ mod tests {
         assert!(returns_to_tree, "the frame menu returns the focus to the Call Stack tree");
         let outline = cx.debug_bounds("list-focus-outline").expect("the focused row's outline");
         assert_eq!(outline, row);
+    }
+
+    /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.
+    #[gpui::test]
+    fn watch_expression_labels_use_the_monospace_font(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let (narrow, wide) = (String::from("iiiiiiii"), String::from("MMMMMMMM"));
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({})));
+            workbench.show_debug_view(cx);
+            workbench
+        });
+        workbench.update(cx, |workbench, cx| {
+            let watch = |id: &str, name: &String| crate::debug::WatchExpression { id: id.into(), name: name.clone() };
+            workbench.debug.model.watch_expressions = vec![watch("narrow", &narrow), watch("wide", &wide)];
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let narrow_width = cx.debug_bounds("watch/narrow/label").expect("the narrow watch row's label").size.width;
+        let wide_width = cx.debug_bounds("watch/wide/label").expect("the wide watch row's label").size.width;
+        let menlo = cx.update(|window, _| {
+            let text = format!("{wide} =not available");
+            let run = gpui::TextRun { len: text.len(), font: gpui::font(EXPRESSION_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(text.into(), px(EXPRESSION_FONT_SIZE), &[run], None).width
+        });
+        assert_eq!((narrow_width, wide_width), (wide_width, (menlo + px(6.)).round()));
     }
 
     /// callStackView.ts `ShowMoreRenderer`.

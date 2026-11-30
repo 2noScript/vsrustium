@@ -309,9 +309,9 @@ impl Workbench {
     }
 
     /// The activity bar items of contributed containers with an active view.
-    pub(super) fn contributed_activity_items(&self, hover: HoverOptions, inactive: gpui::Rgba, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
+    pub(super) fn contributed_activity_items(&self, hover: HoverOptions, inactive: gpui::Rgba, cx: &mut Context<Self>) -> Vec<(&'static str, gpui::Stateful<Div>)> {
         let mut items = Vec::new();
-        let unpinned = self.unpinned_containers();
+        let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         for container in &self.tree_views.containers {
             if self.container_location(container.id) != Part::SideBar || self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
                 continue;
@@ -327,7 +327,11 @@ impl Workbench {
                 }
             };
             let title: &'static str = static_id(&container.title);
-            items.push(self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), id, title, cx).relative().children(self.container_activity_badge(id)).cursor_pointer().child(self.action_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx))));
+            let drag_icon = match &container.icon {
+                ContainerIcon::Codicon(name) => self.codicon_svg(name),
+                ContainerIcon::File(path) => path.to_string_lossy().into_owned().into(),
+            };
+            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, title, drag_icon, active, cx).relative().children(self.container_activity_badge(id)).cursor_pointer().child(self.action_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
         }
         items
     }
@@ -340,8 +344,12 @@ impl Workbench {
 
     /// The shown views of a `contributes.views` key, each with whether it starts collapsed (`"visibility": "collapsed"`).
     pub(super) fn contributed_panes(&self, key: &str) -> Vec<(&'static str, bool)> {
-        let collapsed = |id: &str| self.tree_views.views.iter().any(|view| view.id == id && view.collapsed);
-        self.shown_views_of(key).into_iter().map(|id| (id, collapsed(id))).collect()
+        self.shown_views_of(key).into_iter().map(|id| (id, self.contributed_view_collapsed(id))).collect()
+    }
+
+    /// The descriptor's `collapsed` (`visibility: collapsed`), which goes with the view to any container.
+    pub(super) fn contributed_view_collapsed(&self, id: &str) -> bool {
+        self.tree_views.views.iter().any(|view| view.id == id && view.collapsed)
     }
 }
 

@@ -146,6 +146,32 @@ fn a_contributed_container_draws_its_views_as_panes(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// viewContainerModel.ts: a view's descriptor `collapsed` holds in any container, so a `"visibility": "collapsed"` view
+/// of a container moved to the panel starts as a collapsed pane there too.
+#[gpui::test]
+fn a_collapsed_view_stays_collapsed_in_the_panel(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
+    let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench
+    });
+    let containers_id = "workbench.view.extension.containersView";
+    workbench.update_in(cx, |workbench, window, cx| {
+        _ = workbench.execute_command(&format!("moveViewContainerTo{}", crate::workbench::view_locations::location_code(crate::workbench::layout::Part::Panel)), vec![serde_json::json!(containers_id)], window, cx);
+        workbench.open_panel_view(containers_id, cx);
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let container = crate::workbench::view_locations::pane_container(containers_id);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.view_pane_expanded(container, "vscode-containers.views.images"));
+        assert!(!workbench.view_pane_expanded(container, "vscode-containers.views.networks"), "\"visibility\": \"collapsed\"");
+    });
+}
+
 /// testing.contribution.ts: Testing is a `ViewPaneContainer` whose Test Explorer, shown once a controller registers,
 /// comes first (order -999), with the views extensions contribute to `test` as panes after it. A contributed view alone
 /// shows the container and merges into it, titled "Testing" as in the reference.
