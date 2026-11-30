@@ -1397,6 +1397,7 @@ impl Workbench {
                     .children(self.quick_diff_widget(editor, metrics, window, cx))
                     .children(self.references_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.hierarchy_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
+                    .children(self.testing_peek_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .child(
                         div().id("margin").absolute().top_0().bottom_0().left_0().w(px(metrics.content_left())).on_hover(cx.listener(|workbench, hovered: &bool, _, cx| {
                             let animate = !workbench.is_motion_reduced();

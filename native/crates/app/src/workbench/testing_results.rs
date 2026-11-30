@@ -114,7 +114,7 @@ fn tests_in_order(result: &TestResult) -> Vec<&String> {
 }
 
 /// `renderTestMessageAsText` of an `ITestMessage.Serialized`: its string, or its markdown's source.
-fn message_text(message: &Value) -> &str {
+pub(super) fn message_text(message: &Value) -> &str {
     message["message"].as_str().or(message["message"]["value"].as_str()).unwrap_or_default()
 }
 
@@ -589,19 +589,20 @@ impl Workbench {
     /// The subject's text: a message, a task's output or a test's output in a task, as plain lines; a message
     /// with testResultsViewContent.ts `populateFloatingClick`'s button.
     fn results_content(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let mut content = div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();
-        let text = match &self.testing_view.results_subject {
-            Some(InspectSubject::Task { result, task }) => self.result_by_id(result).and_then(|result| result.tasks.get(*task)).map(|task| task.output.clone()),
-            Some(InspectSubject::Output { result, task, test }) => self.result_by_id(result).and_then(|result| result.items.get(test)).map(|item| {
+        let content = div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();
+        let text = self.testing_view.results_subject.as_ref().and_then(|subject| self.subject_text(subject));
+        let lines = super::debug_console::strip_ansi(&text.unwrap_or_default()).lines().map(|line| div().whitespace_nowrap().child(line.to_owned())).collect::<Vec<_>>();
+        content.children(lines).children(self.results_floating_button(window, cx))
+    }
+
+    pub(super) fn subject_text(&self, subject: &InspectSubject) -> Option<String> {
+        match subject {
+            InspectSubject::Task { result, task } => self.result_by_id(result).and_then(|result| result.tasks.get(*task)).map(|task| task.output.clone()),
+            InspectSubject::Output { result, task, test } => self.result_by_id(result).and_then(|result| result.items.get(test)).map(|item| {
                 item.tasks[*task].messages.iter().filter(|message| !is_error_message(message)).map(message_text).collect::<String>()
             }),
-            Some(InspectSubject::Message { result, task, test, message }) => self.result_by_id(result).map(|result| message_text(&result.items[test].tasks[*task].messages[*message]).to_owned()),
-            None => None,
-        };
-        for line in super::debug_console::strip_ansi(&text.unwrap_or_default()).lines() {
-            content = content.child(div().whitespace_nowrap().child(line.to_owned()));
+            InspectSubject::Message { result, task, test, message } => self.result_by_id(result).map(|result| message_text(&result.items[test].tasks[*task].messages[*message]).to_owned()),
         }
-        content.children(self.results_floating_button(window, cx))
     }
 
     /// floatingMenu.ts `FloatingClickMenu` of `MenuId.TestMessageContent`: its first item as a button at the

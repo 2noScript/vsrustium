@@ -535,6 +535,7 @@ impl Workbench {
             self.goto_symbol_context(&mut context);
             self.references_peek_context(window, &mut context);
             self.hierarchy_peek_context(editor, window, &mut context);
+            self.testing_peek_context(editor, &mut context);
             self.debug_hover_context(window, &mut context);
             context.insert("editorHoverVisible".into(), json!(self.content_hover_visible()));
             context.insert("editorHoverFocused".into(), json!(self.content_hover_focused(window)));

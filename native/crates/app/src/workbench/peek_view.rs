@@ -12,11 +12,12 @@ pub(super) const ARROW_HEIGHT: f32 = 6.;
 pub(super) const HEAD_HEIGHT: f32 = 22.;
 pub(super) const UI_FONT: &str = ".SystemUIFont";
 
-/// The peeks that can be open: the references peek and the call or type hierarchy peek.
+/// The peeks that can be open: the references peek, the call or type hierarchy peek and the test results peek.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum PeekKind {
     References,
     Hierarchy,
+    Testing,
 }
 
 /// zoneWidget.ts `_resizeSash` below the zone and the split view sash between preview and tree.
@@ -51,6 +52,7 @@ impl Workbench {
         match kind {
             PeekKind::References => self.references_peek_layout(),
             PeekKind::Hierarchy => self.hierarchy_peek_layout(),
+            PeekKind::Testing => self.testing_peek.as_ref().map(|peek| &peek.layout),
         }
     }
 
@@ -58,6 +60,7 @@ impl Workbench {
         match kind {
             PeekKind::References => self.references_peek_layout_mut(),
             PeekKind::Hierarchy => self.hierarchy_peek_layout_mut(),
+            PeekKind::Testing => self.testing_peek.as_mut().map(|peek| &mut peek.layout),
         }
     }
 
@@ -67,9 +70,14 @@ impl Workbench {
         let layout: Value = self.profile_storage.lock().unwrap().get(storage.key).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
         let ratio = layout["ratio"].as_f64().filter(|ratio| *ratio != 0.).unwrap_or(0.7) as f32;
         let stored_height = layout[storage.height_key].as_f64().filter(|height| *height != 0.).unwrap_or(storage.default_height as f64) as f32;
+        self.open_peek_zone_lines(at, stored_height, ratio)
+    }
+
+    /// A zone of `height_in_lines` below `at`, capped by `_getMaximumHeightInLines`.
+    pub(super) fn open_peek_zone_lines(&mut self, at: Position, height_in_lines: f32, ratio: f32) -> PeekLayout {
         let viewport = self.editors.viewport;
         let editor = self.editors.active_mut().expect("a peek opens in the active editor");
-        let height_in_lines = stored_height.min(12f32.max(viewport.height / viewport.line_height * 0.8));
+        let height_in_lines = height_in_lines.min(12f32.max(viewport.height / viewport.line_height * 0.8));
         let zone_id = editor.add_view_zone(Some(at), height_in_lines * viewport.line_height);
         PeekLayout { model_id: editor.model_id, zone_id, height_in_lines, ratio, sash_drag: None, hovered_sash: None, sash_hover: None }
     }
@@ -119,7 +127,10 @@ impl Workbench {
         let zone = editor.view_zone(layout.zone_id)?;
         let top = editor.view_zone_top(layout.zone_id, viewport)? - editor.scroll.top;
         let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
-        let frame = self.color("peekView.border");
+        let frame = match kind {
+            PeekKind::Testing => self.color("testing.peekBorder"),
+            _ => self.color("peekView.border"),
+        };
         // zoneWidget.ts `show`: the arrow is not pretty at column 1 and moves to column 2.
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
@@ -171,6 +182,7 @@ impl Workbench {
             .id(match kind {
                 PeekKind::References => "references-peek",
                 PeekKind::Hierarchy => "hierarchy-peek",
+                PeekKind::Testing => "testing-peek",
             })
             .absolute()
             .left_0()

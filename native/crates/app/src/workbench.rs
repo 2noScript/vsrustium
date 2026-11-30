@@ -42,6 +42,7 @@ mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
 mod testing_gutter;
+mod testing_peek;
 mod testing_results;
 mod testing_item_menu;
 mod testing_profiles;
@@ -607,6 +608,7 @@ pub struct Workbench {
     breakpoint_widget: Option<breakpoint_widget::BreakpointWidget>,
     pub testing: testing_service::TestingService,
     testing_view: testing_view::TestingView,
+    testing_peek: Option<testing_peek::TestingPeek>,
     multi_diff_layout_logs: Vec<editor_view::multi_diff_editor_view::MultiDiffLayoutLog>,
     multi_diff_sash: editor_view::multi_diff_editor_view::MultiDiffSash,
 }
@@ -966,6 +968,7 @@ impl Workbench {
             breakpoint_widget: None,
             testing: Default::default(),
             testing_view: testing_view::TestingView::new(cx),
+            testing_peek: None,
             multi_diff_layout_logs: Vec::new(),
             multi_diff_sash: Default::default(),
         };
@@ -1123,6 +1126,7 @@ impl Workbench {
         workbench.register_debug_console_commands();
         workbench.register_breakpoint_widget_commands();
         workbench.register_testing_commands();
+        workbench.register_testing_peek_commands();
         // Keybindings resolve before the focused element sees the key, and with nothing focused too.
         let entity = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {

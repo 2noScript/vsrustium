@@ -41,7 +41,7 @@ impl Workbench {
         }
     }
 
-    /// `getTestContextMenuActions`, but Peek Error, as the port has no testingOutputPeek.ts.
+    /// `getTestContextMenuActions`.
     fn test_context_menu_actions(&mut self, id: &str, window: &Window) -> Vec<MenuAction> {
         let capabilities = self.test_capabilities(id);
         let mut actions = Vec::new();
@@ -53,7 +53,11 @@ impl Workbench {
         if capabilities & HAS_NON_DEFAULT_PROFILE != 0 {
             actions.push(self.bound_action("Execute Using Profile...", "testing.runUsing", vec![json!(id)]));
         }
-        if self.testing.state_of(id) == Some(ResultState::Running) {
+        let state = self.testing.state_of(id);
+        if matches!(state, Some(ResultState::Failed | ResultState::Errored)) {
+            actions.push(self.bound_action("Peek Error", "vscode.peekTestError", vec![json!(id)]));
+        }
+        if state == Some(ResultState::Running) {
             actions.push(self.bound_action("Cancel Test Run", "testing.cancelRun", Vec::new()));
         }
         actions.push(self.bound_action("Reveal in Test Explorer", "_revealTestInExplorer", vec![json!(id)]));

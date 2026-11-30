@@ -46,6 +46,11 @@ pub(super) fn debug_default(key: &str) -> Option<[ColorValue; 4]> {
         "testing.iconPassed" | "testing.runAction" => [Hex("#73c991"), Hex("#73c991"), Hex("#73c991"), Hex("#007100")],
         "testing.iconQueued" => [Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground")],
         "testing.iconUnset" | "testing.iconSkipped" => [Hex("#848484"), Hex("#848484"), Hex("#848484"), Hex("#848484")],
+        "testing.peekBorder" => [Key("editorError.foreground"), Key("editorError.foreground"), Key("contrastBorder"), Key("contrastBorder")],
+        "testing.peekHeaderBackground" => {
+            const HEADER: ColorValue = Transparent(&Key("editorError.foreground"), 0.1);
+            [HEADER, HEADER, ColorValue::None, ColorValue::None]
+        }
         "testing.iconFailed.retired" => retired(&Key("testing.iconFailed")),
         "testing.iconErrored.retired" => retired(&Key("testing.iconErrored")),
         "testing.iconPassed.retired" => retired(&Key("testing.iconPassed")),
