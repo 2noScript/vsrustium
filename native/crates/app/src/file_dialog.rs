@@ -1,11 +1,13 @@
-//! dialogMainService.ts `showOpenDialog` and `showSaveDialog`: Electron's macOS panels (`macos.rs`); GPUI's path
-//! prompts on Linux, which go through the xdg-desktop-portal FileChooser, and in tests.
+//! dialogMainService.ts `showOpenDialog` and `showSaveDialog`: Electron's macOS panels (`macos.rs`), the
+//! xdg-desktop-portal FileChooser on Linux (`linux.rs`); GPUI's path prompts in tests.
 
 use std::path::{Path, PathBuf};
 
 use futures::channel::oneshot;
 use gpui::{App, PathPromptOptions};
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -30,6 +32,10 @@ pub fn show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<P
     if !cfg!(test) {
         return macos::show_open_dialog(dialog, cx);
     }
+    #[cfg(target_os = "linux")]
+    if !cfg!(test) {
+        return gpui_prompt(linux::prompt_for_paths(dialog, cx), cx, |picked| picked.unwrap_or_default());
+    }
     // labels.ts `mnemonicButtonLabel` on Linux: `&&` marks the mnemonic as GTK's `_`.
     let prompt = dialog.button_label.map(|label| label.replace("&&", "_").into());
     let picked = cx.prompt_for_paths(PathPromptOptions { files: dialog.files, directories: dialog.folders, multiple: dialog.multiple, prompt });
@@ -42,12 +48,17 @@ pub fn show_save_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Optio
     if !cfg!(test) {
         return macos::show_save_dialog(dialog, cx);
     }
+    #[cfg(target_os = "linux")]
+    if !cfg!(test) {
+        return gpui_prompt(linux::prompt_for_new_path(dialog, cx), cx, |picked| picked.and_then(|paths| paths.into_iter().next()));
+    }
     let (directory, name) = default_location(dialog.default_path.as_deref());
     let picked = cx.prompt_for_new_path(&directory.unwrap_or_default(), name.as_deref());
     gpui_prompt(picked, cx, |picked| picked)
 }
 
-/// GPUI's path prompts, which tests answer with `simulate_new_path_selection`; AppKit panels need the main thread.
+/// GPUI's path prompts, which tests answer with `simulate_new_path_selection`, and the portal's; `OpenDialog` holds
+/// while either shows.
 fn gpui_prompt<P: 'static, T: 'static>(picked: oneshot::Receiver<anyhow::Result<Option<P>>>, cx: &App, map: impl FnOnce(Option<P>) -> T + 'static) -> oneshot::Receiver<T> {
     let (sender, receiver) = oneshot::channel();
     let open = crate::dialog::OpenDialog::new();

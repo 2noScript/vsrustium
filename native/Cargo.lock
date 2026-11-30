@@ -229,6 +229,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "ashpd",
  "async-openssl",
  "base64 0.22.1",
  "block2 0.6.2",
@@ -339,6 +340,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
+ "raw-window-handle",
  "serde",
  "serde_repr",
  "wayland-backend",

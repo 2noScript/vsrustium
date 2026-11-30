@@ -53,6 +53,7 @@ security-framework = "3"
 [target.'cfg(target_os = "linux")'.dependencies]
 # The zbus gpui_linux's ashpd and oo7 use.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "raw_handle", "wayland"] }
 async-openssl = "0.2"
 gdkx11 = "0.18"
 gtk = "0.18"
