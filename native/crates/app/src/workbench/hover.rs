@@ -197,7 +197,7 @@ pub struct Hovers {
     /// `HoverWidget.isLocked`: Alt is held, so the hover stays when the pointer leaves for it.
     locked: bool,
     /// `HoverWidget.isMouseIn`.
-    mouse_in_hover: bool,
+    pub(super) mouse_in_hover: bool,
     /// hoverService.ts `_lastHoverOptions`.
     last: Option<HoverTarget>,
     /// The targets the last frame painted and the view each was painted in, for `_showAndFocusHoverForActiveElement`.
@@ -260,7 +260,8 @@ impl Workbench {
                         return;
                     }
                     let Some(workbench) = super::auxiliary_windows::window_workbench(window, cx) else { return };
-                    let hovered = hitbox.is_hovered(window);
+                    // Every drag of the reference is an HTML5 drag, which fires no mouse events.
+                    let hovered = hitbox.is_hovered(window) && !cx.has_active_drag();
                     if !hovered && !workbench.read(cx).hovers.is_target(&target.id) {
                         return;
                     }

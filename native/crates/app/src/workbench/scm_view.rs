@@ -655,14 +655,14 @@ impl Workbench {
                     }
                     self.push_scm_repository_children(&mut rows, provider, providers.len(), usize::from(show_repositories), window, cx);
                 }
-                // abstractTree.ts indent guides, from the rows' 4px modernUI inset.
                 let depths = rows.iter().map(|row| row.depth).collect();
                 let active: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.selected).map(|(index, _)| index).collect();
                 let group = gpui::SharedString::from("scm-list");
                 let guides = self.tree_guides_in_group(group.clone(), depths, &active);
                 let inset = self.pane_row_inset();
-                let rows = rows.into_iter().enumerate().map(|(index, row)| div().relative().child(row.element).children(guides.row(index, inset)));
-                div().id("scm-list").group(group).flex_1().min_h_0().overflow_y_scroll().track_focus(&self.scm.list_focus).children(rows).into_any_element()
+                // modernUI padding.css: the rows sit `pane_row_inset` in from the pane's edges, the guides from the row.
+                let rows = rows.into_iter().enumerate().map(|(index, row)| div().relative().mx(px(inset)).child(row.element).children(guides.row(index, 0.)));
+                div().id("scm-list").debug_selector(|| "scm-list".into()).group(group).flex_1().min_h_0().overflow_y_scroll().track_focus(&self.scm.list_focus).children(rows).into_any_element()
             }
         };
         ViewPane { id: SCM_CHANGES_VIEW, title: "Changes".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions, body }
@@ -715,9 +715,10 @@ impl Workbench {
             .id(gpui::SharedString::from(format!("scm-repository-{handle}")))
             .debug_selector(move || format!("scm-repository-{handle}"))
             .h(px(ROW_HEIGHT))
-            .pr(px(12.))
+            .pr(px(8.))
             .flex()
             .items_center()
+            .rounded(px(4.))
             .cursor_pointer()
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
             .hover(|row| row.bg(self.color("list.hoverBackground")))
@@ -916,8 +917,8 @@ impl Workbench {
         let handle = provider.handle;
         div()
             .id(gpui::SharedString::from(format!("scm-input-{handle}")))
-            .pl(px(INDENT * (1 + level) as f32 + TWISTIE))
-            .pr(px(12.))
+            .pl(px(INDENT * (1 + level) as f32 + TWISTIE - 4.))
+            .pr(px(8.))
             .pt(px(4.))
             .pb(px(4.))
             .when(!editing, |row| {
@@ -969,8 +970,8 @@ impl Workbench {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(INDENT * (1 + level) as f32 + TWISTIE))
-            .pr(px(12.))
+            .pl(px(INDENT * (1 + level) as f32 + TWISTIE - 4.))
+            .pr(px(8.))
             .child(div().flex_1().h(px(26.)).flex().rounded(px(2.)).bg(background).text_color(foreground).when(!enabled, |button| button.opacity(0.4)).child(main).children(dropdown))
     }
 
@@ -1000,13 +1001,15 @@ impl Workbench {
         div()
             .id(id.clone())
             .debug_selector(|| id.to_string())
+            .group(id.clone())
             .h(px(ROW_HEIGHT))
             // abstractTree.ts `indentSize`: the twistie 8px further in than the input row's and the actions, and the
             // label after the twistie's 6px padding (tree.css), measured against the reference with ui-pair.
-            .pl(px(INDENT * (1 + level) as f32 + 7.))
-            .pr(px(12.))
+            .pl(px(INDENT * (1 + level) as f32 + 3.))
+            .pr(px(8.))
             .flex()
             .items_center()
+            .rounded(px(4.))
             .cursor_pointer()
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
             .hover(|row| row.bg(self.color("list.hoverBackground")))
@@ -1054,12 +1057,14 @@ impl Workbench {
         div()
             .id(id.clone())
             .debug_selector(|| id.to_string())
+            .group(id.clone())
             .h(px(ROW_HEIGHT))
-            // The icon 4px past the indent, measured against the reference with ui-pair.
-            .pl(px(INDENT * (2 + level + tree_depth.unwrap_or(0)) as f32 + 4.))
-            .pr(px(12.))
+            // The icon at the indent, measured against the reference with ui-pair.
+            .pl(px(INDENT * (2 + level + tree_depth.unwrap_or(0)) as f32))
+            .pr(px(8.))
             .flex()
             .items_center()
+            .rounded(px(4.))
             .cursor_pointer()
             .when(resource.faded, |row| row.opacity(0.7))
             .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))

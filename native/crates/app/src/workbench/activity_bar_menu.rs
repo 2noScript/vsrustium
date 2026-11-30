@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, Pixels, Point, Stateful, StatefulInteractiveElement, Window};
+use gpui::{AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -18,15 +18,65 @@ use crate::menus::{MenuAction, MenuId, menu_actions};
 
 /// compositeBar.ts `CompositeBarModel` items, stored by paneCompositeBar.ts as `{ id, pinned, visible }`.
 const PINNED_CONTAINERS_KEY: &str = "workbench.activity.pinnedViewlets2";
+const PINNED_PANELS_KEY: &str = "workbench.panel.pinnedPanels";
+const PINNED_AUXILIARY_KEY: &str = "workbench.auxiliarybar.pinnedPanels";
 /// globalCompositeBar.ts `ACCOUNTS_VISIBILITY_PREFERENCE_KEY`.
 const ACCOUNTS_VISIBILITY_KEY: &str = "workbench.activity.showAccounts";
-const TOGGLE_PINNED_PREFIX: &str = "workbench.action.activityBar.togglePinned.";
+/// viewDescriptorService.ts `viewContainerBadgeEnablementStates` of `views.customizations`.
+const BADGE_STATES: &str = "viewContainerBadgeEnablementStates";
 /// paneCompositeBar.ts `moveViewContainerTo${location}` and `resetLocationAction`, run with the item's id
 /// (`getActionsContext`).
 const MOVE_CONTAINER_PREFIX: &str = "moveViewContainerTo";
 const RESET_LOCATION: &str = "resetLocationAction";
+/// compositeBarActions.ts `ToggleCompositePinnedAction` and `ToggleCompositeBadgeAction`, run with the item's id.
+const TOGGLE_COMPOSITE_PINNED: &str = "show.toggleCompositePinned";
+const TOGGLE_COMPOSITE_BADGE: &str = "show.toggleCompositeBadge";
+const PANEL_SHOW_LABELS: &str = "workbench.action.panel.toggleShowLabels";
+const AUXILIARY_BAR_SHOW_LABELS: &str = "workbench.action.auxiliarybar.toggleShowLabels";
 /// The Testing activity item's id, its open command; its container is `TESTING_CONTAINER`.
 const TESTING_ITEM: &str = "workbench.view.testing";
+
+fn pinned_key(part: Part) -> &'static str {
+    match part {
+        Part::Panel => PINNED_PANELS_KEY,
+        Part::AuxiliaryBar => PINNED_AUXILIARY_KEY,
+        _ => PINNED_CONTAINERS_KEY,
+    }
+}
+
+/// The command of a bar's pin toggle for `id`; upstream's is an action without a command (`getContextMenuActions`).
+fn toggle_pinned_command(part: Part, id: &str) -> String {
+    let bar = match part {
+        Part::Panel => "panel",
+        Part::AuxiliaryBar => "auxiliaryBar",
+        _ => "activityBar",
+    };
+    format!("workbench.action.{bar}.togglePinned.{id}")
+}
+
+/// `openCommandActionDescriptor.id` of the containers that have one (viewContainerModel.ts `keybindingId`).
+fn container_open_command(container: &str) -> Option<&'static str> {
+    match container {
+        "workbench.view.explorer" => Some("workbench.view.explorer"),
+        "workbench.view.debug" => Some("workbench.view.debug"),
+        "workbench.view.extensions" => Some("workbench.view.extensions"),
+        TESTING_CONTAINER => Some(TESTING_CONTAINER),
+        _ => None,
+    }
+}
+
+/// `openCommandActionDescriptor.id` of the views that have one: a container without its own takes its first view's.
+fn view_open_command(view: &str) -> Option<&'static str> {
+    match view {
+        super::view_locations::SEARCH_VIEW => Some("workbench.view.search"),
+        super::view_panes::SCM_CHANGES_VIEW => Some("workbench.view.scm"),
+        super::problems_view::MARKERS_VIEW_ID => Some("workbench.actions.view.problems"),
+        super::output_view::OUTPUT_VIEW_ID => Some("workbench.action.output.toggleOutput"),
+        super::debug_commands::REPL_VIEW_ID => Some("workbench.debug.action.toggleRepl"),
+        super::terminal_view::TERMINAL_VIEW_ID => Some("workbench.action.terminal.toggleTerminal"),
+        _ => None,
+    }
+}
 
 fn composite_container(item: &'static str) -> &'static str {
     if item == TESTING_ITEM { TESTING_CONTAINER } else { item }
@@ -51,35 +101,125 @@ impl Workbench {
         for id in self.generated_containers_in(super::layout::Part::SideBar) {
             containers.push((id, super::tree_view::static_id(&self.container_title(id))));
         }
-        containers
+        self.in_bar_order(Part::SideBar, containers, |(id, _)| id)
     }
 
-    /// The containers unpinned from the activity bar.
-    pub(super) fn unpinned_containers(&self) -> Vec<String> {
+    /// The composite bar's items, pinned or not: id and title.
+    fn bar_items(&self, part: Part) -> Vec<(&'static str, &'static str)> {
+        match part {
+            Part::SideBar => self.activity_bar_containers(),
+            _ => self.part_composites(part).into_iter().map(|tab| (tab.id, tab.title)).collect(),
+        }
+    }
+
+    /// The containers unpinned from the part's composite bar.
+    pub(super) fn unpinned_containers(&self, part: Part) -> Vec<String> {
+        self.stored_bar_items(part).into_iter().filter(|item| item["pinned"] == false).filter_map(|item| item["id"].as_str().map(str::to_owned)).collect()
+    }
+
+    fn stored_bar_items(&self, part: Part) -> Vec<Value> {
         let storage = self.profile_storage.lock().unwrap();
-        let items: Vec<Value> = storage.get(PINNED_CONTAINERS_KEY).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or_default();
-        items.into_iter().filter(|item| item["pinned"] == false).filter_map(|item| item["id"].as_str().map(str::to_owned)).collect()
+        storage.get(pinned_key(part)).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or_default()
+    }
+
+    /// `CompositeBarModel.items` order: the stored items take the places they hold among `items` in their stored
+    /// order, the others keep their registration place.
+    pub(super) fn in_bar_order<T>(&self, part: Part, items: Vec<T>, id: impl Fn(&T) -> &str) -> Vec<T> {
+        let stored: Vec<String> = self.stored_bar_items(part).into_iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
+        let stored_index = |item: &T| stored.iter().position(|other| other == id(item));
+        let slots: Vec<usize> = (0..items.len()).filter(|index| stored_index(&items[*index]).is_some()).collect();
+        let mut by_stored = slots.clone();
+        by_stored.sort_by_key(|index| stored_index(&items[*index]));
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        for (slot, index) in slots.into_iter().zip(by_stored) {
+            order[slot] = index;
+        }
+        let mut items: Vec<Option<T>> = items.into_iter().map(Some).collect();
+        order.into_iter().map(|index| items[index].take().expect("each item once")).collect()
+    }
+
+    /// paneCompositeBar.ts `saveCachedViewContainers`: the bar's items in order with their pinned state.
+    fn save_bar_items(&self, part: Part, ids: &[&str], unpinned: &[String]) {
+        let stored: Vec<_> = ids.iter().map(|id| json!({ "id": id, "pinned": !unpinned.iter().any(|other| other == id), "visible": true })).collect();
+        self.profile_storage.lock().unwrap().set(pinned_key(part), json!(stored).to_string());
+    }
+
+    /// compositeBar.ts `CompositeDragAndDrop.drop` of a composite on `part`'s bar, onto `target` (an item and whether
+    /// it goes before it): on its own bar it moves there (`move`), from another bar it moves to the target's index
+    /// (`getTargetIndex`, `CompositeBarModel.add`); either way it opens focused.
+    pub(super) fn drop_composite(&mut self, container: &'static str, part: Part, target: Option<(&'static str, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = if part == Part::SideBar && container == TESTING_CONTAINER { TESTING_ITEM } else { container };
+        if self.container_location(container) != part {
+            self.move_view_container(container, part, window, cx);
+            let Some((target, before)) = target else { return };
+            let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).filter(|item| *item != id).collect();
+            let index = ids.iter().position(|item| *item == target).map_or(ids.len(), |index| index + usize::from(!before));
+            ids.insert(index, id);
+            self.save_bar_items(part, &ids, &self.unpinned_containers(part));
+            return cx.notify();
+        }
+        let Some((target, before)) = target else { return };
+        let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).collect();
+        let (Some(from), Some(mut to)) = (ids.iter().position(|item| *item == id), ids.iter().position(|item| *item == target)) else { return };
+        if !before && from > to {
+            to += 1;
+        }
+        if before && from < to {
+            to -= 1;
+        }
+        if to >= ids.len() || to == from {
+            return;
+        }
+        ids.remove(from);
+        ids.insert(to, id);
+        // `CompositeBarModel.move`: a moved composite gets pinned.
+        let mut unpinned = self.unpinned_containers(part);
+        unpinned.retain(|other| other != id);
+        self.save_bar_items(part, &ids, &unpinned);
+        self.open_bar_composite(id, part, window, cx);
+        self.focus_pane_composite(part, window, cx);
+    }
+
+    /// viewDescriptorService.ts `getViewContainerBadgeEnablementState`.
+    pub(super) fn badges_enabled(&self, container: &str) -> bool {
+        self.view_customizations()[BADGE_STATES][container] != false
     }
 
     pub(super) fn show_activity_bar_context_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_bar_context_menu(Part::SideBar, position, window, cx);
+    }
+
+    /// compositeBar.ts's own `contextmenu` listener on the bar.
+    pub(super) fn show_bar_context_menu(&mut self, part: Part, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let context = self.key_context(window);
-        let (actions, keybinding_commands) = self.activity_bar_menu_actions(&context);
+        let (actions, keybinding_commands) = self.bar_menu_actions(part, &context);
         self.show_context_menu_with_keybindings(actions, &keybinding_commands, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
     }
 
-    /// compositeBar.ts `getContextMenuActions` with activitybarPart.ts `fillContextMenuActions`, and the commands whose
+    /// compositeBar.ts `getContextMenuActions` with the part's `fillExtraContextMenuActions`, and the commands whose
     /// keybindings the container items show.
-    fn activity_bar_menu_actions(&mut self, context: &HashMap<String, Value>) -> (Vec<MenuAction>, HashMap<String, String>) {
-        let containers = self.activity_bar_containers();
-        let unpinned = self.unpinned_containers();
-        let pinned_count = containers.iter().filter(|(id, _)| !unpinned.iter().any(|other| other == id)).count();
+    fn bar_menu_actions(&mut self, part: Part, context: &HashMap<String, Value>) -> (Vec<MenuAction>, HashMap<String, String>) {
+        let (mut actions, keybinding_commands) = self.bar_pin_actions(part);
+        match part {
+            Part::SideBar => self.fill_activity_bar_menu(&mut actions, context),
+            Part::Panel => self.fill_panel_menu(&mut actions, context),
+            _ => self.fill_auxiliary_bar_menu(&mut actions, context),
+        }
+        (actions, keybinding_commands)
+    }
+
+    /// compositeBar.ts `getContextMenuActions`: the bar's items, checked while pinned; the last pinned one stays.
+    fn bar_pin_actions(&mut self, part: Part) -> (Vec<MenuAction>, HashMap<String, String>) {
+        let items = self.bar_items(part);
+        let unpinned = self.unpinned_containers(part);
+        let pinned_count = items.iter().filter(|(id, _)| !unpinned.iter().any(|other| other == id)).count();
         let mut actions = Vec::new();
         let mut keybinding_commands = HashMap::new();
-        for (id, title) in containers {
-            let command = format!("{TOGGLE_PINNED_PREFIX}{id}");
+        for (id, title) in items {
+            let command = toggle_pinned_command(part, id);
             if self.commands.get(&command).is_none() {
                 self.commands.register(command.clone(), move |workbench, _, window, cx| {
-                    workbench.toggle_container_pinned(id, window, cx);
+                    workbench.toggle_container_pinned(id, part, true, window, cx);
                     Outcome::done()
                 });
             }
@@ -87,6 +227,11 @@ impl Workbench {
             keybinding_commands.insert(command.clone(), id.to_owned());
             actions.push(MenuAction::Command { id: command, title: title.to_owned(), enabled: !pinned || pinned_count > 1, checked: pinned, alt: None });
         }
+        (actions, keybinding_commands)
+    }
+
+    /// activitybarPart.ts `fillContextMenuActions` after the containers.
+    fn fill_activity_bar_menu(&self, actions: &mut Vec<MenuAction>, context: &HashMap<String, Value>) {
         actions.push(MenuAction::Separator);
         // Unchecked unless toggled: the port has no accounts UI (port/notes.md), as if upstream's default were false.
         let accounts_visible = self.profile_storage.lock().unwrap().get(ACCOUNTS_VISIBILITY_KEY) == Some("true");
@@ -103,18 +248,83 @@ impl Workbench {
         let side_bar_right = self.arrangement().side_bar == super::layout::Position::Right;
         let title = if side_bar_right { "Move Primary Side Bar Left" } else { "Move Primary Side Bar Right" };
         actions.push(MenuAction::Command { id: "workbench.action.toggleSidebarPosition".into(), title: title.into(), enabled: true, checked: false, alt: None });
-        (actions, keybinding_commands)
+    }
+
+    /// panelPart.ts `fillExtraContextMenuActions`.
+    fn fill_panel_menu(&mut self, actions: &mut Vec<MenuAction>, context: &HashMap<String, Value>) {
+        self.push_views_submenu(Part::Panel, actions);
+        let submenu = |menu, title: &str| MenuAction::Submenu { title: title.into(), actions: menu_actions(&self.menus, menu, context).into_iter().filter(|action| !matches!(action, MenuAction::Separator)).collect(), checked: false };
+        let position = submenu(MenuId::PanelPositionMenu, "Panel Position");
+        let align = submenu(MenuId::PanelAlignmentMenu, "Align Panel");
+        let labels = if self.setting("workbench.panel.showLabels") == false { "Show Labels" } else { "Show Icons" };
+        let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
+        actions.extend([MenuAction::Separator, position, align, command(PANEL_SHOW_LABELS, labels), command("workbench.action.togglePanel", "Hide Panel")]);
+    }
+
+    /// auxiliaryBarPart.ts `fillExtraContextMenuActions`; labels show only beside a side activity bar (`canShowLabels`).
+    fn fill_auxiliary_bar_menu(&mut self, actions: &mut Vec<MenuAction>, context: &HashMap<String, Value>) {
+        self.push_views_submenu(Part::AuxiliaryBar, actions);
+        let position_actions = menu_actions(&self.menus, MenuId::ActivityBarPositionMenu, context).into_iter().filter(|action| !matches!(action, MenuAction::Separator)).collect();
+        let side_bar_left = self.arrangement().side_bar == super::layout::Position::Left;
+        let move_title = if side_bar_left { "Move Secondary Side Bar Left" } else { "Move Secondary Side Bar Right" };
+        let location = self.setting("workbench.activityBar.location");
+        let can_show_labels = location != "top" && location != "bottom";
+        let labels = if can_show_labels && self.setting("workbench.secondarySideBar.showLabels") != false { "Show Icons" } else { "Show Labels" };
+        let command = |id: &str, title: &str, enabled: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled, checked: false, alt: None };
+        actions.extend([
+            MenuAction::Separator,
+            MenuAction::Submenu { title: "Activity Bar Position".into(), actions: position_actions, checked: false },
+            command("workbench.action.toggleSidebarPosition", move_title, true),
+            command(AUXILIARY_BAR_SHOW_LABELS, labels, can_show_labels),
+            command("workbench.action.toggleAuxiliaryBar", "Hide Secondary Side Bar", true),
+        ]);
+    }
+
+    /// paneCompositePart.ts `getViewsSubmenuAction`: the active container's Views submenu when it has more than one
+    /// toggle and one is enabled.
+    fn push_views_submenu(&mut self, part: Part, actions: &mut Vec<MenuAction>) {
+        let Some(container) = self.active_container_in(part) else { return };
+        let views = self.views_submenu(super::view_locations::pane_container(container).key());
+        if views.len() > 1 && views.iter().any(|action| matches!(action, MenuAction::Command { enabled: true, .. })) {
+            actions.push(MenuAction::Separator);
+            actions.push(MenuAction::Submenu { title: "Views".into(), actions: views, checked: false });
+        }
+    }
+
+    /// viewContainerModel.ts `keybindingId`: the container's open command, else its first view's that has one.
+    fn composite_keybinding_command(&self, container: &str) -> Option<&'static str> {
+        container_open_command(container).or_else(|| self.views_in(container).iter().find_map(|view| view_open_command(view.id)))
     }
 
     /// compositeBarActions.ts `CompositeActionViewItem.showContextMenu` of an activity bar item (`part` the side bar)
-    /// or a panel tab: paneCompositeBar.ts `getContextMenuActionsForComposite` (Move To, Reset Location), then the
-    /// bar's own menu, anchored below the item's middle. `item` is the activity item's id, the container's but for
-    /// Testing's.
+    /// or a panel tab: Configure Keybinding, Hide or Keep, Hide or Show Badge, paneCompositeBar.ts
+    /// `getContextMenuActionsForComposite` (Move To, Reset Location), then the bar's own menu, anchored below the
+    /// item's middle. `item` is the activity item's id, the container's but for Testing's.
     pub(super) fn show_composite_context_menu(&mut self, item: &'static str, part: Part, item_bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let context = self.key_context(window);
         let container = composite_container(item);
         let command = |id: &str, title: String| MenuAction::Command { id: id.into(), title, enabled: true, checked: false, alt: None };
         let mut actions = Vec::new();
+        if let Some(open_command) = self.composite_keybinding_command(container) {
+            let id = format!("configureKeybinding/{open_command}");
+            if self.commands.get(&id).is_none() {
+                // menuService.ts `createConfigureKeybindingAction` without a `when`.
+                self.commands.register(id.clone(), move |workbench, _, window, cx| {
+                    workbench.execute_command(super::keybindings_editor_view::OPEN_COMMAND, vec![json!(format!("@command:{open_command}"))], window, cx)
+                });
+            }
+            actions.push(command(&id, "Configure Keybinding".into()));
+        }
+        let items = self.bar_items(part);
+        let unpinned = self.unpinned_containers(part);
+        let name = items.iter().find(|(id, _)| *id == item).map_or(item, |(_, title)| *title);
+        let pinned_count = items.iter().filter(|(id, _)| !unpinned.iter().any(|other| other == id)).count();
+        actions.push(match unpinned.iter().any(|other| other == item) {
+            true => command(TOGGLE_COMPOSITE_PINNED, format!("Keep '{name}'")),
+            false => MenuAction::Command { id: TOGGLE_COMPOSITE_PINNED.into(), title: format!("Hide '{name}'"), enabled: pinned_count > 1, checked: false, alt: None },
+        });
+        let badge = if self.badges_enabled(container) { "Hide Badge" } else { "Show Badge" };
+        actions.push(command(TOGGLE_COMPOSITE_BADGE, badge.into()));
         let current = self.container_location(container);
         let default = self.default_container_location(container);
         let moves = [(Part::SideBar, "Primary Side Bar"), (Part::AuxiliaryBar, "Secondary Side Bar"), (Part::Panel, "Panel")]
@@ -122,19 +332,14 @@ impl Workbench {
             .filter(|(location, _)| *location != current)
             .map(|(location, label)| command(&format!("{MOVE_CONTAINER_PREFIX}{}", location_code(location)), label.into()))
             .collect();
+        actions.push(MenuAction::Separator);
         actions.push(MenuAction::Submenu { title: "Move To".into(), actions: moves, checked: false });
         if default != current || self.view_to_reset(container).is_some() {
             actions.push(command(RESET_LOCATION, "Reset Location".into()));
         }
-        let mut keybinding_commands = HashMap::new();
-        // shortcut: the panel's and secondary side bar's own menus (panelPart.ts `fillExtraContextMenuActions`) are a
-        // ledger gap of workbench/services/views.
-        if part == Part::SideBar {
-            let (bar_actions, bar_keybindings) = self.activity_bar_menu_actions(&context);
-            actions.push(MenuAction::Separator);
-            actions.extend(bar_actions);
-            keybinding_commands = bar_keybindings;
-        }
+        let (bar_actions, keybinding_commands) = self.bar_menu_actions(part, &context);
+        actions.push(MenuAction::Separator);
+        actions.extend(bar_actions);
         let anchor = Point::new(item_bounds.center().x.floor(), item_bounds.bottom());
         self.show_context_menu_with_keybindings(actions, &keybinding_commands, &context, Bounds::new(anchor, Default::default()), vec![json!(item)], window, cx);
     }
@@ -148,11 +353,33 @@ impl Workbench {
         }))
     }
 
-    /// An activity bar item with its context menu and its drag as a `composite`, which the panel and the secondary
-    /// side bar take.
-    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, id: &'static str, title: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let dragged = DraggedComposite { id: composite_container(id), label: title.into(), foreground: self.color("modernActivityBarItem.activeForeground"), background: self.color("modernActivityBar.background") };
-        self.with_composite_menu(item, "activity", id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+    /// An item of the activity bar, or of the compact one in the side bar, with its context menu and its drag as a
+    /// `composite`, which the panel and the secondary side bar take.
+    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
+        let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
+        let item = self.with_composite_menu(item, bar, id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
+        self.with_composite_drop(item, bar, id, Part::SideBar, cx)
+    }
+
+    /// shortcut: the drag image draws the codicon, not a product icon theme's glyph; take `styled_icon`'s lookup when a
+    /// product icon theme's drag matters.
+    pub(super) fn codicon_svg(&self, name: &str) -> SharedString {
+        let codicon = crate::codicons::icon_ids(name).last().copied().expect("icon_ids starts with the id");
+        crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(codicon)).to_string_lossy().into_owned().into()
+    }
+
+    /// compositeBarActions.ts `onDrop` on an item: the composite goes before it when the pointer is in the item's first
+    /// half along the bar (`updateFromDragging`'s `preferTop` and `preferLeft`).
+    pub(super) fn with_composite_drop(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, part: Part, cx: &mut Context<Self>) -> Stateful<Div> {
+        item.on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
+            cx.stop_propagation();
+            let bounds = workbench.drawn_action_bar_item_bounds(bar, id, cx);
+            let pointer = window.mouse_position();
+            // The activity bar is the one vertical composite bar.
+            let before = if bar == "activity" { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x };
+            workbench.drop_composite(dragged.id, part, Some((id, before)), window, cx);
+        }))
     }
 
     /// paneCompositeBar.ts: a container at its default location with one view whose default container is another
@@ -202,30 +429,77 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register(TOGGLE_COMPOSITE_PINNED, |workbench, args, window, cx| {
+            let Some(item) = composite_arg(&args) else { return Outcome::done() };
+            let part = workbench.container_location(composite_container(item));
+            workbench.toggle_container_pinned(item, part, false, window, cx);
+            Outcome::done()
+        });
+        self.commands.register(TOGGLE_COMPOSITE_BADGE, |workbench, args, _, cx| {
+            let Some(container) = composite_arg(&args).map(composite_container) else { return Outcome::done() };
+            let mut customizations = workbench.view_customizations();
+            customizations[BADGE_STATES][container] = json!(!workbench.badges_enabled(container));
+            workbench.save_view_customizations(&customizations);
+            cx.notify();
+            Outcome::done()
+        });
+        for (command, setting) in [(PANEL_SHOW_LABELS, "workbench.panel.showLabels"), (AUXILIARY_BAR_SHOW_LABELS, "workbench.secondarySideBar.showLabels")] {
+            self.commands.register(command, move |workbench, _, _, cx| {
+                let shown = workbench.setting(setting) != false;
+                workbench.update_setting(setting, json!(!shown));
+                cx.notify();
+                Outcome::done()
+            });
+        }
     }
 
-    /// compositeBar.ts `pin` and `unpin`; unpinning the open container opens the default one (`resetActiveComposite`).
-    fn toggle_container_pinned(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let containers = self.activity_bar_containers();
-        let mut unpinned = self.unpinned_containers();
+    /// compositeBar.ts `pin` (opening the container when `open_on_pin`) and `unpin`; unpinning the open container
+    /// opens the default one, else the next shown one (`resetActiveComposite`).
+    fn toggle_container_pinned(&mut self, id: &'static str, part: Part, open_on_pin: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.bar_items(part);
+        let mut unpinned = self.unpinned_containers(part);
         let was_pinned = !unpinned.iter().any(|other| other == id);
         match was_pinned {
             true => unpinned.push(id.to_owned()),
             false => unpinned.retain(|other| other != id),
         }
-        let items: Vec<_> = containers.iter().map(|(container, _)| json!({ "id": container, "pinned": !unpinned.iter().any(|other| other == container), "visible": true })).collect();
-        self.profile_storage.lock().unwrap().set(PINNED_CONTAINERS_KEY, json!(items).to_string());
-        if was_pinned && self.active_activity_container() == Some(id) {
-            let default = VIEW_CONTAINERS[0].3;
-            let next = if default != id && !unpinned.iter().any(|other| other == default) { Some(default) } else { containers.iter().map(|(container, _)| *container).find(|container| *container != id && !unpinned.iter().any(|other| other == container)) };
+        let ids: Vec<_> = items.iter().map(|(container, _)| *container).collect();
+        self.save_bar_items(part, &ids, &unpinned);
+        if !was_pinned && open_on_pin {
+            self.open_bar_composite(id, part, window, cx);
+        }
+        if was_pinned && self.active_bar_composite(part) == Some(id) {
+            let default = match part {
+                Part::SideBar => Some(VIEW_CONTAINERS[0].3),
+                Part::Panel => Some(super::terminal_view::TERMINAL_VIEW_ID),
+                _ => None,
+            };
+            let pinned = |container: &&str| *container != id && !unpinned.iter().any(|other| other == container);
+            let next = default.filter(pinned).or_else(|| items.iter().map(|(container, _)| *container).find(pinned));
             if let Some(next) = next {
-                self.execute_command(next, Vec::new(), window, cx);
+                self.open_bar_composite(next, part, window, cx);
             }
         }
         cx.notify();
     }
 
-    fn active_activity_container(&self) -> Option<&'static str> {
+    /// `openComposite`: an activity item runs its open command, a tab opens its container.
+    fn open_bar_composite(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        if part == Part::SideBar {
+            self.execute_command(id, Vec::new(), window, cx);
+            return;
+        }
+        match self.panel.views.iter().find(|view| view.id == id) {
+            Some(view) => (view.open)(self, window, cx),
+            None => self.show_view_container(id, cx),
+        }
+    }
+
+    /// The bar's active item (`model.activeItem`) while its part shows.
+    fn active_bar_composite(&self, part: Part) -> Option<&'static str> {
+        if part != Part::SideBar {
+            return self.is_part_visible(part).then(|| self.active_container_in(part)).flatten();
+        }
         if !self.side_bar_visible() {
             return None;
         }

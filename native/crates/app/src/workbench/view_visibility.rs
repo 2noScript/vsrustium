@@ -114,7 +114,7 @@ impl Workbench {
     }
 
     /// The `ViewsSubMenu` toggles: a view's toggle is disabled while it is the container's last visible one.
-    fn views_submenu(&mut self, container: &'static str) -> Vec<MenuAction> {
+    pub(super) fn views_submenu(&mut self, container: &'static str) -> Vec<MenuAction> {
         for entry in self.container_view_entries(container) {
             let command = format!("{}.toggleVisibility", entry.id);
             if self.commands.get(&command).is_none() {

@@ -765,6 +765,14 @@ impl Workbench {
         bounds.iter().any(|(_, rect)| rect.x != bounds[0].1.x)
     }
 
+    /// The window y of the active group's `.split-view-view`, its editors' `offsetParent`.
+    pub(super) fn active_group_top(&self) -> f32 {
+        let part_top = self.editor_groups.part_bounds.get().origin.y;
+        let Some(grid) = self.editor_groups.grid.as_ref() else { return part_top };
+        let rect_top = grid.bounds().into_iter().find(|(group, _)| *group == self.editors.id).map_or(0., |(_, rect)| rect.y);
+        part_top + rect_top
+    }
+
     /// The editor part: one card holding every group at its place in the grid, the separators and sashes between them.
     pub(super) fn editor_groups_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let part_bounds = self.editor_groups.part_bounds.clone();
