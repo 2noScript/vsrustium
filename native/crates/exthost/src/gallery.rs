@@ -109,6 +109,16 @@ fn target_platform_label(platform: &str) -> &str {
     }
 }
 
+/// `IGalleryExtensionVersion`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GalleryVersion {
+    pub version: String,
+    /// `lastUpdated`, an ISO date.
+    pub date: String,
+    pub is_pre_release_version: bool,
+    pub target_platforms: Vec<&'static str>,
+}
+
 /// `IExtensionInfo`.
 #[derive(Debug, Clone, Default)]
 pub struct ExtensionInfo {
@@ -328,6 +338,47 @@ impl Gallery {
         let mut query = Query::new(1).with_filter(filter::EXTENSION_ID, std::slice::from_ref(&extension.uuid));
         query.flags = flag::INCLUDE_VERSIONS;
         Ok(self.query_gallery_extensions(query, &criteria)?.0.into_iter().next())
+    }
+
+    /// `getAllCompatibleVersions` (`getVersions`): the versions this product can install, newest first, each number
+    /// once with the platforms it is built for.
+    pub fn get_all_compatible_versions(&self, id: &str, uuid: Option<&str>, include_pre_release: bool) -> anyhow::Result<Vec<GalleryVersion>> {
+        let mut query = match uuid {
+            Some(uuid) => Query::new(1).with_filter(filter::EXTENSION_ID, &[uuid.to_owned()]),
+            None => Query::new(1).with_filter(filter::EXTENSION_NAME, &[id.to_owned()]),
+        };
+        query.flags = flag::INCLUDE_VERSIONS | flag::INCLUDE_CATEGORY_AND_TAGS | flag::INCLUDE_FILES | flag::INCLUDE_VERSION_PROPERTIES;
+        let Some(raw) = self.query_raw_gallery_extensions(&query)?.0.into_iter().next() else { return Ok(Vec::new()) };
+        let all_target_platforms = all_target_platforms(&raw);
+        if is_not_web_extension_in_web_target_platform(&all_target_platforms, CURRENT_TARGET_PLATFORM) {
+            return Ok(Vec::new());
+        }
+        let criteria = VersionCriteria { target_platform: CURRENT_TARGET_PLATFORM, compatible: true, version: if include_pre_release { VersionKind::Latest } else { VersionKind::Release } };
+        let mut versions = Vec::new();
+        for mut version in raw["versions"].as_array().cloned().unwrap_or_default() {
+            if property(&version, "Microsoft.VisualStudio.Code.Engine").is_none_or(str::is_empty) {
+                self.set_engine_if_not_exists(id, &mut version);
+            }
+            if self.is_valid_version(&version, &criteria, &all_target_platforms) {
+                versions.push(version);
+            }
+        }
+        sort_extension_versions(&mut versions, CURRENT_TARGET_PLATFORM);
+        let mut result: Vec<GalleryVersion> = Vec::new();
+        for version in &versions {
+            let number = version["version"].as_str().unwrap_or_default();
+            let target_platform = target_platform_of(version);
+            match result.iter_mut().find(|existing| existing.version == number) {
+                Some(existing) => existing.target_platforms.push(target_platform),
+                None => result.push(GalleryVersion {
+                    version: number.to_owned(),
+                    date: version["lastUpdated"].as_str().unwrap_or_default().to_owned(),
+                    is_pre_release_version: is_pre_release_version(version),
+                    target_platforms: vec![target_platform],
+                }),
+            }
+        }
+        Ok(result)
     }
 
     /// `extensionsWorkbenchService._install(id)` then `checkAndGetCompatibleVersion`: the gallery version to download.

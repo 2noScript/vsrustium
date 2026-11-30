@@ -192,3 +192,21 @@ fn dependencies_and_packs_come_along_recursively() {
     let ids: Vec<&str> = found.iter().map(|extension| extension.id.as_str()).collect();
     assert_eq!(ids, ["a.dep", "a.leaf", "a.member"]);
 }
+
+/// extensionGalleryService.ts `getAllCompatibleVersions`: every version that fits the product, the pre-release ones
+/// only when asked for.
+#[test]
+fn all_compatible_versions_follow_the_kind_and_the_engine() {
+    let url = serve_gallery(vec![("a.yaml".to_owned(), gallery_entry("a.yaml", &[], &[]))]);
+    let versions = |product_version: &str, include_pre_release| {
+        let gallery = Gallery { service_url: url.clone(), product_version: product_version.into() };
+        let found = gallery.get_all_compatible_versions("a.yaml", Some("uuid-a.yaml"), include_pre_release).unwrap();
+        found.into_iter().map(|version| (version.version, version.is_pre_release_version, version.date)).collect::<Vec<_>>()
+    };
+    let release = ("2.0.0".to_owned(), false, "2026-10-16T01:46:39.843678Z".to_owned());
+    assert_eq!(versions("1.147.0", false), [release.clone()]);
+    assert_eq!(versions("1.147.0", true), [("2.1.2026112008".to_owned(), true, "2026-11-20T08:11:26.894036Z".to_owned()), release]);
+    assert_eq!(versions("1.90.0", true), []);
+    let unknown = Gallery { service_url: url, product_version: "1.147.0".into() };
+    assert_eq!(unknown.get_all_compatible_versions("a.other", None, true).unwrap(), []);
+}
