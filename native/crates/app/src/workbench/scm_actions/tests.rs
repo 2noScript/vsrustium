@@ -299,6 +299,27 @@ fn a_folder_row_shows_the_resource_folder_menu_with_its_resources(cx: &mut TestA
     });
 }
 
+/// abstractTree.ts indent guides in the Changes view: the group's children draw its guide 16px in from the rows'
+/// 4px modernUI inset.
+#[gpui::test]
+fn the_changes_tree_draws_indent_guides(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-folder-guides", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = |handle: u64, path: &str| json!([handle, { "scheme": "file", "path": path }, [null, null], "Modified", false, false, "", null, null, null]);
+    let groups = json!([[2, "workingTree", "Changes", {}, false]]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), groups, json!([[2, [[0, 0, [raw(1, "/w/repo/src/a.ts"), raw(2, "/w/repo/c.ts")]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.scm.action.setTreeViewMode", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let group = cx.debug_bounds("scm-group-0-2").expect("the view shows the group");
+    let guide = cx.debug_bounds("tree-guide").expect("the group's children draw its guide");
+    assert_eq!(f32::from(guide.origin.x - group.origin.x), 4. + 16.);
+}
+
 /// scmViewPane.ts `onListContextMenu` and util.ts `collectContextMenuActions`: a repository, resource group or
 /// resource row's menu drops the `inline` group its row shows as buttons.
 #[gpui::test]

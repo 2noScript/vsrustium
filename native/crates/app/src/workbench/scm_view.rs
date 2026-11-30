@@ -26,6 +26,13 @@ pub(super) const ROW_HEIGHT: f32 = 22.;
 pub(super) const INDENT: f32 = 8.;
 pub(super) const TWISTIE: f32 = 16.;
 
+/// A row of the Changes view with its tree depth (abstractTree.ts, from 1) and whether it is the selected one.
+struct ScmRow {
+    depth: usize,
+    selected: bool,
+    element: gpui::AnyElement,
+}
+
 /// scmViewService.ts `ISCMViewServiceState` but its sort key: the repositories by `getProviderStorageKey` and the
 /// shown ones by their index there.
 struct PreviousState {
@@ -638,17 +645,24 @@ impl Workbench {
         let body = match providers.is_empty() {
             true => div().flex().flex_col().children(self.view_welcome(super::views_welcome::SCM_VIEW, window, cx)).into_any_element(),
             false => {
-                let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                let mut rows = Vec::new();
                 for provider in &providers {
                     if show_repositories {
-                        rows.push(self.scm_repository_row(provider, providers.len(), window, cx).into_any_element());
+                        rows.push(ScmRow { depth: 1, selected: false, element: self.scm_repository_row(provider, providers.len(), window, cx).into_any_element() });
                         if self.scm.collapsed_repositories.contains(&provider.handle) {
                             continue;
                         }
                     }
                     self.push_scm_repository_children(&mut rows, provider, providers.len(), usize::from(show_repositories), window, cx);
                 }
-                div().id("scm-list").flex_1().min_h_0().overflow_y_scroll().track_focus(&self.scm.list_focus).children(rows).into_any_element()
+                // abstractTree.ts indent guides, from the rows' 4px modernUI inset.
+                let depths = rows.iter().map(|row| row.depth).collect();
+                let active: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.selected).map(|(index, _)| index).collect();
+                let group = gpui::SharedString::from("scm-list");
+                let guides = self.tree_guides_in_group(group.clone(), depths, &active);
+                let inset = self.pane_row_inset();
+                let rows = rows.into_iter().enumerate().map(|(index, row)| div().relative().child(row.element).children(guides.row(index, inset)));
+                div().id("scm-list").group(group).flex_1().min_h_0().overflow_y_scroll().track_focus(&self.scm.list_focus).children(rows).into_any_element()
             }
         };
         ViewPane { id: SCM_CHANGES_VIEW, title: "Changes".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions, body }
@@ -656,20 +670,21 @@ impl Workbench {
 
     /// A repository's input, action button (`scm.showActionButton`) and groups; the groups show when some has
     /// changes, or for the only repository without an action button.
-    fn push_scm_repository_children(&self, rows: &mut Vec<gpui::AnyElement>, provider: &Provider, repository_count: usize, level: usize, window: &Window, cx: &mut Context<Self>) {
+    fn push_scm_repository_children(&self, rows: &mut Vec<ScmRow>, provider: &Provider, repository_count: usize, level: usize, window: &Window, cx: &mut Context<Self>) {
         if provider.input.visible {
-            rows.push(self.scm_input_row(provider, level, window, cx).into_any_element());
+            rows.push(ScmRow { depth: 1 + level, selected: false, element: self.scm_input_row(provider, level, window, cx).into_any_element() });
         }
         let button = provider.action_button.as_ref().filter(|button| button["command"].is_object() && self.setting("scm.showActionButton") != json!(false));
         if let Some(button) = button {
-            rows.push(self.scm_action_button(provider.handle, button, level, cx).into_any_element());
+            rows.push(ScmRow { depth: 1 + level, selected: false, element: self.scm_action_button(provider.handle, button, level, cx).into_any_element() });
         }
         let has_some_changes = provider.groups.iter().any(|group| !group.resources.is_empty());
         if !has_some_changes && !(repository_count == 1 && button.is_none()) {
             return;
         }
         for group in provider.groups.iter().filter(|group| !(group.hide_when_empty && group.resources.is_empty())) {
-            rows.push(self.scm_group_row(provider, group, level, window, cx).into_any_element());
+            let selected = self.scm.selected == Some((provider.handle, group.handle, None));
+            rows.push(ScmRow { depth: 1 + level, selected, element: self.scm_group_row(provider, group, level, window, cx).into_any_element() });
             if self.scm.collapsed.contains(&(provider.handle, group.handle)) {
                 continue;
             }
@@ -678,8 +693,13 @@ impl Workbench {
             let tree = self.scm_tree_mode();
             for row in self.scm_rows(&root, &group.resources, &collapsed) {
                 rows.push(match row {
-                    TreeRow::Folder { path, label, depth } => self.scm_folder_row(provider, group, path, label, depth + level, window, cx).into_any_element(),
-                    TreeRow::Resource { index, depth } => self.scm_resource_row(provider, group, &group.resources[index], tree.then_some(depth), level, window, cx).into_any_element(),
+                    TreeRow::Folder { path, label, depth } => ScmRow { depth: 2 + level + depth, selected: false, element: self.scm_folder_row(provider, group, path, label, depth + level, window, cx).into_any_element() },
+                    TreeRow::Resource { index, depth } => {
+                        let resource = &group.resources[index];
+                        let selected = self.scm.selected == Some((provider.handle, group.handle, Some(resource.handle)));
+                        let element = self.scm_resource_row(provider, group, resource, tree.then_some(depth), level, window, cx).into_any_element();
+                        ScmRow { depth: 2 + level + if tree { depth } else { 0 }, selected, element }
+                    }
                 });
             }
         }
