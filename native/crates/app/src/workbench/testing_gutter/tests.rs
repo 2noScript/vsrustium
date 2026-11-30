@@ -18,12 +18,12 @@ fn profile(profile_id: i64, label: &str, group: u64, is_default: bool) -> Profil
     Profile { controller_id: "c".into(), profile_id, label: label.into(), group, is_default, tag: None, supports_continuous_run: false, has_configuration_handler: false }
 }
 
-fn contributed(menu: MenuId, command: &str, title: &str) -> MenuItem {
+pub(in crate::workbench) fn contributed(menu: MenuId, command: &str, title: &str) -> MenuItem {
     MenuItem { menu, entry: Entry::Command { id: command.into(), precondition: None, toggled: None, alt: None }, title: title.into(), group: String::new(), order: 0., when: None }
 }
 
 /// A workbench with `test.js` open and the tests `(id, label, line)` of controller `c` in it.
-fn workbench_with_tests<'a>(name: &str, tests: &[(&str, &str, u32)], cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
+pub(in crate::workbench) fn workbench_with_tests<'a>(name: &str, tests: &[(&str, &str, u32)], cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
@@ -55,7 +55,7 @@ fn workbench_with_tests<'a>(name: &str, tests: &[(&str, &str, u32)], cx: &'a mut
     (workbench, cx, host)
 }
 
-fn titles(actions: &[MenuAction]) -> Vec<String> {
+pub(in crate::workbench) fn titles(actions: &[MenuAction]) -> Vec<String> {
     actions
         .iter()
         .map(|action| match action {
@@ -66,7 +66,7 @@ fn titles(actions: &[MenuAction]) -> Vec<String> {
         .collect()
 }
 
-fn command_titled(actions: &[MenuAction], wanted: &str) -> String {
+pub(in crate::workbench) fn command_titled(actions: &[MenuAction], wanted: &str) -> String {
     actions.iter().find_map(|action| match action {
         MenuAction::Command { id, title, .. } if title == wanted => Some(id.clone()),
         _ => None,

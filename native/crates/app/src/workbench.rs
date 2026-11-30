@@ -42,6 +42,7 @@ mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
 mod testing_gutter;
+mod testing_results;
 mod testing_item_menu;
 mod testing_profiles;
 pub(crate) mod testing_service;

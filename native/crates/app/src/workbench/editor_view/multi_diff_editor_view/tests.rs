@@ -359,6 +359,32 @@ fn revert_block_in_a_file_reverts_its_change(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// multiDiffEditor.ts `MultiDiffEditorContentMenuOverlay`: the `multiDiffEditor/content` toolbar floats over the diffs
+/// while the menu has actions.
+#[gpui::test]
+fn the_content_menu_floats_over_the_diffs(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-content-menu", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    draw(cx);
+    assert!(cx.debug_bounds("multi-diff-floating-menu").is_none(), "no actions, no toolbar");
+    workbench.update(cx, |workbench, _| {
+        let entry = crate::menus::Entry::Command { id: "port.keep".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(crate::menus::MenuItem { menu: crate::menus::MenuId::MultiDiffEditorContent, entry, title: "Keep".into(), group: "navigation".into(), order: 0., when: None });
+    });
+    draw(cx);
+    let menu = cx.debug_bounds("multi-diff-floating-menu").expect("the content menu floats over the diffs");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert_eq!(f32::from(menu.size.height), 28.);
+    assert!(f32::from(window.width - menu.right()) >= 28., "28px from the diffs' right edge");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A read-only modified side has no Revert Block, so no gutter, and the original keeps half the width.
 #[gpui::test]
 fn a_read_only_file_has_no_gutter(cx: &mut TestAppContext) {

@@ -1217,6 +1217,11 @@ impl Workbench {
             let widgets = self.floating_comment_widgets(&side.host, side.content_left, window, cx);
             div().absolute().top(px(side.top - scroll_top)).left(px(side.left)).w(px(side.content_left + side.host.viewport.width)).h(px(side.host.viewport.height)).children(widgets)
         }).collect();
+        let resource = match &input.source {
+            Some(source) => crate::editor::uri_value(&source.scheme, &source.path),
+            None => self.editors.active_tab().expect("drawn for the active tab").document().uri(),
+        };
+        let content_menu = self.multi_diff_floating_menu(&toolbar_context, resource, window, cx);
         div()
             .id("multi-diff-editor")
             .flex_1()
@@ -1243,6 +1248,7 @@ impl Workbench {
             .children(floating)
             .children(headers)
             .children(lines)
+            .children(content_menu)
     }
 
     /// A file's editor metrics: line numbers as wide as the longer side's last number.
@@ -1268,7 +1274,7 @@ impl Workbench {
     fn multi_diff_hunk_actions(&self, file: &FileDiff, side_by_side: bool) -> Vec<HunkAction> {
         let uri = |side: &Option<Side>| side.as_ref().map_or(Value::Null, |side| json!(crate::editor::uri_string(&side.scheme, &side.path)));
         let context = HashMap::from([("isInDiffEditor".to_string(), json!(true)), ("diffEditorOriginalUri".to_string(), uri(&file.original)), ("diffEditorModifiedUri".to_string(), uri(&file.modified))]);
-        self.hunk_actions(file.modified.as_ref(), !side_by_side, &context)
+        self.hunk_actions(MenuId::DiffEditorHunkToolbar, file.modified.as_ref(), !side_by_side, &context)
     }
 
     /// A file's `DiffEditorGutter` over its `rows`, which start `view_top` below the list's top: each change from the

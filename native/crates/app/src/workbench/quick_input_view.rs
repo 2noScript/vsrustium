@@ -943,7 +943,7 @@ impl Workbench {
         };
         let header = row.header.clone();
         // quickInputList.ts `focusInsideSeparator`: the separator's buttons also show while an item of its section is active or under the pointer.
-        let focus_inside = [input.focused, self.quick_inputs.hovered].into_iter().flatten().any(|other| input.rows[other].section == row.section);
+        let focus_inside = [input.focused, self.quick_inputs.hovered].into_iter().flatten().any(|other| input.rows.get(other).is_some_and(|other| other.section == row.section));
         let row_element = div()
             .id(("quick-input-row", row_index))
             .relative()

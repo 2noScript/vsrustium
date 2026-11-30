@@ -14,7 +14,9 @@
 		"contribViewContainerTitle",
 		"contribMergeEditorMenus",
 		"contribTitleBar",
-		"inlineCompletionsAdditions"
+		"inlineCompletionsAdditions",
+		"contribDiffEditorGutterToolBarMenus",
+		"contribEditorContentMenu"
 	],
 	"contributes": {
 		"commands": [
@@ -72,6 +74,23 @@
 			{
 				"command": "port.menus.inlineAction",
 				"title": "Port Inline Action"
+			},
+			{
+				"command": "port.menus.stageSelection",
+				"title": "Port Stage Selection",
+				"icon": "$(add)"
+			},
+			{
+				"command": "port.menus.openMultiDiff",
+				"title": "Port Open Multi Diff"
+			},
+			{
+				"command": "port.menus.keepAll",
+				"title": "Port Keep All"
+			},
+			{
+				"command": "port.menus.undoAll",
+				"title": "Port Undo All"
 			}
 		],
 		"menus": {
@@ -131,6 +150,22 @@
 				{
 					"command": "port.menus.titleMore",
 					"group": "1_port"
+				}
+			],
+			"diffEditor/gutter/selection": [
+				{
+					"command": "port.menus.stageSelection",
+					"group": "primary@10"
+				}
+			],
+			"multiDiffEditor/content": [
+				{
+					"command": "port.menus.keepAll",
+					"group": "navigation@1"
+				},
+				{
+					"command": "port.menus.undoAll",
+					"group": "navigation@2"
 				}
 			],
 			"mergeEditor/result/title": [

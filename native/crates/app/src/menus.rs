@@ -109,8 +109,12 @@ pub enum MenuId {
     ScmHistoryItemRefAction(usize),
     ScmChangeContext,
     DiffEditorHunkToolbar,
+    /// `MenuId.DiffEditorSelectionToolbar`: the diff gutter's one toolbar over the selected changes.
+    DiffEditorSelectionToolbar,
     /// `MenuId.MultiDiffEditorFileToolbar`: a multi diff editor file header's toolbar.
     MultiDiffEditorFileToolbar,
+    /// `MenuId.MultiDiffEditorContent`: the floating toolbar over the multi diff editor.
+    MultiDiffEditorContent,
     /// `MenuId.MergeInputResultToolbar`: the merge editor result's title toolbar.
     MergeInputResultToolbar,
     EditorTitle,
@@ -140,6 +144,11 @@ pub enum MenuId {
     TestProfilesContext,
     /// `MenuId.TestItemGutter`: a test's items in the editor gutter's menu.
     TestItemGutter,
+    /// `MenuId.TestPeekElement`, `TestMessageContext` and `TestMessageContent`: a Test Results row's actions, a
+    /// message row's, and the message view's floating button.
+    TestPeekElement,
+    TestMessageContext,
+    TestMessageContent,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
@@ -1008,6 +1017,8 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("scm/inputBox", MenuId::ScmInputBox),
     ("scm/change/title", MenuId::ScmChangeContext),
     ("diffEditor/gutter/hunk", MenuId::DiffEditorHunkToolbar),
+    ("diffEditor/gutter/selection", MenuId::DiffEditorSelectionToolbar),
+    ("multiDiffEditor/content", MenuId::MultiDiffEditorContent),
     ("multiDiffEditor/resource/title", MenuId::MultiDiffEditorFileToolbar),
     ("editor/title", MenuId::EditorTitle),
     ("editor/title/run", MenuId::EditorTitleRun),
@@ -1028,6 +1039,9 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("testing/item/context", MenuId::TestItem),
     ("testing/profiles/context", MenuId::TestProfilesContext),
     ("testing/item/gutter", MenuId::TestItemGutter),
+    ("testing/item/result", MenuId::TestPeekElement),
+    ("testing/message/context", MenuId::TestMessageContext),
+    ("testing/message/content", MenuId::TestMessageContent),
     ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),
@@ -1157,7 +1171,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
             let api_menu = API_MENUS.iter().find(|(api_key, _)| api_key == key).map(|(_, menu)| *menu);
             // menusExtensionPoint.ts: the `proposed` menus need their API proposal.
             let proposal = match key.as_str() {
-                "editor/content" => Some("contribEditorContentMenu"),
+                "editor/content" | "multiDiffEditor/content" => Some("contribEditorContentMenu"),
                 "debug/createConfiguration" => Some("contribDebugCreateConfiguration"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
                 "comments/comment/editorActions" => Some("contribCommentEditorActionsMenu"),
@@ -1166,6 +1180,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "mergeEditor/result/title" => Some("contribMergeEditorMenus"),
                 "titleBar" => Some("contribTitleBar"),
                 "editor/inlineCompletions/actions" => Some("inlineCompletionsAdditions"),
+                "diffEditor/gutter/selection" => Some("contribDiffEditorGutterToolBarMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
                 _ => None,
