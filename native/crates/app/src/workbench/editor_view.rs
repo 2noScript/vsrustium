@@ -1414,12 +1414,13 @@ impl Workbench {
                     )),
             )
             .when(editor.scroll.top > 0. && !in_multi_diff, |area| area.child(div().absolute().top_0().left_0().right(px(VERTICAL_SCROLLBAR_WIDTH)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
+            // minimap.css: the sticky scroll and the minimap share z-index 4, so the minimap, later in the DOM, paints over it.
+            .child(shifted().children(self.sticky_scroll_widget(editor, metrics, window, cx)))
             .children(self.minimap(editor, cx))
             .child(
                 shifted()
                     .children(middle_scroll_dot)
                     .children(self.empty_editor_hint(editor, metrics.content_left(), self.editors.viewport.width + metrics.content_left() + minimap_width, window, cx))
-                    .children(self.sticky_scroll_widget(editor, metrics, window, cx))
                     // Messages and the overlay widgets are the focused editor's; the hover is any code editor's.
                     .children(self.content_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                     .children(self.debug_hover_widget(editor, metrics.content_left(), metrics.char_width, window, cx))

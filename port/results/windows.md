@@ -37,3 +37,7 @@ On top of 219f07f8e53, the Studio, release build:
 - ui-pair `port/fixtures/ui-pair/m8/modal-all.json` with `SETTINGS='{"workbench.editor.useModal":"all"}'`: Quick Open's notes.txt opens in the modal part in both, with the same header, actions and size.
 - ui-pair `port/fixtures/ui-pair/m11/activity-focus.json`: Focus Activity Bar, then Down: the unchecked Search item is drawn in `activityBar.foreground` (215 at its brightest pixel in both) and Source Control in `activityBar.inactiveForeground` (134 in both).
 - ui-pair `port/fixtures/ui-steps/hot-exit.json` did not finish: a macOS consent prompt (UserNotificationCenter) on the Studio refused cua-driver's drag. Hot exit rests on the milestone 11 verification above and `cargo test -p app backup_tracker lifecycle` (passing in this run).
+
+## Folded dark back under 9729 (custom-editor-diffs)
+
+`WINDOWS=folded THEMES=dark port/tools/pixel-check` on the Studio, release build: folded dark 8092 different pixels (fc23e8038d9 gave 9729, the parent of this fix 11985). Two causes, not the minimap's first line: the bracket pairs a minimap line is colored from stayed cached after the visible lines were tokenized, so lines tokenized later kept the default foreground (bracketPairsTree.ts `handleDidChangeTokens` pairs again; `syntax.rs` now drops its pairs on every token change), and the port drew the sticky scroll widget over the minimap, where minimap.css gives both z-index 4 and the minimap, later in the DOM, paints over it. The z-order alone gave 10273.
