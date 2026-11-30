@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Task, Window};
+use gpui::{App, Context, EntityId, Task, Window};
 
 use super::super::Workbench;
 use crate::editor::{OpenEditor, Selection};
@@ -29,6 +29,8 @@ pub(in crate::workbench) struct CursorBlink {
     pub(in crate::workbench) hidden: bool,
     /// Whether a focused editor drew since the last toggle; the interval stops once none does.
     drawn: bool,
+    /// The view the cursors drew in last: a toggle redraws it alone (a cached part view or the Workbench).
+    view: Option<EntityId>,
     interval: Option<Task<()>>,
 }
 
@@ -114,6 +116,7 @@ impl Workbench {
             return Some(SOLID);
         };
         blink.drawn = true;
+        blink.view = Some(window.current_view());
         let key = (editor.model_id, editor.selections.clone(), style, layout);
         if blink.key.as_ref() != Some(&key) {
             blink.key = Some(key);
@@ -142,7 +145,7 @@ impl Workbench {
                         return false;
                     }
                     blink.hidden = !blink.hidden;
-                    cx.notify();
+                    App::notify(cx, blink.view.expect("set with drawn"));
                     true
                 });
                 if !matches!(running, Ok(true)) {
