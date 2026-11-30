@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Starts vsrustium for a few seconds, prints its process tree and saves a screenshot of its window to port/results/raw/.
+# Exits 1 when the app shows no window: the merge gate's window-open check.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p port/results/raw
@@ -18,3 +19,4 @@ fi
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 rm -rf "$data_dir"
+[[ -n "$window_id" ]]

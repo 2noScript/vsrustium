@@ -292,7 +292,7 @@ fn the_line_number_menu_selects_the_line_and_shows_contributed_items(cx: &mut Te
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
     let pointer = point(px(30.), px(100.));
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_line_number_context_menu(1, pointer, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_line_number_context_menu(1, pointer, true, window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["Copy Line Link"]);
     let selections = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
     assert_eq!(selections, [Selection { anchor: Position::new(1, 0), head: Position::new(1, 11) }]);

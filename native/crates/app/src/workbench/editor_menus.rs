@@ -171,13 +171,14 @@ impl Workbench {
         self.show_context_menu(MenuId::EditorContext, &context, point_anchor(anchor), vec![uri], window, cx);
     }
 
-    /// editorLineNumberMenu.ts `doShow`: `MenuId.EditorLineNumberContext` with `editorLineNumber` and the
-    /// `{ lineNumber, uri }` argument; a click on a line no selection touches selects that line first.
-    pub(super) fn show_line_number_context_menu(&mut self, line: usize, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// editorLineNumberMenu.ts `doShow`: the testing group of the line's test glyph (testingDecorations.ts's
+    /// gutter actions generator, `1_testing`), then `MenuId.EditorLineNumberContext` with `editorLineNumber` and the
+    /// `{ lineNumber, uri }` argument. On the line numbers, a line no selection touches is selected first.
+    pub(super) fn show_line_number_context_menu(&mut self, line: usize, pointer: Point<Pixels>, on_line_numbers: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editors.active_mut().expect("the gutter is clickable only with an editor open");
         let line_end = Position::new(line, editor.document().lines[line].chars().count());
         let touched = editor.selections.iter().any(|selection| !selection.is_empty() && selection.start() <= line_end && Position::new(line, 0) <= selection.end());
-        if !touched {
+        if on_line_numbers && !touched {
             let before = editor.selections.clone();
             editor.set_selections(vec![crate::editor::Selection { anchor: Position::new(line, 0), head: line_end }]);
             self.cursors_changed(before, crate::editor::Reveal::Nothing, "api", cx);
@@ -186,7 +187,13 @@ impl Workbench {
         let mut context = self.key_context(window);
         context.insert("editorLineNumber".into(), json!(line + 1));
         let arg = json!({ "lineNumber": line + 1, "uri": document_uri(editor) });
-        self.show_context_menu(MenuId::EditorLineNumberContext, &context, point_anchor(pointer), vec![arg], window, cx);
+        let mut actions = self.test_gutter_actions(line as u32 + 1, window);
+        let menu = crate::menus::menu_actions(&self.menus, MenuId::EditorLineNumberContext, &context);
+        if !actions.is_empty() && !menu.is_empty() {
+            actions.push(MenuAction::Separator);
+        }
+        actions.extend(menu);
+        self.show_context_menu_actions(actions, &context, point_anchor(pointer), vec![arg], window, cx);
     }
 
     /// `onTabContextMenu`: `MenuId.EditorTitleContext` with the context keys of the right-clicked editor, which

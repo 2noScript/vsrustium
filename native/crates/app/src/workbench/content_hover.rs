@@ -143,6 +143,7 @@ pub(super) enum Participant {
     Marker,
     ColorPicker,
     Markdown,
+    InlineCompletions,
     Unicode,
 }
 
@@ -179,6 +180,8 @@ pub(super) enum PartContent {
     Markdown(Vec<Value>),
     /// The color picker of `ColorDetector.picker`.
     ColorPicker,
+    /// hintsWidget/hoverParticipant.ts: the inline suggestion's toolbar.
+    InlineCompletions,
 }
 
 /// `ContentHoverResult` as shown, with the widget's `_visibleData` for `isMouseGettingCloser`.
@@ -566,7 +569,7 @@ impl Workbench {
                 }
                 stops.extend((0..marker.related_information.as_array().map_or(0, Vec::len)).map(PartStop::MarkerRelated));
             }
-            PartContent::ColorPicker => return stops,
+            PartContent::ColorPicker | PartContent::InlineCompletions => return stops,
         }
         stops.push(PartStop::Copy);
         stops
@@ -899,10 +902,15 @@ impl Workbench {
                 parts.extend(self.definition_link_hover_parts(editor, anchor));
                 parts.extend(self.keybinding_mark_hover_parts(editor, anchor));
                 parts.extend(self.debug_inline_value_hover_parts(editor, anchor));
+                parts.extend(self.inline_completions_hover_parts(editor, anchor));
                 parts
             }
             None => Vec::new(),
         };
+        // hoverParticipant.ts `renderHoverParts`: the toolbar asks for every item, for its count.
+        if parts.iter().any(|part| part.participant == Participant::InlineCompletions) {
+            self.trigger_inline_completions_explicitly(cx);
+        }
         let operation = self.operation(serial).expect("checked above");
         operation.parts.extend(parts);
         operation.state = if operation.pending_providers == 0 { State::Idle } else { State::WaitingForAsync };
@@ -1027,7 +1035,7 @@ pub(super) fn markdown_link_targets(contents: &[Value]) -> Vec<String> {
 fn part_marker(content: &PartContent) -> Option<&Arc<Marker>> {
     match content {
         PartContent::Marker(marker) => Some(marker),
-        PartContent::Markdown(_) | PartContent::ColorPicker => None,
+        PartContent::Markdown(_) | PartContent::ColorPicker | PartContent::InlineCompletions => None,
     }
 }
 

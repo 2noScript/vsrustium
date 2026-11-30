@@ -134,6 +134,10 @@ impl Workbench {
     }
 
     pub(super) fn outline_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
+        // outlinePane.ts draws while its body is visible (`onDidChangeBodyVisibility`): a collapsed pane is its header.
+        if !self.is_view_visible(super::view_panes::OUTLINE_VIEW) {
+            return super::view_panes::ViewPane { id: super::view_panes::OUTLINE_VIEW, title: "Outline".into(), description: None, actions: None, draws_more: true, show_actions: false, body: div().into_any_element() };
+        }
         let show_actions = self.outline_pane.focus.is_focused(window) || self.outline_pane.find.focus.is_focused(window);
         super::view_panes::ViewPane { id: super::view_panes::OUTLINE_VIEW, title: "Outline".into(), description: None, actions: Some(self.outline_title_actions(window, cx).into_any_element()), draws_more: true, show_actions, body: self.outline_pane_body(window, cx) }
     }

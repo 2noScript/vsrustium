@@ -106,7 +106,7 @@ impl Workbench {
             _ => unreachable!("{part:?} is drawn by the workbench"),
         };
         // The labels drawn above asked for the decorations they lack.
-        self.send_decoration_requests(cx);
+        self.send_decoration_requests(window.current_view(), cx);
         content
     }
 }

@@ -151,3 +151,34 @@ fn an_editor_scroll_draws_the_editor_part_alone(cx: &mut TestAppContext) {
     assert_eq!(notified.get(), notifications, "the scroll leaves the workbench unnotified");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// viewCursors.ts's 500ms blink toggles the focused editor's cursors: the editor part draws again, the others stay.
+#[gpui::test]
+fn a_cursor_blink_draws_the_editor_part_alone(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("blink", cx);
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "text\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    // The word highlight and the other delayed editor work settle in the first blinks.
+    for _ in 0..4 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        draw(cx);
+    }
+    let notified = Rc::new(Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    let hidden = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.cursor_blink.borrow().hidden);
+    let (side_bar, editor, was_hidden) = (part_renders(&workbench, Part::SideBar, cx), part_renders(&workbench, Part::Editor, cx), hidden(cx));
+
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    draw(cx);
+    assert_ne!(hidden(cx), was_hidden, "the cursors toggled");
+    assert!(part_renders(&workbench, Part::Editor, cx) > editor, "the blink draws the editor part");
+    assert_eq!(notified.get(), 0, "the blink leaves the workbench unnotified");
+    assert_eq!(part_renders(&workbench, Part::SideBar, cx), side_bar, "the side bar stays cached");
+    std::fs::remove_dir_all(dir).unwrap();
+}

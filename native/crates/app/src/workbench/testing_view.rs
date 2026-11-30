@@ -31,6 +31,9 @@ pub struct TestingView {
     pub selected_test: Option<String>,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Where the run and the debug group dropdowns' chevrons last painted.
+    pub run_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    pub debug_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub filter: TestingFilter,
 }
 
@@ -42,6 +45,8 @@ impl TestingView {
             selected_result: None,
             selected_test: None,
             continuous_dropdown_bounds: Default::default(),
+            run_dropdown_bounds: Default::default(),
+            debug_dropdown_bounds: Default::default(),
             filter: TestingFilter::new(cx),
         }
     }
@@ -95,7 +100,9 @@ impl Workbench {
             Outcome::done()
         });
         self.register_testing_continuous_commands();
+        self.register_testing_profile_commands();
         self.register_test_item_commands();
+        self.register_testing_gutter_commands();
         self.register_testing_filter_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
@@ -197,7 +204,7 @@ impl Workbench {
     }
 
     /// testingDecorations.ts: the tests whose range starts on the line; the innermost at the cursor runs.
-    fn tests_at_line(&self, path: &str, line: u32) -> Vec<String> {
+    pub(super) fn tests_at_line(&self, path: &str, line: u32) -> Vec<String> {
         let mut ids: Vec<String> = self.testing.collection.tests_in_file(path).filter(|item| item.start_line() == Some(line)).map(|item| item.id.clone()).collect();
         ids.sort();
         ids
@@ -250,12 +257,26 @@ impl Workbench {
         let has_tests = !self.testing.collection.roots.is_empty();
         let mut actions = div().flex().gap(px(2.)).mr(px(4.));
         if has_tests {
-            actions = actions.child(self.search_action("refresh", "testing.refreshTests", self.testing.controllers.values().any(|controller| controller.capabilities & 2 != 0), cx));
+            // testExplorerActions.ts `RefreshTestsAction` shows `when: canRefreshTests`.
+            if self.testing.controllers.values().any(|controller| controller.capabilities & 2 != 0) {
+                actions = actions.child(self.search_action("refresh", "testing.refreshTests", true, cx));
+            }
+            // `getRunGroupDropdown`: a chevron beside Run Tests and Debug Tests once their group has two profiles.
+            let run_dropdown = self.testing.group_profile_count(GROUP_RUN) > 1;
+            let debug_dropdown = self.testing.group_profile_count(GROUP_DEBUG) > 1;
             actions = actions.child(match running {
                 true => self.search_action("debug-stop", "testing.cancelRun", true, cx),
                 false => self.search_action("run-all", "testing.runSelected", true, cx),
             });
+            if !running && run_dropdown {
+                let bounds = self.testing_view.run_dropdown_bounds.clone();
+                actions = actions.child(self.dropdown_chevron("testing-run-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_run_group_dropdown(GROUP_RUN, anchor, window, cx), cx));
+            }
             actions = actions.child(self.search_action("debug-alt-small", "testing.debugSelected", !running, cx));
+            if debug_dropdown {
+                let bounds = self.testing_view.debug_dropdown_bounds.clone();
+                actions = actions.child(self.dropdown_chevron("testing-debug-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_run_group_dropdown(GROUP_DEBUG, anchor, window, cx), cx));
+            }
             // testExplorerActions.ts `continuousMenus`, ordered `RunUsing`.
             if self.testing.profiles.iter().any(|profile| profile.supports_continuous_run) {
                 actions = actions.child(match self.testing.is_continuous_for("") {
@@ -263,7 +284,8 @@ impl Workbench {
                     false => self.search_action("eye", "testing.startContinuousRun", true, cx),
                 });
                 if self.testing.continuous_dropdown_profiles().len() > 1 {
-                    actions = actions.child(self.continuous_run_chevron(cx));
+                    let bounds = self.testing_view.continuous_dropdown_bounds.clone();
+                    actions = actions.child(self.dropdown_chevron("testing-continuous-run-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_continuous_run_dropdown(anchor, window, cx), cx));
                 }
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
@@ -396,23 +418,27 @@ impl Workbench {
         menu_group_actions(&self.test_item_menus(), MenuId::TestItem, &self.test_item_context(id, window), |group| group == "inline")
     }
 
-    /// dropdownWithPrimaryActionViewItem.ts's chevron beside the continuous run action, overlapping it by 3px.
-    fn continuous_run_chevron(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    /// dropdownWithPrimaryActionViewItem.ts's chevron beside its primary action, overlapping it by 3px; a press
+    /// shows `show` anchored at the chevron.
+    fn dropdown_chevron(&self, id: &'static str, bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>, show: fn(&mut Self, gpui::Bounds<gpui::Pixels>, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Div {
         let hover = self.color("toolbar.hoverBackground");
-        let bounds = self.testing_view.continuous_dropdown_bounds.clone();
-        self.icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
+        let chevron = self
+            .icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
             .h(px(22.))
-            .ml(px(-3.))
-            .id("testing-continuous-run-dropdown")
-            .relative()
+            .id(id)
+            .absolute()
+            .left(px(-3.))
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(hover))
             .child(super::output_view::bounds_tracker(bounds.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.show_continuous_run_dropdown(bounds.get(), window, cx);
-            }))
+                show(workbench, bounds.get(), window, cx);
+            }));
+        // dropdown.css `margin-left: -3px` as a 13px slot: Taffy sizes a `flex: none` row without the negative margin,
+        // which pushed the view title's actions out of the side bar.
+        div().relative().flex_none().w(px(13.)).h(px(22.)).child(chevron)
     }
 
     /// testExplorerActions.ts `ContinuousRunTestAction`, the row's last action: shown without hover while the test
@@ -454,8 +480,19 @@ impl Workbench {
         self.select_range(&path, crate::anything_quick_access::TextRange { start_line_number: line, start_column: column, end_line_number: line, end_column: column }, cx);
     }
 
+    /// Expands the rows above the test, as the explorer does to show it.
+    pub(super) fn expand_test_ancestors(&mut self, id: &str) {
+        let mut parent = crate::testing::parent_id(id);
+        while let Some(ancestor) = parent {
+            self.testing_view.collapsed.remove(ancestor);
+            self.testing_view.expanded.insert(ancestor.to_owned());
+            parent = crate::testing::parent_id(ancestor);
+        }
+    }
+
     /// testingDecorations.ts `RunTestDecoration` glyph of the line: the tests starting there, the worst state of
-    /// them, a run icon while none ran. A click runs them with `testing.defaultGutterClickAction`.
+    /// them, a run icon while none ran. A click runs them with `testing.defaultGutterClickAction` (Alt runs the
+    /// alternate group), or shows the line's menu as a right click does.
     pub(super) fn test_glyph(&self, editor: &OpenEditor, line: u32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.setting("testing.gutterEnabled") == false || editor.document().scheme != "file" {
             return None;
@@ -472,10 +509,8 @@ impl Workbench {
             state => state_icon(state),
         };
         let color: Rgba = self.foreground_or(color);
-        let group = match self.setting("testing.defaultGutterClickAction").as_str() {
-            Some("debug") => GROUP_DEBUG,
-            _ => GROUP_RUN,
-        };
+        let click_action = self.setting("testing.defaultGutterClickAction");
+        let index = line as usize - 1;
         Some(
             div()
                 .absolute()
@@ -484,9 +519,26 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .child(self.icon(icon, 16., 16., color))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    // macOS takes Ctrl+click for a right click.
+                    if event.modifiers.control || click_action == "contextMenu" {
+                        workbench.show_line_number_context_menu(index, event.position, false, window, cx);
+                        return;
+                    }
+                    let group = match (click_action.as_str(), event.modifiers.alt) {
+                        (Some("debug"), true) => GROUP_RUN,
+                        (Some("debug"), false) | (Some("runWithCoverage"), true) => GROUP_DEBUG,
+                        (Some("runWithCoverage"), false) => GROUP_COVERAGE,
+                        (_, true) => GROUP_DEBUG,
+                        (_, false) => GROUP_RUN,
+                    };
                     workbench.run_or_notify(&tests, group, window, cx);
+                }))
+                // The editor gutter's menu, before breakpointEditorContribution.ts's glyph margin handling.
+                .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_line_number_context_menu(index, event.position, false, window, cx);
                 }))
                 .into_any_element(),
         )

@@ -427,12 +427,7 @@ impl Workbench {
         }
         let Some((_, included)) = self.testing_filtered_tests() else { return };
         for test in included {
-            let mut parent = parent_id(&test);
-            while let Some(id) = parent {
-                self.testing_view.collapsed.remove(id);
-                self.testing_view.expanded.insert(id.to_owned());
-                parent = parent_id(id);
-            }
+            self.expand_test_ancestors(&test);
         }
     }
 

@@ -10,7 +10,7 @@ use crate::workbench::Workbench;
 use crate::workspace_trust::{Startup, WorkspaceTrust};
 
 fn profile(profile_id: i64, label: &str, group: u64, is_default: bool) -> Profile {
-    Profile { controller_id: "c".into(), profile_id, label: label.into(), group, is_default, tag: None, supports_continuous_run: true }
+    Profile { controller_id: "c".into(), profile_id, label: label.into(), group, is_default, tag: None, supports_continuous_run: true, has_configuration_handler: false }
 }
 
 /// testingExplorerView.ts `onContextMenu` on a test with a uri under a controller with two run profiles and a
