@@ -1,7 +1,8 @@
 //! System-wide keybindings: `"systemWide": true` in keybindings.json registers the key as an OS global shortcut that
 //! runs its command while another application is active. systemWideKeybindings.ts selects the bindings,
 //! globalKeybindingsMainService.ts keeps the OS registrations in step with them, and `HotKeys` registers with
-//! Carbon's RegisterEventHotKey on macOS and X11 key grabs on Linux, as Electron's globalShortcut does.
+//! Carbon's RegisterEventHotKey on macOS and X11 key grabs or the GlobalShortcuts portal on Linux, as Electron's
+//! globalShortcut does.
 
 use std::collections::HashSet;
 

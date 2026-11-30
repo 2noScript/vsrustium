@@ -194,3 +194,111 @@ fn x11_grabs_fail_when_taken_and_report_presses() {
     let id = futures::executor::block_on(presses.next()).unwrap();
     assert_eq!(hot_keys.accelerator(id), Some("Ctrl+Alt+K"));
 }
+
+/// xdg_shortcut.cc `AcceleratorToXdgShortcut`.
+#[cfg(target_os = "linux")]
+#[test]
+fn xdg_triggers_name_the_modifiers_in_chromium_order() {
+    use super::linux::xdg_trigger;
+    assert_eq!(xdg_trigger("Ctrl+Shift+Alt+Cmd+K").as_deref(), Some("CTRL+ALT+SHIFT+LOGO+k"));
+    assert_eq!(xdg_trigger("Ctrl+,").as_deref(), Some("CTRL+comma"));
+    assert_eq!(xdg_trigger("Alt+PageDown").as_deref(), Some("ALT+Next"));
+    assert_eq!(xdg_trigger("Shift+F12").as_deref(), Some("SHIFT+F12"));
+    assert_eq!(xdg_trigger("Ctrl+F13"), None);
+    assert_eq!(xdg_trigger("Ctrl+["), None);
+}
+
+/// Chromium's portal listener in a Wayland session: a registration binds the set with Electron's description and an
+/// XDG trigger, and the portal's Activated signal reaches the receiver. Runs against a fake GlobalShortcuts portal
+/// on a private bus; without dbus-daemon it returns early.
+#[cfg(target_os = "linux")]
+#[test]
+fn portal_binds_the_accelerators_and_reports_activations() {
+    use futures::StreamExt as _;
+    use std::io::BufRead as _;
+    use zbus::zvariant::{ObjectPath, Value};
+
+    let Ok(mut daemon) = std::process::Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address=1"]).stdout(std::process::Stdio::piped()).spawn() else { return };
+    let mut address = String::new();
+    std::io::BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    let address = address.trim().to_string();
+    let (bound_sender, bound) = std::sync::mpsc::channel();
+    let portal = zbus::blocking::connection::Builder::address(address.as_str()).unwrap().name("org.freedesktop.portal.Desktop").unwrap().serve_at("/org/freedesktop/portal/desktop", fake_portal::Portal { bound: bound_sender }).unwrap().build().unwrap();
+
+    let (sender, mut presses) = futures::channel::mpsc::unbounded();
+    let client = zbus::connection::Builder::address(address.as_str()).unwrap().build();
+    let mut hot_keys = super::HotKeys::Portal(super::linux::PortalShortcuts::new(client, sender));
+    assert!(hot_keys.register(&candidate("Ctrl+Alt+K", "ctrl+alt+k", "cmd", None, false)));
+
+    let (session, shortcuts) = bound.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let description = format!("{} shortcut: Ctrl+Alt+K", crate::product::name_short());
+    assert_eq!(shortcuts, vec![("Ctrl+Alt+K".to_string(), description, Some("CTRL+ALT+k".to_string()))]);
+    let session = ObjectPath::try_from(session.as_str()).unwrap();
+    portal.emit_signal(None::<&str>, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.GlobalShortcuts", "Activated", &(session, "Ctrl+Alt+K", 0u64, std::collections::HashMap::<&str, Value>::new())).unwrap();
+    let id = futures::executor::block_on(presses.next()).unwrap();
+    assert_eq!(hot_keys.accelerator(id), Some("Ctrl+Alt+K"));
+    daemon.kill().unwrap();
+}
+
+/// The org.freedesktop.portal.GlobalShortcuts calls `PortalShortcuts` makes, answered at once on the Request path.
+#[cfg(target_os = "linux")]
+mod fake_portal {
+    use std::collections::HashMap;
+
+    use zbus::message::Header;
+    use zbus::names::UniqueName;
+    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+
+    pub type Shortcut = (String, String, Option<String>);
+
+    pub struct Portal {
+        pub bound: std::sync::mpsc::Sender<(String, Vec<Shortcut>)>,
+    }
+
+    struct Session;
+
+    #[zbus::interface(name = "org.freedesktop.portal.Session")]
+    impl Session {
+        fn close(&self) {}
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.GlobalShortcuts")]
+    impl Portal {
+        #[zbus(property)]
+        fn version(&self) -> u32 {
+            1
+        }
+
+        async fn create_session(&self, options: HashMap<String, OwnedValue>, #[zbus(header)] header: Header<'_>, #[zbus(connection)] connection: &zbus::Connection, #[zbus(object_server)] server: &zbus::ObjectServer) -> OwnedObjectPath {
+            let sender = header.sender().unwrap();
+            let session = format!("/org/freedesktop/portal/desktop/session/{}/{}", client(sender), token(&options, "session_handle_token"));
+            server.at(session.as_str(), Session).await.unwrap();
+            respond(connection, sender, &options, HashMap::from([("session_handle", Value::from(ObjectPath::try_from(session).unwrap()))])).await
+        }
+
+        async fn list_shortcuts(&self, _session: OwnedObjectPath, options: HashMap<String, OwnedValue>, #[zbus(header)] header: Header<'_>, #[zbus(connection)] connection: &zbus::Connection) -> OwnedObjectPath {
+            respond(connection, header.sender().unwrap(), &options, HashMap::new()).await
+        }
+
+        async fn bind_shortcuts(&self, session: OwnedObjectPath, shortcuts: Vec<(String, HashMap<String, OwnedValue>)>, _parent_window: String, options: HashMap<String, OwnedValue>, #[zbus(header)] header: Header<'_>, #[zbus(connection)] connection: &zbus::Connection) -> OwnedObjectPath {
+            let text = |properties: &HashMap<String, OwnedValue>, key: &str| properties.get(key).map(|value| <&str>::try_from(&**value).unwrap().to_string());
+            let shortcuts = shortcuts.iter().map(|(id, properties)| (id.clone(), text(properties, "description").unwrap(), text(properties, "preferred_trigger"))).collect();
+            self.bound.send((session.to_string(), shortcuts)).unwrap();
+            respond(connection, header.sender().unwrap(), &options, HashMap::new()).await
+        }
+    }
+
+    fn client(sender: &UniqueName) -> String {
+        sender.trim_start_matches(':').replace('.', "_")
+    }
+
+    fn token(options: &HashMap<String, OwnedValue>, key: &str) -> String {
+        <&str>::try_from(&*options[key]).unwrap().to_string()
+    }
+
+    async fn respond(connection: &zbus::Connection, sender: &UniqueName<'_>, options: &HashMap<String, OwnedValue>, results: HashMap<&str, Value<'_>>) -> OwnedObjectPath {
+        let request = format!("/org/freedesktop/portal/desktop/request/{}/{}", client(sender), token(options, "handle_token"));
+        connection.emit_signal(Some(sender.as_str()), request.as_str(), "org.freedesktop.portal.Request", "Response", &(0u32, results)).await.unwrap();
+        OwnedObjectPath::try_from(request).unwrap()
+    }
+}
