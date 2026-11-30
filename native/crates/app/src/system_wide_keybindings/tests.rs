@@ -155,3 +155,42 @@ fn a_trigger_of_a_binding_without_args_passes_none() {
     service.update(vec![binding("Control+Cmd+A", "cmd")]);
     assert_eq!(service.binding("Control+Cmd+A").map(|binding| (binding.command.as_str(), binding.args.clone())), Some(("cmd", None)));
 }
+
+/// Chromium's X11 listener: a grab another client holds fails, a press of a grabbed key (with Num Lock on too)
+/// reaches the receiver. Runs under Xvfb; without an X display every registration fails.
+#[cfg(target_os = "linux")]
+#[test]
+fn x11_grabs_fail_when_taken_and_report_presses() {
+    use futures::StreamExt as _;
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (sender, mut presses) = futures::channel::mpsc::unbounded();
+    let mut hot_keys = super::HotKeys::new(sender);
+    // Not Ctrl+Alt+F<n>: XKB's XF86Switch_VT actions keep those presses from every client.
+    let k = candidate("Ctrl+Alt+K", "ctrl+alt+k", "cmd", None, false);
+    if std::env::var_os("DISPLAY").is_none() {
+        assert!(!hot_keys.register(&k));
+        return;
+    }
+    let (other, screen) = x11rb::connect(None).unwrap();
+    let root = other.setup().roots[screen].root;
+    let j = candidate("Ctrl+Alt+J", "ctrl+alt+j", "cmd", None, false);
+    let j_key = crate::keyboard_layout::xkb_key_code("KeyJ").unwrap() as u8;
+    other.grab_key(false, root, ModMask::CONTROL | ModMask::M1, j_key, GrabMode::ASYNC, GrabMode::ASYNC).unwrap().check().unwrap();
+    assert!(!hot_keys.register(&j));
+
+    assert!(hot_keys.register(&k));
+    let keys = ["ControlLeft", "AltLeft", "NumLock", "KeyK"].map(|code| crate::keyboard_layout::xkb_key_code(code).unwrap() as u8);
+    for key in keys {
+        other.xtest_fake_input(x11rb::protocol::xproto::KEY_PRESS_EVENT, key, 0, root, 0, 0, 0).unwrap();
+    }
+    for key in keys.into_iter().rev() {
+        other.xtest_fake_input(x11rb::protocol::xproto::KEY_RELEASE_EVENT, key, 0, root, 0, 0, 0).unwrap();
+    }
+    other.sync().unwrap();
+    let id = futures::executor::block_on(presses.next()).unwrap();
+    assert_eq!(hot_keys.accelerator(id), Some("Ctrl+Alt+K"));
+}

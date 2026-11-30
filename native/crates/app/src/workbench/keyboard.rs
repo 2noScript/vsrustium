@@ -167,7 +167,7 @@ impl Workbench {
         }
     }
 
-    /// Registers the system-wide keybindings with macOS and runs the command of each press, as the
+    /// Registers the system-wide keybindings with the OS and runs the command of each press, as the
     /// `vscode:runAction` request of globalKeybindingsMainService.ts.
     pub fn start_system_wide_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (sender, mut presses) = futures::channel::mpsc::unbounded();

@@ -62,7 +62,7 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
 x11 = { version = "2", features = ["xlib"] }
 # The x11rb and xkbcommon gpui_linux's X11 backend uses.
-x11rb = { version = "0.13", features = ["allow-unsafe-code", "xkb"] }
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "xkb", "xtest"] }
 xkbcommon = { version = "0.8", features = ["x11"] }
 
 [build-dependencies]
