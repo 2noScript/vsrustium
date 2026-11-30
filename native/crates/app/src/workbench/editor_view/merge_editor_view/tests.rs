@@ -82,6 +82,26 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     let result = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
     assert_eq!(result, "one\nTWO incoming\nTWO current\nthree");
 
+    // `mergeEditor/result/title`: a contributed `primary` command shows in the result's title and runs; other groups not.
+    let ran = std::sync::Arc::new(std::sync::Mutex::new(0));
+    workbench.update_in(cx, |workbench, _, cx| {
+        let count = ran.clone();
+        workbench.commands.register("test.result", move |_, _, _, _| {
+            *count.lock().unwrap() += 1;
+            crate::commands::Outcome::done()
+        });
+        for (id, group) in [("test.result", "primary"), ("test.secondary", "other")] {
+            let entry = crate::menus::Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(crate::menus::MenuItem { menu: crate::menus::MenuId::MergeInputResultToolbar, entry, title: id.into(), group: group.into(), order: 0., when: None });
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("merge-result-action-test.secondary").is_none());
+    let action = cx.debug_bounds("merge-result-action-test.result").expect("the result title shows the contributed command").center();
+    cx.simulate_click(action, gpui::Modifiers::none());
+    assert_eq!(*ran.lock().unwrap(), 1);
+
     run(&workbench, cx, "mergeEditor.resetResultToBaseAndAutoMerge", Vec::new());
     let result = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
     assert_eq!(result, "one\ntwo\nthree");

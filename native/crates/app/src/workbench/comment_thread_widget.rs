@@ -522,10 +522,28 @@ impl Workbench {
             .flex()
             .items_center()
             .when_some(state_color, |head, color| head.bg(Rgba { a: color.a * 0.1, ..color }))
+            .debug_selector(|| "comment-thread-head".into())
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_comment_thread_title_context_menu(controller, thread_handle, event.position, window, cx);
+            }))
             .child(div().ml(px(20.)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
             // The actions take their own clicks: a floating widget's title drags from everywhere else.
             .child(div().flex_none().flex().items_center().pr(px(2.)).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
             .into_any_element()
+    }
+
+    /// commentThreadHeader.ts `onContextMenu`: the `comments/commentThread/title/context` actions without their
+    /// groups' separators, run with the thread; nothing without actions.
+    fn show_comment_thread_title_context_menu(&mut self, controller: u64, thread_handle: u64, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.comment_thread(controller, thread_handle) else { return };
+        let context = self.comment_thread_context(controller, thread, window);
+        let actions: Vec<_> = menu_actions(&self.menus, MenuId::CommentThreadTitleContext, &context).into_iter().filter(|action| !matches!(action, MenuAction::Separator)).collect();
+        if actions.is_empty() {
+            return;
+        }
+        let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread_handle });
+        self.show_context_menu_actions(actions, &context, gpui::Bounds::new(position, Default::default()), vec![marshalled], window, cx);
     }
 
     /// `CommentThreadBody` and the reply form.
@@ -605,33 +623,75 @@ impl Workbench {
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentThreadActions, &context).into_iter().enumerate() {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
-            let (background, foreground, hover) = match index {
-                0 => ("button.background", "button.foreground", "button.hoverBackground"),
-                _ => ("button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"),
-            };
-            let button = div()
-                .id(gpui::SharedString::from(format!("comment-reply-action-{id}")))
-                .h(px(22.))
-                .ml(px(5.))
-                // button.css `.monaco-text-button.small` (CommentFormActions' `small: true`).
-                .px(px(6.))
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .bg(self.color(background))
-                .text_color(self.color(foreground))
-                .when(!enabled, |button| button.opacity(0.4))
-                .when(enabled, |button| {
-                    button.cursor_pointer().hover(|button| button.bg(self.color(hover))).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(
-                        move |workbench, _, window, cx| workbench.run_comment_reply_action(&id, controller, thread_handle, window, cx),
-                    ))
-                })
-                .child(title);
-            buttons.push(button);
+            let key = format!("comment-reply-action-{id}");
+            buttons.push(self.comment_form_button(key, title, enabled, index == 0, move |workbench, window, cx| workbench.run_comment_reply_action(&id, controller, thread_handle, window, cx), cx));
         }
-        form.child(input).child(div().my(px(10.)).flex().flex_row_reverse().children(buttons.into_iter().rev())).into_any_element()
+        let editor_actions = self.comment_editor_actions(&context, controller, thread_handle, None, cx);
+        form.child(input).child(div().my(px(10.)).flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
+    }
+
+    /// commentFormActions.ts: a `small` text button (button.css `.monaco-text-button.small`) in the primary or the
+    /// secondary button colors with button.ts's 1px border when the theme has one, at 0.4 opacity while disabled.
+    pub(super) fn comment_form_button(&self, key: String, title: String, enabled: bool, primary: bool, on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (background, foreground, hover, border) = match primary {
+            true => ("button.background", "button.foreground", "button.hoverBackground", "button.border"),
+            false => ("button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground", "button.secondaryBorder"),
+        };
+        div()
+            .id(gpui::SharedString::from(key.clone()))
+            .debug_selector(|| key)
+            .h(px(22.))
+            .ml(px(5.))
+            .px(px(6.))
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .bg(self.color(background))
+            .text_color(self.color(foreground))
+            .when_some(self.theme.color(border), |button, border| button.border_1().border_color(border))
+            .when(!enabled, |button| button.opacity(0.4))
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|button| button.bg(self.color(hover)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |workbench, _, window, cx| on_click(workbench, window, cx)))
+            })
+            .child(title)
+    }
+
+    /// `createCommentWidgetEditorActions`: the `comments/comment/editorActions` buttons, all secondary, floated right
+    /// after the form's own actions so they sit left of them, the first rightmost; `comment` is the edited comment.
+    pub(super) fn comment_editor_actions(&self, context: &HashMap<String, Value>, controller: u64, thread: u64, comment: Option<u64>, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let mut buttons = Vec::new();
+        for action in menu_actions(&self.menus, MenuId::CommentEditorActions, context) {
+            let MenuAction::Command { id, title, enabled, .. } = action else { continue };
+            let key = match comment {
+                Some(comment) => format!("comment-edit-editor-action-{comment}-{id}"),
+                None => format!("comment-reply-editor-action-{id}"),
+            };
+            buttons.push(self.comment_form_button(key, title, enabled, false, move |workbench, window, cx| workbench.run_comment_editor_action(&id, controller, thread, comment, window, cx), cx));
+        }
+        buttons
+    }
+
+    /// The editor actions' run: the command gets the reply (`MarshalledId.CommentThreadReply`, 9) or the edited
+    /// comment (`CommentThreadNode`, 11) with the typed text; the form stays open and its editor takes the focus.
+    fn run_comment_editor_action(&mut self, id: &str, controller: u64, thread: u64, comment: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.comment_form(controller, thread, comment) else { return };
+        let text = self.form_text(form);
+        let model_id = self.form_editor(form).map(|editor| editor.model_id);
+        let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread });
+        let argument = match comment {
+            Some(comment) => json!({ "thread": marshalled, "commentUniqueId": comment, "text": text, "$mid": 11 }),
+            None => json!({ "thread": marshalled, "text": text, "$mid": 9 }),
+        };
+        self.run_code_lens_command(id, vec![argument], window, cx);
+        if let Some(model_id) = model_id {
+            self.focus_code_editor(model_id, window, cx);
+        }
     }
 
     /// review.css `.comment-form .monaco-editor`: the reply or edit editor, 90px in 6px and 12px padding on
