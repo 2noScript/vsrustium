@@ -187,3 +187,25 @@ fn a_cursor_blink_draws_the_editor_part_alone(cx: &mut TestAppContext) {
     assert_eq!(part_renders(&workbench, Part::SideBar, cx), side_bar, "the side bar stays cached");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// activityaction.css `.action-item:focus .action-label`: a focused unchecked activity item draws in
+/// activityBar.foreground; the focus change draws the cached activity bar again.
+#[gpui::test]
+fn a_focused_unchecked_activity_item_draws_in_the_activity_bar_foreground(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("activity-focus", cx);
+    draw(cx);
+    let renders = part_renders(&workbench, Part::ActivityBar, cx);
+    let search = "workbench.view.search";
+    let (inactive, foreground) = workbench.update_in(cx, |workbench, window, cx| {
+        let inactive = workbench.activity_item_foreground("activity", search, window, cx);
+        window.focus(&workbench.action_bar_focus("activity", search, cx), cx);
+        (inactive, workbench.activity_item_foreground("activity", search, window, cx))
+    });
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(inactive, workbench.color("activityBar.inactiveForeground"));
+        assert_eq!(foreground, workbench.color("activityBar.foreground"));
+    });
+    draw(cx);
+    assert!(part_renders(&workbench, Part::ActivityBar, cx) > renders, "the focus change draws the activity bar");
+    std::fs::remove_dir_all(dir).unwrap();
+}

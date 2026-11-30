@@ -309,7 +309,7 @@ impl Workbench {
     }
 
     /// The activity bar items of contributed containers with an active view.
-    pub(super) fn contributed_activity_items(&self, hover: HoverOptions, inactive: gpui::Rgba, cx: &mut Context<Self>) -> Vec<(&'static str, gpui::Stateful<Div>)> {
+    pub(super) fn contributed_activity_items(&self, hover: HoverOptions, window: &Window, cx: &mut Context<Self>) -> Vec<(&'static str, gpui::Stateful<Div>)> {
         let mut items = Vec::new();
         let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         for container in &self.tree_views.containers {
@@ -318,6 +318,7 @@ impl Workbench {
             }
             let id = container.id;
             let active = self.side_bar_view == SideBarView::Contributed(id) && self.is_part_visible(Part::SideBar);
+            let inactive = self.activity_item_foreground("activity", id, window, cx);
             let icon = match (&container.icon, active) {
                 (ContainerIcon::Codicon(name), true) => self.active_view_icon(name),
                 (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),

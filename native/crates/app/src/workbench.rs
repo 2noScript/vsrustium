@@ -1599,13 +1599,12 @@ impl Workbench {
         // activitybarPart.ts: the hovers go away from the side bar's edge of the window.
         let left = self.arrangement().side_bar == layout::Position::Left;
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
-        let inactive = self.color("activityBar.inactiveForeground");
         let unpinned = self.unpinned_containers(layout::Part::SideBar);
         let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
         let mut items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let drag_icon = self.codicon_svg(icon);
-            let icon = if active { self.active_view_icon(icon) } else { self.inactive_view_icon(icon, inactive) };
+            let icon = if active { self.active_view_icon(icon) } else { self.inactive_view_icon(icon, self.activity_item_foreground("activity", command, window, cx)) };
             let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, drag_icon, active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
@@ -1622,9 +1621,9 @@ impl Workbench {
                 });
             (command, item)
         }).collect();
-        items.extend(self.testing_activity_item(hover, inactive, cx).map(|item| ("workbench.view.testing", item)));
-        items.extend(self.contributed_activity_items(hover, inactive, cx));
-        items.extend(self.generated_activity_items(hover, inactive, cx));
+        items.extend(self.testing_activity_item(hover, window, cx).map(|item| ("workbench.view.testing", item)));
+        items.extend(self.contributed_activity_items(hover, window, cx));
+        items.extend(self.generated_activity_items(hover, window, cx));
         let order = self.activity_bar_containers();
         items.sort_by_key(|(id, _)| order.iter().position(|(other, _)| other == id));
         // floatingPanels.css and activitybarPart.ts: compact density narrows the lane to 4px and the item gap to 4px.
@@ -1668,7 +1667,7 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
-                self.icon(self.manage_activity_icon(), 36., 24., inactive)
+                self.icon(self.manage_activity_icon(), 36., 24., self.activity_item_foreground("global-activity", "manage", window, cx))
                     .id("manage")
                     .role(gpui::Role::Button)
                     .aria_label(self.manage_activity_title())
@@ -1700,12 +1699,12 @@ impl Workbench {
     }
 
     /// The Testing container shows while it has a view (`hideIfEmpty`).
-    fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    fn testing_activity_item(&self, hover: HoverOptions, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers(layout::Part::SideBar).iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
-        let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", inactive) };
+        let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
         let command = "workbench.view.testing";
         Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, "Testing", self.codicon_svg("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
@@ -1722,13 +1721,20 @@ impl Workbench {
         div().relative().child(indicator).child(self.icon(name, 36., 24., self.color("modernActivityBarItem.activeForeground")))
     }
 
+    /// activityaction.css `.action-item:focus .action-label`: an unchecked item draws in activityBar.foreground while
+    /// focused, else in activityBar.inactiveForeground.
+    pub(super) fn activity_item_foreground(&self, bar: &'static str, key: &str, window: &Window, cx: &gpui::App) -> Rgba {
+        let focused = self.action_bar_focus(bar, key, cx).is_focused(window);
+        self.color(if focused { "activityBar.foreground" } else { "activityBar.inactiveForeground" })
+    }
+
     /// modernUI activityBar.css `.action-item:not(.checked):hover`: the same 32px indicator in
     /// modernActivityBarItem.hoverBackground, and the icon in hoverForeground.
-    fn inactive_view_icon(&self, name: &str, inactive: Rgba) -> Div {
+    fn inactive_view_icon(&self, name: &str, foreground: Rgba) -> Div {
         let hover_background = self.color("modernActivityBarItem.hoverBackground");
         let hover_foreground = self.foreground_or("modernActivityBarItem.hoverForeground");
         let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.)).group_hover(ACTIVITY_ITEM_GROUP, |indicator| indicator.bg(hover_background));
-        let icon = self.styled_icon(name, 36., 24., |icon| icon.text_color(inactive).group_hover(ACTIVITY_ITEM_GROUP, |icon| icon.text_color(hover_foreground)));
+        let icon = self.styled_icon(name, 36., 24., |icon| icon.text_color(foreground).group_hover(ACTIVITY_ITEM_GROUP, |icon| icon.text_color(hover_foreground)));
         div().relative().child(indicator).child(icon)
     }
 
