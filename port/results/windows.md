@@ -27,3 +27,13 @@
 - `dialogs.json`: `custom-modal` the custom dialog 450px wide with Close Dialog, the detail in `descriptionForeground` and Discard, Cancel, Save (dialog.ts `rearrangeButtons`; before: 480px, no close button, Cancel first); `save-dialog` the NSSavePanel sheet.
 - api-tests `MOCHA_GREP="vscode API - window|vscode API - tree" SUITE_TIMEOUT=900 port/tools/api-tests`: api-folder 43 passing, 0 pending, 1 failing, api-workspace 0/0/0. The failing one is `Tabs - Ensure tabs getter is correct` (`openNotebookDocument`, notebooks are milestone 17).
 - The Studio's display ran at 1x for part of these runs; ui-pair now reads the pixel scale from its first capture instead of assuming 2x.
+
+## Milestones 8 and 11 close (editor-layout-gaps)
+
+On top of 219f07f8e53, the Studio, release build:
+
+- api-tests `MOCHA_GREP="vscode API - window|vscode API - editor|vscode API - documents" SUITE_TIMEOUT=900 port/tools/api-tests`: api-folder 53 passing, 0 pending, 0 failing; api-workspace 0/0/0. 1.147.0 has no `documents.test.ts`; its document tests are in the window and editors suites.
+- `WINDOWS="folded split panel" THEMES=dark port/tools/pixel-check`: folded 11985, split 8549, panel 12186 different pixels. folded gives the same 11985 with 219f07f8e53's minimap, so the rise from 9729 above comes from earlier work: the port's minimap starts some lines lower than the reference's.
+- ui-pair `port/fixtures/ui-pair/m8/modal-all.json` with `SETTINGS='{"workbench.editor.useModal":"all"}'`: Quick Open's notes.txt opens in the modal part in both, with the same header, actions and size.
+- ui-pair `port/fixtures/ui-pair/m11/activity-focus.json`: Focus Activity Bar, then Down: the unchecked Search item is drawn in `activityBar.foreground` (215 at its brightest pixel in both) and Source Control in `activityBar.inactiveForeground` (134 in both).
+- ui-pair `port/fixtures/ui-steps/hot-exit.json` did not finish: a macOS consent prompt (UserNotificationCenter) on the Studio refused cua-driver's drag. Hot exit rests on the milestone 11 verification above and `cargo test -p app backup_tracker lifecycle` (passing in this run).
