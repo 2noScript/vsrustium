@@ -17,7 +17,7 @@ impl Workbench {
                 workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: true });
                 workbench.gutter_line_select(line, event.modifiers, event.modifiers.shift, true, cx);
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_line_number_context_menu(line, event.position, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_line_number_context_menu(line, event.position, true, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
                 if event.pressed_button == Some(MouseButton::Left) && workbench.drag_scrolling.is_none() {
                     workbench.drag_select(line, 0., event.modifiers, cx);

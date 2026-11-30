@@ -407,6 +407,7 @@ impl Workbench {
                 PartContent::Marker(marker) => super::content_hover_view::marker_accessible_content(marker),
                 PartContent::Markdown(contents) => contents.iter().filter(|content| !crate::markdown::is_empty(content)).map(|content| plain_text(&parse(&MarkdownString::from_value(content)))).collect::<Vec<_>>().join("\n"),
                 PartContent::ColorPicker => "There is a color picker here.".to_owned(),
+                PartContent::InlineCompletions => "There are inline completions here".to_owned(),
             });
         }
         if let Some(PartContent::Marker(marker)) = parts.iter().map(|part| &part.content).find(|content| matches!(content, PartContent::Marker(_))) {

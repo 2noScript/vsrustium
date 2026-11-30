@@ -799,3 +799,46 @@ fn an_item_for_another_line_is_not_reused(cx: &mut TestAppContext) {
     assert_eq!(asked(&provide(&receiver, json!([{ "insertText": "helloworld", "range": range(2, 1, 2, 6), "idx": 0 }]), cx)), [(2, 6, 0)]);
     assert_eq!(view(&workbench, cx), "hello\nhello[world]");
 }
+
+/// hintsWidget/hoverParticipant.ts: a hover over the ghost text asks for every item and shows the toolbar of
+/// inlineCompletionsHintsWidget.ts: Previous, the count and Next, `MenuId.InlineSuggestionToolbar`'s primary items,
+/// then behind "..." its secondary items, a separator, the list's commands and `MenuId.InlineCompletionsActions`.
+#[gpui::test]
+fn the_hover_over_the_ghost_text_shows_the_inline_suggestion_toolbar(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+    use crate::workbench::content_hover::{HoverSource, Participant};
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-hover-toolbar", "foo");
+    workbench.update(cx, |workbench, _| {
+        let entry = Entry::Command { id: "port.inlineAction".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::InlineCompletionsActions, entry, title: "Port Inline Action".into(), group: String::new(), order: 0., when: None });
+    });
+    type_text(&workbench, cx, "b");
+    let list = json!({ "items": [{ "insertText": "foobar", "range": range(1, 1, 1, 5), "idx": 0 }, { "insertText": "foobaz", "range": range(1, 1, 1, 5), "idx": 1 }], "commands": [{ "command": { "id": "port.listCommand", "title": "Port List Command" } }] });
+    provide_list(&receiver, list.clone(), cx);
+    assert_eq!(view(&workbench, cx), "foob[ar]");
+    workbench.update(cx, |workbench, cx| workbench.show_content_hover_at(Position::new(0, 4), HoverSource::Keyboard, false, cx));
+    assert_eq!(asked(&provide_list(&receiver, list, cx)), [(1, 5, 1)], "the hover asks explicitly");
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    workbench.read_with(cx, |workbench, _| {
+        let shown = workbench.content_hover.shown.as_ref().expect("the hover shows");
+        assert!(shown.parts.iter().any(|part| part.participant == Participant::InlineCompletions));
+    });
+    for selector in ["inline-suggestion-editor.action.inlineSuggest.showPrevious", "inline-suggestion-count", "inline-suggestion-editor.action.inlineSuggest.showNext", "inline-suggestion-editor.action.inlineSuggest.commit", "inline-suggestion-editor.action.inlineSuggest.acceptNextWord"] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+    }
+    assert!(cx.debug_bounds("inline-suggestion-editor.action.inlineSuggest.acceptNextLine").is_none(), "Accept Line is secondary");
+    let more = cx.debug_bounds("inline-suggestion-more").expect("the toolbar has a ...");
+    cx.simulate_mouse_down(more.center(), gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let titles = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the ... menu shows");
+        menu.levels[0].actions.iter().map(|action| match action {
+            MenuAction::Command { title, .. } => title.clone(),
+            _ => "-".into(),
+        }).collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["Accept Line", "Always Show Toolbar", "-", "Port List Command", "Port Inline Action"]);
+}

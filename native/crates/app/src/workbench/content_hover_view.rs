@@ -208,12 +208,16 @@ impl Workbench {
                     rows.push(div().child(self.color_picker_row(cx)));
                     continue;
                 }
+                PartContent::InlineCompletions => {
+                    rows.push(self.inline_completions_hover_toolbar(window, cx));
+                    continue;
+                }
             };
             rows.push(self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), stop == Some(PartStop::Copy), cx));
         }
         let first_marker = parts.iter().find_map(|part| match &part.content {
             PartContent::Marker(marker) => Some(marker.clone()),
-            PartContent::Markdown(_) | PartContent::ColorPicker => None,
+            PartContent::Markdown(_) | PartContent::ColorPicker | PartContent::InlineCompletions => None,
         });
         if let Some(marker) = first_marker {
             rows.push(self.marker_hover_status_bar(marker, stop_in(rows.len()), window, cx));

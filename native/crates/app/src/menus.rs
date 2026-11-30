@@ -72,6 +72,10 @@ pub enum MenuId {
     StickyScrollContext,
     /// `MenuId.ModalEditorEditorTitle`: the modal editor part's editor actions.
     ModalEditorEditorTitle,
+    /// `MenuId.InlineSuggestionToolbar`: the inline suggestion hover's toolbar, `primary*` groups as buttons.
+    InlineSuggestionToolbar,
+    /// `MenuId.InlineCompletionsActions`: the inline suggestion hover toolbar's extra `...` items.
+    InlineCompletionsActions,
     /// `MenuId.TitleBar`: the title bar's global toolbar.
     TitleBar,
     TitleBarContext,
@@ -134,6 +138,8 @@ pub enum MenuId {
     /// `MenuId.TestItem`: a test row's inline actions and context menu in the Testing view.
     TestItem,
     TestProfilesContext,
+    /// `MenuId.TestItemGutter`: a test's items in the editor gutter's menu.
+    TestItemGutter,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
@@ -755,6 +761,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::NotebookToolbar, None, "workbench.notebook.layout.configure", "Customize Notebook Layout", "notebookLayout", 1., Some("config.notebook.globalToolbar == true"), None),
     // mergeEditor commands.ts `ResetToBaseAndAutoMergeCommand`.
     (MenuId::MergeInputResultToolbar, None, "mergeEditor.resetResultToBaseAndAutoMerge", "Reset Result", "primary", 0., None, Some("isMergeEditor")),
+    // inlineCompletions/browser/controller/commands.ts: EditorAction menu items take the precondition as their `when`.
+    (MenuId::InlineSuggestionToolbar, None, "editor.action.inlineSuggest.commit", "Accept", "primary", 2., Some("inlineSuggestionVisible || inlineEditIsVisible"), Some("inlineSuggestionVisible || inlineEditIsVisible")),
+    (MenuId::InlineSuggestionToolbar, None, "editor.action.inlineSuggest.acceptNextWord", "Accept Word", "primary", 2., Some("!editorReadonly && inlineSuggestionVisible"), Some("!editorReadonly && inlineSuggestionVisible")),
+    (MenuId::InlineSuggestionToolbar, None, "editor.action.inlineSuggest.acceptNextLine", "Accept Line", "secondary", 2., Some("!editorReadonly && inlineSuggestionVisible"), Some("!editorReadonly && inlineSuggestionVisible")),
     // notificationsCommands.ts: the title bar bell.
     (MenuId::TitleBar, None, "notifications.toggleList", "Toggle Notifications", "navigation", 10000., Some("config.workbench.notifications.position == 'top-right' && config.workbench.notifications.showInTitleBar == true"), None),
 ];
@@ -816,6 +826,7 @@ const THEMES_SUBMENU: [(&str, &str, f64); 3] = [("workbench.action.selectTheme",
 /// `when`. Notifications and Integrated Browser toggle parts the port has not; Editor Actions is `EDITOR_ACTIONS_TOGGLE`.
 /// titlebarActions.ts `ToggleEditorActions`.
 pub const EDITOR_ACTIONS_TOGGLE: &str = "toggle.workbench.editor.editorActionsLocation";
+pub const ALWAYS_SHOW_INLINE_TOOLBAR: &str = "editor.action.inlineSuggest.toggleAlwaysShowToolbar";
 pub const TITLE_BAR_TOGGLES: [(&str, &str, f64, &str); 3] = [
     ("window.commandCenter", "Command Center", 1., "!isCompactTitleBar"),
     ("workbench.navigationControl.enabled", "Navigation Controls", 2., "!isCompactTitleBar && config.window.commandCenter"),
@@ -865,6 +876,10 @@ pub fn workbench_menus() -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Some(Expr::has(toggled))), alt: None };
         items.push(MenuItem { menu, entry, title: title.into(), group: group.into(), order, when: Expr::deserialize(when) });
     }
+    // inlineCompletions/browser/controller/commands.ts ToggleAlwaysShowInlineSuggestionToolbar.
+    let toggled = Toggled::when(Expr::deserialize("config.editor.inlineSuggest.showToolbar == 'always'"));
+    let entry = Entry::Command { id: ALWAYS_SHOW_INLINE_TOOLBAR.into(), precondition: None, toggled, alt: None };
+    items.push(MenuItem { menu: MenuId::InlineSuggestionToolbar, entry, title: "Always Show Toolbar".into(), group: "secondary".into(), order: 10., when: None });
     // editor.contribution.ts: Diff View's modes, checked by the diff settings; Automatic names the mode it renders.
     let side_by_side = "config.diffEditor.renderSideBySide == true";
     let diff_modes = [
@@ -1012,6 +1027,7 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("timeline/item/context", MenuId::TimelineItemContext),
     ("testing/item/context", MenuId::TestItem),
     ("testing/profiles/context", MenuId::TestProfilesContext),
+    ("testing/item/gutter", MenuId::TestItemGutter),
     ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),
@@ -1040,6 +1056,7 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("mergeEditor/result/title", MenuId::MergeInputResultToolbar),
     ("titleBar", MenuId::TitleBar),
     ("modalEditor/editorTitle", MenuId::ModalEditorEditorTitle),
+    ("editor/inlineCompletions/actions", MenuId::InlineCompletionsActions),
     ("terminal/context", MenuId::TerminalInstanceContext),
     ("terminal/title/context", MenuId::TerminalTabContext),
 ];
@@ -1148,6 +1165,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "comments/commentThread/title/context" | "comments/commentThread/comment/context" => Some("contribCommentPeekContext"),
                 "mergeEditor/result/title" => Some("contribMergeEditorMenus"),
                 "titleBar" => Some("contribTitleBar"),
+                "editor/inlineCompletions/actions" => Some("inlineCompletionsAdditions"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
                 _ => None,

@@ -308,7 +308,7 @@ impl Workbench {
 }
 
 /// debugModel.ts `Variable.toDebugProtocolObject`.
-fn protocol_variable(variable: &Variable) -> Value {
+pub(super) fn protocol_variable(variable: &Variable) -> Value {
     json!({
         "name": variable.name,
         "value": variable.value,
@@ -361,7 +361,7 @@ fn evaluate_name_or_value(variable: &Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use exthost::session::ForwardedRequest;
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(added, [("d1".to_owned(), "write".to_owned(), "x".to_owned())]);
     }
 
-    fn stopped_session(cx: &mut TestAppContext, capabilities: Value) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, std::sync::mpsc::Receiver<HostMessage>) {
+    pub(in crate::workbench) fn stopped_session(cx: &mut TestAppContext, capabilities: Value) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, std::sync::mpsc::Receiver<HostMessage>) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -522,11 +522,11 @@ mod tests {
         })
     }
 
-    fn sent_request(host: &std::sync::mpsc::Receiver<HostMessage>, command: &str) -> Value {
+    pub(in crate::workbench) fn sent_request(host: &std::sync::mpsc::Receiver<HostMessage>, command: &str) -> Value {
         host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).find(|request| request["command"] == command).unwrap_or_else(|| panic!("a {command} request"))
     }
 
-    fn respond(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, request: &Value, success: bool, body: Value) {
+    pub(in crate::workbench) fn respond(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, request: &Value, success: bool, body: Value) {
         let response = json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": success, "command": request["command"], "message": body["error"]["format"], "body": body });
         let accept = ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), response] };
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept, window, cx)));
