@@ -109,6 +109,8 @@ pub enum MenuId {
     ScmHistoryItemRefAction(usize),
     ScmChangeContext,
     DiffEditorHunkToolbar,
+    /// `MenuId.DiffEditorSelectionToolbar`: the diff gutter's one toolbar over the selected changes.
+    DiffEditorSelectionToolbar,
     /// `MenuId.MultiDiffEditorFileToolbar`: a multi diff editor file header's toolbar.
     MultiDiffEditorFileToolbar,
     /// `MenuId.MergeInputResultToolbar`: the merge editor result's title toolbar.
@@ -1008,6 +1010,7 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("scm/inputBox", MenuId::ScmInputBox),
     ("scm/change/title", MenuId::ScmChangeContext),
     ("diffEditor/gutter/hunk", MenuId::DiffEditorHunkToolbar),
+    ("diffEditor/gutter/selection", MenuId::DiffEditorSelectionToolbar),
     ("multiDiffEditor/resource/title", MenuId::MultiDiffEditorFileToolbar),
     ("editor/title", MenuId::EditorTitle),
     ("editor/title/run", MenuId::EditorTitleRun),
@@ -1166,6 +1169,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "mergeEditor/result/title" => Some("contribMergeEditorMenus"),
                 "titleBar" => Some("contribTitleBar"),
                 "editor/inlineCompletions/actions" => Some("inlineCompletionsAdditions"),
+                "diffEditor/gutter/selection" => Some("contribDiffEditorGutterToolBarMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
                 _ => None,

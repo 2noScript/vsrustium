@@ -1268,7 +1268,7 @@ impl Workbench {
     fn multi_diff_hunk_actions(&self, file: &FileDiff, side_by_side: bool) -> Vec<HunkAction> {
         let uri = |side: &Option<Side>| side.as_ref().map_or(Value::Null, |side| json!(crate::editor::uri_string(&side.scheme, &side.path)));
         let context = HashMap::from([("isInDiffEditor".to_string(), json!(true)), ("diffEditorOriginalUri".to_string(), uri(&file.original)), ("diffEditorModifiedUri".to_string(), uri(&file.modified))]);
-        self.hunk_actions(file.modified.as_ref(), !side_by_side, &context)
+        self.hunk_actions(MenuId::DiffEditorHunkToolbar, file.modified.as_ref(), !side_by_side, &context)
     }
 
     /// A file's `DiffEditorGutter` over its `rows`, which start `view_top` below the list's top: each change from the

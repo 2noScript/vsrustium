@@ -14,7 +14,8 @@
 		"contribViewContainerTitle",
 		"contribMergeEditorMenus",
 		"contribTitleBar",
-		"inlineCompletionsAdditions"
+		"inlineCompletionsAdditions",
+		"contribDiffEditorGutterToolBarMenus"
 	],
 	"contributes": {
 		"commands": [
@@ -72,6 +73,11 @@
 			{
 				"command": "port.menus.inlineAction",
 				"title": "Port Inline Action"
+			},
+			{
+				"command": "port.menus.stageSelection",
+				"title": "Port Stage Selection",
+				"icon": "$(add)"
 			}
 		],
 		"menus": {
@@ -131,6 +137,12 @@
 				{
 					"command": "port.menus.titleMore",
 					"group": "1_port"
+				}
+			],
+			"diffEditor/gutter/selection": [
+				{
+					"command": "port.menus.stageSelection",
+					"group": "primary@10"
 				}
 			],
 			"mergeEditor/result/title": [
