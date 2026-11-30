@@ -857,7 +857,7 @@ mod tests {
 
     /// Typing latency on a 52k-line TypeScript file (textModel.ts repeated): the median per edit of one typed char
     /// then the tokens of 60 visible lines, the bracket match, the section headers and the unicode highlights, at lines
-    /// 100, 25000 and 49000; the gate is 16 ms. Also the gates of port/notes.md "Scheduling differences".
+    /// 100, 25000 and 49000; the gate is a p95 under 16 ms per edit. Also the gates of port/notes.md "Scheduling differences".
     /// Run in release: `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture`.
     #[test]
     #[ignore]
@@ -918,12 +918,12 @@ mod tests {
         background(editor);
         frame(editor, 0, 0);
         eprintln!("background tokenization and the next frame {:?}", start.elapsed());
-        let mut medians = Vec::new();
+        let mut p95s = Vec::new();
         for line in [100, 25_000, 49_000] {
             editor.move_to(crate::editor::Position::new(line, 0), false);
             frame(editor, line, 0);
             let mut times = Vec::new();
-            for column in 1..=11 {
+            for column in 1..=41 {
                 let start = Instant::now();
                 editor.type_text("x").unwrap();
                 frame(editor, line, column);
@@ -931,8 +931,9 @@ mod tests {
                 times.push(start.elapsed().as_secs_f64() * 1000.);
             }
             times.sort_by(f64::total_cmp);
-            eprintln!("line {line}: median {:.2} ms, max {:.2} ms", times[5], times[10]);
-            medians.push(times[5]);
+            // Nearest-rank p95 of 41 edits is the 39th.
+            eprintln!("line {line}: median {:.2} ms, p95 {:.2} ms, max {:.2} ms", times[20], times[38], times[40]);
+            p95s.push(times[38]);
         }
         // bracketSelections.ts yields after `_maxDuration` (30 ms): a scan under it gives upstream's ranges.
         let mut bracket_scans = Vec::new();
@@ -962,7 +963,7 @@ mod tests {
         editor.comment_lines(crate::editor::LineCommentKind::Toggle, true, true, &languages);
         let comment = start.elapsed().as_secs_f64() * 1000.;
         eprintln!("on a file just opened: trim {trim:.2} ms, comment at line 49000 {comment:.2} ms");
-        assert!(medians.iter().all(|&median| median < 16.), "medians {medians:?} ms, the gate is 16 ms");
+        assert!(p95s.iter().all(|&p95| p95 < 16.), "p95 per edit {p95s:?} ms, the gate is 16 ms");
         assert!(bracket_scans.iter().all(|&scan| scan < 30.), "bracket selection scans {bracket_scans:?} ms, upstream yields at 30 ms");
         assert!(trim < 16. && comment < 16., "trim {trim} ms, comment {comment} ms, the gate is 16 ms");
     }
