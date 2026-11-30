@@ -51,7 +51,7 @@ pub struct PanelView {
 /// activity.ts `NumberBadge`: a count with the description its tab's hover appends.
 pub struct NumberBadge {
     pub number: usize,
-    pub description: fn(usize) -> String,
+    pub description: String,
 }
 
 /// A pane composite part's tab strip, title actions and content as last painted.
@@ -619,7 +619,7 @@ impl Workbench {
             (None, None) => HoverContent::Text(tab.title.to_string()),
             (command, Some(badge)) => {
                 let title = command.map_or(tab.title.to_string(), |command| self.keybindings.resolver.append_keybinding(tab.title, command, &self.key_context(window)));
-                HoverContent::Text(format!("{title} - {}", (badge.description)(badge.number)))
+                HoverContent::Text(format!("{title} - {}", badge.description))
             }
         };
         self.hover_target(SharedString::from(format!("composite-tab-hover-{}", tab.id)), content, HoverOptions::composite_bar(position))
@@ -760,8 +760,18 @@ pub(super) struct CompositeTab {
 impl Workbench {
     /// The activity count of the tab's view (`IActivity.badge`).
     fn tab_badge(&self, tab: &CompositeTab) -> Option<NumberBadge> {
-        let view = self.panel.views.iter().find(|view| view.view_id == tab.view)?;
-        (view.badge)(self).filter(|badge| badge.number > 0)
+        if let Some(view) = self.panel.views.iter().find(|view| view.view_id == tab.view) {
+            return (view.badge)(self).filter(|badge| badge.number > 0);
+        }
+        // The side bar's Extensions and Testing moved here keep their number badges.
+        match tab.id {
+            super::extensions_view::VIEWLET_ID => self.extensions_badge().map(|(number, description)| NumberBadge { number, description }),
+            super::view_locations::TESTING_CONTAINER => match self.testing_badge() {
+                Some(super::activity::Badge::Number(number)) => Some(NumberBadge { number: number as usize, description: self.testing_badge_description(number) }),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 
@@ -876,6 +886,34 @@ mod tests {
     #[test]
     fn the_active_tab_stays_and_the_one_before_it_goes() {
         assert_eq!(fitting_tabs(&TABS, Some("terminal"), 300., 44.), ["problems", "terminal"]);
+    }
+
+    /// extensionsViewlet.ts and testingExplorerView.ts badge their container wherever it is: moved to the panel, the
+    /// Extensions and Testing tabs show the counts the activity bar items showed.
+    #[gpui::test]
+    fn moved_extensions_and_testing_tabs_keep_their_badges(cx: &mut gpui::TestAppContext) {
+        use crate::testing::{ResultState, TestResult};
+        let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-moved-badges", "");
+        workbench.update_in(cx, |workbench, window, cx| {
+            let location = std::path::PathBuf::from("/pub.a");
+            workbench.extensions_viewlet.installed = vec![exthost::scan::ScannedExtension { id: "pub.a".into(), location, description: json!({ "name": "a", "isBuiltin": false }) }];
+            let mut result = TestResult::new("r1".into(), json!({}));
+            result.add_task(&json!({ "id": "t", "name": "task", "ctrlId": "c" }));
+            for id in ["a", "b"] {
+                result.add_chain(&[json!({ "extId": id, "label": id })]);
+                result.update_state(id, "t", ResultState::Failed, None);
+            }
+            result.mark_complete(1);
+            workbench.testing.results.insert(0, result);
+            workbench.testing.controllers.insert("port".into(), crate::workbench::testing_service::Controller { label: "Port".into(), capabilities: 0 });
+            workbench.move_view_container(crate::workbench::extensions_view::VIEWLET_ID, Part::Panel, window, cx);
+            workbench.move_view_container(crate::workbench::view_locations::TESTING_CONTAINER, Part::Panel, window, cx);
+        });
+        cx.run_until_parked();
+        let labels = workbench.read_with(cx, |workbench, _| workbench.part_tabs(Part::Panel).iter().map(|tab| panel_tab_label(tab, workbench)).collect::<Vec<_>>());
+        assert!(labels.contains(&"Extensions (1)".to_owned()) && labels.contains(&"Testing (2)".to_owned()), "{labels:?}");
+        let descriptions = workbench.read_with(cx, |workbench, _| workbench.part_tabs(Part::Panel).iter().filter_map(|tab| workbench.tab_badge(tab)).map(|badge| badge.description).collect::<Vec<_>>());
+        assert!(descriptions.contains(&"2 failed tests".to_owned()), "{descriptions:?}");
     }
 
     /// connectedPaneTabs.css `.title:first-child { border-top-left-radius: inherit }`: the title rounds its top corners

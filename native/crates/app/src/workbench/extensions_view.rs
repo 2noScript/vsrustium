@@ -607,14 +607,16 @@ impl Workbench {
         });
     }
 
-    /// The view's context keys: `activeViewlet`, `extensionsSearchValue`, the list's `listFocus`, the box's `inputFocus`.
-    pub(super) fn extensions_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+    /// The view's context keys: `activeViewlet` and `sideBarFocus` in the side bar, `extensionsSearchValue`, the list's `listFocus`, the box's `inputFocus`.
+    pub(super) fn extensions_context(&self, in_side_bar: bool, window: &Window, context: &mut HashMap<String, Value>) {
         let viewlet = &self.extensions_viewlet;
         let input = viewlet.search_focus.is_focused(window);
         let list = viewlet.list_focus.is_focused(window);
-        context.insert("activeViewlet".into(), json!(VIEWLET_ID));
+        if in_side_bar {
+            context.insert("activeViewlet".into(), json!(VIEWLET_ID));
+            context.insert("sideBarFocus".into(), json!(input || list));
+        }
         context.insert("extensionsSearchValue".into(), json!(viewlet.search.value));
-        context.insert("sideBarFocus".into(), json!(input || list));
         context.insert("hasInstalledExtensions".into(), json!(viewlet.has_installed()));
         if input {
             context.insert("inputFocus".into(), json!(true));
