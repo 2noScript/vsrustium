@@ -1054,7 +1054,21 @@ impl Workbench {
         if self.debug.children.contains_key(&key) {
             return;
         }
-        self.debug.children.insert(key.clone(), Vec::new());
+        self.debug.children.insert(key, Vec::new());
+        self.request_children(session_id, reference, window, cx);
+    }
+
+    /// debugViewModel.ts `updateViews`: the shown rows and watch values fetched again, each keeping its rows until the reply.
+    pub(crate) fn update_debug_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<(String, i64)> = self.debug.children.keys().cloned().collect();
+        for (session_id, reference) in shown {
+            self.request_children(&session_id, reference, window, cx);
+        }
+        self.refresh_focus(window, cx);
+    }
+
+    fn request_children(&mut self, session_id: &str, reference: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (session_id.to_owned(), reference);
         let reply = self.dap_request(session_id, "variables", json!({ "variablesReference": reference }));
         let auto_expand_lazy = self.auto_expand_lazy_variables();
         let session_id = session_id.to_owned();
