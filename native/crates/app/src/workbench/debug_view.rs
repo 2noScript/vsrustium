@@ -527,7 +527,7 @@ impl Workbench {
             let session_id = session.clone();
             rows.push(
                 self.debug_row(key.clone(), 0, Some(expanded), self.row_selected(&key), list_focused, cx)
-                    .child(div().child(scope.name.clone()))
+                    .child(div().debug_selector(|| format!("{key}/label")).font_weight(gpui::FontWeight::BOLD).text_size(px(11.)).child(scope.name.clone()))
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, reference, window, cx)))
                     .into_any_element(),
             );
@@ -1163,6 +1163,26 @@ mod tests {
         assert!(returns_to_tree, "the frame menu returns the focus to the Call Stack tree");
         let outline = cx.debug_bounds("list-focus-outline").expect("the focused row's outline");
         assert_eq!(outline, row);
+    }
+
+    /// debugViewlet.css `.debug-pane .scope`: font-weight bold, font-size 11px.
+    #[gpui::test]
+    fn scope_rows_draw_at_11px(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.scopes = vec![Variable { name: "Local: main".into(), variables_reference: 4, ..Variable::default() }];
+            workbench.show_debug_view(cx);
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let width = cx.debug_bounds("scope/Local: main/label").expect("the scope row's label").size.width;
+        let shape = |weight, cx: &mut gpui::VisualTestContext| cx.update(|window, _| {
+            let font = gpui::Font { weight, ..gpui::font(".SystemUIFont") };
+            let run = gpui::TextRun { len: "Local: main".len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line("Local: main".into(), px(11.), &[run], None).width
+        });
+        // The test text system shapes bold .SystemUIFont as wide as regular, so this checks the 11px; ui-pair checks the weight.
+        let bold = shape(gpui::FontWeight::BOLD, cx);
+        assert!((width - bold).abs() < px(0.5), "debugViewlet.css `.debug-pane .scope`: {width:?} for bold 11px {bold:?}");
     }
 
     /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.
