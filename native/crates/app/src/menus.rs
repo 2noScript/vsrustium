@@ -70,6 +70,8 @@ pub enum MenuId {
     /// `MenuId.EmptyEditorGroupContext`: the context menu of an empty editor group.
     EmptyEditorGroupContext,
     StickyScrollContext,
+    /// `MenuId.TitleBar`: the title bar's global toolbar.
+    TitleBar,
     TitleBarContext,
     TitleBarTitleContext,
     ScmTitle,
@@ -744,6 +746,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::NotebookToolbar, None, "workbench.notebook.layout.configure", "Customize Notebook Layout", "notebookLayout", 1., Some("config.notebook.globalToolbar == true"), None),
     // mergeEditor commands.ts `ResetToBaseAndAutoMergeCommand`.
     (MenuId::MergeInputResultToolbar, None, "mergeEditor.resetResultToBaseAndAutoMerge", "Reset Result", "primary", 0., None, Some("isMergeEditor")),
+    // notificationsCommands.ts: the title bar bell.
+    (MenuId::TitleBar, None, "notifications.toggleList", "Toggle Notifications", "navigation", 10000., Some("config.workbench.notifications.position == 'top-right' && config.workbench.notifications.showInTitleBar == true"), None),
 ];
 
 /// windowActions.ts, layoutActions.ts, auxiliaryBarActions.ts, panelActions.ts, activitybarPart.ts, toggleMinimap.ts, stickyScrollActions.ts and
@@ -967,7 +971,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 58] = [
+const API_MENUS: [(&str, MenuId); 59] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -1024,6 +1028,7 @@ const API_MENUS: [(&str, MenuId); 58] = [
     ("comments/commentThread/title/context", MenuId::CommentThreadTitleContext),
     ("comments/commentThread/comment/context", MenuId::CommentThreadCommentContext),
     ("mergeEditor/result/title", MenuId::MergeInputResultToolbar),
+    ("titleBar", MenuId::TitleBar),
     ("terminal/context", MenuId::TerminalInstanceContext),
     ("terminal/title/context", MenuId::TerminalTabContext),
 ];
@@ -1131,6 +1136,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "comments/commentThread/additionalActions" => Some("contribCommentThreadAdditionalMenu"),
                 "comments/commentThread/title/context" | "comments/commentThread/comment/context" => Some("contribCommentPeekContext"),
                 "mergeEditor/result/title" => Some("contribMergeEditorMenus"),
+                "titleBar" => Some("contribTitleBar"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
                 _ => None,

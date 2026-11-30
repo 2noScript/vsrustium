@@ -8,7 +8,8 @@
 	},
 	"enabledApiProposals": [
 		"contribViewContainerTitle",
-		"contribMergeEditorMenus"
+		"contribMergeEditorMenus",
+		"contribTitleBar"
 	],
 	"contributes": {
 		"commands": [
@@ -48,6 +49,20 @@
 			{
 				"command": "port.menus.mergeMore",
 				"title": "Port Merge Action"
+			},
+			{
+				"command": "port.menus.titleLead",
+				"title": "Port Title Lead",
+				"icon": "$(rocket)"
+			},
+			{
+				"command": "port.menus.titleNav",
+				"title": "Port Title Nav",
+				"icon": "$(heart)"
+			},
+			{
+				"command": "port.menus.titleMore",
+				"title": "Port Title Action"
 			}
 		],
 		"menus": {
@@ -78,6 +93,20 @@
 					"command": "port.menus.extensionReport",
 					"group": "4_port",
 					"when": "extension == vscode.emmet"
+				}
+			],
+			"titleBar": [
+				{
+					"command": "port.menus.titleLead",
+					"group": "0_leading"
+				},
+				{
+					"command": "port.menus.titleNav",
+					"group": "navigation"
+				},
+				{
+					"command": "port.menus.titleMore",
+					"group": "1_port"
 				}
 			],
 			"mergeEditor/result/title": [
