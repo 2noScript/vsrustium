@@ -1,13 +1,15 @@
 //! mainThreadWebviews.ts and mainThreadWebviewPanels.ts: an extension's webview panels as editors of the group,
 //! each drawn by a native `Webview` over the editor's body.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use exthost::session::{URL_PROTOCOL, VSBUFFER_KEY};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{Context, Div, Keystroke, Modifiers, Window, canvas, div, prelude::*};
+use gpui::{Bounds, Context, Div, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -42,6 +44,8 @@ pub struct WebviewPanels {
     pub(super) insets: Vec<super::editor_insets::EditorInset>,
     /// The view states the host heard last.
     view_states: Value,
+    /// The panel whose `webview/context` menu showed last, where its Cut, Copy and Paste run.
+    context_menu_panel: Option<String>,
 }
 
 pub(super) struct WebviewPanel {
@@ -83,6 +87,8 @@ pub(super) struct WebviewPanel {
     find_focused: bool,
     /// webviewElement.ts `_focused`: between the host page's `did-focus` and `did-blur`.
     pub(super) focused: bool,
+    /// Where the webview was placed last, in window coordinates.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Restored from the editor state (`LazilyResolvedWebviewEditorInput`): `$deserializeWebviewPanel` waits for
     /// the editor to show and a serializer of its view type.
     revive: bool,
@@ -256,12 +262,17 @@ impl Workbench {
 
     /// The box the webview of the first matching panel is placed over.
     pub(super) fn webview_body(&self, matches: impl Fn(&WebviewPanel) -> bool) -> Div {
-        let view = self.webview_panels.panels.iter().find(|panel| matches(panel)).and_then(|panel| panel.webview.as_ref()).map(Webview::view);
+        let panel = self.webview_panels.panels.iter().find(|panel| matches(panel));
+        let view = panel.and_then(|panel| panel.webview.as_ref()).map(Webview::view);
+        let placed = panel.map(|panel| panel.bounds.clone());
         div().flex_1().min_h_0().child(
             canvas(
                 move |bounds, window, _| {
                     if let Some(view) = &view {
                         webview::place(view, window, bounds);
+                    }
+                    if let Some(placed) = &placed {
+                        placed.set(bounds);
                     }
                 },
                 |_, _, _, _| {},
@@ -525,6 +536,22 @@ impl Workbench {
                     webview.focus();
                 }
             }
+            "did-context-menu" => {
+                // webviewElement.ts: the menu at the press, with the `data-vscode-context` keys and the webview id.
+                let (view_type, origin) = (panel.view_type.clone(), panel.bounds.get().origin);
+                if let Some(webview) = &mut panel.webview {
+                    webview.send("set-context-menu-visible", json!({ "visible": true }));
+                }
+                let mut context = self.key_context(window);
+                let mut arg = data["context"].as_object().cloned().unwrap_or_default();
+                context.extend(arg.iter().map(|(key, value)| (key.clone(), value.clone())));
+                context.insert("webviewId".into(), json!(view_type));
+                arg.insert("webview".into(), json!(view_type));
+                let press = gpui::point(gpui::px(data["clientX"].as_f64().unwrap_or_default() as f32), gpui::px(data["clientY"].as_f64().unwrap_or_default() as f32));
+                let anchor = Bounds::new(origin + press, gpui::Size::default());
+                self.webview_panels.context_menu_panel = Some(event.id.clone());
+                self.show_context_menu(crate::menus::MenuId::WebviewContext, &context, anchor, vec![Value::Object(arg)], window, cx);
+            }
             "fatal-error" => eprintln!("[webview] {}: {}", event.id, data["message"].as_str().unwrap_or_default()),
             _ => {}
         }
@@ -724,6 +751,26 @@ impl Workbench {
         self.webview_panels.panels.iter().find(|panel| panel.path == path)
     }
 
+    /// webview.contribution.ts `overrideCommandForWebview`: Cut, Copy and Paste run from a webview's context menu run in
+    /// its page (`execCommand`); keys pressed in the page reach WebKit's own editing commands.
+    pub(super) fn run_in_context_menu_webview(&mut self, command: &str, args: &[Value]) -> bool {
+        if !args.first().is_some_and(|arg| arg.get("webview").is_some()) {
+            return false;
+        }
+        let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
+        let Some(webview) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut()) else { return false };
+        webview.send("execCommand", json!(command));
+        true
+    }
+
+    /// `onDidHideContextMenu`: the page drops its `vscode-context-menu-visible` class.
+    pub(super) fn webview_context_menu_hidden(&mut self) {
+        let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return };
+        if let Some(webview) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut()) {
+            webview.send("set-context-menu-visible", json!({ "visible": false }));
+        }
+    }
+
     pub(super) fn webview_panel_mut(&mut self, handle: &str) -> Option<&mut WebviewPanel> {
         self.webview_panels.panels.iter_mut().find(|panel| panel.handle == handle)
     }
@@ -762,6 +809,7 @@ impl WebviewPanel {
             find_visible: false,
             find_focused: false,
             focused: false,
+            bounds: Rc::default(),
             revive: false,
         }
     }
@@ -891,6 +939,38 @@ mod tests {
         request("$disposeWebview", vec![json!("h1")], cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.is_empty()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// webviewElement.ts `did-context-menu`: `MenuId.WebviewContext` in the press's `data-vscode-context` keys and
+    /// `webviewId`, its commands given that context and `webview`; Cut, Copy and Paste unless
+    /// `preventDefaultContextMenuItems` (webview.contribution.ts).
+    #[gpui::test]
+    fn a_webview_right_click_shows_the_webview_context_menu(cx: &mut gpui::TestAppContext) {
+        use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let init = json!({ "title": "Preview", "panelOptions": {}, "webviewOptions": {} });
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })], window, cx));
+            let entry = Entry::Command { id: "port.item".into(), precondition: None, toggled: None, alt: None };
+            let when = crate::contextkey::Expr::deserialize("webviewId == 'preview' && portItem");
+            workbench.menus.push(MenuItem { menu: MenuId::WebviewContext, entry, title: "Port Item".into(), group: "navigation".into(), order: 0., when });
+        });
+        let right_click = |context: Value, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                let data = json!({ "clientX": 10, "clientY": 20, "context": context });
+                workbench.handle_webview_event(WebviewEvent { id: "h1".into(), channel: "did-context-menu".into(), data, read: None }, window, cx);
+                let menu = workbench.context_menu.as_ref().expect("the webview context menu shows");
+                let titles: Vec<String> = menu.levels[0].actions.iter().filter_map(|action| match action { MenuAction::Command { title, .. } => Some(title.clone()), _ => None }).collect();
+                (titles, menu.args.clone())
+            })
+        };
+        assert_eq!(right_click(json!({}), cx).0, ["Cut", "Copy", "Paste"]);
+        let (titles, args) = right_click(json!({ "portItem": true, "preventDefaultContextMenuItems": true }), cx);
+        assert_eq!(titles, ["Port Item"]);
+        assert_eq!(args, [json!({ "portItem": true, "preventDefaultContextMenuItems": true, "webview": "preview" })]);
     }
 
     #[gpui::test]

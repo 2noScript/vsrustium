@@ -266,6 +266,7 @@ impl Workbench {
     /// `hideContextView`: focus goes back to where it was if the menu still has it.
     pub(super) fn hide_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.take() else { return };
+        self.webview_context_menu_hidden();
         if menu.focus.is_focused(window) {
             match &menu.focus_to_return {
                 Some(focus) => window.focus(focus, cx),

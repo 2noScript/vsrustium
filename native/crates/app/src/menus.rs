@@ -172,6 +172,8 @@ pub enum MenuId {
     ExtensionContext,
     ViewItemContext,
     EditorContent,
+    /// `MenuId.WebviewContext`: a webview's context menu.
+    WebviewContext,
     /// suggest.ts `suggestWidgetStatusbarMenu`.
     SuggestWidgetStatusBar,
     TerminalEditorInstanceContext,
@@ -487,6 +489,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EditorContext, None, "editor.action.clipboardCutAction", "Cut", "9_cutcopypaste", 1., Some("!editorReadonly"), None),
     (MenuId::EditorContext, None, "editor.action.clipboardCopyAction", "Copy", "9_cutcopypaste", 2., None, None),
     (MenuId::EditorContext, None, "editor.action.clipboardPasteAction", "Paste", "9_cutcopypaste", 4., Some("!editorReadonly"), None),
+    // webview.contribution.ts.
+    (MenuId::WebviewContext, None, "editor.action.clipboardCutAction", "Cut", "5_cutcopypaste", 1., Some("!preventDefaultContextMenuItems"), None),
+    (MenuId::WebviewContext, None, "editor.action.clipboardCopyAction", "Copy", "5_cutcopypaste", 2., Some("!preventDefaultContextMenuItems"), None),
+    (MenuId::WebviewContext, None, "editor.action.clipboardPasteAction", "Paste", "5_cutcopypaste", 3., Some("!preventDefaultContextMenuItems"), None),
     // debugEditorActions.ts `OpenDisassemblyViewAction`.
     (MenuId::EditorContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "debug", 5., Some("inDebugMode && !panelFocus && debugState == 'stopped' && editorTextFocus && disassembleRequestSupported && languageSupportsDisassembleRequest"), Some("focusedStackFrameHasInstructionReference")),
     (MenuId::EditorContext, None, "workbench.action.showCommands", "Command Palette...", "z_commands", 1., Some("!editorSimpleInput"), None),
@@ -1058,6 +1064,7 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("file/share", MenuId::MenubarShare),
     ("menuBar/edit/copy", MenuId::MenubarCopy),
     ("editor/content", MenuId::EditorContent),
+    ("webview/context", MenuId::WebviewContext),
     ("comments/commentThread/title", MenuId::CommentThreadTitle),
     ("comments/commentThread/context", MenuId::CommentThreadActions),
     ("comments/commentThread/additionalActions", MenuId::CommentThreadAdditionalActions),

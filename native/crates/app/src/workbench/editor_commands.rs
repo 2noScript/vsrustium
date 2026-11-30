@@ -295,8 +295,18 @@ impl Workbench {
         });
         self.commands.register("cursorUndo", |workbench, _, _, cx| workbench.run_cursor_undo(false, cx));
         self.commands.register("cursorRedo", |workbench, _, _, cx| workbench.run_cursor_undo(true, cx));
-        self.commands.register("editor.action.clipboardCopyAction", |workbench, _, window, cx| workbench.copy_to_clipboard(false, window, cx));
-        self.commands.register("editor.action.clipboardCutAction", |workbench, _, window, cx| workbench.copy_to_clipboard(true, window, cx));
+        self.commands.register("editor.action.clipboardCopyAction", |workbench, args, window, cx| {
+            if workbench.run_in_context_menu_webview("copy", &args) {
+                return Outcome::done();
+            }
+            workbench.copy_to_clipboard(false, window, cx)
+        });
+        self.commands.register("editor.action.clipboardCutAction", |workbench, args, window, cx| {
+            if workbench.run_in_context_menu_webview("cut", &args) {
+                return Outcome::done();
+            }
+            workbench.copy_to_clipboard(true, window, cx)
+        });
         self.commands.register("editor.action.jumpToBracket", |workbench, _, _, cx| {
             let languages = &workbench.languages;
             let Some(editor) = workbench.editors.active_mut() else { return Outcome::done() };
@@ -364,7 +374,10 @@ impl Workbench {
             workbench.copy_editor_text(true, cx);
             Outcome::done()
         });
-        self.commands.register("editor.action.clipboardPasteAction", |workbench, _, window, cx| {
+        self.commands.register("editor.action.clipboardPasteAction", |workbench, args, window, cx| {
+            if workbench.run_in_context_menu_webview("paste", &args) {
+                return Outcome::done();
+            }
             if !workbench.editor_focus.is_focused(window) {
                 return workbench.input_text_command("editor.action.clipboardPasteAction", window, cx).unwrap_or(Outcome::done());
             }
