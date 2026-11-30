@@ -69,6 +69,10 @@ impl Workbench {
         if self.is_user_keybindings(editor) {
             actions.push(FloatingAction { command: DEFINE_KEYBINDING_COMMAND.into(), title: "Define Keybinding".into(), enabled: true });
         }
+        // The editor draws this every frame; most windows have no EditorContent item to evaluate a context for.
+        if !self.menus.iter().any(|item| item.menu == MenuId::EditorContent) {
+            return actions;
+        }
         for action in menu_actions(&self.menus, MenuId::EditorContent, &self.key_context(window)) {
             if let MenuAction::Command { id, title, enabled, .. } = action {
                 actions.push(FloatingAction { command: id, title, enabled });
