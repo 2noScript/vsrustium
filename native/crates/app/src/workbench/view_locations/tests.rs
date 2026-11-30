@@ -434,6 +434,19 @@ fn a_dropped_composite_takes_the_drop_index_and_reorders_its_own_bar(cx: &mut Te
     assert_eq!(restarted.read_with(window_cx, |workbench, _| workbench.activity_bar_containers()[0].0), SCM_CONTAINER);
 }
 
+/// An activity item drags as the browser's image of its element: its icon, not its title.
+#[gpui::test]
+fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (_, cx) = open(profile, cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert_eq!(cx.debug_bounds("dragged-composite-icon").map(|bounds| bounds.size), Some(gpui::size(gpui::px(36.), gpui::px(36.))));
+}
+
 /// extensions.contribution.ts and testing.contribution.ts register their containers without a fixed location: Move
 /// To takes them to the panel and the secondary side bar, where their open commands show them.
 #[gpui::test]

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, Pixels, Point, Stateful, StatefulInteractiveElement, Window};
+use gpui::{AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -354,10 +354,17 @@ impl Workbench {
 
     /// An activity bar item with its context menu and its drag as a `composite`, which the panel and the secondary
     /// side bar take.
-    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, id: &'static str, title: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let dragged = DraggedComposite { id: composite_container(id), label: title.into(), foreground: self.color("modernActivityBarItem.activeForeground"), background: self.color("modernActivityBar.background") };
+    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, id: &'static str, title: &'static str, icon: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
+        let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
         let item = self.with_composite_menu(item, "activity", id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
         self.with_composite_drop(item, "activity", id, Part::SideBar, cx)
+    }
+
+    /// shortcut: the drag image draws the codicon, not a product icon theme's glyph; take `styled_icon`'s lookup when a
+    /// product icon theme's drag matters.
+    pub(super) fn codicon_svg(&self, name: &str) -> SharedString {
+        crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(name)).to_string_lossy().into_owned().into()
     }
 
     /// compositeBarActions.ts `onDrop` on an item: the composite goes before it when the pointer is in the item's first

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder, px, svg,
 };
 use serde_json::json;
 
@@ -97,17 +97,23 @@ type GlobalAction = (&'static str, &'static str, &'static str, bool);
 /// The title width, the tabs, the active view and whether it has a filter box.
 type TabLayoutKey = (Pixels, Vec<&'static str>, Option<&'static str>, bool);
 
-/// A composite bar tab being dragged (`CompositeDragAndDropData` of type `composite`), drawn as its label.
+/// A composite bar item being dragged (`CompositeDragAndDropData` of type `composite`), drawn as the browser's drag
+/// image of its element: an activity item's icon, a tab's label.
 #[derive(Clone)]
 pub(super) struct DraggedComposite {
     pub id: &'static str,
     pub label: SharedString,
+    /// The SVG of an activity item's icon.
+    pub icon: Option<SharedString>,
     pub foreground: Rgba,
     pub background: Rgba,
 }
 
 impl Render for DraggedComposite {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(icon) = &self.icon {
+            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(svg().external_path(icon.clone()).size(px(24.)).text_color(self.foreground));
+        }
         div().h(px(TITLE_HEIGHT)).px(px(16.)).flex().items_center().text_size(px(13.)).text_color(self.foreground).bg(self.background).opacity(0.8).child(self.label.clone())
     }
 }
@@ -570,7 +576,7 @@ impl Workbench {
     fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, background: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
-        let dragged = DraggedComposite { id, label: view.title.into(), foreground, background: self.color(background) };
+        let dragged = DraggedComposite { id, label: view.title.into(), icon: None, foreground, background: self.color(background) };
         let badge = self.painted_tab_badge(view).map(|badge| {
             let count = badge.number;
             let text = count.to_string();
