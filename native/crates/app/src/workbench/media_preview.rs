@@ -631,6 +631,25 @@ mod tests {
         assert_eq!(tabs, [("file".to_owned(), image), ("file".to_owned(), text)]);
     }
 
+    /// editorGroupView.ts `replaceEditors` closes the text editor an image preview replaces, as Reopen as Preview does.
+    #[gpui::test]
+    fn reopening_as_text_and_back_keeps_one_tab(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png");
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(image.clone(), true, window, cx));
+        cx.run_until_parked();
+        let schemes = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.document().scheme.clone()).collect::<Vec<_>>());
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("imagePreview.reopenAsText", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(schemes(cx), ["file"]);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("imagePreview.reopenAsPreview", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(schemes(cx), [WEBVIEW_PANEL_SCHEME]);
+    }
+
     /// mediaPreview.contribution.ts registers without `singlePerResource`: opening an image previewed in another
     /// group gives the active group a preview of its own.
     #[gpui::test]

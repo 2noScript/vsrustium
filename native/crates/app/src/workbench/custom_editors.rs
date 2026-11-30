@@ -413,8 +413,8 @@ impl Workbench {
         }
     }
 
-    /// `group.replaceEditors`: a text model's editor stays and gains or loses its webview; a custom document's or a
-    /// saved notebook's editor closes first and the replacement takes its place, pinned (editorGroupView.ts
+    /// `group.replaceEditors`: a text model's editor stays and gains or loses a custom text editor's webview; a custom
+    /// document's, a saved notebook's or a clean text editor reopened in a tab of its own closes first and the replacement takes its place, pinned (editorGroupView.ts
     /// `replaceEditors`).
     pub(super) fn reopen_with(&mut self, resource: &Value, current: &str, editor_id: &str, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         // binaryFileEditor.ts `openInternal`: the text editor picked for a binary file opens it as text.
@@ -429,9 +429,14 @@ impl Workbench {
             return Outcome::done();
         }
         let notebook_dirty = self.active_notebook_editor().and_then(|editor| self.host.notebooks.model(&editor.notebook)).is_some_and(|model| model.dirty);
-        let replaced = |scheme: &str| scheme == WEBVIEW_PANEL_SCHEME || (scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME && !notebook_dirty);
+        let own_tab = media_kind(editor_id).is_some() || self.is_notebook_type(editor_id) || self.webview_panels.custom_editors.providers.get(editor_id).is_some_and(|provider| !provider.text);
+        let replaced = |editor: &OpenEditor| match editor.document().scheme.as_str() {
+            WEBVIEW_PANEL_SCHEME => true,
+            crate::notebook::NOTEBOOK_EDITOR_SCHEME => !notebook_dirty,
+            _ => own_tab && !editor.is_dirty(),
+        };
         let group = self.editors.id;
-        let replaced_at = self.editors.active_index().filter(|&index| replaced(&self.editors.editors[index].document().scheme));
+        let replaced_at = self.editors.active_index().filter(|&index| replaced(&self.editors.editors[index]));
         if let Some(index) = replaced_at {
             self.editors.close(index);
             self.editors_changed(cx);
