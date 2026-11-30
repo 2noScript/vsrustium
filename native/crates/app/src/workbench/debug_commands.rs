@@ -35,6 +35,14 @@ impl Workbench {
             let config = args.into_iter().next().unwrap_or_default();
             Outcome::Pending(workbench.start_debugging(None, config, json!({}), DebugTasks::PreLaunch, window, cx))
         });
+        // debugCommands.ts `debug.installAdditionalDebuggers`: the Extensions view searching the debuggers category.
+        self.commands.register("debug.installAdditionalDebuggers", |workbench, args, window, cx| {
+            let search = match args.first().and_then(Value::as_str) {
+                Some(query) => format!("@category:debuggers {query}"),
+                None => "@category:debuggers".to_owned(),
+            };
+            workbench.execute_command("workbench.extensions.search", vec![json!(search)], window, cx)
+        });
         self.commands.register("debug.openView", |workbench, _, _, cx| {
             workbench.show_debug_view(cx);
             Outcome::done()

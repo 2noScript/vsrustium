@@ -95,13 +95,50 @@ fn the_debug_container_more_actions_list_its_view_container_title_items(cx: &mut
         } }),
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_views_submenu("debug", gpui::point(gpui::px(100.), gpui::px(10.)), window, cx));
+    workbench.update(cx, |workbench, cx| workbench.show_debug_view(cx));
     cx.run_until_parked();
-    let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].actions.clone());
+    let more = cx.debug_bounds("debug-more").expect("the title shows its \"...\"");
+    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    // sidebarPart.ts `getTitleAreaDropDownAnchorAlignment`: below the button, left aligned in a left side bar.
+    let origin = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].origin);
+    assert_eq!(origin, more.bottom_left());
+    let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().unwrap().levels[0].actions.clone());
     let commands: Vec<&str> = menu.iter().filter_map(|action| match action {
         MenuAction::Command { id, .. } => Some(id.as_str()),
         _ => None,
     }).collect();
     assert!(commands.contains(&"c.more"), "{menu:?}");
     assert!(!commands.contains(&"c.explorer"), "{menu:?}");
+}
+
+/// modernUI padding.css and debugViewlet.css: beside the launch picker the title label takes `flex: 1` and the actions
+/// `flex: 2`, and only the picker shrinks, so a narrow side bar cuts the configuration name before the title.
+#[gpui::test]
+fn the_launch_picker_shrinks_before_the_run_and_debug_title(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-launch-picker-{}", std::process::id()));
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let name = "Launch a configuration whose name is wider than the side bar";
+    std::fs::write(folder.join(".vscode/launch.json"), json!({ "configurations": [{ "name": name, "type": "node", "request": "launch" }] }).to_string()).unwrap();
+    let workspace = config::workspace::Workspace::folder(folder.clone());
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
+        workbench.debug.selected = Some((Some(folder.clone()), name.into()));
+        workbench
+    });
+    workbench.update(cx, |workbench, cx| workbench.show_debug_view(cx));
+    cx.run_until_parked();
+    let label = cx.debug_bounds("side-bar-title-label").expect("the title shows its label");
+    let actions = cx.debug_bounds("debug-title-actions").expect("the title shows the launch picker");
+    let picker = cx.debug_bounds("start-debug-action-item").unwrap();
+    // The label's 8px padding-left sits outside its share.
+    assert_eq!((f32::from(label.size.width) - 8.) * 2., f32::from(actions.size.width), "label {label:?}, actions {actions:?}");
+    assert!(picker.right() <= actions.right(), "picker {picker:?} overflows actions {actions:?}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

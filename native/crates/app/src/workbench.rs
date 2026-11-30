@@ -522,6 +522,8 @@ pub struct Workbench {
     pub(crate) context_menu: Option<context_menu::ContextMenu>,
     /// The activity bar's Manage button, the anchor of its menu.
     manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Each view container title's `...`, the anchor of its menu.
+    container_more_bounds: Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     context_menus_shown: usize,
     pub(crate) notifications: notifications_view::NotificationsUi,
     /// Extension status bar entries, in statusbarModel.ts order.
@@ -890,6 +892,7 @@ impl Workbench {
             menus: crate::menus::workbench_menus(),
             context_menu: None,
             manage_bounds: Rc::default(),
+            container_more_bounds: Rc::default(),
             context_menus_shown: 0,
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
@@ -1984,11 +1987,13 @@ impl Workbench {
     }
 
     /// The composite title bar: the view's name and its actions.
-    fn side_bar_title(&self, container: &str, name: &'static str) -> Div {
-        self.side_bar_title_text(crate::nls::localize_in(container, name).into_owned())
+    fn side_bar_title_text(&self, name: String) -> Div {
+        self.side_bar_title_shared(name, false)
     }
 
-    fn side_bar_title_text(&self, name: String) -> Div {
+    /// modernUI padding.css `.title-label`: beside the launch picker (`has-start-debug-action-item`) the label takes
+    /// `flex: 1` of the title against the actions' `flex: 2`.
+    fn side_bar_title_shared(&self, name: String, has_start_debug: bool) -> Div {
         // part.css: the side bar's composite progress bar runs along the title's bottom 2px.
         let container = if self.side_bar_view == SideBarView::Extensions { Some(extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
         div()
@@ -2004,7 +2009,7 @@ impl Workbench {
             // label and actions (part.css), so nothing in the title moves when a theme defines it.
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(border)))
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
-            .child(div().self_start().min_w_0().truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
+            .child(div().debug_selector(|| "side-bar-title-label".into()).self_start().min_w_0().when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.))).truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
     }
 
     /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo

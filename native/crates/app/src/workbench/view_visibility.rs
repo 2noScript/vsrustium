@@ -148,22 +148,26 @@ impl Workbench {
 
     /// The container title's "..." (`MenuId.ViewContainerTitle`): the Views submenu.
     pub(super) fn view_container_more_actions(&self, container: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tracked = self.container_more_bounds.clone();
         self.icon("ellipsis", 22., 16., self.foreground_or("icon.foreground"))
             .id(gpui::SharedString::from(format!("{container}-more")))
+            .debug_selector(move || format!("{container}-more"))
+            .relative()
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window: &mut Window, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window: &mut Window, cx| {
                 cx.stop_propagation();
-                workbench.show_views_submenu(container, event.position, window, cx);
+                workbench.show_views_submenu(container, window, cx);
             }))
             // Enter and Space on the focused item: gpui's keyboard click.
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if event.is_keyboard() {
-                    workbench.show_views_submenu(container, event.position(), window, cx);
+                    workbench.show_views_submenu(container, window, cx);
                 }
             }))
+            .child(gpui::canvas(move |bounds, _, _| _ = tracked.borrow_mut().insert(container, bounds), |_, _, _, _| {}).absolute().size_full())
             .child(self.hover_target(gpui::SharedString::from(format!("{container}-more-hover")), super::hover::HoverContent::Text("Views and More Actions...".into()), super::hover::HoverOptions::action_item()))
     }
 
@@ -199,11 +203,18 @@ impl Workbench {
         }
     }
 
-    fn show_views_submenu(&mut self, container: &'static str, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Below the `...`: compositePart.ts `getTitleAreaDropDownAnchorAlignment` right aligns it, sidebarPart.ts left
+    /// aligns it in a side bar on the left.
+    fn show_views_submenu(&mut self, container: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let context = self.view_container_context(container, window);
         let menu_actions = self.view_container_secondary_menu(&context);
         let actions = self.container_secondary_actions(container, menu_actions, Vec::new());
-        self.show_context_menu_actions(actions, &context, gpui::Bounds::new(position, gpui::size(px(0.), px(0.))), Vec::new(), window, cx);
+        let anchor = self.container_more_bounds.borrow()[container];
+        let left_side_bar = self.container_location(self.container_id(container)) == super::layout::Part::SideBar && self.arrangement().side_bar == super::layout::Position::Left;
+        match left_side_bar {
+            true => self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx),
+            false => self.show_dropdown_menu_actions(actions, &context, anchor, Vec::new(), window, cx),
+        }
     }
 }
 
