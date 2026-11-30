@@ -253,6 +253,7 @@ pub struct Profile {
     pub is_default: bool,
     pub tag: Option<String>,
     pub supports_continuous_run: bool,
+    pub has_configuration_handler: bool,
 }
 
 impl Profile {
@@ -265,6 +266,7 @@ impl Profile {
             is_default: value["isDefault"] == true,
             tag: value["tag"].as_str().map(str::to_owned),
             supports_continuous_run: value["supportsContinuousRun"] == true,
+            has_configuration_handler: value["hasConfigurationHandler"] == true,
         }
     }
 
@@ -280,6 +282,9 @@ impl Profile {
         }
         if let Some(supports) = patch["supportsContinuousRun"].as_bool() {
             self.supports_continuous_run = supports;
+        }
+        if let Some(configurable) = patch["hasConfigurationHandler"].as_bool() {
+            self.has_configuration_handler = configurable;
         }
         if patch.get("tag").is_some() {
             self.tag = patch["tag"].as_str().map(str::to_owned);

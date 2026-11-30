@@ -41,6 +41,7 @@ mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
 mod testing_item_menu;
+mod testing_profiles;
 pub(crate) mod testing_service;
 mod testing_view;
 mod define_keybinding;
@@ -717,6 +718,10 @@ impl Render for Workbench {
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
+                // The debug toolbar's items swap to their alt commands while Alt is held.
+                if workbench.debug.state() != crate::debug::session::State::Inactive {
+                    cx.notify();
+                }
                 if let Some(input) = workbench.quick_inputs.current_mut() {
                     input.modifiers_changed(event.modifiers);
                     workbench.flush_quick_input_events(window, cx);
@@ -1332,11 +1337,13 @@ impl Workbench {
             .pl(px(8.))
             .border_1()
             .rounded(px(6.))
-            .bg(self.color("commandCenter.background"))
+            .bg(self.color(if self.command_center_debugging() { "commandCenter.debuggingBackground" } else { "commandCenter.background" }))
             .border_color(self.color(if active { "commandCenter.border" } else { "commandCenter.inactiveBorder" }))
             .text_color(if active { self.color("commandCenter.foreground") } else { foreground })
             .hover(|center| center.bg(self.color("commandCenter.activeBackground")).border_color(self.color("commandCenter.activeBorder")).text_color(self.color("commandCenter.activeForeground")))
             .text_size(px(12.))
+            // `.command-center-center.multiple`: 12px padding on each side, outside the 38vw.
+            .when_some(self.command_center_debug_actions(window, cx), |center, actions| center.w(px(viewport_width * 0.38 + 2. + 24.)).pl(px(12.)).pr(px(12.)).child(actions))
             .child(div().debug_selector(|| "command-center-label".into()).child(self.command_center_label()))
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))

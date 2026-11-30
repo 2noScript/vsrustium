@@ -133,6 +133,7 @@ pub enum MenuId {
     TimelineItemContext,
     /// `MenuId.TestItem`: a test row's inline actions and context menu in the Testing view.
     TestItem,
+    TestProfilesContext,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
@@ -143,6 +144,8 @@ pub enum MenuId {
     DebugHoverContext,
     /// `MenuId.DebugToolBar`: the floating debug toolbar's actions.
     DebugToolBar,
+    /// `MenuId.DebugToolBarStop`: the dropdown beside the debug toolbar's Stop or Disconnect.
+    DebugToolBarStop,
     /// `MenuId.DebugCreateConfiguration`: items appended to the Select Debugger picker.
     DebugCreateConfiguration,
     /// timeline.contribution.ts "Filter Timeline": a toggle per timeline source.
@@ -497,7 +500,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::DebugToolBar, None, "workbench.action.debug.restart", "Restart", "navigation", 60., None, None),
     (MenuId::DebugToolBar, None, "workbench.action.debug.stepBack", "Step Back", "navigation", 50., Some("stepBackSupported"), Some("debugState == 'stopped'")),
     (MenuId::DebugToolBar, None, "workbench.action.debug.reverseContinue", "Reverse", "navigation", 55., Some("stepBackSupported"), Some("debugState == 'stopped'")),
-    // debugViewlet.ts: the Run and Debug container's title. shortcut: the docked toolbar's items (debugToolBar.ts) wait for `debug.toolBarLocation` docked (ledger debug row).
+    (MenuId::DebugToolBar, None, "workbench.action.debug.focusProcess", "Focus Session", "navigation", 100., Some("multiSessionDebug && config.debug.toolBarLocation != 'commandCenter'"), None),
+    (MenuId::DebugToolBarStop, None, "workbench.action.debug.disconnect", "Disconnect", "navigation", 0., Some("!focusedSessionIsAttach && terminateDebuggeeSupported"), None),
+    (MenuId::DebugToolBarStop, None, "workbench.action.debug.stop", "Stop", "navigation", 0., Some("focusedSessionIsAttach && terminateDebuggeeSupported"), None),
+    (MenuId::DebugToolBarStop, None, "workbench.action.debug.disconnectAndSuspend", "Disconnect and Suspend", "navigation", 0., Some("!focusedSessionIsAttach && suspendDebuggeeSupported && terminateDebuggeeSupported || focusedSessionIsAttach && suspendDebuggeeSupported"), None),
+    // debugViewlet.ts: the Run and Debug container's title; `debug_container_actions` adds the docked toolbar's items.
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.start", "Start Debugging", "navigation", 10., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked') && (!config.debug.hideLauncherWhileDebugging || !inDebugMode)"), Some("debugState != 'initializing'")),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.configure", "Open 'launch.json'", "navigation", 20., Some("viewContainer == 'workbench.view.debug' && debugUx != 'simple' && workbenchState != 'empty' && (debugState == 'inactive' || config.debug.toolBarLocation != 'docked')"), Some("debugUx != 'simple'")),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.configure", "Open 'launch.json'", "", 20., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && config.debug.toolBarLocation == 'docked'"), Some("debugUx != 'simple'")),
@@ -1004,6 +1011,7 @@ const API_MENUS: [(&str, MenuId); 60] = [
     ("timeline/title", MenuId::TimelineTitle),
     ("timeline/item/context", MenuId::TimelineItemContext),
     ("testing/item/context", MenuId::TestItem),
+    ("testing/profiles/context", MenuId::TestProfilesContext),
     ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),

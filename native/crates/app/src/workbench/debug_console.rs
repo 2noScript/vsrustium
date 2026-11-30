@@ -319,11 +319,16 @@ impl Workbench {
             return;
         }
         self.debug_console.selected_session = None;
-        let children: Vec<_> = self.debug.sessions.iter().filter(|session| session.parent.as_deref() == Some(session_id)).collect();
-        let child = children.iter().find(|session| session.state(None) == crate::debug::session::State::Stopped).or(children.first());
-        let target = child.map_or(session_id.to_owned(), |session| session.id.clone());
+        let target = self.resolve_child_session(session_id);
         let focus = self.debug.focus_target(Some(&target), None);
         self.set_debug_focus(focus, super::debug_service::Reveal::No, window, cx);
+    }
+
+    /// debugUtils.ts `resolveChildSession`: the session's stopped child, else its first child, else the session.
+    pub(super) fn resolve_child_session(&self, session_id: &str) -> String {
+        let children: Vec<_> = self.debug.sessions.iter().filter(|session| session.parent.as_deref() == Some(session_id)).collect();
+        let child = children.iter().find(|session| session.state(None) == crate::debug::session::State::Stopped).or(children.first());
+        child.map_or(session_id.to_owned(), |session| session.id.clone())
     }
 
     /// repl.ts `clearRepl`: empties the shown console; a cleared inactive session leaves the picker.
