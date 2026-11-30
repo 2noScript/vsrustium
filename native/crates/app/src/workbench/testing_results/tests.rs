@@ -169,3 +169,29 @@ fn an_opened_message_shows_the_first_message_content_item(cx: &mut TestAppContex
     let (command, title, arg) = floating.expect("a floating button");
     assert_eq!((command.as_str(), title.as_str(), arg["$mid"].clone(), arg["message"]["message"].clone(), arg["test"]["item"]["extId"].clone()), ("ext.accept", "Accept", json!(18), json!("first"), json!("c\0f\0c")));
 }
+
+/// listCommands.ts on the focused results tree: the arrows move the focus, Right on an expanded row goes to its
+/// first child, Left collapses and then goes to the parent, Enter selects and opens the focused row.
+#[gpui::test]
+fn the_results_tree_moves_its_focus_with_the_list_commands(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-keys", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add_results(workbench);
+        window.focus(&workbench.testing_view.results_focus.clone(), cx);
+        assert_eq!(workbench.key_context(window).get("listFocus"), Some(&json!(true)));
+        let mut run = |workbench: &mut Workbench, id: &str| {
+            assert!(matches!(workbench.execute_command(id, vec![], window, cx), crate::commands::Outcome::Ready(Ok(_))), "{id}");
+            workbench.testing_view.results_focused.clone().unwrap_or_default()
+        };
+        assert_eq!(run(workbench, "list.focusDown"), "r1/0");
+        assert_eq!(run(workbench, "list.expand"), "r1/0/c\0f\0b/message/0");
+        assert_eq!(run(workbench, "list.focusDown"), "r1/c\0f\0c");
+        assert_eq!(run(workbench, "list.collapse"), "r1/c\0f\0c");
+        assert_eq!(drawn_rows(workbench)[2], "  throws | math +");
+        assert_eq!(run(workbench, "list.collapse"), "r1/0");
+        assert_eq!(run(workbench, "list.focusDown"), "r1/0/c\0f\0b/message/0");
+        run(workbench, "list.select");
+        let message = InspectSubject::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 };
+        assert_eq!((workbench.testing_view.results_selected.as_deref(), workbench.testing_view.results_subject.clone()), (Some("r1/0/c\0f\0b/message/0"), Some(message)));
+    });
+}

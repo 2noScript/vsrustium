@@ -466,6 +466,89 @@ impl Workbench {
         actions
     }
 
+    /// listService.ts keys of the focused results tree: `listFocus` and the focused row's `treeElement*` keys.
+    pub(super) fn testing_results_list_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+        if !self.testing_view.results_focus.is_focused(window) {
+            return;
+        }
+        context.insert("listFocus".into(), json!(true));
+        let rows = self.results_rows();
+        let Some(index) = rows.iter().position(|row| self.testing_view.results_focused.as_ref() == Some(&row.target().id())) else { return };
+        let depths: Vec<usize> = rows.iter().map(|row| row.depth).collect();
+        context.insert("listHasSelectionOrFocus".into(), json!(true));
+        context.insert("treeElementCanCollapse".into(), json!(rows[index].collapsible && !rows[index].collapsed));
+        context.insert("treeElementCanExpand".into(), json!(rows[index].collapsed));
+        context.insert("treeElementHasChild".into(), json!(depths.get(index + 1).is_some_and(|child| *child > depths[index])));
+        context.insert("treeElementHasParent".into(), json!(crate::list_tree::parent(&depths, index).is_some()));
+    }
+
+    /// listCommands.ts on the results tree while it has the focus; false for a command of another list.
+    pub(super) fn testing_results_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.testing_view.results_focus.is_focused(window) {
+            return false;
+        }
+        let rows = self.results_rows();
+        if rows.is_empty() {
+            return true;
+        }
+        let focus = rows.iter().position(|row| self.testing_view.results_focused.as_ref() == Some(&row.target().id()));
+        let depths: Vec<usize> = rows.iter().map(|row| row.depth).collect();
+        let last = rows.len() - 1;
+        let next = match id {
+            "list.focusDown" | "list.focusAnyDown" => focus.map_or(0, |index| (index + 1).min(last)),
+            "list.focusUp" | "list.focusAnyUp" => focus.map_or(last, |index| index.saturating_sub(1)),
+            "list.focusFirst" | "list.focusAnyFirst" => 0,
+            "list.focusLast" | "list.focusAnyLast" => last,
+            "list.focusParent" => {
+                let Some(parent) = focus.and_then(|index| crate::list_tree::parent(&depths, index)) else { return true };
+                parent
+            }
+            // `expand` answers false for an expanded row, which then moves to its first child; `collapse` to the parent.
+            "list.expand" | "list.collapse" | "list.toggleExpand" => {
+                let Some(index) = focus else { return true };
+                let row = &rows[index];
+                let expand = id == "list.expand";
+                match row.collapsible {
+                    true if id == "list.toggleExpand" || row.collapsed == expand => {
+                        self.toggle_results_row(&row.element);
+                        cx.notify();
+                        return true;
+                    }
+                    _ if expand && depths.get(index + 1).is_some_and(|child| *child > depths[index]) => index + 1,
+                    _ if id != "list.collapse" => return true,
+                    _ => {
+                        let Some(parent) = crate::list_tree::parent(&depths, index) else { return true };
+                        parent
+                    }
+                }
+            }
+            "list.select" | "list.selectAndPreserveFocus" => {
+                let Some(index) = focus else { return true };
+                let target = rows[index].target().clone();
+                self.testing_view.results_selected = Some(target.id());
+                self.open_results_element(&target);
+                cx.notify();
+                return true;
+            }
+            "list.clear" => {
+                self.testing_view.results_selected = None;
+                cx.notify();
+                return true;
+            }
+            _ => return true,
+        };
+        self.testing_view.results_focused = Some(rows[next].target().id());
+        cx.notify();
+        true
+    }
+
+    fn toggle_results_row(&mut self, element: &ResultsElement) {
+        let toggled = &mut self.testing_view.results_toggled;
+        if !toggled.remove(&element.id()) {
+            toggled.insert(element.id());
+        }
+    }
+
     /// `onDidOpen`: a message shows itself, a test its first message or else its output, the others nothing.
     fn open_results_element(&mut self, element: &ResultsElement) {
         let subject = match element {
@@ -496,8 +579,17 @@ impl Workbench {
     }
 
     fn results_tree(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let focus = self.testing_view.results_focus.clone();
+        let tree_focused = focus.is_focused(window);
+        let rows = self.results_rows();
+        let selected: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| self.testing_view.results_selected.as_ref() == Some(&row.target().id())).map(|(index, _)| index).collect();
+        let guides = self.tree_guides_in_group("test-results-tree".into(), rows.iter().map(|row| row.depth).collect(), &selected);
+        let inset = self.pane_row_inset();
         let mut tree = div()
             .id("test-results-tree")
+            .group("test-results-tree")
+            .track_focus(&focus)
+            .capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx))
             .flex_1()
             .min_w_0()
             .overflow_y_scroll()
@@ -506,21 +598,20 @@ impl Workbench {
             .text_color(self.color("editor.foreground"))
             .flex()
             .flex_col();
-        let selected = self.testing_view.results_selected.clone();
-        for row in self.results_rows() {
-            let is_selected = selected.as_ref() == Some(&row.target().id());
-            tree = tree.child(self.results_row(row, is_selected, window, cx));
+        for (index, row) in rows.into_iter().enumerate() {
+            let row = self.results_row(row, selected.contains(&index), tree_focused, window, cx);
+            tree = tree.child(div().relative().child(row).children(guides.row(index, inset)));
         }
         tree
     }
 
     /// `TestRunElementRenderer.doRenderInner`: twistie, state icon, label with its description, and the primary
     /// actions while hovered (testing.css `.testing-stdtree-container`).
-    fn results_row(&self, row: ResultsRow, selected: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn results_row(&self, row: ResultsRow, selected: bool, tree_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (label, description, state) = self.results_row_label(&row);
         let twistie_color = self.foreground_or("icon.foreground");
-        let hover = self.color("list.hoverBackground");
         let id = row.target().id();
+        let is_focus = self.testing_view.results_focused.as_ref() == Some(&id);
         let mut label_box = div().flex_1().min_w_0().flex().items_baseline().overflow_hidden().whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(label));
         if let Some(description) = description.filter(|description| !description.is_empty()) {
             label_box = label_box.child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().ml(px(6.5)).text_size(px(11.7)).opacity(0.7).child(description));
@@ -530,22 +621,26 @@ impl Workbench {
         for action in primary {
             actions = actions.child(self.results_action_button(action, cx));
         }
-        let (toggle, open, menu) = (row.element.id(), row.target().clone(), row.element.clone());
+        let (toggle, open, menu, right_clicked) = (row.element.clone(), row.target().clone(), row.element.clone(), id.clone());
         let collapsible = row.collapsible;
-        div()
+        let element = div()
             .id(gpui::SharedString::from(format!("results-row:{id}")))
             .group("results-row")
             .h(px(ROW_HEIGHT))
             .flex_none()
-            .pl(px(8. * row.depth as f32 + 4.))
+            .mx(px(self.pane_row_inset()))
+            .rounded(px(4.))
+            // abstractTree.ts `DefaultIndent` (8px) plus the twistie's translateX(3px) (tree.css).
+            .pl(px(self.tree_indent() * row.depth as f32 + 11.))
             .flex()
             .items_center()
-            .cursor_pointer()
-            .hover(move |row| row.bg(hover))
-            .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
+            .cursor_pointer();
+        // tree.css `.monaco-tl-twistie`: 16px and `padding-right: 6px` less the 3px shift.
+        let twistie = div().w(px(19.)).flex_none();
+        self.list_row_selection(element, selected, is_focus, tree_focused)
             .child(match row.collapsible {
-                true => self.icon(if row.collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., twistie_color),
-                false => div().w(px(16.)).flex_none(),
+                true => twistie.child(self.icon(if row.collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., twistie_color)),
+                false => twistie,
             })
             .child(match state {
                 Some(state) => {
@@ -558,13 +653,15 @@ impl Workbench {
             .child(actions)
             .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                 workbench.testing_view.results_selected = Some(open.id());
-                if collapsible && !workbench.testing_view.results_toggled.remove(&toggle) {
-                    workbench.testing_view.results_toggled.insert(toggle.clone());
+                workbench.testing_view.results_focused = Some(open.id());
+                if collapsible {
+                    workbench.toggle_results_row(&toggle);
                 }
                 workbench.open_results_element(&open);
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                workbench.testing_view.results_focused = Some(right_clicked.clone());
                 workbench.show_results_menu(&menu, event.position, window, cx);
             }))
     }

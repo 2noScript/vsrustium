@@ -30,11 +30,13 @@ pub struct TestingView {
     /// Rows the user collapsed; others below the roots start collapsed until expanded (`expanded`).
     pub collapsed: HashSet<String>,
     pub expanded: HashSet<String>,
-    /// The Test Results view: the opened subject, the selected row and the rows flipped from their default
-    /// collapse state.
+    /// The Test Results view: the opened subject, the selected and the focused row, the rows flipped from their
+    /// default collapse state and the tree's focus.
     pub results_subject: Option<super::testing_results::InspectSubject>,
     pub results_selected: Option<String>,
+    pub results_focused: Option<String>,
     pub results_toggled: HashSet<String>,
+    pub results_focus: gpui::FocusHandle,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Where the run and the debug group dropdowns' chevrons last painted.
@@ -59,7 +61,9 @@ impl TestingView {
             expanded: HashSet::new(),
             results_subject: None,
             results_selected: None,
+            results_focused: None,
             results_toggled: HashSet::new(),
+            results_focus: cx.focus_handle(),
             continuous_dropdown_bounds: Default::default(),
             run_dropdown_bounds: Default::default(),
             debug_dropdown_bounds: Default::default(),
@@ -248,7 +252,8 @@ impl Workbench {
     pub(super) fn show_test_results_on_start(&mut self, run: &str, cx: &mut Context<Self>) {
         // testResultsTree.ts `attachToResults`: a new run reveals its first task.
         self.testing_view.results_subject = Some(super::testing_results::InspectSubject::Task { result: run.to_owned(), task: 0 });
-        self.testing_view.results_selected = None;
+        self.testing_view.results_selected = Some(format!("{run}/0"));
+        self.testing_view.results_focused = Some(format!("{run}/0"));
         if self.setting("testing.automaticallyOpenTestResults") == "openOnTestStart" {
             self.open_panel_view(TEST_RESULTS_VIEW_ID, cx);
         }

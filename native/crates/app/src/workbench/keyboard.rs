@@ -619,6 +619,7 @@ impl Workbench {
         self.scm_key_context(window, &mut context);
         self.debug_context(window, &mut context);
         self.testing_service_context(&mut context);
+        self.testing_results_list_context(window, &mut context);
         self.testing_continuous_context(&mut context);
         self.keybindings_editor_context(window, &mut context);
         self.settings_editor_context(window, &mut context);
