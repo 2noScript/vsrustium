@@ -46,22 +46,6 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 - macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
 - Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`, glibc 2.39 or newer: Ubuntu 24.04, Debian 13). A preview: no webviews, secrets kept in memory only, no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
 
-## Build
-
-Needs macOS on Apple silicon, Rust (stable), [Bun](https://bun.sh) and Node. On Linux the same steps run after the system packages of [.github/workflows/linux.yml](.github/workflows/linux.yml), which also packages the archive.
-
-```sh
-git clone https://github.com/rokartur/vsrustium && cd vsrustium
-git clone --branch 1.147.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install)   # the extension host's and built-in extensions' packages
-(cd upstream && npx -y pnpm@12.16.0 run compile)   # the built-in extensions' out/, which the app runs
-port/tools/fetch-builtin-extensions          # js-debug and its companions from Open VSX
-bun port/tools/build-exthost                 # the extension host bundle, out-exthost/
-cd native && cargo run --release -p app -- <folder>
-```
-
-`VSCODE_SRC` points the build and the tools at another VS Code checkout than `upstream/`; `VSCODE_GPUI_EXTENSIONS` at another compiled copy of the built-in extensions. The checks and `port/tools/package-app` (the signed `VSRustium.app`, its update zip and feed entry; header of the script for its options) take the built-in extensions, the test extensions and the Info.plist document types from a compiled reference checkout of the same tag, `REF` (default `~/Developer/vscode-ref`, with `pnpm run compile` and `pnpm run electron` run in it).
-
 ## License
 
 [MIT](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose notice it keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
