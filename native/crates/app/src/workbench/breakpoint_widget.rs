@@ -9,6 +9,7 @@ use super::Workbench;
 use super::input_box_view::{InputId, InputLook};
 use crate::commands::Outcome;
 use crate::debug::{Breakpoint, BreakpointData, DebugModel};
+use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{OpenEditor, Position};
 use crate::input_box::InputBox;
 use crate::menus::MenuAction;
@@ -346,6 +347,51 @@ impl Workbench {
         let (_, is_top, _) = self.stack_frames_in(editor).into_iter().find(|(line, ..)| *line == index as u32 + 1)?;
         let color = if is_top { "editor.stackFrameHighlightBackground" } else { "editor.focusedStackFrameHighlightBackground" };
         Some(div().absolute().inset_0().bg(self.color(color)))
+    }
+
+    /// `makeStackFrameColumnDecoration` in every editor, run on every render: `\uEB8B` before each stopped thread's
+    /// top frame's column past 1, `width: 0.9em` of the 16px codicon plus `margin-right: 4px` wide, or no room with
+    /// nothing but whitespace before it (`.start-of-line` is absolute).
+    pub(super) fn sync_stack_frame_columns(&mut self) {
+        let char_width = self.editors.viewport.char_width;
+        let wanted: Vec<Vec<InjectedText>> = self.editors.editors.iter().chain(&self.editors.models).map(|editor| self.stack_frame_columns(editor, char_width)).collect();
+        for (editor, injections) in self.editors.editors.iter_mut().chain(&mut self.editors.models).zip(wanted) {
+            let current = editor.injected_text.iter().filter(|injection| injection.owner == InjectionOwner::StackFrameColumn);
+            if !current.eq(injections.iter()) {
+                editor.set_injected_text(InjectionOwner::StackFrameColumn, injections);
+            }
+        }
+    }
+
+    fn stack_frame_columns(&self, editor: &OpenEditor, char_width: f32) -> Vec<InjectedText> {
+        let document = editor.document();
+        if document.scheme != "file" {
+            return Vec::new();
+        }
+        let path = document.path.to_string_lossy();
+        let mut injections = Vec::new();
+        for thread in self.debug.sessions.iter().flat_map(|session| &session.threads).filter(|thread| thread.stopped) {
+            let Some(top) = thread.frames.first().filter(|frame| frame.column > 1 && frame.path() == Some(&*path)) else { continue };
+            // An adapter's line out of the model (callStackEditorContribution.ts warns and skips it).
+            let Some((index, line)) = (top.line as usize).checked_sub(1).and_then(|index| Some((index, document.lines.get(index)?))) else { continue };
+            let column = (top.column as usize - 1).min(line.chars().count());
+            let position = Position::new(index, column);
+            // `getLineFirstNonWhitespaceColumn() >= startColumn`.
+            let start_of_line = line.chars().take(column).all(|c| c == ' ' || c == '\t');
+            let columns = if start_of_line { 0. } else { (0.9 * 16. + 4.) / char_width };
+            if !injections.iter().any(|injection: &InjectedText| injection.position == position) {
+                injections.push(InjectedText { position, columns, content: "\u{EB8B}".into(), wrap: WrapWidth::Fixed, owner: InjectionOwner::StackFrameColumn, id: usize::from(start_of_line), at_range_start: true });
+            }
+        }
+        injections.sort_by_key(|injection| injection.position);
+        injections
+    }
+
+    /// `.debug-top-stack-frame-column`: the codicon 1px up, or `.start-of-line` 17px left of the column, centered.
+    pub(super) fn stack_frame_column_element(&self, start_of_line: bool, left: f32, line_height: f32) -> AnyElement {
+        let icon = self.icon("debug-stackframe", 16., 16., self.color("editor.foreground"));
+        let (left, top) = if start_of_line { (left - 17., 0.) } else { (left, -1.) };
+        div().absolute().top(px(top)).left(px(left)).h(px(line_height)).flex().items_center().child(icon).into_any_element()
     }
 
     /// breakpointEditorContribution.ts `onEditorMouseDown` on the glyph margin: Shift toggles enablement, a click
@@ -689,6 +735,54 @@ mod tests {
         assert!(cx.debug_bounds("codicon-debug-stackframe").is_some(), "the frame's glyph");
         assert!(cx.debug_bounds("codicon-debug-stackframe-dot").is_some(), "the breakpoint's dot over it");
         assert!(cx.debug_bounds("codicon-circle-filled").is_none(), "no breakpoint circle");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// callStackEditorContribution.ts `makeStackFrameColumnDecoration`: a top frame past column 1 injects the arrow
+    /// before its column, 18.4px wide after code; after only whitespace it takes no room.
+    #[gpui::test]
+    fn a_top_frame_past_column_1_injects_the_column_arrow(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.js");
+        std::fs::write(&file, "let a = f();\n  g();\n").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let stop_at = |line: u32, column: u32, workbench: &mut Workbench| {
+            let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+            session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+            let thread = session.thread_mut(1).unwrap();
+            thread.stopped = true;
+            thread.frames = vec![crate::debug::session::StackFrame { id: 3, source: json!({ "path": file.to_string_lossy() }), line, column, ..Default::default() }];
+            workbench.debug.sessions = vec![session];
+        };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(file.clone(), true, window, cx);
+            stop_at(1, 9, workbench);
+        });
+        cx.run_until_parked();
+        let injected = |workbench: &Workbench| workbench.editors.active().unwrap().injected_text.iter().map(|injection| (injection.position.line, injection.position.column, injection.columns * workbench.editors.viewport.char_width)).collect::<Vec<_>>();
+        let first = workbench.read_with(cx, |workbench, _| injected(workbench));
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].0, first[0].1), (0, 8));
+        assert!((first[0].2 - 18.4).abs() < 0.01, "{first:?}");
+        assert!(cx.debug_bounds("codicon-debug-stackframe").is_some(), "the arrow draws");
+
+        workbench.update(cx, |workbench, cx| {
+            stop_at(2, 3, workbench);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| injected(workbench)), [(1, 2, 0.)]);
+
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.sessions.clear();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| injected(workbench)).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

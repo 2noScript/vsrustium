@@ -623,6 +623,7 @@ impl Render for Workbench {
         self.follow_marker_navigation_cursor();
         self.follow_references_peek_editor();
         self.follow_hierarchy_peek_editor(window, cx);
+        self.sync_stack_frame_columns();
         // The floating widgets sit on the rows of each file's diff, recomputed after an edit.
         self.update_multi_diff_editor();
         self.append_multi_diff_layout_logs();

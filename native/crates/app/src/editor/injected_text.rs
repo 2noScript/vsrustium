@@ -19,6 +19,8 @@ pub enum InjectionOwner {
     InlineProgress,
     /// A debug inline value after its line (debugEditorContribution.ts `createInlineValueDecoration`).
     DebugInlineValue,
+    /// The arrow before a top stack frame's column (callStackEditorContribution.ts `makeStackFrameColumnDecoration`).
+    StackFrameColumn,
 }
 
 impl InjectionOwner {
@@ -30,7 +32,7 @@ impl InjectionOwner {
             InjectionOwner::InlayHint => CursorStops::Right,
             // A debug inline value's `InjectedTextCursorStops.None` sits at the line's end, where Left is the one stop.
             InjectionOwner::GhostText | InjectionOwner::DecorationContent | InjectionOwner::DebugInlineValue => CursorStops::Left,
-            InjectionOwner::Color | InjectionOwner::InlineProgress => CursorStops::Both,
+            InjectionOwner::Color | InjectionOwner::InlineProgress | InjectionOwner::StackFrameColumn => CursorStops::Both,
         }
     }
 }
