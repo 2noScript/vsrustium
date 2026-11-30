@@ -129,6 +129,7 @@ pub enum MenuId {
     TimelineItemContext,
     /// `MenuId.TestItem`: a test row's inline actions and context menu in the Testing view.
     TestItem,
+    TestProfilesContext,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
@@ -967,7 +968,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 58] = [
+const API_MENUS: [(&str, MenuId); 59] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -998,6 +999,7 @@ const API_MENUS: [(&str, MenuId); 58] = [
     ("timeline/title", MenuId::TimelineTitle),
     ("timeline/item/context", MenuId::TimelineItemContext),
     ("testing/item/context", MenuId::TestItem),
+    ("testing/profiles/context", MenuId::TestProfilesContext),
     ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),

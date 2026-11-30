@@ -109,7 +109,10 @@ impl Workbench {
                 }
             }
             "$publishTestRunProfile" => {
-                let profile = Profile::from_value(&arg(0));
+                let mut profile = Profile::from_value(&arg(0));
+                if let Some(is_default) = super::testing_profiles::stored_profile_default(&self.workspace_storage.lock().unwrap(), &profile) {
+                    profile.is_default = is_default;
+                }
                 if testing.controllers.contains_key(&profile.controller_id) {
                     testing.profiles.retain(|existing| (existing.controller_id.as_str(), existing.profile_id) != (profile.controller_id.as_str(), profile.profile_id));
                     testing.profiles.push(profile);
@@ -120,6 +123,9 @@ impl Workbench {
                 let (controller, id) = (text(0), arg(1).as_i64());
                 if let Some(profile) = testing.profiles.iter_mut().find(|profile| profile.controller_id == controller && Some(profile.profile_id) == id) {
                     profile.update(&arg(2));
+                    if arg(2)["isDefault"].is_boolean() {
+                        super::testing_profiles::store_profile_default(&mut self.workspace_storage.lock().unwrap(), profile);
+                    }
                 }
                 self.send_default_profiles();
             }
@@ -208,7 +214,7 @@ impl Workbench {
     }
 
     /// mainThreadTesting.ts `onDidChange` of the profiles: `$setDefaultRunProfiles`.
-    fn send_default_profiles(&self) {
+    pub(super) fn send_default_profiles(&self) {
         let mut defaults: HashMap<String, Vec<i64>> = HashMap::new();
         for group in [GROUP_RUN, GROUP_DEBUG, GROUP_COVERAGE] {
             for profile in self.testing.profiles.iter().filter(|profile| profile.group & group != 0 && profile.is_default) {

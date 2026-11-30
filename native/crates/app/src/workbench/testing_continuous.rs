@@ -374,7 +374,7 @@ mod tests {
     use crate::workspace_trust::{Startup, WorkspaceTrust};
 
     fn profile(controller: &str, profile_id: i64, label: &str, group: u64) -> Profile {
-        Profile { controller_id: controller.into(), profile_id, label: label.into(), group, is_default: true, tag: None, supports_continuous_run: true }
+        Profile { controller_id: controller.into(), profile_id, label: label.into(), group, is_default: true, tag: None, supports_continuous_run: true, has_configuration_handler: false }
     }
 
     /// A trusted workbench with the profiles and a test `<controller>\0t` under each controller.
