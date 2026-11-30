@@ -115,6 +115,43 @@ fn preferences_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Enti
     (workbench, cx, dir)
 }
 
+/// modalEditorPart.ts `createEditorActions(MenuId.ModalEditorEditorTitle)`: the menu's `navigation` items whose
+/// `when` holds for the modal's editor sort with the preferences JSON actions by order, then title; its other groups
+/// go to a `...`.
+#[gpui::test]
+fn the_modal_header_shows_the_modal_editor_title_menu(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+    let (workbench, cx, dir) = preferences_window(cx, "editor-title-menu");
+    workbench.update(cx, |workbench, _| {
+        for (id, group, when) in [("port.modal", "navigation", "resourceFilename == 'keybindings.json'"), ("port.hidden", "navigation", "resourceFilename == 'other.json'"), ("port.modalMore", "1_port", "true"), ("port.tie", "navigation", "true")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::ModalEditorEditorTitle, entry, title: id.into(), group: group.into(), order: 0., when: crate::contextkey::Expr::deserialize(when) });
+        }
+    });
+    run(&workbench, "workbench.action.openGlobalKeybindingsFile", cx);
+    let modal = cx.debug_bounds("modal-editor-action-port.modal").expect("port.modal is drawn");
+    let open = cx.debug_bounds("workbench.action.openGlobalKeybindings").expect("Open Keyboard Shortcuts is drawn");
+    assert!(modal.left() < open.left(), "order 0 before order 1");
+    assert!(cx.debug_bounds("modal-editor-action-port.hidden").is_none());
+    let more = cx.debug_bounds("modal-editor-more").expect("the overflow holds port.modalMore");
+    cx.simulate_click(more.center(), gpui::Modifiers::default());
+    let titles = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the overflow menu shows");
+        menu.levels[0].actions.iter().filter_map(|action| match action {
+            MenuAction::Command { title, .. } => Some(title.clone()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["port.modalMore"]);
+
+    cx.simulate_keystrokes("escape");
+    run(&workbench, "workbench.action.openGlobalKeybindings", cx);
+    let json = cx.debug_bounds("workbench.action.openGlobalKeybindingsFile").expect("Open Keyboard Shortcuts (JSON) is drawn");
+    let tie = cx.debug_bounds("modal-editor-action-port.tie").expect("port.tie is drawn");
+    assert!(json.left() < tie.left(), "both order 0: Open Keyboard Shortcuts (JSON) sorts before port.tie by title");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut gpui::VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
     cx.run_until_parked();

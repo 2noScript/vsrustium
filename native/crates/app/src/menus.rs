@@ -70,6 +70,8 @@ pub enum MenuId {
     /// `MenuId.EmptyEditorGroupContext`: the context menu of an empty editor group.
     EmptyEditorGroupContext,
     StickyScrollContext,
+    /// `MenuId.ModalEditorEditorTitle`: the modal editor part's editor actions.
+    ModalEditorEditorTitle,
     /// `MenuId.TitleBar`: the title bar's global toolbar.
     TitleBar,
     TitleBarContext,
@@ -971,7 +973,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 59] = [
+const API_MENUS: [(&str, MenuId); 60] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -1029,6 +1031,7 @@ const API_MENUS: [(&str, MenuId); 59] = [
     ("comments/commentThread/comment/context", MenuId::CommentThreadCommentContext),
     ("mergeEditor/result/title", MenuId::MergeInputResultToolbar),
     ("titleBar", MenuId::TitleBar),
+    ("modalEditor/editorTitle", MenuId::ModalEditorEditorTitle),
     ("terminal/context", MenuId::TerminalInstanceContext),
     ("terminal/title/context", MenuId::TerminalTabContext),
 ];

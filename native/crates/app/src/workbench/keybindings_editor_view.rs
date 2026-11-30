@@ -108,6 +108,8 @@ pub(super) struct ModalHeader {
     pub json_command: &'static str,
     /// A text editor's file icon, name and description, drawn in place of `icon` and `title`.
     pub resource: Option<AnyElement>,
+    /// The arguments of the editor actions: a text editor's resource.
+    pub args: Vec<Value>,
 }
 
 pub struct KeybindingsEditor {
@@ -881,7 +883,7 @@ impl Workbench {
 
     /// The modal editor part: the dimmed window, the dialog with its header, and the Keyboard Shortcuts editor.
     pub(super) fn keybindings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None };
+        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None, args: Vec::new() };
         let focus = self.keybindings_editor.modal_focus.clone();
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.keybindings_editor_pane(width, height, window, cx).into_any_element())
     }
@@ -932,6 +934,11 @@ impl Workbench {
         let top = ((window_height - height) / 2.).max(TITLE_BAR_HEIGHT).round();
         let editor_height = height - 2. - MODAL_HEADER_HEIGHT - 1.;
         let editor = editor(self, width - 2., editor_height, window, cx);
+        // The editor actions see the context of the modal group's text editor.
+        let context = match header.resource {
+            Some(_) => self.with_group(crate::editor::MODAL_GROUP, |workbench| workbench.key_context(window)),
+            None => self.key_context(window),
+        };
         let modal = div()
             .id("modal-editor")
             .debug_selector(|| "modal-editor".into())
@@ -953,7 +960,7 @@ impl Workbench {
             // --vscode-shadow-xl blurs 20px; GPUI's blur_radius is the sigma, half the CSS blur.
             .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.modal_header(header, cx))
+            .child(self.modal_header(header, context, cx))
             .child(editor);
         let block = div()
             .id("modal-editor-block")
@@ -973,8 +980,9 @@ impl Workbench {
     }
 
     /// `.modal-editor-header`: the editor's icon and title, and the `ModalEditorTitle` actions.
-    fn modal_header(&self, header: ModalHeader, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn modal_header(&self, header: ModalHeader, context: HashMap<String, Value>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let foreground = self.foreground_or("titleBar.activeForeground");
+        let (mut editor_actions, more) = self.modal_editor_menu_actions(&header.args, context, foreground, cx);
         let action = |name: &'static str, title: &'static str, command: &'static str| {
             self.icon(name, 22., 16., foreground)
                 .id(command)
@@ -1013,14 +1021,56 @@ impl Workbench {
                 Some(resource) => row.child(div().flex_1().min_w_0().flex().items_center().text_size(px(12.)).child(resource)),
                 None => row.child(self.icon(header.icon, 16., 16., foreground).mr(px(6.))).child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).truncate().child(header.title)),
             })
-            // `ModalEditorEditorTitle`, then a separator and `ModalEditorTitle`, 4px apart.
-            // The Profiles editor has no JSON action and no separator.
-            .when(!header.json_command.is_empty(), |row| {
-                row.child(action("go-to-file", header.json_title, header.json_command)).child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3))
+            // `ModalEditorEditorTitle`, then a separator and `ModalEditorTitle`, 4px apart; the separator only
+            // follows editor actions.
+            .map(|row| {
+                if !header.json_command.is_empty() {
+                    // preferences.contribution.ts: Open Keyboard Shortcuts (JSON) has no order, the others order 1.
+                    let order = if header.json_command == "workbench.action.openGlobalKeybindingsFile" { 0. } else { 1. };
+                    editor_actions.push((order, header.json_title.to_string(), action("go-to-file", header.json_title, header.json_command)));
+                }
+                // menuService.ts compareMenuItems: by order, then by title.
+                editor_actions.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| crate::command_palette::locale_compare(&a.1, &b.1)));
+                let shown = !editor_actions.is_empty() || more.is_some();
+                row.children(editor_actions.into_iter().map(|(_, _, action)| action)).children(more).when(shown, |row| row.child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3)))
             })
             .child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain"))
             .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized").ml(px(4.)))
             .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND).ml(px(4.)))
+    }
+
+    /// modalEditorPart.ts `createEditorActions(MenuId.ModalEditorEditorTitle)`: the menu's `navigation` items with
+    /// their orders, and a `...` with its other groups.
+    fn modal_editor_menu_actions(&self, args: &[Value], context: HashMap<String, Value>, foreground: gpui::Rgba, cx: &mut Context<Self>) -> (Vec<(f64, String, gpui::Stateful<gpui::Div>)>, Option<gpui::Stateful<gpui::Div>>) {
+        let menu = crate::menus::MenuId::ModalEditorEditorTitle;
+        let mut buttons = Vec::new();
+        for item in self.menus.iter().filter(|item| item.menu == menu && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
+            // shortcut: a submenu gets no dropdown button, port SubmenuItemActionViewItem when an extension needs one.
+            let crate::menus::Entry::Command { id, .. } = &item.entry else { continue };
+            let selector = format!("modal-editor-action-{id}");
+            buttons.push((item.order, item.title.clone(), self.command_button(id, item.title.clone(), args.to_vec(), foreground, cx).debug_selector(move || selector)));
+        }
+        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != "navigation");
+        if secondary.is_empty() {
+            return (buttons, None);
+        }
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let measured = bounds.clone();
+        let args = args.to_vec();
+        let more = self
+            .icon("toolbar-more", 22., 16., foreground)
+            .id("modal-editor-more")
+            .debug_selector(|| "modal-editor-more".into())
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+            .child(self.hover_target("modal-editor-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::mouse()))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_dropdown_menu_actions(secondary.clone(), &context, bounds.get(), args.clone(), window, cx);
+            }))
+            .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
+        (buttons, Some(more))
     }
 
     /// `.keybindings-editor`: the header with the search and the table, the define widget over them.

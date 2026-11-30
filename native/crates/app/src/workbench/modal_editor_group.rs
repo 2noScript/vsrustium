@@ -230,13 +230,13 @@ impl Workbench {
                 _ => Some(self.keybindings_editor_widget(window, cx)),
             };
         }
-        let (resource, json_title, json_command) = self.with_group(MODAL_GROUP, |workbench| {
+        let (resource, json_title, json_command, uri) = self.with_group(MODAL_GROUP, |workbench| {
             let editor = workbench.editors.active().expect("an open modal group has an active editor");
             let path = editor.document().path.clone();
             let (json_title, json_command) = workbench.modal_editor_title_action(&path);
-            (workbench.modal_resource_label(editor), json_title, json_command)
+            (workbench.modal_resource_label(editor), json_title, json_command, editor.document().uri())
         });
-        let header = ModalHeader { icon: "", title: "", json_title, json_command, resource: Some(resource) };
+        let header = ModalHeader { icon: "", title: "", json_title, json_command, resource: Some(resource), args: vec![uri] };
         let focus = self.editor_focus.clone();
         Some(self.modal_editor_part(header, &focus, window, cx, |workbench, _, _, window, cx| {
             let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
