@@ -452,7 +452,7 @@ impl OpenEditor {
     }
 
     /// The first view line of every model line and the view line count last; a hidden line has none.
-    fn view_starts(&self) -> Rc<Vec<usize>> {
+    pub fn view_starts(&self) -> Rc<Vec<usize>> {
         let hidden = self.folding.hidden();
         if let Some((cached_hidden, starts)) = &*self.word_wrap.starts.borrow()
             && cached_hidden == hidden
