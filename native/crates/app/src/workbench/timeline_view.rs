@@ -663,6 +663,11 @@ impl Workbench {
             true if !label.is_empty() => format!("{label} (pinned)"),
             _ => label,
         };
+        // timelinePane.ts draws while its body is visible (`onDidChangeBodyVisibility`): a collapsed pane is its header.
+        if !self.is_view_visible(TIMELINE_VIEW_ID) {
+            let description = Some(description).filter(|description| !description.is_empty());
+            return super::view_panes::ViewPane { id: TIMELINE_VIEW_ID, title: "Timeline".into(), description, actions: None, draws_more: true, show_actions: false, body: div().into_any_element() };
+        }
         let excluded = self.timeline_excluded_sources();
         let local_history = self.setting("workbench.localHistory.enabled") == json!(true);
         let message = model.message(&excluded, local_history, self.scm.model.providers.len());
