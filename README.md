@@ -1,6 +1,6 @@
 # VSRustium
 
-VS Code rebuilt as a native macOS app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. The target is 1:1 with VS Code 1.147.0: same look, keyboard, mouse, settings and extension API, checked row by row against the upstream source.
+VS Code rebuilt as a native macOS and Linux app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. The target is 1:1 with VS Code 1.147.0: same look, keyboard, mouse, settings and extension API, checked row by row against the upstream source.
 
 Not a fork of VS Code's TypeScript: this repository holds the port only. Upstream VS Code is a plain checkout of its release tag in `upstream/`, read by the build and never edited; the few edits the extension host needs are `port/patches/*.patch`, applied to a build copy.
 
@@ -41,11 +41,14 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 
 ## Download
 
-[Latest release](https://github.com/rokartur/vsrustium/releases/latest): `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
+[Releases](https://github.com/rokartur/vsrustium/releases):
+
+- macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
+- Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`, glibc 2.39 or newer: Ubuntu 24.04, Debian 13). A preview: no webviews, secrets kept in memory only, no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
 
 ## Build
 
-Needs macOS on Apple silicon, Rust (stable), [Bun](https://bun.sh) and Node.
+Needs macOS on Apple silicon, Rust (stable), [Bun](https://bun.sh) and Node. On Linux the same steps run after the system packages of [.github/workflows/linux.yml](.github/workflows/linux.yml), which also packages the archive.
 
 ```sh
 git clone https://github.com/rokartur/vsrustium && cd vsrustium
