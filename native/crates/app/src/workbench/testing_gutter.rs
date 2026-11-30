@@ -36,16 +36,16 @@ impl Workbench {
         let mut actions = Vec::new();
         for (group, title) in [(GROUP_RUN, "Run Test"), (GROUP_DEBUG, "Debug Test"), (GROUP_COVERAGE, "Run with Coverage")] {
             if capabilities & group != 0 {
-                actions.push(self.gutter_action(title, "vscode.runTestsById", vec![json!(group), json!(id)]));
+                actions.push(self.bound_action(title, "vscode.runTestsById", vec![json!(group), json!(id)]));
             }
         }
         if capabilities & HAS_NON_DEFAULT_PROFILE != 0 {
-            actions.push(self.gutter_action("Execute Using Profile...", "testing.runUsing", vec![json!(id)]));
+            actions.push(self.bound_action("Execute Using Profile...", "testing.runUsing", vec![json!(id)]));
         }
         if self.testing.state_of(id) == Some(ResultState::Running) {
-            actions.push(self.gutter_action("Cancel Test Run", "testing.cancelRun", Vec::new()));
+            actions.push(self.bound_action("Cancel Test Run", "testing.cancelRun", Vec::new()));
         }
-        actions.push(self.gutter_action("Reveal in Test Explorer", "_revealTestInExplorer", vec![json!(id)]));
+        actions.push(self.bound_action("Reveal in Test Explorer", "_revealTestInExplorer", vec![json!(id)]));
         // `getContributedTestActions`: `MenuId.TestItemGutter` with the test as its argument.
         let context = self.test_item_context(id, window);
         let contributed = menu_actions(&self.menus, MenuId::TestItemGutter, &context);
@@ -54,7 +54,7 @@ impl Workbench {
             actions.push(MenuAction::Separator);
         }
         for action in contributed {
-            let action = self.forward_with_arg(action, &arg);
+            let action = self.forward_with_args(action, std::slice::from_ref(&arg));
             actions.push(action);
         }
         actions
@@ -68,7 +68,7 @@ impl Workbench {
             if tests.iter().any(|id| self.test_capabilities(id) & group != 0) {
                 let mut args = vec![json!(group)];
                 args.extend(tests.iter().map(|id| json!(id)));
-                actions.push(self.gutter_action(title, "vscode.runTestsById", args));
+                actions.push(self.bound_action(title, "vscode.runTestsById", args));
             }
         }
         let items = &self.testing.collection.items;
@@ -107,14 +107,14 @@ impl Workbench {
         actions
     }
 
-    /// An item running `command` with `args`, registered under an id of its own since the gutter's menu passes every
-    /// item the line's `{ lineNumber, uri }`.
-    fn gutter_action(&mut self, title: &str, command: &str, args: Vec<Value>) -> MenuAction {
-        MenuAction::Command { id: self.gutter_command(command, args), title: title.into(), enabled: true, checked: false, alt: None }
+    /// An item running `command` with `args`, registered under an id of its own since a menu passes every item the
+    /// same arguments: the gutter's the line's `{ lineNumber, uri }`, the Test Results tree's the row's context.
+    pub(super) fn bound_action(&mut self, title: &str, command: &str, args: Vec<Value>) -> MenuAction {
+        MenuAction::Command { id: self.bound_command(command, args), title: title.into(), enabled: true, checked: false, alt: None }
     }
 
-    fn gutter_command(&mut self, command: &str, args: Vec<Value>) -> String {
-        let id = format!("_testing.gutter:{command}:{}", Value::from(args.clone()));
+    fn bound_command(&mut self, command: &str, args: Vec<Value>) -> String {
+        let id = format!("_testing.bound:{command}:{}", Value::from(args.clone()));
         if self.commands.get(&id).is_none() {
             let command = command.to_owned();
             self.commands.register(id.clone(), move |workbench, _, window, cx| workbench.execute_command(&command, args.clone(), window, cx));
@@ -122,18 +122,18 @@ impl Workbench {
         id
     }
 
-    /// `shouldForwardArgs` with `arg`: a contributed item and its alternative run with the test.
-    fn forward_with_arg(&mut self, action: MenuAction, arg: &Value) -> MenuAction {
+    /// `shouldForwardArgs` with `args`: a contributed item and its alternative run with them.
+    pub(super) fn forward_with_args(&mut self, action: MenuAction, args: &[Value]) -> MenuAction {
         match action {
             MenuAction::Command { id, title, enabled, checked, alt } => {
-                let alt = alt.map(|(alt_id, alt_title)| (self.gutter_command(&alt_id, vec![arg.clone()]), alt_title));
-                MenuAction::Command { id: self.gutter_command(&id, vec![arg.clone()]), title, enabled, checked, alt }
+                let alt = alt.map(|(alt_id, alt_title)| (self.bound_command(&alt_id, args.to_vec()), alt_title));
+                MenuAction::Command { id: self.bound_command(&id, args.to_vec()), title, enabled, checked, alt }
             }
-            MenuAction::Submenu { title, actions, checked } => MenuAction::Submenu { title, actions: actions.into_iter().map(|action| self.forward_with_arg(action, arg)).collect(), checked },
+            MenuAction::Submenu { title, actions, checked } => MenuAction::Submenu { title, actions: actions.into_iter().map(|action| self.forward_with_args(action, args)).collect(), checked },
             MenuAction::Separator => MenuAction::Separator,
         }
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
