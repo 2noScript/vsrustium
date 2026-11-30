@@ -329,3 +329,19 @@ fn the_folder_and_file_menu_bar_matches_the_reference(cx: &mut TestAppContext) {
     assert_menubar_matches_the_reference(include_str!("reference-file.json"), Some(&folder), Some(&folder.join("notes.txt")), cx);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[gpui::test]
+fn a_frame_updates_the_menu_bar_200_ms_later(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+    let checking = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.installed_menubar.as_ref().unwrap().update_item.as_ref().is_some_and(|(_, id, _)| *id == "update.checking"));
+    draw(cx);
+    assert!(!checking(cx));
+    workbench.update(cx, |workbench, _| workbench.update_state = crate::update::State::CheckingForUpdates { explicit: true });
+    draw(cx);
+    cx.run_until_parked();
+    assert!(!checking(cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(checking(cx));
+}

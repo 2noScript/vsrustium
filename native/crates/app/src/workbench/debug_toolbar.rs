@@ -3,9 +3,14 @@
 
 use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*, px};
 
+use std::collections::HashMap;
+
+use serde_json::Value;
+
 use super::Workbench;
-use super::hover::HoverOptions;
+use super::hover::{HoverContent, HoverOptions};
 use crate::debug::session::State;
+use crate::menus::{CommandIcon, MenuAction, MenuId, menu_actions};
 
 const DEBUG_STATUS_ID: &str = "status.debug";
 const POSITION_KEY: &str = "debug.actionswidgetposition";
@@ -23,45 +28,61 @@ pub struct ToolbarDrag {
     current: (f32, f32),
 }
 
-/// One `registerDebugToolBarItem` action.
-struct ToolbarAction {
-    command: &'static str,
-    title: &'static str,
-    icon: &'static str,
-    color: &'static str,
-    enabled: bool,
-}
+/// debugIcons.ts: the codicons of the toolbar's own commands.
+const COMMAND_ICONS: [(&str, &str); 10] = [
+    ("workbench.action.debug.continue", "debug-continue"),
+    ("workbench.action.debug.pause", "debug-pause"),
+    ("workbench.action.debug.stepOver", "debug-step-over"),
+    ("workbench.action.debug.stepInto", "debug-step-into"),
+    ("workbench.action.debug.stepOut", "debug-step-out"),
+    ("workbench.action.debug.stepBack", "debug-step-back"),
+    ("workbench.action.debug.reverseContinue", "debug-reverse-continue"),
+    ("workbench.action.debug.restart", "debug-restart"),
+    ("workbench.action.debug.stop", "debug-stop"),
+    ("workbench.action.debug.disconnect", "debug-disconnect"),
+];
+
+/// debugColors.ts: the toolbar codicons' colors, by codicon.
+const ICON_COLORS: [(&str, &str); 10] = [
+    ("debug-continue", "debugIcon.continueForeground"),
+    ("debug-pause", "debugIcon.pauseForeground"),
+    ("debug-step-over", "debugIcon.stepOverForeground"),
+    ("debug-step-into", "debugIcon.stepIntoForeground"),
+    ("debug-step-out", "debugIcon.stepOutForeground"),
+    ("debug-step-back", "debugIcon.stepBackForeground"),
+    ("debug-reverse-continue", "debugIcon.reverseContinueForeground"),
+    ("debug-restart", "debugIcon.restartForeground"),
+    ("debug-stop", "debugIcon.stopForeground"),
+    ("debug-disconnect", "debugIcon.disconnectForeground"),
+];
 
 impl Workbench {
-    /// The toolbar's actions in their `order`, with their `when` and `precondition` evaluated.
-    fn debug_toolbar_actions(&self) -> Vec<ToolbarAction> {
-        let state = self.debug.state();
-        let stopped = state == State::Stopped;
-        let session = self.debug.focused_session();
-        let attach = session.is_some_and(|session| session.configuration["request"] == "attach");
-        let no_debug = session.is_some_and(|session| session.options["noDebug"] == true);
-        let step_back = session.is_some_and(|session| session.capabilities["supportsStepBack"] == true);
-        let thread = session.zip(self.debug.focus.thread).and_then(|(session, id)| session.thread(id));
-        let multiple_frames = thread.is_some_and(|thread| thread.frames.len() > 1 || thread.total_frames.is_some());
-        let action = |command, title, icon, color, enabled| ToolbarAction { command, title, icon, color, enabled };
+    /// debugToolBar.ts: `getFlatActionBarActions` of `MenuId.DebugToolBar`, the workbench's and the extensions' items.
+    fn debug_toolbar_actions(&self, context: &HashMap<String, Value>) -> Vec<(String, String, bool)> {
         let mut actions = Vec::new();
-        match stopped {
-            true => actions.push(action("workbench.action.debug.continue", "Continue", "debug-continue", "debugIcon.continueForeground", true)),
-            false => actions.push(action("workbench.action.debug.pause", "Pause", "debug-pause", "debugIcon.pauseForeground", state == State::Running && !no_debug)),
-        }
-        actions.push(action("workbench.action.debug.stepOver", "Step Over", "debug-step-over", "debugIcon.stepOverForeground", stopped));
-        actions.push(action("workbench.action.debug.stepInto", "Step Into", "debug-step-into", "debugIcon.stepIntoForeground", stopped));
-        actions.push(action("workbench.action.debug.stepOut", "Step Out", "debug-step-out", "debugIcon.stepOutForeground", stopped && multiple_frames));
-        if step_back {
-            actions.push(action("workbench.action.debug.stepBack", "Step Back", "debug-step-back", "debugIcon.stepBackForeground", stopped));
-            actions.push(action("workbench.action.debug.reverseContinue", "Reverse", "debug-reverse-continue", "debugIcon.reverseContinueForeground", stopped));
-        }
-        actions.push(action("workbench.action.debug.restart", "Restart", "debug-restart", "debugIcon.restartForeground", true));
-        match attach {
-            true => actions.push(action("workbench.action.debug.disconnect", "Disconnect", "debug-disconnect", "debugIcon.disconnectForeground", true)),
-            false => actions.push(action("workbench.action.debug.stop", "Stop", "debug-stop", "debugIcon.stopForeground", true)),
+        for action in menu_actions(&self.menus, MenuId::DebugToolBar, context) {
+            if let MenuAction::Command { id, title, enabled, .. } = action {
+                actions.push((id, title, enabled));
+            }
         }
         actions
+    }
+
+    /// The action's codicon colored as debugColors.ts colors it, an extension command's icon, else its title.
+    fn debug_toolbar_icon(&self, id: &str, title: &str, enabled: bool) -> Div {
+        let disabled = self.color("disabledForeground");
+        if let Some((_, codicon)) = COMMAND_ICONS.iter().find(|(command, _)| *command == id) {
+            let color = ICON_COLORS.iter().find(|(icon, _)| icon == codicon).map(|(_, color)| self.color(color)).expect("every toolbar codicon has a color");
+            return self.icon(codicon, 22., 16., if enabled { color } else { disabled });
+        }
+        let foreground = if enabled { self.foreground_or("icon.foreground") } else { disabled };
+        match self.command_icons.get(id) {
+            Some(CommandIcon::Codicon(name)) => {
+                let color = ICON_COLORS.iter().find(|(icon, _)| icon == name).filter(|_| enabled).map(|(_, color)| self.color(color)).unwrap_or(foreground);
+                self.icon(name, 22., 16., color)
+            }
+            icon => self.command_icon(icon, title, foreground),
+        }
     }
 
     fn debug_toolbar_position(&self) -> (f32, f32) {
@@ -88,14 +109,14 @@ impl Workbench {
         if !self.debug.sessions.is_empty() && self.debug.sessions.iter().all(|session| session.options["suppressDebugToolbar"] == true) {
             return None;
         }
-        let actions = self.debug_toolbar_actions();
+        let context = self.key_context(window);
+        let actions = self.debug_toolbar_actions(&context);
         let width = 2. + DRAG_AREA_WIDTH + actions.len() as f32 * ACTION_WIDTH;
         let window_width = f32::from(window.viewport_size().width);
         let (x, y) = self.debug_toolbar_position();
         // debugToolBar.ts `yRange`: from the top to the bottom of the title bar and the editor tabs.
         let y = y.clamp(0., 28. + 35.);
         let left = (x * window_width - width / 2.).clamp(0., (window_width - width).max(0.));
-        let disabled = self.color("disabledForeground");
         let mut bar = div()
             .id("debug-toolbar")
             .absolute()
@@ -127,20 +148,19 @@ impl Workbench {
                         workbench.debug_view.toolbar_drag = Some(ToolbarDrag { origin: (f32::from(event.position.x), f32::from(event.position.y)), start: (x, y), current: (x, y) });
                     })),
             );
-        for action in actions {
-            let color = if action.enabled { self.color(action.color) } else { disabled };
-            let command = action.command;
+        for (command, title, enabled) in actions {
+            let tooltip = self.keybindings.resolver.append_keybinding(&title, &command, &context);
             bar = bar.child(
-                self.icon(action.icon, 22., 16., color)
-                    .id(command)
+                self.debug_toolbar_icon(&command, &title, enabled)
+                    .id(gpui::SharedString::from(format!("debug-toolbar-{command}")))
                     .mr(px(4.))
                     .rounded(px(4.))
-                    .when(action.enabled, |item| {
+                    .child(self.hover_target(gpui::SharedString::from(format!("debug-toolbar-hover-{command}")), HoverContent::Text(tooltip), HoverOptions::mouse()))
+                    .when(enabled, |item| {
                         item.cursor_pointer().hover(|item| item.bg(self.color("toolbar.hoverBackground"))).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                            workbench.execute_command(command, Vec::new(), window, cx);
+                            workbench.execute_command(&command, Vec::new(), window, cx);
                         }))
-                    })
-                    .child(self.action_hover(action.title, command, HoverOptions::mouse())),
+                    }),
             );
         }
         Some(bar)

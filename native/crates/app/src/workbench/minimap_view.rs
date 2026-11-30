@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::Workbench;
 use crate::editor::minimap::{
-    CharRenderer, LinesColors, MINIMAP_GUTTER_WIDTH, MinimapLayout, MinimapLayoutInfo, MinimapLayoutInput, MinimapOptions, MinimapRange, MinimapSampling, MinimapSide, MinimapSize,
+    CharRenderer, LinesColors, MINIMAP_GUTTER_WIDTH, MinimapLayout, MinimapLayoutInfo, MinimapLayoutInput, MinimapOptions, MinimapRange, MinimapSampling, MinimapSide, MinimapSize, RenderedLines,
     SliderOptions, compute_minimap_layout, contained_minimap_line_count, decoration_fills, render_lines,
 };
 use crate::editor::folding::FoldDecoration;
@@ -42,6 +42,8 @@ pub(super) struct Minimap {
     /// `_lastRenderData.renderedLayout` with the model it showed: the next layout keeps the lines from jumping back.
     rendered: Cell<Option<(u32, MinimapLayout)>>,
     image: RefCell<Option<Arc<RenderImage>>>,
+    /// The RGBA lines behind `image`, whose unchanged rows the next frame copies.
+    lines: RefCell<Option<RenderedLines>>,
     /// Replaced images, dropped from the sprite atlas at the next paint.
     stale: Rc<RefCell<Vec<Arc<RenderImage>>>>,
     /// Window y of the minimap, recorded at paint, to turn a press into a minimap row.
@@ -339,20 +341,23 @@ impl Workbench {
         let tab_size = document.indentation.tab_size;
         let renderer = CharRenderer::create(info.scale);
         let token_colors = crate::syntax::Tokenization::minimap_colors(&self.theme);
-        let mut image = render_lines(info, layout, &renderer, &colors, tab_size, |minimap_line| {
+        let mut lines = self.minimap.lines.borrow_mut();
+        let rendered = render_lines(info, layout, &renderer, &colors, tab_size, lines.as_ref(), |minimap_line| {
             let view_line = sampled_view_line(sampling, minimap_line);
             let index = editor.model_line(view_line - 1);
             editor.view_line_minimap_data(view_line - 1, document.tokens.minimap_runs(&self.theme, &token_colors, &document.lines, index))
         });
+        let (width, height, mut data) = (rendered.image.width, rendered.image.height, rendered.image.data.clone());
+        *lines = Some(rendered);
         // RenderImage holds BGRA.
-        for pixel in image.data.chunks_exact_mut(4) {
+        for pixel in data.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
         let mut current = self.minimap.image.borrow_mut();
-        if let Some(previous) = current.as_ref().filter(|previous| previous.as_bytes(0) == Some(image.data.as_slice())) {
+        if let Some(previous) = current.as_ref().filter(|previous| previous.as_bytes(0) == Some(data.as_slice())) {
             return previous.clone();
         }
-        let buffer = RgbaImage::from_raw(image.width as u32, image.height as u32, image.data).expect("the buffer holds width * height pixels");
+        let buffer = RgbaImage::from_raw(width as u32, height as u32, data).expect("the buffer holds width * height pixels");
         let next = Arc::new(RenderImage::new([Frame::new(buffer)]));
         if let Some(previous) = current.replace(next.clone()) {
             self.minimap.stale.borrow_mut().push(previous);

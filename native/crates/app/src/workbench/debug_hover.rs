@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, FocusHandle, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Point, ScrollHandle, Size, Task, WeakEntity, Window,
+    Animation, AnimationExt, AnyElement, AsyncWindowContext, Bounds, BoxShadow, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Point, ScrollHandle, Size, Task, WeakEntity, Window,
     canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use regex::Regex;
@@ -452,6 +452,14 @@ impl Workbench {
                 workbench.debug_hover_mouse_moved(MouseTarget::Widget, event.position, event.modifiers, event.pressed_button.is_some(), window, cx);
             }))
             .on_any_mouse_down(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()))
+            // abstractTree.ts `onSpace` with Alt: no keybinding matches alt+space, the tree's own listener toggles recursively.
+            .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| {
+                let modifiers = event.keystroke.modifiers;
+                if event.keystroke.key == "space" && modifiers.alt && !modifiers.control && !modifiers.platform && !modifiers.shift {
+                    cx.stop_propagation();
+                    workbench.toggle_focused_debug_hover_row_recursively(window, cx);
+                }
+            }))
             // The widget is in the editor's DOM: leaving it for outside the editor is the editor's `onMouseLeave`.
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
                 if !*hovered && !workbench.text_area_bounds.get().contains(&window.mouse_position().map(f32::from)) {
@@ -494,7 +502,10 @@ impl Workbench {
         let height = tree_height(editor_height, tree_rows.len(), padding, hovered_line_top);
         let tree_focused = self.debug_hover_focus.is_focused(window);
         let rows = tree_rows.into_iter().map(|row| self.debug_hover_row(row, &shown.session_id, tree_focused, cx));
-        let rows = div().id("debug-hover-tree").track_scroll(&self.debug_hover.tree_scroll).flex().flex_col().h(px(height)).pt(px(padding)).overflow_y_scroll().cursor_pointer().children(rows);
+        let rows = div()
+            .id("debug-hover-tree")
+            .debug_selector(|| "debug-hover-tree".into())
+            .track_scroll(&self.debug_hover.tree_scroll).flex().flex_col().h(px(height)).pt(px(padding)).overflow_y_scroll().cursor_pointer().children(rows);
         let find = find_open.then(|| {
             let look = TreeFindLook { input: InputId::DebugHoverFind, message: self.debug_hover_find_message(), filter_mode: self.debug_hover_find_filter_mode(), fuzzy: self.debug_hover_find_fuzzy() };
             self.tree_find_widget(look, |workbench, window, cx| workbench.close_debug_hover_find(window, cx), window, cx)
@@ -675,17 +686,30 @@ impl Workbench {
         let expandable = row.variable.has_children();
         let foreground = self.foreground_or("icon.foreground");
         // tree.css `.monaco-tl-twistie`: 16px wide, `padding-right: 6px`, the chevron moved 3px right.
-        let twistie = div().w(px(22.)).pl(px(3.)).pr(px(3.)).flex_none().when(expandable, |twistie| {
+        let twistie = div().id("twistie").w(px(22.)).pl(px(3.)).pr(px(3.)).flex_none().when(expandable, |twistie| {
             twistie.child(self.icon(if row.expanded { "chevron-down" } else { "chevron-right" }, 16., 16., foreground))
+        });
+        let (key, session_id, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
+        // abstractTree.ts `onViewPointer`: a twistie click only toggles, a row click toggles and then focuses and selects.
+        let twistie = twistie.when(expandable, |twistie| {
+            let (key, session_id) = (key.clone(), session_id.clone());
+            twistie.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.toggle_debug_hover_row(&key, &session_id, reference, !expanded, event.modifiers().alt, window, cx);
+            }))
         });
         // abstractTree.ts `TreeRenderer.DefaultIndent` (8px) plus `workbench.tree.indent` per level.
         let indent = 8. + INDENT * row.depth as f32;
         let lazy_button = row.variable.is_lazy().then(|| self.lazy_button(session, row.parent_reference, row.variable, &row.key, cx));
         let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable, &row.highlights, lazy_button));
-        if expandable {
-            let (key, session, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
-            element = element.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.toggle_debug_hover_row(&key, &session, reference, !expanded, event.modifiers().alt, window, cx)));
-        }
+        element = element.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+            if expandable {
+                workbench.toggle_debug_hover_row(&key, &session_id, reference, !expanded, event.modifiers().alt, window, cx);
+            }
+            workbench.debug_hover.focused = Some(key.clone());
+            workbench.debug_hover.selected = Some(key.clone());
+            cx.notify();
+        }));
         let (menu_session, parent_reference, variable) = (session.to_owned(), row.parent_reference, row.variable.clone());
         element = element.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
             let row = VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, session: menu_session.clone(), parent_reference, variable: variable.clone() };
@@ -708,6 +732,16 @@ impl Workbench {
         self.set_debug_hover_row_expanded(key, session, reference, expand, window, cx);
         if recursive {
             self.set_debug_hover_descendants_expanded(key, session, reference, expand);
+        }
+    }
+
+    fn toggle_focused_debug_hover_row_recursively(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.focused_debug_hover_tree(window) else { return };
+        let session = shown.session_id.clone();
+        let Some(focused) = self.debug_hover.focused.clone() else { return };
+        let Some((reference, expanded)) = self.debug_hover_tree_rows(shown).iter().find(|row| row.key == focused).map(|row| (row.variable.variables_reference, row.expanded)) else { return };
+        if reference > 0 {
+            self.toggle_debug_hover_row(&focused, &session, reference, !expanded, true, window, cx);
         }
     }
 

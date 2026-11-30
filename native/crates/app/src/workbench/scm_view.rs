@@ -1098,7 +1098,7 @@ impl Workbench {
     }
 
     /// A command's or submenu's icon in a toolbar: its codicon or image, else its title.
-    fn command_icon(&self, icon: Option<&CommandIcon>, title: &str, foreground: Rgba) -> Div {
+    pub(in crate::workbench) fn command_icon(&self, icon: Option<&CommandIcon>, title: &str, foreground: Rgba) -> Div {
         match icon {
             Some(CommandIcon::Codicon(name)) => self.icon(name, 22., 16., foreground),
             Some(CommandIcon::Image(light, dark)) => {

@@ -155,6 +155,24 @@ impl Workbench {
         Menubar { menus, keybindings, recent, recent_workspaces, always_on_top, update_item }
     }
 
+    /// `updateMenubar`: `menuUpdater` updates the menu 200 ms later. Every render asks, so a frame does not build the
+    /// menus again; the first menu, and the menu of a window come to the front, install at once.
+    pub(super) fn schedule_menubar_update(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.installed_menubar.is_none() {
+            return self.update_menubar(window, cx);
+        }
+        if self.menubar_update.is_some() {
+            return;
+        }
+        self.menubar_update = Some(cx.spawn_in(window, async move |workbench, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.menubar_update = None;
+                workbench.update_menubar(window, cx);
+            });
+        }));
+    }
+
     /// Sets the application menu when what it shows changed, as `updateMenubar` does on menu changes.
     pub(super) fn update_menubar(&mut self, window: &Window, cx: &mut Context<Self>) {
         // The application menu is the focused window's (menubar.ts `onDidChangeWindowFocus`); a window in the

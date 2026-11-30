@@ -10,10 +10,11 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::App;
 use serde_json::{Value, json};
 
-/// What a second instance sends: its command line and working directory, or a `--status` request answered with the
+/// What a second instance sends: its command line, working directory and whether a terminal's `code` started it
+/// (`isLaunchedFromCli` of its `userEnv`), or a `--status` request answered with the
 /// main process diagnostics (main.ts asks the `diagnostics` channel of the same socket).
 pub enum Launch {
-    Open { args: Vec<String>, cwd: PathBuf },
+    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool },
     Status(futures::channel::oneshot::Sender<crate::diagnostics::MainDiagnostics>),
 }
 
@@ -28,7 +29,8 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> b
         let _ = std::fs::remove_file(socket);
         return false;
     };
-    let message = json!({ "args": args, "cwd": cwd });
+    let launched_from_cli = std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1");
+    let message = json!({ "args": args, "cwd": cwd, "launchedFromCli": launched_from_cli });
     if writeln!(stream, "{message}").is_err() {
         return false;
     }
@@ -71,7 +73,8 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
                 }
                 let args = message["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
                 let cwd = PathBuf::from(message["cwd"].as_str().unwrap_or_default());
-                if sender.unbounded_send(Launch::Open { args, cwd }).is_err() {
+                let launched_from_cli = message["launchedFromCli"] == true;
+                if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli }).is_err() {
                     return;
                 }
                 let _ = (&stream).write_all(b"ok\n");
@@ -86,7 +89,7 @@ pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(launch) = launches.next().await {
             let _ = cx.update(|cx| match launch {
-                Launch::Open { args, cwd } => crate::workbench::host::start_open_window(args, cwd, false, cx),
+                Launch::Open { args, cwd, launched_from_cli } => crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx),
                 Launch::Status(reply) => drop(reply.send(main_diagnostics(cx))),
             });
         }
@@ -128,7 +131,7 @@ mod tests {
         let mut launches = listen(&socket).unwrap();
         let args = vec!["vsrustium".to_owned(), "folder".to_owned()];
         assert!(send_to_running_instance(&socket, &args, Path::new("/tmp")));
-        let Some(Launch::Open { args: sent, cwd }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
         assert_eq!((sent, cwd), (args, PathBuf::from("/tmp")));
         let request = std::thread::spawn({
             let socket = socket.clone();

@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::{Rc, Weak};
 
 use serde_json::Value;
@@ -29,10 +30,29 @@ pub struct Theme {
     defaults: Style,
     root: TrieElement,
     match_cache: RefCell<HashMap<String, Rc<Vec<TrieRule>>>>,
-    style_cache: RefCell<HashMap<*const ScopeStack, (Weak<ScopeStack>, Style)>>,
+    style_cache: RefCell<HashMap<*const ScopeStack, (Weak<ScopeStack>, Style), BuildHasherDefault<AddressHasher>>>,
     /// The size at which `style_cache` drops the entries of dropped stacks.
     style_cache_limit: Cell<usize>,
     rules: Vec<Value>,
+}
+
+/// Hashes an address with one multiply: every line's every token asks `style` each frame, where SipHash took a
+/// third of the lookup.
+#[derive(Default)]
+struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only addresses are hashed");
+    }
+
+    fn write_usize(&mut self, address: usize) {
+        self.0 = (address as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 struct ParsedRule {
