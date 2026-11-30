@@ -580,6 +580,8 @@ impl Workbench {
         context.insert("isWorkspaceScopedExtension".into(), json!(false));
         if let Some(local) = &extension.local {
             context.insert("extensionSource".into(), local.description["__metadata"]["source"].clone());
+            context.insert("isDefaultApplicationScopedExtension".into(), json!(extension.is_language_pack()));
+            context.insert("isApplicationScopedExtension".into(), json!(local.description["isApplicationScoped"] == true));
         }
         // extensionGalleryManifestService.ts gives the product's gallery `signing.allPublicRepositorySigned: true`.
         context.insert("galleryAllPublicRepositorySigned".into(), json!(true));

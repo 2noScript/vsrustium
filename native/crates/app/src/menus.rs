@@ -905,6 +905,9 @@ pub fn workbench_menus() -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
         items.push(MenuItem { menu: MenuId::ExtensionContext, entry, title: title.into(), group: String::new(), order, when: Expr::deserialize(when) });
     }
+    let entry = Entry::Command { id: "workbench.extensions.action.toggleApplyToAllProfiles".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("isApplicationScopedExtension")), alt: None };
+    let when = Expr::deserialize("extensionStatus == 'installed' && !isDefaultApplicationScopedExtension && !isBuiltinExtension && isWorkspaceScopedExtension == false");
+    items.push(MenuItem { menu: MenuId::ExtensionContext, entry, title: "Apply Extension to all Profiles".into(), group: "2_configure".into(), order: 3., when });
     // stickyScrollActions.ts and breadcrumbsControl.ts: the toggles' checked titles, the only ones the menu shows while it is open.
     for (id, setting, title) in [("breadcrumbs.toggle", "breadcrumbs.enabled", "Breadcrumbs"), ("editor.action.toggleStickyScroll", "editor.stickyScroll.enabled", "Sticky Scroll")] {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Expr::deserialize(&format!("config.{setting} == true"))), alt: None };

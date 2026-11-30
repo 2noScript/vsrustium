@@ -41,11 +41,18 @@ impl UserExtensions {
         UserExtensions { folder: self.folder.clone(), extensions_file: self.extensions_file.clone(), profiles_home: self.profiles_home.clone(), product_version: self.product_version.clone() }
     }
 
-    /// `scanUserExtensions` without invalid extensions: the profile's entries, the latest version of each id.
+    /// `scanUserExtensions` without invalid extensions: the profile's entries, with the default profile's application
+    /// scoped ones in another profile (`scanExtensionsFromProfile`), one per id as `dedupExtensions` picks it.
     /// An extension that fails validation is left out with its reason on stderr, as the scanner logs it.
     pub fn scan(&self) -> anyhow::Result<Vec<ScannedExtension>> {
+        let mut entries = self.profile()?;
+        let default_file = self.default_profile_file();
+        if self.extensions_file != default_file {
+            entries.retain(|entry| !is_application_scoped(entry));
+            entries.extend(self.read_profile(&default_file)?.into_iter().filter(|entry| entry["metadata"]["isBuiltin"] == true || is_application_scoped(entry)));
+        }
         let mut extensions: Vec<ScannedExtension> = Vec::new();
-        for entry in self.profile()? {
+        for entry in entries {
             let location = self.entry_location(&entry);
             let extension = match self.scan_valid(&location, &entry["metadata"]) {
                 Ok(extension) => extension,
@@ -55,7 +62,7 @@ impl UserExtensions {
                 }
             };
             match extensions.iter().position(|other| other.id.eq_ignore_ascii_case(&extension.id)) {
-                Some(index) if version_of(&extensions[index]) < version_of(&extension) => extensions[index] = extension,
+                Some(index) if replaces(&extensions[index], &extension) => extensions[index] = extension,
                 Some(_) => {}
                 None => extensions.push(extension),
             }
@@ -108,14 +115,23 @@ impl UserExtensions {
         if key.contains(['/', '\\']) || key.starts_with('.') || key.contains("..") {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
         }
+        // `installExtensions`: an application scoped extension installs into the default profile, so the one it
+        // replaces is the default profile's application scoped entry before the profile's own.
+        let default_file = self.default_profile_file();
+        let defaults = self.read_profile(&default_file)?;
         let profile = self.profile()?;
-        let existing = profile.iter().find(|entry| entry_id(entry).eq_ignore_ascii_case(&id));
+        let same_id = |entry: &&Value| entry_id(entry).eq_ignore_ascii_case(&id);
+        let existing = defaults.iter().filter(|entry| is_application_scoped(entry)).find(same_id).or_else(|| profile.iter().find(same_id));
+        let application_scoped = is_language_pack(manifest) || existing.is_some_and(|existing| is_application_scoped(existing) || existing["metadata"]["isBuiltin"] == true);
 
         let mut metadata = Map::new();
         if let Some(existing) = existing {
             for key in ["isApplicationScoped", "isMachineScoped", "isBuiltin", "pinned"] {
                 metadata.insert(key.into(), json!(existing["metadata"][key] == true));
             }
+        }
+        if application_scoped {
+            metadata.insert("isApplicationScoped".into(), json!(true));
         }
         metadata.insert("installedTimestamp".into(), json!(now_millis()));
         metadata.insert("source".into(), json!(if gallery.is_some() { "gallery" } else { "vsix" }));
@@ -153,20 +169,55 @@ impl UserExtensions {
                 }
             }
         }
-        self.add_to_profile(&id, version, &location, Value::Object(metadata))?;
+        let file = if application_scoped { &default_file } else { &self.extensions_file };
+        self.add_to_profile(file, &id, version, &location, Value::Object(metadata))?;
         self.scan_valid(&location, &Value::Null)
     }
 
     /// `UninstallExtensionInProfileTask`, then the folder is marked for removal as no profile has it
     /// (ExtensionsWatcher `deleteExtensions`); the next start deletes it.
+    /// An application scoped extension leaves the default profile, so every profile.
     pub fn uninstall(&self, id: &str) -> anyhow::Result<()> {
-        let mut profile = self.profile()?;
+        let default_file = self.default_profile_file();
+        let application_scoped = self.read_profile(&default_file)?.iter().any(|entry| is_application_scoped(entry) && entry_id(entry).eq_ignore_ascii_case(id));
+        let file = if application_scoped { &default_file } else { &self.extensions_file };
+        let mut profile = self.read_profile(file)?;
         let removed: Vec<Value> = profile.extract_if(.., |entry| entry_id(entry).eq_ignore_ascii_case(id)).collect();
         if removed.is_empty() {
             bail!("Extension '{id}' is not installed.");
         }
-        self.write_profile(&profile)?;
+        self.write_profile(file, &profile)?;
         self.set_for_removal(&removed)
+    }
+
+    /// `toggleApplicationScope` from this profile: an application scoped extension stays in the default profile and
+    /// this one only; another one joins the default profile as application scoped (`copyExtension`).
+    pub fn toggle_application_scope(&self, id: &str) -> anyhow::Result<()> {
+        let default_file = self.default_profile_file();
+        let mut defaults = self.read_profile(&default_file)?;
+        if let Some(entry) = defaults.iter_mut().find(|entry| is_application_scoped(entry) && entry_id(entry).eq_ignore_ascii_case(id)) {
+            entry["metadata"]["isApplicationScoped"] = json!(false);
+            let entry = entry.clone();
+            self.write_profile(&default_file, &defaults)?;
+            if self.extensions_file != default_file {
+                self.copy_to_profile(&self.extensions_file, &entry, false)?;
+            }
+            return Ok(());
+        }
+        let profile = self.profile()?;
+        let entry = profile.iter().find(|entry| entry_id(entry).eq_ignore_ascii_case(id)).with_context(|| format!("Extension '{id}' is not installed."))?;
+        self.copy_to_profile(&default_file, entry, true)
+    }
+
+    /// `copyExtension`: the entry joins the profile `file` with the metadata of the entry it replaces, its own and
+    /// `isApplicationScoped`.
+    fn copy_to_profile(&self, file: &Path, entry: &Value, application_scoped: bool) -> anyhow::Result<()> {
+        let id = entry_id(entry);
+        let target = self.read_profile(file)?.into_iter().find(|target| entry_id(target).eq_ignore_ascii_case(id));
+        let mut metadata = target.and_then(|target| target["metadata"].as_object().cloned()).unwrap_or_default();
+        metadata.extend(entry["metadata"].as_object().cloned().unwrap_or_default());
+        metadata.insert("isApplicationScoped".into(), json!(application_scoped));
+        self.add_to_profile(file, id, entry["version"].as_str().unwrap_or_default(), &self.entry_location(entry), Value::Object(metadata))
     }
 
     /// `ExtensionsScanner.cleanUp` at startup: deletes `.vsctmp` folders and the folders marked as removed.
@@ -192,9 +243,12 @@ impl UserExtensions {
     /// The profile's entries; without `extensions.json` the default profile adds the folder's extensions first
     /// (`doInitializeDefaultProfileExtensions`), another profile starts empty.
     fn profile(&self) -> anyhow::Result<Vec<Value>> {
-        let file = &self.extensions_file;
+        self.read_profile(&self.extensions_file)
+    }
+
+    fn read_profile(&self, file: &Path) -> anyhow::Result<Vec<Value>> {
         match std::fs::read_to_string(file) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && *file != self.folder.join("extensions.json") => Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && file != self.default_profile_file() => Ok(Vec::new()),
             Ok(text) if text.trim().is_empty() => Ok(Vec::new()),
             Ok(text) => match serde_json::from_str(&text)? {
                 Value::Array(entries) => Ok(entries),
@@ -219,27 +273,32 @@ impl UserExtensions {
             entries.push(profile_entry(&extension.id.to_lowercase(), &version, &child.path(), metadata));
         }
         if self.folder.is_dir() {
-            self.write_profile(&entries)?;
+            self.write_profile(&self.default_profile_file(), &entries)?;
         }
         Ok(entries)
     }
 
     /// `addExtensionsToProfile`: other versions of the id leave the profile and are marked for removal.
-    fn add_to_profile(&self, id: &str, version: &str, location: &Path, metadata: Value) -> anyhow::Result<()> {
-        let mut profile = self.profile()?;
+    fn add_to_profile(&self, file: &Path, id: &str, version: &str, location: &Path, metadata: Value) -> anyhow::Result<()> {
+        let mut profile = self.read_profile(file)?;
         let replaced: Vec<Value> = profile.extract_if(.., |entry| entry_id(entry).eq_ignore_ascii_case(id)).collect();
         profile.push(profile_entry(id, version, location, metadata));
-        self.write_profile(&profile)?;
+        self.write_profile(file, &profile)?;
         let other_versions: Vec<Value> = replaced.into_iter().filter(|entry| self.entry_location(entry) != location).collect();
         self.set_for_removal(&other_versions)
     }
 
-    fn write_profile(&self, entries: &[Value]) -> anyhow::Result<()> {
+    fn write_profile(&self, file: &Path, entries: &[Value]) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.folder)?;
-        if let Some(parent) = self.extensions_file.parent() {
+        if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Ok(std::fs::write(&self.extensions_file, serde_json::to_string(entries)?)?)
+        Ok(std::fs::write(file, serde_json::to_string(entries)?)?)
+    }
+
+    /// The default profile's `extensions.json`, which also lists the application scoped extensions of every profile.
+    fn default_profile_file(&self) -> PathBuf {
+        self.folder.join("extensions.json")
     }
 
     fn entry_location(&self, entry: &Value) -> PathBuf {
@@ -273,6 +332,7 @@ impl UserExtensions {
         }
         description["isBuiltin"] = json!(metadata["isBuiltin"] == true);
         description["isUserBuiltin"] = json!(metadata["isBuiltin"] == true);
+        description["isApplicationScoped"] = json!(metadata["isApplicationScoped"] == true);
         description["preRelease"] = json!(metadata["preRelease"] == true);
         Ok(extension)
     }
@@ -467,6 +527,25 @@ fn profile_entry(id: &str, version: &str, location: &Path, metadata: Value) -> V
 
 fn entry_id(entry: &Value) -> &str {
     entry["identifier"]["id"].as_str().unwrap_or_default()
+}
+
+/// `dedupExtensions` `pick` between two user copies of one id: the application scoped one, else the later version.
+fn replaces(existing: &ScannedExtension, extension: &ScannedExtension) -> bool {
+    let scoped = |extension: &ScannedExtension| extension.description["isApplicationScoped"] == true;
+    match (scoped(existing), scoped(extension)) {
+        (true, false) => false,
+        (false, true) => true,
+        _ => version_of(existing) < version_of(extension),
+    }
+}
+
+fn is_application_scoped(entry: &Value) -> bool {
+    entry["metadata"]["isApplicationScoped"] == true
+}
+
+/// extensions.ts `isApplicationScopedExtension`: a language pack applies to every profile.
+fn is_language_pack(manifest: &Value) -> bool {
+    manifest["contributes"]["localizations"].as_array().is_some_and(|localizations| !localizations.is_empty())
 }
 
 fn version_of(extension: &ScannedExtension) -> Option<semver::Version> {
