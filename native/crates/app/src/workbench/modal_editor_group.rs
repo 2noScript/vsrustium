@@ -1,4 +1,4 @@
-//! The modal editor part (modalEditorPart.ts) for text editors, the Settings, Keyboard Shortcuts, Profiles and Workspace Trust editors and Images
+//! The modal editor part (modalEditorPart.ts) for text and diff editors, the Settings, Keyboard Shortcuts, Profiles and Workspace Trust editors and Images
 //! Preview: preferencesService.ts opens those editors and the settings and keybindings JSON files, and image_carousel.rs its editor, in `MODAL_GROUP` unless `workbench.editor.useModal` is `off`. The group lives outside the grid
 //! like the panel's; the part shows its active editor without tabs, breadcrumbs or editor actions (`showTabs: none`,
 //! `editorActionsLocation: hidden`) under the header with the editor's label, and closes with its last editor.
@@ -58,6 +58,16 @@ impl Workbench {
             }
         }
         self.editors_changed(cx);
+    }
+
+    /// editorGroupFinder.ts `doFindGroup`: with `workbench.editor.useModal: all` an editor opened without a group
+    /// goes to the modal part. Returns whether it does.
+    pub(super) fn enter_modal_group_for_all(&mut self, window: &Window, cx: &App) -> bool {
+        if self.setting("workbench.editor.useModal") != json!("all") {
+            return false;
+        }
+        self.enter_modal_group(window, cx);
+        true
     }
 
     fn enter_modal_group(&mut self, window: &Window, cx: &App) {
@@ -254,6 +264,9 @@ impl Workbench {
                 // An Images Preview (`RequiresModal`) is a webview editor without a resource, so without breadcrumbs.
                 if workbench.shows_webview(editor) {
                     return div().flex_1().min_h_0().flex().flex_col().child(workbench.webview_editor_body(editor));
+                }
+                if let Some(diff) = workbench.editors.active_diff() {
+                    return div().flex_1().min_h_0().flex().flex_col().child(workbench.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx));
                 }
                 let breadcrumbs = (workbench.setting("breadcrumbs.enabled") != json!(false)).then(|| workbench.breadcrumbs(editor, cx));
                 let part = div().flex_1().min_h_0().flex().flex_col().children(breadcrumbs);

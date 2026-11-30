@@ -344,3 +344,36 @@ fn the_settings_editor_joins_the_keyboard_shortcuts_editor(cx: &mut TestAppConte
         assert!(workbench.keybindings_editor.search_focus.is_focused(window));
     });
 }
+
+/// editorGroupFinder.ts `doFindGroup` with `workbench.editor.useModal: all`: a file and a diff open in the modal part,
+/// whose header shows the diff's Previous and Next Change (editor.contribution.ts `enableInModalMode`); a diff at an
+/// explicit column stays in the grid.
+#[gpui::test]
+fn use_modal_all_opens_editors_in_the_modal_part_with_the_diff_change_actions(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "use-modal-all");
+    std::fs::write(dir.join("a.txt"), "one\ntwo").unwrap();
+    std::fs::write(dir.join("b.txt"), "one\nTWO").unwrap();
+    let uri = |name: &str| serde_json::json!({ "scheme": "file", "path": dir.join(name).to_string_lossy() });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.editor.useModal", serde_json::json!("all"));
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        assert_eq!(workbench.editors.id, MODAL_GROUP);
+        drop(workbench.execute_command("_workbench.diff", vec![uri("a.txt"), uri("b.txt")], window, cx));
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, MODAL_GROUP);
+        assert!(workbench.editors.active_diff().is_some());
+        assert!(workbench.editors.group_tabs(0).0.is_empty());
+    });
+    let previous = cx.debug_bounds("modal-editor-action-workbench.action.compareEditor.previousChange").expect("Previous Change is drawn");
+    let next = cx.debug_bounds("modal-editor-action-workbench.action.compareEditor.nextChange").expect("Next Change is drawn");
+    assert!(previous.left() < next.left(), "order 10 before order 11");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.close_modal_group(window, cx);
+        drop(workbench.execute_command("_workbench.diff", vec![uri("a.txt"), uri("b.txt"), serde_json::json!(null), serde_json::json!([0])], window, cx));
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.id, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}

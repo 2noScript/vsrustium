@@ -178,6 +178,9 @@ impl Workbench {
     /// opens (a preview unless `pinned` or `preview: false`).
     pub(in crate::workbench) fn show_diff_editor(&mut self, original: Side, modified: Side, label: Option<String>, options: &Value, window: &mut Window, cx: &mut Context<Self>) {
         self.activate_column(&options["position"], None);
+        if !crate::workbench::editor_groups::explicit_group(&options["position"]) {
+            self.enter_modal_group_for_all(window, cx);
+        }
         let existing = self.editors.editors.iter().position(|editor| self.editors.diffs.get(&editor.model_id).is_some_and(|diff| diff.original == original && diff.modified == modified));
         let pinned = options["pinned"] == json!(true) || options["preview"] == json!(false);
         match existing {
@@ -513,7 +516,7 @@ impl Workbench {
 
     /// The diff editor below the breadcrumbs: side by side the original pane, its sash and the modified code editor,
     /// inline the modified code editor alone, then the diff overview ruler.
-    pub(super) fn diff_editor_body(&self, input: &DiffInput, modified: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(in crate::workbench) fn diff_editor_body(&self, input: &DiffInput, modified: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let part_width = self.diff_part_width.clone();
         let measure = canvas(move |bounds, _, _| part_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0();
         let mut body = div().flex_1().min_h_0().relative().flex().child(measure);

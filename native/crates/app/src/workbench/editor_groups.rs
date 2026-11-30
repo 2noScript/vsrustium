@@ -520,6 +520,15 @@ impl Workbench {
         self.activate_group(target);
     }
 
+}
+
+/// editorGroupFinder.ts `doFindGroup`: a column (`>= 0`) or SIDE (-2) names the group; ACTIVE (-1) or none leaves it
+/// to the finder.
+pub(super) fn explicit_group(column: &Value) -> bool {
+    column.as_i64().is_some_and(|column| column >= 0 || column == -2)
+}
+
+impl Workbench {
     fn add_to_grid(&mut self, reference: u32, direction: Direction, group: u32) {
         // auxiliaryEditorPart.ts `getAddGroupLocation`: a compact editor window adds groups to the main part.
         if self.part_of_group(reference).is_some_and(|part| self.is_compact_part(part)) {

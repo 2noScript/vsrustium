@@ -938,11 +938,20 @@ impl Workbench {
         let top = ((window_height - height) / 2.).max(TITLE_BAR_HEIGHT).round();
         let editor_height = height - 2. - MODAL_HEADER_HEIGHT - 1.;
         let editor = editor(self, width - 2., editor_height, window, cx);
-        // The editor actions see the context of the modal group's text editor.
-        let context = match header.resource {
-            Some(_) => self.with_group(crate::editor::MODAL_GROUP, |workbench| workbench.key_context(window)),
-            None => self.key_context(window),
+        // The editor actions see the context of the modal group's text editor. editor.contribution.ts
+        // `enableInModalMode`: of the built-in editor title actions only a diff's Previous and Next Change.
+        let (context, diff_actions) = match header.resource {
+            Some(_) => self.with_group(crate::editor::MODAL_GROUP, |workbench| (workbench.key_context(window), workbench.diff_title_actions(cx))),
+            None => (self.key_context(window), Vec::new()),
         };
+        let diff_actions: Vec<_> = diff_actions.into_iter().filter_map(|(order, action)| {
+            let (title, command) = match order {
+                10. => ("Previous Change", "workbench.action.compareEditor.previousChange"),
+                11. => ("Next Change", "workbench.action.compareEditor.nextChange"),
+                _ => return None,
+            };
+            Some((order, title.to_string(), action.debug_selector(move || format!("modal-editor-action-{command}"))))
+        }).collect();
         let modal = div()
             .id("modal-editor")
             .debug_selector(|| "modal-editor".into())
@@ -964,7 +973,7 @@ impl Workbench {
             // --vscode-shadow-xl blurs 20px; GPUI's blur_radius is the sigma, half the CSS blur.
             .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.modal_header(header, context, cx))
+            .child(self.modal_header(header, context, diff_actions, cx))
             .child(editor);
         let block = div()
             .id("modal-editor-block")
@@ -984,9 +993,10 @@ impl Workbench {
     }
 
     /// `.modal-editor-header`: the editor's icon and title, and the `ModalEditorTitle` actions.
-    fn modal_header(&self, header: ModalHeader, context: HashMap<String, Value>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn modal_header(&self, header: ModalHeader, context: HashMap<String, Value>, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let foreground = self.foreground_or("titleBar.activeForeground");
         let (mut editor_actions, more) = self.modal_editor_menu_actions(&header.args, context, foreground, cx);
+        editor_actions.extend(diff_actions);
         let action = |name: &'static str, title: &'static str, command: &'static str, args: Vec<Value>| {
             self.icon(name, 22., 16., foreground)
                 .id(command)

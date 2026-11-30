@@ -1183,6 +1183,9 @@ impl Workbench {
 
     /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file.
     pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.enter_modal_group_for_all(window, cx) {
+            return self.open_file_in_active_group(scheme, path, pinned, window, cx);
+        }
         // editorGroupFinder.ts `handleModalEditorPart`: an editor opened without preserveFocus closes the modal.
         if pinned {
             self.close_modal_editor(window, cx);
