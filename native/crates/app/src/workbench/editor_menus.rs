@@ -81,16 +81,24 @@ impl Workbench {
         context.insert("isSessionsWindow".into(), json!(false));
         let mut actions = Vec::new();
         // titlebarPart.ts `createActionToolBarMenus`: the title bar has no editor actions without an active editor.
-        if !in_title_bar || self.editors.active_index().is_some() {
+        let editor_actions = !in_title_bar || self.title_bar_has_editor_actions();
+        if editor_actions && (!in_title_bar || self.editors.active_index().is_some()) {
             actions = self.editor_title_secondary_actions(&context);
         }
         // layoutActions.ts `CustomizeLayoutAction`: in `MenuId.LayoutControlMenu`'s `1_layout` group while the editor
         // actions are in the title bar.
-        if in_title_bar && self.setting("workbench.layoutControl.enabled") != json!(false) {
+        if in_title_bar && editor_actions && self.setting("workbench.layoutControl.enabled") != json!(false) {
             if !actions.is_empty() {
                 actions.push(MenuAction::Separator);
             }
             actions.push(MenuAction::Command { id: "workbench.action.customizeLayout".into(), title: "Customize Layout...".into(), enabled: true, checked: false, alt: None });
+        }
+        if in_title_bar {
+            let global = self.title_bar_global_secondary_actions(&context);
+            if !actions.is_empty() && !global.is_empty() {
+                actions.push(MenuAction::Separator);
+            }
+            actions.extend(global);
         }
         let args = self.editors.active().map(document_uri).into_iter().collect();
         self.show_dropdown_menu_actions(actions, &context, anchor, args, window, cx);

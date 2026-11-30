@@ -104,7 +104,7 @@ fn the_position_moves_the_bell_between_status_bar_sides_and_the_title_bar(cx: &m
             let foreground = gpui::rgba(0xffffffff);
             let left = workbench.notifications_status_item(true, foreground, cx).is_some();
             let right = workbench.notifications_status_item(false, foreground, cx).is_some();
-            let title_bar = workbench.notifications_title_bar_item(foreground, cx).is_some();
+            let title_bar = workbench.title_bar_global_buttons("navigation", foreground, window, cx).iter().any(|(id, _)| id == "notifications.toggleList");
             (left, right, title_bar)
         })
     };
