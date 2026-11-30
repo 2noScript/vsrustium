@@ -4,12 +4,16 @@
 // The AI parts (inline edits, next edit suggestions, the chat agent's completions) are removed by decision; a list
 // item with `isInlineEdit` is dropped.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, Task, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, Stateful, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::content_hover::{Anchor, Part, PartContent, Participant};
+use super::hover::{HoverContent, HoverOptions};
+use crate::menus::{ALWAYS_SHOW_INLINE_TOOLBAR, MenuAction, MenuId, menu_actions, menu_group_actions};
 use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
@@ -25,6 +29,9 @@ const DEBOUNCE: Duration = Duration::from_millis(50);
 const ACCEPTED: u64 = 0;
 const REJECTED: u64 = 1;
 const IGNORED: u64 = 2;
+const SHOW_TOOLBAR: &str = "editor.inlineSuggest.showToolbar";
+/// The ids the hover toolbar's "..." runs the list's commands by, followed by the command's index.
+const LIST_COMMAND: &str = "inlineSuggestionHints.listCommand.";
 
 #[derive(Default)]
 pub(super) struct InlineCompletions {
@@ -103,6 +110,8 @@ pub(super) struct Item {
     /// The list's `suppressSuggestions`: while it shows, the suggest widget does not open by itself.
     suppress_suggestions: bool,
     command: Value,
+    /// The list's `commands` (`activeCommands` of the selected item): `{ command, icon? }`.
+    list_commands: Vec<Value>,
     /// `insertText.snippet`: the template the snippet controller inserts; `edit.text` is its plain text.
     snippet: Option<String>,
     additional_edits: Vec<(Position, Position, String)>,
@@ -158,6 +167,18 @@ impl Workbench {
             workbench.accept_inline_completion_part(PartialKind::Line, window, cx);
             Outcome::done()
         });
+        self.commands.register(ALWAYS_SHOW_INLINE_TOOLBAR, |workbench, _, _, cx| {
+            let always = workbench.setting(SHOW_TOOLBAR) == "always";
+            workbench.update_setting(SHOW_TOOLBAR, json!(if always { "onHover" } else { "always" }));
+            cx.notify();
+            Outcome::done()
+        });
+    }
+
+    /// `triggerExplicitly`.
+    pub(super) fn trigger_inline_completions_explicitly(&mut self, cx: &mut Context<Self>) {
+        self.inline_completions.active = true;
+        self.trigger_inline_completions(true, false, None, cx);
     }
 
     /// `inlineSuggestionVisible`, `inlineSuggestionHasIndentation`, `inlineSuggestionHasIndentationLessThanTabSize`,
@@ -372,13 +393,14 @@ impl Workbench {
             let pid = list["pid"].as_u64().unwrap_or_default();
             let forward_stable = list["enableForwardStability"] == json!(true);
             let suppress_suggestions = list["suppressSuggestions"] == json!(true);
+            let list_commands = list["commands"].as_array().cloned().unwrap_or_default();
             list_ids.push((*handle, pid));
             for completion in list["items"].as_array().into_iter().flatten() {
                 if completion["isInlineEdit"] == json!(true) {
                     continue;
                 }
                 if let Some(item) = completion_item(&lines, default_range, editor.document().indentation, *handle, pid, completion) {
-                    items.push(Item { forward_stable, suppress_suggestions, ..item });
+                    items.push(Item { forward_stable, suppress_suggestions, list_commands: list_commands.clone(), ..item });
                 }
             }
         }
@@ -811,6 +833,126 @@ impl Workbench {
         }
         elements
     }
+
+    /// hoverParticipant.ts `computeSync` with inlineCompletionsController.ts `shouldShowHoverAt`: one part while
+    /// `editor.inlineSuggest.showToolbar` is `onHover` and the anchor starts at a part of the primary ghost text.
+    // shortcut: the char after a mid-line ghost text anchors the hover too (upstream: only the injected text), upgrade
+    // when the mouse target tells injected text apart.
+    pub(super) fn inline_completions_hover_parts(&self, editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
+        if self.suggest_setting(editor, SHOW_TOOLBAR) != "onHover" || self.inline_completions.model_id != Some(editor.model_id) {
+            return Vec::new();
+        }
+        let Some(ghost) = self.inline_completions.ghosts.first() else { return Vec::new() };
+        if ghost.line != anchor.line || !ghost.parts.iter().any(|part| part.column == anchor.start) {
+            return Vec::new();
+        }
+        let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
+        vec![Part { participant: Participant::InlineCompletions, ordinal: 0, start, end, content: PartContent::InlineCompletions, source: None }]
+    }
+
+    /// inlineCompletionsHintsWidget.ts `InlineSuggestionHintsContentWidget` without its border: Previous, the
+    /// `n/count` label and Next, then `MenuId.InlineSuggestionToolbar`'s `primary*` groups with their keybindings;
+    /// its other groups, the list's commands and `MenuId.InlineCompletionsActions` behind "...".
+    pub(super) fn inline_completions_hover_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut context = self.key_context(window);
+        context.insert(format!("config.{SHOW_TOOLBAR}"), self.setting(SHOW_TOOLBAR));
+        let foreground = self.color("icon.foreground");
+        // `inlineCompletionsCount`: known once an explicit request answered.
+        let visible = self.visible_items();
+        let count = self.inline_completions.fetched.as_ref().filter(|fetched| fetched.explicit).map(|_| visible.len());
+        let selected = visible.iter().position(|(id, _)| Some(id) == self.inline_completions.selected.as_ref()).unwrap_or(0);
+        let cycles = count.is_some_and(|count| count > 1);
+        let mut toolbar = div()
+            .p(px(4.))
+            .flex()
+            .items_center()
+            .text_color(self.color("editorHoverWidget.foreground"))
+            .child(self.inline_hint_button("editor.action.inlineSuggest.showPrevious", "Previous", "chevron-left", cycles, &context, cx))
+            .child(div().id("inline-suggestion-count").debug_selector(|| "inline-suggestion-count".into()).min_w(px(19.)).flex().justify_center().children(count.map(|count| format!("{}/{count}", selected + 1))))
+            .child(self.inline_hint_button("editor.action.inlineSuggest.showNext", "Next", "chevron-right", cycles, &context, cx));
+        for action in menu_group_actions(&self.menus, MenuId::InlineSuggestionToolbar, &context, |group| group.starts_with("primary")) {
+            let MenuAction::Command { id, title, enabled, .. } = action else { continue };
+            toolbar = toolbar.child(self.inline_status_bar_item(id, title, enabled, &context, cx));
+        }
+        let list_commands = self.selected_item().map(|item| item.list_commands).unwrap_or_default();
+        let mut extra = Vec::new();
+        for (index, command) in list_commands.iter().enumerate() {
+            let title = command["command"]["title"].as_str().unwrap_or_default().to_owned();
+            extra.push(MenuAction::Command { id: format!("{LIST_COMMAND}{index}"), title, enabled: true, checked: false, alt: None });
+        }
+        extra.extend(menu_actions(&self.menus, MenuId::InlineCompletionsActions, &context).into_iter().filter(|action| matches!(action, MenuAction::Command { .. })));
+        let mut secondary = menu_group_actions(&self.menus, MenuId::InlineSuggestionToolbar, &context, |group| !group.starts_with("primary"));
+        if !extra.is_empty() {
+            secondary.push(MenuAction::Separator);
+            secondary.extend(extra);
+        }
+        if secondary.is_empty() {
+            return toolbar;
+        }
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let measured = bounds.clone();
+        let more = self
+            .icon("toolbar-more", 22., 16., foreground)
+            .id("inline-suggestion-more")
+            .debug_selector(|| "inline-suggestion-more".into())
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+            .child(self.hover_target("inline-suggestion-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::action_item()))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                // The list's commands carry their own arguments: each runs as a command of its own.
+                for (index, command) in list_commands.iter().enumerate() {
+                    let id = command["command"]["id"].as_str().unwrap_or_default().to_owned();
+                    let args = command["command"]["arguments"].as_array().cloned().unwrap_or_default();
+                    workbench.commands.register(format!("{LIST_COMMAND}{index}"), move |workbench, _, window, cx| workbench.execute_command(&id, args.clone(), window, cx));
+                }
+                workbench.show_dropdown_menu_actions(secondary.clone(), &context, bounds.get(), Vec::new(), window, cx);
+            }))
+            .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
+        toolbar.child(more)
+    }
+
+    /// `createCommandAction`: an icon button whose tooltip appends its keybinding; actionbar.css dims it disabled.
+    fn inline_hint_button(&self, command: &'static str, label: &str, icon: &str, enabled: bool, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tooltip = self.keybindings.resolver.append_keybinding(label, command, context);
+        let button = self.icon(icon, 22., 16., self.color("icon.foreground")).id(format!("inline-suggestion-{command}")).debug_selector(move || format!("inline-suggestion-{command}")).rounded(px(4.));
+        if !enabled {
+            return button.opacity(0.4);
+        }
+        button
+            .cursor_pointer()
+            .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+            .child(self.hover_target(format!("inline-suggestion-hover-{command}"), HoverContent::Text(tooltip), HoverOptions::action_item()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
+    }
+
+    /// `StatusBarViewItem`: the item's short title and its keybinding's keys at 60% (inlineCompletionsHintsWidget.css).
+    fn inline_status_bar_item(&self, id: String, title: String, enabled: bool, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let keys = self.keybindings.resolver.lookup_primary_keybinding(&id, context).map(|item| item.keybinding.iter().flat_map(|chord| chord.key_caps()).collect::<Vec<_>>()).unwrap_or_default();
+        // `unthemedKeybindingLabelOptions`: the key borders take the text's color.
+        let border = self.color("editorHoverWidget.foreground");
+        let key = |key: String| div().mx(px(2.)).px(px(3.)).py(px(2.)).border_1().border_color(border).rounded(px(3.)).text_size(px(8.)).line_height(px(10.)).child(key);
+        let selector = format!("inline-suggestion-{id}");
+        let item = div()
+            .id(selector.clone())
+            .debug_selector(move || selector)
+            .flex()
+            .items_center()
+            .p(px(3.))
+            .mr(px(2.))
+            .rounded(px(4.))
+            .child(title)
+            .when(!keys.is_empty(), |item| item.child(div().flex().items_center().ml(px(4.)).opacity(0.6).children(keys.into_iter().map(key))));
+        if !enabled {
+            return item.opacity(0.4);
+        }
+        item.cursor_pointer()
+            .hover(|item| item.bg(self.color("toolbar.hoverBackground")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(&id, Vec::new(), window, cx))))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -888,7 +1030,7 @@ fn completion_item(lines: &[String], default_range: (Position, Position), indent
         let (start, end) = positions(&edit["range"]);
         additional_edits.push((start, end, edit["text"].as_str().unwrap_or_default().to_owned()));
     }
-    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, original: (start, end), forward_stable: false, suppress_suggestions: false, command: completion["command"].clone(), snippet, additional_edits })
+    Some(Item { handle, pid, idx: completion["idx"].as_u64().unwrap_or_default(), edit: Replacement { start, end, text }, original: (start, end), forward_stable: false, suppress_suggestions: false, command: completion["command"].clone(), list_commands: Vec::new(), snippet, additional_edits })
 }
 
 #[cfg(test)]

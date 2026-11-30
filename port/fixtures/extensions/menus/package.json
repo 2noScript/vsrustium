@@ -2,14 +2,19 @@
 	"name": "menus",
 	"publisher": "port",
 	"version": "0.0.1",
-	"description": "Contributions to the contributes.menus ids of menusExtensionPoint.ts, for port/tools/ui-pair (port/fixtures/ui-pair/menus).",
+	"description": "Contributions to the contributes.menus ids of menusExtensionPoint.ts, for port/tools/ui-pair (port/fixtures/ui-pair/menus), and an inline completions provider for plain text.",
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:plaintext"
+	],
 	"engines": {
 		"vscode": "^1.100.0"
 	},
 	"enabledApiProposals": [
 		"contribViewContainerTitle",
 		"contribMergeEditorMenus",
-		"contribTitleBar"
+		"contribTitleBar",
+		"inlineCompletionsAdditions"
 	],
 	"contributes": {
 		"commands": [
@@ -63,6 +68,10 @@
 			{
 				"command": "port.menus.titleMore",
 				"title": "Port Title Action"
+			},
+			{
+				"command": "port.menus.inlineAction",
+				"title": "Port Inline Action"
 			}
 		],
 		"menus": {
@@ -107,6 +116,11 @@
 				{
 					"command": "port.menus.titleMore",
 					"group": "1_port"
+				}
+			],
+			"editor/inlineCompletions/actions": [
+				{
+					"command": "port.menus.inlineAction"
 				}
 			],
 			"modalEditor/editorTitle": [

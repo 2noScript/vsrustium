@@ -824,7 +824,7 @@ impl Workbench {
             parts.sort_by_key(|part| (part.participant, part.ordinal));
             parts.into_iter().find_map(|part| match &part.content {
                 super::content_hover::PartContent::Marker(marker) => Some(marker.clone()),
-                super::content_hover::PartContent::Markdown(_) | super::content_hover::PartContent::ColorPicker => None,
+                super::content_hover::PartContent::Markdown(_) | super::content_hover::PartContent::ColorPicker | super::content_hover::PartContent::InlineCompletions => None,
             })
         });
         let fixes = &mut self.code_actions.marker_fixes;
