@@ -934,6 +934,7 @@ impl Workbench {
         self.send_stack_frame_focus();
         self.debug.scopes.clear();
         self.debug.children.clear();
+        self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
         self.disassembly_focus_changed(cx);
         if reveal != Reveal::No && let Some(frame) = self.debug.focused_frame().cloned() {
             self.reveal_stack_frame(&frame, reveal == Reveal::PreservingFocus, window, cx);
@@ -975,7 +976,9 @@ impl Workbench {
         self.open_file(path.clone(), true, window, cx);
         let line = frame.line.max(1) as usize;
         let column = frame.column.max(1) as usize;
-        self.select_range(&path, crate::anything_quick_access::TextRange { start_line_number: line, start_column: column, end_line_number: line, end_column: column }, cx);
+        let range = crate::anything_quick_access::TextRange { start_line_number: line, start_column: column, end_line_number: line, end_column: column };
+        // debugSource.ts `openInEditor`: `TextEditorSelectionRevealType.CenterIfOutsideViewport`.
+        self.select_range_revealed(&path, range, crate::editor::VerticalReveal::CenterIfOutsideViewport, cx);
         // preserveFocus unless the editor had it: the stop must not take the focus from a view.
         match previous_focus {
             Some(previous) if !editor_focused => window.focus(&previous, cx),
@@ -1005,14 +1008,16 @@ impl Workbench {
             let scopes = answer(scopes).await.unwrap_or_default();
             let scopes: Vec<Variable> = scopes["scopes"].as_array().into_iter().flatten().map(Variable::from_dap).collect();
             // variablesView.ts expands the first scope that is not expensive.
-            let first = scopes.iter().find(|scope| !scope.expensive).map(|scope| scope.variables_reference);
-            let _ = on_workbench(&this, cx, |workbench, _, cx| {
+            let first = scopes.iter().find(|scope| !scope.expensive).map(|scope| (format!("scope/{}", scope.name), scope.variables_reference));
+            let _ = on_workbench(&this, cx, |workbench, window, cx| {
                 workbench.debug.scopes = scopes;
+                if let Some((key, reference)) = first
+                    && workbench.row_expanded(&key, workbench.debug_view.expand_first_scope)
+                {
+                    workbench.fetch_children(&session_id, reference, window, cx);
+                }
                 cx.notify();
             });
-            if let Some(reference) = first {
-                let _ = on_workbench(&this, cx, |workbench, window, cx| workbench.fetch_children(&session_id, reference, window, cx));
-            }
             for (id, reply) in watches {
                 let mut value = evaluation_result(String::new(), answer(reply).await);
                 // debugModel.ts `evaluateExpression` without `keepLazyVars`.

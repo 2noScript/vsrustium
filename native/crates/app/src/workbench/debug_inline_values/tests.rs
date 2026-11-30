@@ -154,3 +154,29 @@ fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
     assert_eq!(shown(&workbench, cx), [(1, " first, B = 2, a = 1".into())]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// variablesView.ts: a stop before the Variables view first shows leaves `Local` collapsed, as `renderBody` sets the
+/// input it finds; once the view exists, a focus change expands the first cheap scope.
+#[gpui::test]
+fn the_first_scope_expands_only_once_the_variables_view_exists(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("vsrustium-first-scope-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.js");
+    std::fs::write(&file, "function f(a) {\n  return a;\n}\n").unwrap();
+    let (workbench, host, cx) = workbench(cx, &file);
+    let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+    let variables_requests_at_stop = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus.clone(), Reveal::No, window, cx));
+        cx.run_until_parked();
+        respond(&workbench, &host, &[("scopes", json!({ "scopes": [{ "name": "Local", "variablesReference": 4 }, { "name": "Global", "variablesReference": 5 }] }))], cx);
+        let requests: Vec<Value> = host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).collect();
+        requests.iter().filter(|request| request["command"] == "variables").map(|request| request["arguments"]["variablesReference"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(variables_requests_at_stop(cx), Vec::<Value>::new(), "the view has not shown yet");
+    workbench.update(cx, |workbench, cx| workbench.show_debug_view(cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert_eq!(variables_requests_at_stop(cx), [json!(4)]);
+    workbench.update(cx, |workbench, cx| workbench.show_view_container(crate::workbench::view_locations::EXPLORER_CONTAINER, cx));
+    assert_eq!(variables_requests_at_stop(cx), [json!(4)], "a hidden view that showed once still expands");
+    std::fs::remove_dir_all(dir).unwrap();
+}

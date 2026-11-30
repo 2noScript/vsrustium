@@ -476,18 +476,21 @@ impl Workbench {
         let skip_dialogs = self.skip_dialogs;
         let this = cx.entity().downgrade();
         self.in_window(cx, move |_, window, cx| {
-            let readonly_answer = (readonly && !skip_dialogs).then(|| {
-                let detail = "Paths can be configured as read-only via settings.";
-                window.prompt(PromptLevel::Warning, &format!("'{name}' is marked as read-only. Do you want to save anyway?"), Some(detail), &["Save Anyway", "Cancel"], cx)
-            });
-            let replace_answer = (replace && !skip_dialogs).then(|| {
+            let readonly_message = (readonly && !skip_dialogs).then(|| (format!("'{name}' is marked as read-only. Do you want to save anyway?"), "Paths can be configured as read-only via settings.".to_owned(), "Save Anyway"));
+            let replace_message = (replace && !skip_dialogs).then(|| {
                 let detail = format!("A file or folder with the name '{name}' already exists in the folder '{folder}'. Replacing it will overwrite its current contents.");
-                window.prompt(PromptLevel::Warning, &format!("'{name}' already exists. Do you want to replace it?"), Some(&detail), &["Replace", "Cancel"], cx)
+                (format!("'{name}' already exists. Do you want to replace it?"), detail, "Replace")
             });
             window
                 .spawn(cx, async move |cx| {
-                    for answer in [readonly_answer, replace_answer].into_iter().flatten() {
-                        if answer.await != Ok(0) {
+                    // textFileService.ts `saveAs`: `confirmMakeWriteable` is answered before `confirmOverwrite` asks.
+                    for (message, detail, primary) in [readonly_message, replace_message].into_iter().flatten() {
+                        let answer = cx.update(|window, cx| crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[primary, "Cancel"], None, cx));
+                        let confirmed = match answer {
+                            Ok(answer) => matches!(answer.await, Ok((0, _))),
+                            Err(_) => false,
+                        };
+                        if !confirmed {
                             let _ = sender.send(false);
                             return;
                         }

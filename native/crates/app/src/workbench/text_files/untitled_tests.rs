@@ -398,3 +398,28 @@ fn a_dirty_untitled_model_is_kept_until_it_is_clean(cx: &mut TestAppContext) {
     untitled.workbench.update(untitled.cx, |workbench, _| workbench.editors.release_models(Instant::now()));
     assert!(!untitled.exists("Untitled-1"));
 }
+
+/// textFileService.ts `saveAs`: an untitled model's associated file that is read-only and exists asks
+/// `confirmMakeWriteable`, then `confirmOverwrite`, through `dialogService.confirm`, which `window.dialogStyle: custom`
+/// shows as the workbench's custom dialog with the warning codicon.
+#[gpui::test]
+fn save_as_confirmations_follow_the_dialog_style(cx: &mut TestAppContext) {
+    let mut untitled = untitled("save-as-dialog-style", r#"{ "window.dialogStyle": "custom" }"#, cx);
+    let path = untitled.create_associated("file.txt");
+    std::fs::write(&path, "old").unwrap();
+    untitled.workbench.update(untitled.cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        workbench.readonly_overrides.insert(("file".into(), path.clone()), true);
+    });
+    let mut saved = untitled.workbench.update(untitled.cx, |workbench, cx| workbench.save_as_to("untitled".into(), path.clone(), path.clone(), super::SaveOptions::default(), cx));
+    untitled.cx.run_until_parked();
+    let shown = |untitled: &mut Untitled| untitled.read(|workbench| workbench.dialogs.iter().map(|shown| (shown.dialog.icon, shown.dialog.message.clone())).collect::<Vec<_>>());
+    assert_eq!(shown(&mut untitled), [("warning", "'file.txt' is marked as read-only. Do you want to save anyway?".to_owned())]);
+    untitled.workbench.update(untitled.cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    untitled.cx.run_until_parked();
+    assert_eq!(shown(&mut untitled), [("warning", "'file.txt' already exists. Do you want to replace it?".to_owned())]);
+    untitled.workbench.update(untitled.cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    untitled.cx.run_until_parked();
+    assert_eq!(saved.try_recv(), Ok(Some(false)), "Cancel keeps the file");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+}

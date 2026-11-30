@@ -221,7 +221,7 @@ impl Workbench {
         self.commands.register("workbench.action.debug.configure", |workbench, _, window, cx| workbench.open_launch_json(window, cx));
         self.commands.register("debug.addConfiguration", |workbench, _, window, cx| workbench.open_launch_json(window, cx));
         self.commands.register("workbench.action.debug.selectandstart", |workbench, _, window, cx| {
-            workbench.select_and_start(window, cx);
+            workbench.show_quick_access(super::quick_access::start_debug::PREFIX, false, false, window, cx);
             Outcome::done()
         });
     }
@@ -452,6 +452,11 @@ impl Workbench {
     fn open_launch_json(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (folder, _) = self.selected_launch();
         let Some(folder) = folder else { return Outcome::error("Open a folder or workspace to configure debugging.") };
+        self.open_folder_launch_json(&folder, window, cx)
+    }
+
+    /// launch.ts `openConfigFile` of a folder's launch.json, created when missing.
+    pub(super) fn open_folder_launch_json(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let file = config::service::folder_config_dir(&folder).join("launch.json");
         if !file.exists() {
             let content = "{\n\t// Use IntelliSense to learn about possible attributes.\n\t// Hover to view descriptions of existing attributes.\n\t// For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387\n\t\"version\": \"0.2.0\",\n\t\"configurations\": []\n}";
@@ -462,32 +467,6 @@ impl Workbench {
         }
         self.open_file(file, true, window, cx);
         Outcome::done()
-    }
-
-    /// debugCommands.ts SELECT_AND_START: pick a launch configuration, then start it.
-    fn select_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut choices: Vec<(Option<PathBuf>, String)> = Vec::new();
-        for folder in self.workspace_folders() {
-            for name in self.folder_launch(&folder).configuration_names() {
-                choices.push((Some(folder.clone()), name));
-            }
-        }
-        let several = self.workspace_folders().len() > 1;
-        let items = choices
-            .iter()
-            .map(|(folder, name)| (name.clone(), several.then(|| folder.as_ref().and_then(|folder| folder.file_name()).map(|name| name.to_string_lossy().into_owned())).flatten()))
-            .collect();
-        let picked = self.debug_pick("Select a launch configuration", items, window, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(index) = picked.await.ok().flatten().and_then(|index| index.parse::<usize>().ok()) else { return };
-            let (folder, name) = choices[index].clone();
-            let _ = this.update_in(cx, |workbench, window, cx| {
-                workbench.debug.selected = Some((folder.clone(), name.clone()));
-                workbench.store_selected_configuration();
-                drop(workbench.start_debugging(folder, json!(name), json!({ "startedByUser": true }), DebugTasks::PreLaunch, window, cx));
-            });
-        })
-        .detach();
     }
 
     /// debug.ts context keys.
@@ -721,5 +700,40 @@ mod tests {
             workbench.open_disassembly_view(window, cx);
         });
         assert_eq!(step(cx), json!("instruction"));
+    }
+
+    #[gpui::test]
+    fn a_stop_on_a_line_in_view_keeps_the_scroll(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-stop-scroll-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.js");
+        std::fs::write(&file, "x\n".repeat(100)).unwrap();
+        let (sender, _host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let viewport = crate::editor::Viewport { width: 800., height: 100., char_width: 8., ..Default::default() };
+        let scroll_top_at_stop = |line: u32, laid_out: bool, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.editors.viewport = if laid_out { viewport } else { Default::default() };
+                let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+                session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+                let frame = crate::debug::session::StackFrame { id: 3, source: json!({ "path": file.to_string_lossy() }), line, column: 1, ..Default::default() };
+                session.thread_mut(1).unwrap().frames = vec![frame];
+                workbench.debug.sessions = vec![session];
+                let focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(3) };
+                workbench.set_debug_focus(focus, super::super::debug_service::Reveal::TakingFocus, window, cx);
+                if !laid_out {
+                    workbench.editor_laid_out(viewport, None, cx);
+                }
+                workbench.editors.active().unwrap().scroll.top
+            })
+        };
+        assert_eq!(scroll_top_at_stop(5, true, cx), 0., "line 5 is in the 100px view");
+        assert!(scroll_top_at_stop(80, true, cx) > 0., "line 80 is outside it and is centered");
+        workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().scroll.top = 0.);
+        assert_eq!(scroll_top_at_stop(5, false, cx), 0., "an editor not laid out yet reveals at its size");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

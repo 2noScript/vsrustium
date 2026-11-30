@@ -55,7 +55,7 @@ impl Launch {
 }
 
 /// debugUtils.ts `getVisibleAndSorted` comparison: entries with a presentation first, then by group and order.
-fn compare_presentation(first: &Value, second: &Value) -> std::cmp::Ordering {
+pub fn compare_presentation(first: &Value, second: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (first.is_object(), second.is_object()) {
         (false, false) => return Ordering::Equal,

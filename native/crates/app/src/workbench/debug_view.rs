@@ -56,6 +56,11 @@ pub struct DebugView {
     pub widget_focus: gpui::FocusHandle,
     pub toolbar_drag: Option<super::debug_toolbar::ToolbarDrag>,
     pub exception: Option<super::exception_widget::ExceptionWidget>,
+    /// variablesView.ts builds its tree in `renderBody`, the first time the view shows.
+    pub variables_view_created: bool,
+    /// A focus change expands the first scope only when the Variables view exists by then: `renderBody` sets the
+    /// input it finds without expanding (variablesView.ts).
+    pub expand_first_scope: bool,
 }
 
 impl DebugView {
@@ -76,6 +81,8 @@ impl DebugView {
             widget_focus: cx.focus_handle(),
             toolbar_drag: None,
             exception: None,
+            variables_view_created: false,
+            expand_first_scope: false,
         }
     }
 }
@@ -84,6 +91,12 @@ const ROW_HEIGHT: f32 = 22.;
 const INDENT: f32 = 8.;
 
 impl Workbench {
+    pub(super) fn mark_variables_view_created(&mut self) {
+        if !self.debug_view.variables_view_created && self.is_view_visible(VARIABLES_VIEW) {
+            self.debug_view.variables_view_created = true;
+        }
+    }
+
     /// `CONTEXT_DEBUG_UX` `simple`: no session and no launch configuration, the welcome view instead of the debug views.
     pub(super) fn debug_ux_simple(&self) -> bool {
         self.debug.state() == State::Inactive && self.debug.sessions.is_empty() && !self.workspace_folders().iter().any(|folder| !self.folder_launch(folder).configurations.is_empty())
@@ -462,7 +475,7 @@ impl Workbench {
         let first_cheap = self.debug.scopes.iter().position(|scope| !scope.expensive);
         for (index, scope) in self.debug.scopes.iter().enumerate() {
             let key = format!("scope/{}", scope.name);
-            let expanded = self.row_expanded(&key, Some(index) == first_cheap);
+            let expanded = self.row_expanded(&key, self.debug_view.expand_first_scope && Some(index) == first_cheap);
             let reference = scope.variables_reference;
             let row_key = key.clone();
             let session_id = session.clone();
@@ -512,7 +525,7 @@ impl Workbench {
         self.debug_view.selected.as_deref() == Some(key)
     }
 
-    fn row_expanded(&self, key: &str, default: bool) -> bool {
+    pub(super) fn row_expanded(&self, key: &str, default: bool) -> bool {
         if self.debug_view.expanded.contains(key) {
             return true;
         }

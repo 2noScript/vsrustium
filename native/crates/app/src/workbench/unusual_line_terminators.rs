@@ -80,12 +80,12 @@ impl Workbench {
         );
         let answer = match self.skip_dialogs {
             true => None,
-            false => Some(window.prompt(PromptLevel::Info, "Detected unusual line terminators", Some(&detail), &["Remove Unusual Line Terminators", "Ignore"], cx)),
+            false => Some(crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, "Detected unusual line terminators", Some(&detail), &["Remove Unusual Line Terminators", "Ignore"], None, cx)),
         };
         self.unusual_line_terminators.presenting_dialog = true;
         cx.spawn_in(window, async move |workbench, cx| {
             let confirmed = match answer {
-                Some(answer) => answer.await == Ok(0),
+                Some(answer) => matches!(answer.await, Ok((0, _))),
                 None => true,
             };
             let _ = workbench.update(cx, |workbench, cx| {

@@ -602,8 +602,11 @@ impl Workbench {
             SideBarView::Explorer => self.explorer_context(window, &mut context),
             SideBarView::Search => self.search_context(window, &mut context),
             SideBarView::Scm => {}
-            SideBarView::Extensions => self.extensions_context(window, &mut context),
+            SideBarView::Extensions => self.extensions_context(true, window, &mut context),
             SideBarView::Debug | SideBarView::Testing | SideBarView::Contributed(_) | SideBarView::Generated(_) => {}
+        }
+        if self.container_location(super::extensions_view::VIEWLET_ID) != super::layout::Part::SideBar {
+            self.extensions_context(false, window, &mut context);
         }
         self.open_editors_context(window, &mut context);
         self.outline_context(window, &mut context);

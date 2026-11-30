@@ -63,7 +63,7 @@ impl Workbench {
 
     /// `EditorInput.editorId`: a webview's `mainThreadWebview-<viewType>`, a custom editor's or a notebook's type,
     /// else the text editor's.
-    fn editor_type_id(&self, editor: &OpenEditor) -> String {
+    pub(in crate::workbench) fn editor_type_id(&self, editor: &OpenEditor) -> String {
         let path = &editor.document().path;
         if let Some(tab) = self.host.webview_tabs.get(path) {
             return tab.view_type.clone();
