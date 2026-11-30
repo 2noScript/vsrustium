@@ -12,6 +12,7 @@ use serde_json::Value;
 use storage::state::FileStorage;
 
 use super::Workbench;
+use crate::editor::OpenEditor;
 use crate::update::State;
 use crate::update::unattended_restart::{Checks, Scheduler, Step};
 use crate::windows_state;
@@ -86,10 +87,54 @@ impl Workbench {
         if not_restorable.is_empty() {
             return None;
         }
-        // `describeEditors` names the editor's `typeId`; the port's editors have none, so their scheme stands in.
-        let detail = not_restorable.iter().map(|editor| format!("{} [{}]", self.editor_name(editor), editor.document().scheme)).collect::<Vec<_>>().join(", ");
+        let detail = not_restorable.iter().map(|editor| format!("{} [{}]", self.editor_name(editor), self.editor_kind(editor))).collect::<Vec<_>>().join(", ");
         Some(("workbench.editorNotRestorable", Some(detail)))
     }
+
+    /// `describeEditors`' kind: the upstream input's `typeId`, then its `editorId` when that differs.
+    fn editor_kind(&self, editor: &OpenEditor) -> String {
+        use super::modal_editor_group::{PREFERENCES_EDITOR_SCHEME, PROFILES_EDITOR_PATH, SETTINGS_EDITOR_PATH, WORKSPACE_TRUST_EDITOR_PATH};
+        let document = editor.document();
+        let custom = self.webview_panels.panels.iter().any(|panel| panel.custom.is_some() && panel.shows(editor));
+        let type_id = match document.scheme.as_str() {
+            _ if custom => "workbench.editors.webviewEditor",
+            super::webview_panels::WEBVIEW_PANEL_SCHEME => "workbench.editors.webviewInput",
+            "untitled" => "workbench.editors.untitledEditorInput",
+            scheme if crate::editor::on_disk(scheme) => "workbench.editors.files.fileEditorInput",
+            crate::diff_editor::DIFF_EDITOR_SCHEME => "workbench.editors.diffEditorInput",
+            crate::merge_editor::MERGE_EDITOR_SCHEME => "mergeEditor.Input",
+            crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME => "workbench.input.multiDiffEditor",
+            crate::notebook::NOTEBOOK_EDITOR_SCHEME => "workbench.input.notebook",
+            super::terminal_editor::TERMINAL_EDITOR_SCHEME => "workbench.editors.terminal",
+            super::extension_editor::EXTENSION_EDITOR_SCHEME => "workbench.extensions.input2",
+            super::search_editor_view::SEARCH_EDITOR_SCHEME => "workbench.editorinputs.searchEditorInput",
+            super::perf_view::PERF_SCHEME => "PerfviewInput",
+            super::disassembly_view::DISASSEMBLY_SCHEME => "debug.disassemblyView.input",
+            super::welcome_page::WALKTHROUGH_SCHEME if self.is_playground(editor) => "workbench.editors.walkThroughInput",
+            super::welcome_page::WALKTHROUGH_SCHEME => "workbench.editors.gettingStartedInput",
+            PREFERENCES_EDITOR_SCHEME => match document.path.to_str() {
+                Some(SETTINGS_EDITOR_PATH) => "workbench.input.settings2",
+                Some(PROFILES_EDITOR_PATH) => "workbench.input.userDataProfiles",
+                Some(WORKSPACE_TRUST_EDITOR_PATH) => "workbench.input.workspaceTrust",
+                _ => "workbench.input.keybindings",
+            },
+            _ => "workbench.editors.resourceEditorInput",
+        };
+        let editor_id = match type_id {
+            "workbench.editors.webviewEditor" | "workbench.editors.webviewInput" | "workbench.input.notebook" => self.editor_type_id(editor),
+            "workbench.editors.terminal" => "terminalEditor".into(),
+            "mergeEditor.Input" | "workbench.input.multiDiffEditor" => "default".into(),
+            _ => return type_id.into(),
+        };
+        format!("{type_id}, {editor_id}")
+    }
+}
+
+/// `hasNonEditorWindow`: of the floating windows only editor windows come back after a restart. The process
+/// explorer is the port's one window that is no editor part (upstream's is an editor in an auxiliary window).
+fn floating_window_blocker(cx: &gpui::App) -> Option<Blocker> {
+    let open = cx.windows().iter().any(|window| window.downcast::<super::process_explorer::ProcessExplorer>().is_some());
+    open.then_some(("workbench.floatingWindowNotRestorable", None))
 }
 
 /// terminalUnattendedRestart.ts `INTERACTIVE_SHELLS`, of the shell types the port detects.
@@ -374,6 +419,7 @@ impl UnattendedRestart {
         if crate::dialog::has_open_dialogs() {
             blockers.push(("app.dialogOpen", None));
         }
+        blockers.extend(floating_window_blocker(cx));
         let mut enabled = !windows.is_empty();
         let mut displays_with_full_screen_window = BTreeSet::new();
         for handle in windows {
@@ -455,6 +501,24 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
         cx.run_until_parked();
         (workbench, cx)
+    }
+
+    /// unattendedRestartParticipants.ts `describeEditors` and `hasNonEditorWindow`.
+    #[gpui::test]
+    fn blockers_name_the_editor_kind_and_the_window_that_does_not_come_back(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.update_setting("files.hotExit", serde_json::json!("off"));
+            drop(workbench.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        let detail = workbench.read_with(cx, |workbench, _| workbench.editors_restart_blocker());
+        assert_eq!(detail, Some(("workbench.editorNotRestorable", Some("Untitled-1 [workbench.editors.untitledEditorInput]".to_owned()))));
+
+        assert_eq!(cx.update(|_, cx| floating_window_blocker(cx)), None);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openProcessExplorer", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| floating_window_blocker(cx)), Some(("workbench.floatingWindowNotRestorable", None)));
     }
 
     /// The host feeds the lock to the scheduler and runs its first evaluation, which keeps the machine awake while
