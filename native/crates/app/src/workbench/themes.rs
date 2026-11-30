@@ -69,7 +69,7 @@ pub enum SettingTarget {
 
 /// Which theme service the picker sets.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum ThemeType {
+pub(super) enum ThemeType {
     Color,
     FileIcon,
     ProductIcon,
@@ -113,6 +113,38 @@ impl Workbench {
             input.set_active_items(&[handle as i64]);
         }
         let picker = ColorThemePicker { theme_type: ThemeType::ProductIcon, current, picks, completed: false, preview: None };
+        let id = self.quick_inputs.add(input, Owner::ColorThemes(picker));
+        self.show_quick_input(id, window, cx);
+        self.flush_quick_input_events(window, cx);
+    }
+
+    /// `isThemeFromExtension`: the settings id and label of each theme of the type the extension contributes.
+    pub(super) fn extension_themes(&self, theme_type: ThemeType, extension_id: &str) -> Vec<(String, String)> {
+        let extensions: Vec<_> = self.extensions.iter().filter(|extension| extension.id.eq_ignore_ascii_case(extension_id)).cloned().collect();
+        match theme_type {
+            ThemeType::Color => self.color_themes.iter().filter(|theme| theme.extension_id.eq_ignore_ascii_case(extension_id)).map(|theme| (theme.settings_id.clone(), theme.label.clone())).collect(),
+            ThemeType::FileIcon => crate::file_icons::file_icon_themes(&extensions).into_iter().map(|theme| (theme.id, theme.label)).collect(),
+            ThemeType::ProductIcon => crate::product_icons::product_icon_themes(&extensions).into_iter().map(|theme| (theme.settings_id, theme.label)).collect(),
+        }
+    }
+
+    /// extensionsActions.ts `SetColorThemeAction`, `SetFileIconThemeAction` and `SetProductIconThemeAction`: a pick of the
+    /// extension's themes (`getQuickPickEntries`), previewed as the focus moves, the current theme back on cancel.
+    pub(super) fn show_extension_theme_picker(&mut self, theme_type: ThemeType, extension_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let themes = self.extension_themes(theme_type, extension_id);
+        if themes.is_empty() {
+            return;
+        }
+        let (current, placeholder) = match theme_type {
+            ThemeType::Color => (self.theme.settings_id.clone(), "Select Color Theme"),
+            ThemeType::FileIcon => (self.file_icons.as_ref().map_or_else(String::new, |theme| theme.id.clone()), "Select File Icon Theme"),
+            ThemeType::ProductIcon => (self.product_icons.as_ref().map_or(crate::product_icons::DEFAULT_PRODUCT_ICON_THEME, |theme| theme.settings_id.as_str()).to_string(), "Select Product Icon Theme"),
+        };
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some(placeholder.into());
+        input.set_items(themes.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: label.clone(), pickable: true, ..Item::default() })).collect());
+        let picks = themes.into_iter().map(|(id, _)| id).collect();
+        let picker = ColorThemePicker { theme_type, current, picks, completed: false, preview: None };
         let id = self.quick_inputs.add(input, Owner::ColorThemes(picker));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);

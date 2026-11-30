@@ -7,7 +7,8 @@
 		"vscode": "^1.100.0"
 	},
 	"enabledApiProposals": [
-		"contribViewContainerTitle"
+		"contribViewContainerTitle",
+		"contribMergeEditorMenus"
 	],
 	"contributes": {
 		"commands": [
@@ -33,6 +34,20 @@
 				"command": "port.menus.debug",
 				"title": "Port Debug",
 				"icon": "$(debug-alt)"
+			},
+			{
+				"command": "port.menus.mergeApply",
+				"title": "Apply Port Merge",
+				"icon": "$(check)"
+			},
+			{
+				"command": "port.menus.mergeZap",
+				"title": "Zap Port Merge",
+				"icon": "$(zap)"
+			},
+			{
+				"command": "port.menus.mergeMore",
+				"title": "Port Merge Action"
 			}
 		],
 		"menus": {
@@ -63,6 +78,20 @@
 					"command": "port.menus.extensionReport",
 					"group": "4_port",
 					"when": "extension == vscode.emmet"
+				}
+			],
+			"mergeEditor/result/title": [
+				{
+					"command": "port.menus.mergeApply",
+					"group": "primary"
+				},
+				{
+					"command": "port.menus.mergeZap",
+					"group": "primary"
+				},
+				{
+					"command": "port.menus.mergeMore",
+					"group": "1_port"
 				}
 			]
 		}

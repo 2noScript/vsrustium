@@ -54,12 +54,64 @@ fn the_manage_menu_lists_the_extension_context_menu(cx: &mut TestAppContext) {
         running: true,
         restart_required: false,
     };
-    workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[contributor])));
-    let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&configured, window));
-    let titles: Vec<&str> = actions.iter().map(|action| match action {
-        MenuAction::Command { title, .. } => title.as_str(),
-        MenuAction::Separator => "---",
-        MenuAction::Submenu { title, .. } => title.as_str(),
-    }).collect();
-    assert_eq!(titles, ["Disable", "---", "Auto Update", "---", "Uninstall", "---", "Copy", "Copy Extension ID", "---", "Settings", "---", "Report Extension"]);
+    let builtin = Extension { local: Some(ScannedExtension { id: "vscode.emmet".into(), location: app_root.clone(), description: json!({ "isBuiltin": true }) }), ..configured.clone() };
+    workbench.update(cx, |workbench, _| {
+        workbench.menus.extend(crate::menus::extension_menus(&[contributor]));
+        workbench.extensions_viewlet.installed = vec![configured.local.clone().unwrap(), builtin.local.clone().unwrap()];
+    });
+    let mut menu = |extension: &Extension| {
+        let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, false, window));
+        actions.iter().map(|action| match action {
+            MenuAction::Command { title, enabled: true, .. } => title.clone(),
+            MenuAction::Command { title, enabled: false, .. } => format!("{title} (disabled)"),
+            MenuAction::Separator => "---".into(),
+            MenuAction::Submenu { title, .. } => title.clone(),
+        }).collect::<Vec<_>>()
+    };
+    let enablement = ["Enable (disabled)", "Enable (Workspace) (disabled)", "---", "Disable", "Disable (Workspace) (disabled)", "---"];
+    let context = ["---", "Copy", "Copy Extension ID", "---", "Settings"];
+    assert_eq!(menu(&configured), [&enablement[..], &["Auto Update", "---", "Install Specific Version... (disabled)", "Uninstall"], &context[..], &["---", "Report Extension"]].concat());
+    assert_eq!(menu(&builtin), [&enablement[..], &["Install Specific Version... (disabled)", "Uninstall (disabled)", "---", "Copy", "Copy Extension ID"]].concat());
+}
+
+/// extensions.contribution.ts `SetColorThemeAction` and `SetFileIconThemeAction` items: shown for an installed
+/// extension with themes of the kind, outside the extension editor, and picking from that extension's themes only.
+#[gpui::test]
+fn the_manage_menu_sets_a_theme_of_the_extension(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let extensions: Vec<ScannedExtension> = ["theme-defaults", "theme-monokai", "theme-seti"].iter().map(|name| scan_extension(&app_root.join("extensions").join(name), true).unwrap()).collect();
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        workbench.color_themes = crate::theme::color_themes(&extensions).unwrap();
+        workbench.extensions = extensions.clone();
+        workbench.extensions_viewlet.installed = extensions.clone();
+        workbench
+    });
+    let first_group = |id: &str, in_editor: bool, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let extension = workbench.find_extension(id).unwrap();
+            let actions = workbench.manage_extension_actions(&extension, in_editor, window);
+            actions.into_iter().take_while(|action| !matches!(action, MenuAction::Separator)).map(|action| match action {
+                MenuAction::Command { title, .. } => title,
+                _ => String::new(),
+            }).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(first_group("vscode.theme-monokai", false, cx), ["Set Color Theme"]);
+    assert_eq!(first_group("vscode.vscode-theme-seti", false, cx), ["Set File Icon Theme"]);
+    assert_eq!(first_group("vscode.theme-monokai", true, cx), ["Enable", "Enable (Workspace)"], "the extension editor has no theme items");
+
+    let picks = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("a visible quick input");
+        (input.placeholder.clone().unwrap_or_default(), input.order.iter().map(|row| input.rows[*row].item.label.clone()).collect::<Vec<_>>())
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.setColorTheme", vec![json!("vscode.theme-monokai")], window, cx)));
+    assert_eq!(picks(cx), ("Select Color Theme".to_string(), vec!["Monokai".to_string()]));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.theme.settings_id.clone()), "Monokai");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.setFileIconTheme", vec![json!("vscode.vscode-theme-seti")], window, cx)));
+    assert_eq!(picks(cx), ("Select File Icon Theme".to_string(), vec!["Seti (Visual Studio Code)".to_string()]));
 }

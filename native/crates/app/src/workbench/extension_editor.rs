@@ -334,7 +334,7 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_manage_extension_menu(&id, event.position, window, cx);
+                    workbench.show_manage_extension_menu(&id, true, event.position, window, cx);
                 }),
             ));
         }

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::input_box_view::{InputId, InputLook};
 use super::extensions_view::{Pane, SEARCH_HEADER_HEIGHT};
+use super::themes::ThemeType;
 use super::view_panes::{PaneContainer, ViewPane};
 use crate::extension_enablement::EnablementState;
 use crate::extensions_model::{Extension, ExtensionState};
@@ -241,7 +242,9 @@ impl Workbench {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
         };
-        let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| list_focused && is_focused);
+        // `.context-menu-visible .monaco-list.last-focused`: the list's context menu keeps the focused row outlined.
+        let outlined = list_focused || self.context_menu.as_ref().is_some_and(|menu| menu.focus_to_return.as_ref() == Some(&self.extensions_viewlet.list_focus));
+        let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| outlined && is_focused);
         let disabled = extension.state == ExtensionState::Installed && !extension.enablement.is_enabled();
         let description_color = if is_selected || self.theme.kind.is_high_contrast() { None } else { Some(self.color("descriptionForeground")) };
         let mut header = div().h(px(20.)).flex().items_center().pr(px(10.)).overflow_hidden().child(
@@ -299,7 +302,7 @@ impl Workbench {
                 cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     workbench.extensions_viewlet.focused = Some(key);
                     window.focus(&workbench.extensions_viewlet.list_focus.clone(), cx);
-                    workbench.show_manage_extension_menu(&id, event.position, window, cx);
+                    workbench.show_manage_extension_menu(&id, false, event.position, window, cx);
                 }),
             );
         div().w_full().h(px(ROW_HEIGHT)).px(px(self.pane_row_inset())).flex().child(row_element).into_any_element()
@@ -405,7 +408,7 @@ impl Workbench {
                     MouseButton::Left,
                     cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        workbench.show_manage_extension_menu(&id, event.position, window, cx);
+                        workbench.show_manage_extension_menu(&id, false, event.position, window, cx);
                     }),
                 );
             bar = bar.child(gear);
@@ -528,16 +531,16 @@ impl Workbench {
     }
 
     /// `ManageExtensionAction`: enablement, auto update, install and uninstall, then the extension context menu.
-    pub(super) fn show_manage_extension_menu(&mut self, id: &str, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_manage_extension_menu(&mut self, id: &str, in_editor: bool, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(extension) = self.find_extension(id) else { return };
-        let actions = self.manage_extension_actions(&extension, window);
+        let actions = self.manage_extension_actions(&extension, in_editor, window);
         let anchor = gpui::Bounds::new(position, gpui::size(px(0.), px(0.)));
         self.show_context_menu_actions(actions, &Default::default(), anchor, vec![json!(extension.identifier().id)], window, cx);
     }
 
     /// extensionsActions.ts `getContextMenuActionsGroups`: the keys `MenuId.ExtensionContext` is read with, those the
     /// port can tell.
-    fn extension_context(&self, extension: &Extension, window: &Window) -> std::collections::HashMap<String, Value> {
+    fn extension_context(&self, extension: &Extension, in_editor: bool, window: &Window) -> std::collections::HashMap<String, Value> {
         let manifest = extension.local.as_ref().map(|local| &local.description["contributes"]);
         let contributes = |key: &str| manifest.is_some_and(|contributes| !contributes[key].is_null());
         let status = match extension.state {
@@ -547,7 +550,13 @@ impl Workbench {
             ExtensionState::Uninstalled => "uninstalled",
         };
         let mut context = self.key_context(window);
-        context.insert("extension".into(), json!(extension.identifier().id));
+        let id = extension.identifier().id;
+        let has_themes = |theme_type| !self.extension_themes(theme_type, &id).is_empty();
+        context.insert("inExtensionEditor".into(), json!(in_editor));
+        context.insert("extensionHasColorThemes".into(), json!(has_themes(ThemeType::Color)));
+        context.insert("extensionHasFileIconThemes".into(), json!(has_themes(ThemeType::FileIcon)));
+        context.insert("extensionHasProductIconThemes".into(), json!(has_themes(ThemeType::ProductIcon)));
+        context.insert("extension".into(), json!(id));
         context.insert("isBuiltinExtension".into(), json!(extension.is_builtin()));
         context.insert("isGalleryExtension".into(), json!(extension.gallery.is_some()));
         // extensions.contribution.ts sets it from product.json `extensionsGallery.itemUrl`; every gallery entry of the port has its `detail_link`.
@@ -560,9 +569,9 @@ impl Workbench {
         context
     }
 
-    fn manage_extension_actions(&self, extension: &Extension, window: &Window) -> Vec<MenuAction> {
+    fn manage_extension_actions(&self, extension: &Extension, in_editor: bool, window: &Window) -> Vec<MenuAction> {
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
-        let context = self.extension_context(extension, window);
+        let context = self.extension_context(extension, in_editor, window);
         let menu = |keep: &dyn Fn(&str) -> bool| crate::menus::menu_group_actions(&self.menus, MenuId::ExtensionContext, &context, keep);
         let installed = extension.state == ExtensionState::Installed;
         let gallery = extension.gallery.is_some();
@@ -571,29 +580,28 @@ impl Workbench {
         let mut update = Vec::new();
         let mut install = menu(&|group| group == INSTALL_ACTIONS_GROUP);
         if installed {
-            let disabled = !extension.enablement.is_enabled();
-            let mut enable = Vec::new();
-            let mut disable = Vec::new();
-            if !extension.is_language_pack() {
-                if disabled {
-                    enable.push(command("extensions.enableGlobally", "Enable"));
-                    if has_workspace {
-                        enable.push(command("extensions.enableForWorkspace", "Enable (Workspace)"));
-                    }
-                } else {
-                    disable.push(command("extensions.disableGlobally", "Disable"));
-                    if has_workspace {
-                        disable.push(command("extensions.disableForWorkspace", "Disable (Workspace)"));
-                    }
-                }
-            }
-            groups.push(enable);
-            groups.push(disable);
+            // extensionsActions.ts `ManageExtensionAction.getActionGroups`: the enablement, Install Specific Version and
+            // Uninstall actions always show, disabled where their `update()` disables them.
+            let identifier = extension.identifier();
+            let can_change = self.can_change_enablement(&identifier.id);
+            let can_change_workspace = can_change && has_workspace;
+            let user_enabled = matches!(extension.enablement, EnablementState::EnabledGlobally | EnablementState::EnabledWorkspace);
+            let action = |id: &str, title: &str, enabled: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled, checked: false, alt: None };
+            groups.push(vec![
+                action("extensions.enableGlobally", "Enable", self.is_disabled_globally(&identifier) && can_change),
+                action("extensions.enableForWorkspace", "Enable (Workspace)", !extension.enablement.is_enabled() && can_change_workspace),
+            ]);
+            groups.push(vec![
+                action("extensions.disableGlobally", "Disable", extension.running && user_enabled && can_change),
+                action("extensions.disableForWorkspace", "Disable (Workspace)", extension.running && has_workspace && user_enabled && can_change_workspace),
+            ]);
             if !extension.is_builtin() {
                 let checked = self.is_auto_update_enabled_for(extension);
                 update.push(MenuAction::Command { id: "workbench.extensions.action.toggleAutoUpdateForExtension".into(), title: "Auto Update".into(), enabled: true, checked, alt: None });
-                install.push(command("extensions.uninstall", "Uninstall"));
             }
+            // shortcut: Install Specific Version... stays disabled until the gallery's `getAllCompatibleVersions` and its version pick are ported.
+            install.push(action("workbench.extensions.action.install.anotherVersion", "Install Specific Version...", false));
+            install.push(action("extensions.uninstall", "Uninstall", !extension.is_builtin()));
         } else if extension.state == ExtensionState::Uninstalled && gallery {
             install.insert(0, command("extensions.install", "Install"));
         }
