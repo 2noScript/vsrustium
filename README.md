@@ -45,7 +45,7 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 [Releases](https://github.com/rokartur/vsrustium/releases):
 
 - macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
-- Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`, glibc 2.39 or newer: Ubuntu 24.04, Debian 13). A preview: no webviews, secrets kept in memory only, no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
+- Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`, glibc 2.39 or newer: Ubuntu 24.04, Debian 13). A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
 
 ## License
 

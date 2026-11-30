@@ -1,6 +1,5 @@
 //! platform/webview: the host page (src/vs/workbench/contrib/webview/browser/pre/index.html) and what the workbench
-//! answers it, shared by the native views: a WKWebView on macOS (`macos.rs`), none on Linux yet (`linux.rs`).
-#![cfg_attr(target_os = "linux", allow(dead_code, reason = "the Linux webview (WebKitGTK) is not ported yet"))]
+//! answers it, shared by the native views: a WKWebView on macOS (`macos.rs`), a WebKitGTK view on Linux (`linux.rs`).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -14,7 +13,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-pub use linux::{ClipView, Retained, Webview, place, supported};
+pub use linux::{ClipView, Retained, Webview, pump_gtk, place, supported};
 #[cfg(target_os = "macos")]
 pub use macos::{ClipView, Retained, Webview, place, supported};
 
