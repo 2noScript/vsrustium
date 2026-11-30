@@ -455,6 +455,26 @@ fn a_markdown_hover_wraps_at_the_max_width_and_is_placed_by_its_measured_size(cx
     assert_eq!(links, ["command:extension.js-debug.createDiagnostics"]);
 }
 
+/// hoverWidget.css `.monaco-hover`: a plain text hover is as wide as its text, which stays on one line (a resolving
+/// tree item's "Loading..." drew its last dot on a second line below the box).
+#[gpui::test]
+fn a_plain_text_hover_that_fits_keeps_its_text_on_one_line(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-plain-text", cx);
+    let target = Bounds { origin: point(px(300.), px(400.)), size: size(px(16.), px(22.)) };
+    for extra_padding_x in [0., 0.37, 0.5, 1.11, 6.] {
+        for text in ["Loading...", "Explorer", "Run and Debug (⇧⌘D)", "Extensions (⇧⌘X)"] {
+            let options = HoverOptions { extra_padding_x, ..HoverOptions::element() };
+            workbench.update_in(cx, |workbench, window, cx| workbench.show_managed_hover("target", super::HoverContent::Text(text.into()), options, target, window, cx));
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                drop(window.draw(cx));
+            });
+            let height = cx.debug_bounds("workbench-hover-text").expect("the text draws").size.height;
+            assert_eq!(height, px(super::LINE_HEIGHT), "{text:?} with {extra_padding_x}px more padding is one line");
+        }
+    }
+}
+
 /// Each `<a>` is its own tab stop, also two adjacent links to one href, and a styled link stays one.
 #[test]
 fn adjacent_links_to_one_href_are_two_links() {

@@ -102,7 +102,7 @@ impl Workbench {
             // resolves its own.
             let transient = workbench.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| current.is_transient);
             let profile = match (reason == ShutdownReason::Reload, transient) {
-                (true, Some(current)) => CliProfile { name: Some(current.name.clone()), temp: false },
+                (true, Some(current)) => CliProfile { name: Some(current.name.clone()), temp: false, ..workbench.cli_profile.clone() },
                 (true, None) => workbench.cli_profile.clone(),
                 (false, _) => Default::default(),
             };
@@ -227,12 +227,12 @@ impl Workbench {
 /// files open in the window whose folder holds them (`findWindowOnFile`), else there, folders and workspaces in new windows unless `--reuse-window`,
 /// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
 /// `DOCK` context of Finder and the Dock, where files open in a new window too.
-pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, cx: &mut App) {
+pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, cx: &mut App) {
     let parsed = match crate::argv::parse_and_validate(&args[1..]) {
         Ok((parsed, _)) => parsed,
         Err(error) => return eprintln!("[windows] {error}"),
     };
-    let profile = CliProfile::from_args(&args);
+    let profile = CliProfile::from_args(&args, launched_from_cli);
     let CommandLine { workspaces, folders_to_add, files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
     let setting = |key: &str, cx: &App| last_active.and_then(|handle| handle.read(cx).ok()).map(|workbench| workbench.setting(key));

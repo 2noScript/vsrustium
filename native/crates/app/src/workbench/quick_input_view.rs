@@ -868,7 +868,7 @@ impl Workbench {
                         };
                         line.child(icon.mr(px(6.)))
                     })
-                    .children(row.item.file_icon.as_ref().and_then(|path| self.quick_input_file_icon(path, row.item.folder_icon, icon_color)))
+                    .children(row.item.file_icon.as_ref().and_then(|path| self.quick_input_file_icon(path, row.item.folder_icon, row.item.root_folder_icon, icon_color)))
                     .children(row.item.language_icon.as_ref().and_then(|language| {
                         let icon = self.file_icons.as_ref()?.language_icon(language, self.theme.kind, 13., ROW_HEIGHT, icon_color)?;
                         Some(icon.mr(px(6.)))
@@ -1021,10 +1021,10 @@ impl Workbench {
     }
 
     /// iconlabel.css `.monaco-icon-label::before`: 16px wide, 22px tall, 6px before the label.
-    fn quick_input_file_icon(&self, path: &Path, folder: bool, foreground: Rgba) -> Option<Div> {
+    fn quick_input_file_icon(&self, path: &Path, folder: bool, is_root: bool, foreground: Rgba) -> Option<Div> {
         let icons = self.file_icons.as_ref()?;
-        let icon = match folder {
-            true => icons.folder_icon(crate::file_icons::FolderIcon { path: &path, is_root: false, expanded: false }, self.theme.kind, 13., ROW_HEIGHT, foreground)?,
+        let icon = match folder || is_root {
+            true => icons.folder_icon(crate::file_icons::FolderIcon { path: &path, is_root, expanded: false }, self.theme.kind, 13., ROW_HEIGHT, foreground)?,
             false => icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground)?,
         };
         Some(icon.mr(px(6.)))

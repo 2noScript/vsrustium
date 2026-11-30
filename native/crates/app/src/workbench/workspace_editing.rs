@@ -180,11 +180,14 @@ impl Workbench {
         let user_data = cx.global::<crate::AppState>().user_data.clone();
         let result = create_untitled_workspace(&user_data, &folders).and_then(|untitled| match path {
             Some(path) => {
-                let saved = self.save_workspace_file_as(&untitled, &path);
+                let saved = self.save_workspace_file_as(&untitled, &path, cx);
                 delete_untitled_workspace(&user_data, &untitled);
                 saved.map(|()| path)
             }
-            None => Ok(untitled),
+            None => {
+                self.set_current_profile_for_workspace(&untitled, cx);
+                Ok(untitled)
+            }
         });
         match result {
             Ok(file) => self.enter_workspace(file, window, cx),
@@ -205,9 +208,18 @@ impl Workbench {
         if !self.is_valid_target_workspace_path(&target, window, cx) {
             return;
         }
-        match self.save_workspace_file_as(&current, &target) {
+        match self.save_workspace_file_as(&current, &target, cx) {
             Ok(()) => self.enter_workspace(target, window, cx),
             Err(error) => self.notify_error(error.to_string()),
+        }
+    }
+
+    /// `setProfileForWorkspace` of a new workspace file when this window runs a profile other than the default.
+    fn set_current_profile_for_workspace(&mut self, file: &Path, cx: &mut Context<Self>) {
+        let Some(current) = self.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| !current.is_default) else { return };
+        let (workspace, id) = (storage::profiles::WorkspaceId::Uri(crate::editor_history::file_uri_string(file)), current.id.clone());
+        if let Err(error) = self.edit_profiles(cx, |profiles, storage| profiles.set_profile_for_workspace(&workspace, &id, storage)) {
+            self.notify_error(error);
         }
     }
 
@@ -226,9 +238,12 @@ impl Workbench {
         }
     }
 
-    /// `saveWorkspaceAs`: the workspace file's text with its folders rewritten for `target`, then the target trusted
-    /// when this window is (`trustWorkspaceConfiguration`).
-    fn save_workspace_file_as(&mut self, source: &Path, target: &Path) -> std::io::Result<()> {
+    /// `saveWorkspaceAs`: a saved target takes this window's profile, then the workspace file's text with its folders
+    /// rewritten for `target`, then the target trusted when this window is (`trustWorkspaceConfiguration`).
+    fn save_workspace_file_as(&mut self, source: &Path, target: &Path, cx: &mut Context<Self>) -> std::io::Result<()> {
+        if !is_own_untitled_workspace(&cx.global::<crate::AppState>().user_data, target) {
+            self.set_current_profile_for_workspace(target, cx);
+        }
         if same_path(source, target) {
             return Ok(());
         }
@@ -407,8 +422,7 @@ impl Workbench {
         for (index, folder) in workspace.folders.iter().enumerate() {
             let parent = folder.path.parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
             let description = (parent != folder.name).then_some(parent);
-            // shortcut: no ROOT_FOLDER icon classes; Seti, the default theme, has no folder icons, others would show one.
-            entries.push(Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description, file_icon: Some(folder.path.clone()), root_folder_icon: true, ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select workspace folder".into());
@@ -464,7 +478,7 @@ pub(super) async fn save_untitled_before_shutdown(workbench: &WeakEntity<Workben
         0 => {
             let Ok(picked) = workbench.update(cx, |workbench, cx| workbench.pick_new_workspace_path(cx)) else { return true };
             let Ok(Some(target)) = picked.await else { return true };
-            let saved = workbench.update(cx, |workbench, _| workbench.save_workspace_file_as(&untitled, &target).map(|()| target));
+            let saved = workbench.update(cx, |workbench, cx| workbench.save_workspace_file_as(&untitled, &target, cx).map(|()| target));
             if let Ok(Ok(target)) = saved {
                 let _ = workbench.update(cx, |workbench, _| {
                     let entry = crate::recently_opened::entry(crate::recently_opened::Kind::Workspace, &target, None);

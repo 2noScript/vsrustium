@@ -1363,10 +1363,10 @@ async fn apply_bulk_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindow
 pub(super) async fn confirm(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, level: PromptLevel, message: String, detail: Option<String>, primary: &str) -> bool {
     let answer = workbench.update_in(cx, |workbench, window, cx| match workbench.skip_dialogs {
         true => None,
-        false => Some(window.prompt(level, &message, detail.as_deref(), &[primary, "Cancel"], cx)),
+        false => Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, level, &message, detail.as_deref(), &[primary, "Cancel"], None, cx)),
     });
     match answer {
-        Ok(Some(answer)) => answer.await == Ok(0),
+        Ok(Some(answer)) => matches!(answer.await, Ok((0, _))),
         Ok(None) => true,
         Err(_) => false,
     }
@@ -1376,10 +1376,10 @@ pub(super) async fn confirm(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWin
 async fn prompt(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, level: PromptLevel, message: String, buttons: &[&str]) -> Option<usize> {
     let answer = workbench.update_in(cx, |workbench, window, cx| match workbench.skip_dialogs {
         true => None,
-        false => Some(window.prompt(level, &message, None, buttons, cx)),
+        false => Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, level, &message, None, buttons, None, cx)),
     });
     match answer {
-        Ok(Some(answer)) => answer.await.ok(),
+        Ok(Some(answer)) => answer.await.ok().map(|(button, _)| button),
         Ok(None) => Some(0),
         Err(_) => None,
     }

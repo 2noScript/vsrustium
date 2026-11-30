@@ -278,7 +278,7 @@ impl Workbench {
             new_profile.preview = Some(profile.clone());
         }
         self.profiles_changed(cx);
-        super::user_data_profile::open_profile_window(crate::CliProfile { name: Some(profile.name.clone()), temp: false }, cx);
+        super::user_data_profile::open_profile_window(crate::CliProfile { name: Some(profile.name.clone()), ..Default::default() }, cx);
         cx.notify();
     }
 
@@ -829,7 +829,7 @@ impl Workbench {
             .flex()
             .justify_end()
             .mr(px(10.))
-            .child(self.icon("empty-window", 22., 16., foreground).id(("profile-open-window", profile.id.len())).cursor_pointer().on_click(move |_, _, cx| super::user_data_profile::open_profile_window(crate::CliProfile { name: Some(open_name.clone()), temp: false }, cx)))
+            .child(self.icon("empty-window", 22., 16., foreground).id(("profile-open-window", profile.id.len())).cursor_pointer().on_click(move |_, _, cx| super::user_data_profile::open_profile_window(crate::CliProfile { name: Some(open_name.clone()), ..Default::default() }, cx)))
             .when(!active, |actions| {
                 actions.child(self.icon("window", 22., 16., foreground).id(("profile-use", profile.id.len())).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| workbench.switch_profile(&switch_to, window, cx))))
             })

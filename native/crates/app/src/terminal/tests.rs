@@ -44,6 +44,27 @@ fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
     assert_eq!(red.fg, alacritty_terminal::vte::ansi::Color::Named(alacritty_terminal::vte::ansi::NamedColor::Red));
 }
 
+/// childProcessMonitor.ts `hasChildProcesses`: a background job of the shell counts, a shell alone does not.
+#[test]
+fn a_background_job_is_a_child_process_of_the_shell() {
+    let has_children_once_started = |script: &str| {
+        let launch = ShellLaunchConfig { executable: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: std::env::temp_dir(), env: HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]), ..Default::default() };
+        let (instance, receiver) = TerminalInstance::new(1, launch, 40, 5, Config::default());
+        let mut receiver = receiver.expect("the shell spawned");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains("started") && Instant::now() < deadline {
+            match receiver.try_recv() {
+                Ok(PtyEvent::Data(bytes)) => output.extend(bytes),
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        instance.has_child_processes()
+    };
+    assert!(has_children_once_started("sleep 5 & echo started; read line"));
+    assert!(!has_children_once_started("echo started; read line"));
+}
+
 fn run_to_exit(instance: &mut TerminalInstance, mut receiver: futures::channel::mpsc::UnboundedReceiver<PtyEvent>, colors: &colors::TerminalColors) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while instance.exit_code.is_none() && Instant::now() < deadline {
