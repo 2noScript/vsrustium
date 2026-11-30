@@ -70,6 +70,8 @@ pub enum MenuId {
     /// `MenuId.EmptyEditorGroupContext`: the context menu of an empty editor group.
     EmptyEditorGroupContext,
     StickyScrollContext,
+    /// `MenuId.ModalEditorEditorTitle`: the modal editor part's editor actions.
+    ModalEditorEditorTitle,
     /// `MenuId.TitleBar`: the title bar's global toolbar.
     TitleBar,
     TitleBarContext,
@@ -1037,6 +1039,7 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("comments/commentThread/comment/context", MenuId::CommentThreadCommentContext),
     ("mergeEditor/result/title", MenuId::MergeInputResultToolbar),
     ("titleBar", MenuId::TitleBar),
+    ("modalEditor/editorTitle", MenuId::ModalEditorEditorTitle),
     ("terminal/context", MenuId::TerminalInstanceContext),
     ("terminal/title/context", MenuId::TerminalTabContext),
 ];
