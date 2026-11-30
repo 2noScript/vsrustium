@@ -24,6 +24,16 @@ const HOST_SITE: &str = "vscode-webview.vscode-cdn.net";
 /// `window.origin` of the Electron workbench, which index.html hashes into the host name.
 const PARENT_ORIGIN: &str = "vscode-file://vscode-app";
 const MESSAGE_HANDLER: &str = "vscodeWebviewHost";
+/// WebKit blocks every http load in the https host page, loopback included, where Chromium lets loopback through (the
+/// Simple Browser's dev servers). With `http` registered secure, these content rules block the rest: http stays loopback
+/// only. A rule ends at `(:port)?/` so `http://localhost:1@evil.com/` (a user name) does not match.
+const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
+    { "trigger": { "url-filter": "^http:" }, "action": { "type": "block" } },
+    { "trigger": { "url-filter": "^http://localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
+    { "trigger": { "url-filter": "^http://[^/:@]*\\.localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
+    { "trigger": { "url-filter": "^http://127\\.[0-9.]+(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
+    { "trigger": { "url-filter": "^http://\\[::1\\](:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } }
+]"#;
 
 /// What the host page sends the workbench: the `FromWebviewMessage` channels of webviewMessages.d.ts, and
 /// `webview-ready` once the page handed over its port.

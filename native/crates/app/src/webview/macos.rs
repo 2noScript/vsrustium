@@ -18,11 +18,11 @@ use objc2::runtime::{AnyClass, Bool, Imp, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjectNSKeyValueCoding, NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURLResponse, NSURLSession, NSURLSessionConfiguration};
-use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
+use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 
-use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, is_contained, mime_type, resource_response, resource_uri};
+use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, is_contained, mime_type, resource_response, resource_uri};
 
 pub struct Webview {
     view: Retained<WKWebView>,
@@ -45,8 +45,7 @@ impl Webview {
         let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
         let handler = SchemeHandler::new(mtm, SchemeState { id: id.to_string(), pre_dir, roots: roots.clone(), events: events.clone(), tasks: RefCell::default(), session: OnceLock::new() });
         unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
-        // WebKit blocks an http frame in the https host page as mixed content, loopback included, where Chromium lets
-        // http://localhost load (the Simple Browser's dev servers). SAFETY: WKProcessPoolPrivate.h, macOS 10.13+.
+        // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
         unsafe {
             let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
             let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
@@ -71,7 +70,17 @@ impl Webview {
 
         let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&host_page_url(id, origin, extension_id))).expect("host page URL");
         let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
-        unsafe { view.loadRequest(&request) };
+        let loading = view.clone();
+        let loaded = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
+            // SAFETY: WebKit passes a rule list or an error.
+            let rules = unsafe { rules.as_ref() }.unwrap_or_else(|| panic!("HTTP_LOOPBACK_ONLY_RULES: {:?}", unsafe { error.as_ref() }));
+            unsafe {
+                content.addContentRuleList(rules);
+                loading.loadRequest(&request);
+            }
+        });
+        let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.expect("a default content rule list store");
+        unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
         // The scheme and message handlers are retained by the configuration the view copied.
         Webview { view, roots, pending: Some(Vec::new()) }
     }

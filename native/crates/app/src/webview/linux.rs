@@ -19,7 +19,7 @@ use async_openssl::SslStream;
 use futures::channel::{mpsc::UnboundedSender, oneshot};
 use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use gpui::{App, Bounds, Pixels, Window};
-use gtk::glib::translate::ToGlibPtr;
+use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use openssl::pkey::PKey;
@@ -29,12 +29,12 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 pub use std::rc::Rc as Retained;
 use webkit2gtk::{
-    NetworkProxyMode, NetworkProxySettings, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
+    NetworkProxyMode, NetworkProxySettings, SecurityManagerExt, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
     WebViewExt, WebsiteDataManagerExt,
 };
 use x11::xlib;
 
-use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, is_contained, mime_type, resource_response, resource_uri};
+use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, is_contained, mime_type, resource_response, resource_uri};
 
 /// The native view of a webview, which `place` shows.
 pub type View = webkit2gtk::WebView;
@@ -96,6 +96,8 @@ impl Webview {
         let mut settings = NetworkProxySettings::new(None, &[]);
         settings.add_proxy_for_scheme("https", &format!("http://127.0.0.1:{port}"));
         context.website_data_manager().expect("a context has a data manager").set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
+        // HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
+        context.security_manager().expect("a context has a security manager").register_uri_scheme_as_secure("http");
 
         let content = UserContentManager::new();
         content.register_script_message_handler(MESSAGE_HANDLER);
@@ -118,7 +120,7 @@ impl Webview {
         let parent = gpui_x_window(window);
         let gtk_window = embedded_window(parent);
         gtk_window.add(&view);
-        view.load_uri(&host_page_url(id, origin, extension_id));
+        load_with_http_rules(&view, &content, host_page_url(id, origin, extension_id));
         Webview { view, window: gtk_window, content, proxy, roots, parent, pending: Some(Vec::new()) }
     }
 
@@ -224,6 +226,31 @@ impl Webview {
 
     fn evaluate(&self, script: &str) {
         self.view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
+    }
+}
+
+/// Loads `url` in `view` once HTTP_LOOPBACK_ONLY_RULES are a filter of `content`; webkit2gtk-rs binds no filter store.
+fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager, url: String) {
+    unsafe extern "C" fn saved(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, data: glib::ffi::gpointer) {
+        // SAFETY: `data` is the box made below, `store` the filter store it saved to.
+        let (view, content, url) = *unsafe { Box::from_raw(data as *mut (webkit2gtk::WebView, UserContentManager, String)) };
+        let mut error = std::ptr::null_mut();
+        let filter = unsafe { webkit2gtk::ffi::webkit_user_content_filter_store_save_finish(store.cast(), result, &mut error) };
+        assert!(!filter.is_null(), "HTTP_LOOPBACK_ONLY_RULES: {}", unsafe { glib::Error::from_glib_full(error) });
+        unsafe {
+            webkit2gtk::ffi::webkit_user_content_manager_add_filter(content.to_glib_none().0, filter);
+            webkit2gtk::ffi::webkit_user_content_filter_unref(filter);
+        }
+        view.load_uri(&url);
+    }
+    let path = glib::user_cache_dir().join("vsrustium").join("webview-content-filters");
+    let rules = glib::Bytes::from_static(HTTP_LOOPBACK_ONLY_RULES.as_bytes());
+    let data = Box::into_raw(Box::new((view.clone(), content.clone(), url)));
+    // SAFETY: webkit_user_content_filter_store_save (WebKitGTK 2.24+) holds the store until `saved` runs.
+    unsafe {
+        let store = webkit2gtk::ffi::webkit_user_content_filter_store_new(path.to_glib_none().0);
+        webkit2gtk::ffi::webkit_user_content_filter_store_save(store, c"http-loopback-only".as_ptr(), rules.to_glib_none().0, std::ptr::null_mut(), Some(saved), data.cast());
+        glib::gobject_ffi::g_object_unref(store.cast());
     }
 }
 

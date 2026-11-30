@@ -196,6 +196,8 @@ const checks = {
 		const online = await new Promise(resolve => http.get('http://example.com/', response => resolve(response.statusCode === 200)).on('error', () => resolve(false)));
 		assert.ok(online, 'http://example.com/ is reachable');
 		assert.strictEqual(await loadScript('http://example.com/'), 'blocked');
+		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		assert.strictEqual(await loadScript('http://localhost:80@example.com/'), 'blocked', 'a loopback user name');
 	},
 	async 'webviews should load http scripts from loopback'() {
 		const server = http.createServer((request, response) => {
@@ -207,9 +209,6 @@ const checks = {
 		assert.strictEqual(await loadScript(`http://127.0.0.1:${server.address().port}/`), 'loaded');
 	},
 };
-
-// Ledger rows `M23 Linux`: what the Linux build lacks, printed as `gap` and not counted as failed.
-const linuxGaps = ['webviews should load http scripts from loopback'];
 
 /** Whether a webview page's `<script src>` loaded, was blocked, or is still pending after 5 s. */
 async function loadScript(src) {
@@ -235,9 +234,8 @@ exports.run = async () => {
 			await Promise.race([check(), new Promise((_, reject) => setTimeout(() => reject(new Error('timed out after 10 s')), 10000))]);
 			console.log(`ok ${name}`);
 		} catch (error) {
-			const gap = process.platform === 'linux' && linuxGaps.includes(name);
-			failed += gap ? 0 : 1;
-			console.log(`${gap ? 'gap' : 'FAILED'} ${name}: ${error.message}`);
+			failed++;
+			console.log(`FAILED ${name}: ${error.message}`);
 		}
 		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 		disposables.splice(0).forEach(disposable => disposable.dispose());
