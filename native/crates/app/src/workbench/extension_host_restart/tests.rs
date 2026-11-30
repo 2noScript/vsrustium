@@ -19,6 +19,7 @@ fn a_changed_default_does_not_ask_to_restart(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("vsrustium-restart-default-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap());
     let render = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, _| {
             window.activate_window();
@@ -31,10 +32,10 @@ fn a_changed_default_does_not_ask_to_restart(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| workbench.set_running_extensions_after_restart(vec![ScannedExtension { id: "pub.defaults".into(), location: dir.clone(), description }], cx));
     render(cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("accessibility.verbosity.debug")), json!(false));
-    assert!(!cx.has_pending_prompt(), "a new default does not ask");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "a new default does not ask");
     workbench.update(cx, |workbench, _| workbench.update_setting("accessibility.verbosity.debug", json!(true)));
     render(cx);
-    assert!(cx.has_pending_prompt(), "a user's change asks");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "a user's change asks");
     let _ = std::fs::remove_dir_all(dir);
 }
 

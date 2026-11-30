@@ -62,6 +62,9 @@ pub struct ContextMenu {
     mouse_up_enabled: bool,
     /// `menuActionOptions.arg` and `getActionsContext`, passed to the command that runs.
     pub(super) args: Vec<Value>,
+    /// A split button's dropdown: the workspace storage key that remembers the command run from it
+    /// (`DropdownWithDefaultActionViewItem`'s `onWillRun`).
+    pub(super) primary_action_storage_key: Option<String>,
     focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -139,6 +142,7 @@ impl Workbench {
             alt: window.modifiers().alt,
             mouse_up_enabled: false,
             args,
+            primary_action_storage_key: None,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -347,6 +351,9 @@ impl Workbench {
             _ => id.clone(),
         };
         let args = menu.args.clone();
+        if let Some(key) = &menu.primary_action_storage_key {
+            self.workspace_storage.lock().unwrap().set(key, id.clone());
+        }
         self.hide_context_menu(window, cx);
         let outcome = self.execute_command(&id, args, window, cx);
         super::keyboard::report_failure(outcome, cx);

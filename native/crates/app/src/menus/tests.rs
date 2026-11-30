@@ -191,6 +191,7 @@ fn api_menu_keys_reach_their_menus() {
         ("scm/historyItemRef/context", MenuId::ScmHistoryItemRefContext),
         ("viewContainer/title", MenuId::ViewContainerTitle),
         ("extension/context", MenuId::ExtensionContext),
+        ("editor/title/run", MenuId::EditorTitleRun),
     ];
     for (key, menu) in keys {
         let item = json!({ "command": "k.run", "when": "viewContainer == workbench.view.debug" });
