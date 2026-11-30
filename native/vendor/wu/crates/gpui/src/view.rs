@@ -414,6 +414,10 @@ impl<V: View> Element for ViewElement<V> {
                             element
                         });
 
+                        // A view made earlier in this frame is in the start set, so `detect_accessed_entities`
+                        // drops it; a reuse of this state would then stop tracking the view's own notify.
+                        let mut accessed_entities = accessed_entities;
+                        accessed_entities.insert(entity_id);
                         let prepaint_end = window.prepaint_index();
                         window.refreshing = refreshing;
 
