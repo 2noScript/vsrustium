@@ -109,6 +109,16 @@
 					"group": "1_port"
 				}
 			],
+			"modalEditor/editorTitle": [
+				{
+					"command": "port.menus.titleNav",
+					"group": "navigation"
+				},
+				{
+					"command": "port.menus.titleMore",
+					"group": "1_port"
+				}
+			],
 			"mergeEditor/result/title": [
 				{
 					"command": "port.menus.mergeApply",

@@ -31,6 +31,9 @@ pub struct TestingView {
     pub selected_test: Option<String>,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Where the run and the debug group dropdowns' chevrons last painted.
+    pub run_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    pub debug_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub filter: TestingFilter,
 }
 
@@ -42,6 +45,8 @@ impl TestingView {
             selected_result: None,
             selected_test: None,
             continuous_dropdown_bounds: Default::default(),
+            run_dropdown_bounds: Default::default(),
+            debug_dropdown_bounds: Default::default(),
             filter: TestingFilter::new(cx),
         }
     }
@@ -95,6 +100,7 @@ impl Workbench {
             Outcome::done()
         });
         self.register_testing_continuous_commands();
+        self.register_testing_profile_commands();
         self.register_test_item_commands();
         self.register_testing_filter_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
@@ -250,12 +256,26 @@ impl Workbench {
         let has_tests = !self.testing.collection.roots.is_empty();
         let mut actions = div().flex().gap(px(2.)).mr(px(4.));
         if has_tests {
-            actions = actions.child(self.search_action("refresh", "testing.refreshTests", self.testing.controllers.values().any(|controller| controller.capabilities & 2 != 0), cx));
+            // testExplorerActions.ts `RefreshTestsAction` shows `when: canRefreshTests`.
+            if self.testing.controllers.values().any(|controller| controller.capabilities & 2 != 0) {
+                actions = actions.child(self.search_action("refresh", "testing.refreshTests", true, cx));
+            }
+            // `getRunGroupDropdown`: a chevron beside Run Tests and Debug Tests once their group has two profiles.
+            let run_dropdown = self.testing.group_profile_count(GROUP_RUN) > 1;
+            let debug_dropdown = self.testing.group_profile_count(GROUP_DEBUG) > 1;
             actions = actions.child(match running {
                 true => self.search_action("debug-stop", "testing.cancelRun", true, cx),
                 false => self.search_action("run-all", "testing.runSelected", true, cx),
             });
+            if !running && run_dropdown {
+                let bounds = self.testing_view.run_dropdown_bounds.clone();
+                actions = actions.child(self.dropdown_chevron("testing-run-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_run_group_dropdown(GROUP_RUN, anchor, window, cx), cx));
+            }
             actions = actions.child(self.search_action("debug-alt-small", "testing.debugSelected", !running, cx));
+            if debug_dropdown {
+                let bounds = self.testing_view.debug_dropdown_bounds.clone();
+                actions = actions.child(self.dropdown_chevron("testing-debug-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_run_group_dropdown(GROUP_DEBUG, anchor, window, cx), cx));
+            }
             // testExplorerActions.ts `continuousMenus`, ordered `RunUsing`.
             if self.testing.profiles.iter().any(|profile| profile.supports_continuous_run) {
                 actions = actions.child(match self.testing.is_continuous_for("") {
@@ -263,7 +283,8 @@ impl Workbench {
                     false => self.search_action("eye", "testing.startContinuousRun", true, cx),
                 });
                 if self.testing.continuous_dropdown_profiles().len() > 1 {
-                    actions = actions.child(self.continuous_run_chevron(cx));
+                    let bounds = self.testing_view.continuous_dropdown_bounds.clone();
+                    actions = actions.child(self.dropdown_chevron("testing-continuous-run-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_continuous_run_dropdown(anchor, window, cx), cx));
                 }
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
@@ -396,23 +417,27 @@ impl Workbench {
         menu_group_actions(&self.test_item_menus(), MenuId::TestItem, &self.test_item_context(id, window), |group| group == "inline")
     }
 
-    /// dropdownWithPrimaryActionViewItem.ts's chevron beside the continuous run action, overlapping it by 3px.
-    fn continuous_run_chevron(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    /// dropdownWithPrimaryActionViewItem.ts's chevron beside its primary action, overlapping it by 3px; a press
+    /// shows `show` anchored at the chevron.
+    fn dropdown_chevron(&self, id: &'static str, bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>, show: fn(&mut Self, gpui::Bounds<gpui::Pixels>, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Div {
         let hover = self.color("toolbar.hoverBackground");
-        let bounds = self.testing_view.continuous_dropdown_bounds.clone();
-        self.icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
+        let chevron = self
+            .icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
             .h(px(22.))
-            .ml(px(-3.))
-            .id("testing-continuous-run-dropdown")
-            .relative()
+            .id(id)
+            .absolute()
+            .left(px(-3.))
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(hover))
             .child(super::output_view::bounds_tracker(bounds.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.show_continuous_run_dropdown(bounds.get(), window, cx);
-            }))
+                show(workbench, bounds.get(), window, cx);
+            }));
+        // dropdown.css `margin-left: -3px` as a 13px slot: Taffy sizes a `flex: none` row without the negative margin,
+        // which pushed the view title's actions out of the side bar.
+        div().relative().flex_none().w(px(13.)).h(px(22.)).child(chevron)
     }
 
     /// testExplorerActions.ts `ContinuousRunTestAction`, the row's last action: shown without hover while the test

@@ -70,6 +70,8 @@ pub enum MenuId {
     /// `MenuId.EmptyEditorGroupContext`: the context menu of an empty editor group.
     EmptyEditorGroupContext,
     StickyScrollContext,
+    /// `MenuId.ModalEditorEditorTitle`: the modal editor part's editor actions.
+    ModalEditorEditorTitle,
     /// `MenuId.TitleBar`: the title bar's global toolbar.
     TitleBar,
     TitleBarContext,
@@ -131,6 +133,7 @@ pub enum MenuId {
     TimelineItemContext,
     /// `MenuId.TestItem`: a test row's inline actions and context menu in the Testing view.
     TestItem,
+    TestProfilesContext,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
@@ -977,7 +980,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 59] = [
+const API_MENUS: &[(&str, MenuId)] = &[
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -1008,6 +1011,7 @@ const API_MENUS: [(&str, MenuId); 59] = [
     ("timeline/title", MenuId::TimelineTitle),
     ("timeline/item/context", MenuId::TimelineItemContext),
     ("testing/item/context", MenuId::TestItem),
+    ("testing/profiles/context", MenuId::TestProfilesContext),
     ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),
@@ -1035,6 +1039,7 @@ const API_MENUS: [(&str, MenuId); 59] = [
     ("comments/commentThread/comment/context", MenuId::CommentThreadCommentContext),
     ("mergeEditor/result/title", MenuId::MergeInputResultToolbar),
     ("titleBar", MenuId::TitleBar),
+    ("modalEditor/editorTitle", MenuId::ModalEditorEditorTitle),
     ("terminal/context", MenuId::TerminalInstanceContext),
     ("terminal/title/context", MenuId::TerminalTabContext),
 ];
