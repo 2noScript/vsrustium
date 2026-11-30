@@ -117,14 +117,28 @@ pub fn refresh(dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool) -> bool {
     true
 }
 
-/// nativeKeyboardLayout.ts `getKeyboardMapper` and `createKeyboardMapper` on macOS: key code dispatch (no mapper)
-/// when `keyboard.dispatch` is `keyCode`, the layout has no key map (Japanese and Chinese input sources) or is
+/// nativeKeyboardLayout.ts `getKeyboardMapper` and `createKeyboardMapper`: key code dispatch (no mapper) when
+/// `keyboard.dispatch` is `keyCode`, the layout has no key map (Japanese and Chinese input sources) or is macOS
 /// Dvorak - QWERTY ⌘.
 pub fn for_layout(layout_info: &Value, raw_mapping: &Value, dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool) -> Option<KeyboardMapper> {
     if dispatch_key_code || raw_mapping.as_object().is_none_or(|mapping| mapping.is_empty()) || layout_info["id"] == "com.apple.keylayout.DVORAK-QWERTYCMD" {
         return None;
     }
-    Some(KeyboardMapper::new(layout_info["id"] == "com.apple.keylayout.US", raw_mapping, map_alt_gr_to_ctrl_alt))
+    Some(KeyboardMapper::new(is_us_standard(layout_info), raw_mapping, map_alt_gr_to_ctrl_alt))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_us_standard(layout_info: &Value) -> bool {
+    layout_info["id"] == "com.apple.keylayout.US"
+}
+
+/// `isUSStandard` on Linux: the layout of the active XKB group is `us`.
+#[cfg(target_os = "linux")]
+fn is_us_standard(layout_info: &Value) -> bool {
+    let (Some(layouts), Some(group)) = (layout_info["layout"].as_str(), layout_info["group"].as_u64()) else {
+        return false;
+    };
+    layouts.split(',').nth(group as usize) == Some("us")
 }
 
 /// The chord of a key down: with a mapper, the scan code chord of the native event's DOM `code` and modifiers
@@ -139,6 +153,8 @@ pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
 }
 
 pub struct KeyboardMapper {
+    /// The mapper's `_OS` is Linux.
+    linux: bool,
     is_us_standard: bool,
     map_alt_gr_to_ctrl_alt: bool,
     /// The layout's characters per scan code, for `dump_debug_info`.
@@ -154,6 +170,7 @@ impl KeyboardMapper {
     pub fn new(is_us_standard: bool, raw_mappings: &Value, map_alt_gr_to_ctrl_alt: bool) -> KeyboardMapper {
         let count = SCAN_CODE_INFO.len();
         let mut mapper = KeyboardMapper {
+            linux: cfg!(target_os = "linux"),
             is_us_standard,
             map_alt_gr_to_ctrl_alt,
             code_info: HashMap::new(),
@@ -423,7 +440,15 @@ impl KeyboardMapper {
     }
 
     fn electron_key_label(&self, chord: &ScanCodeChord) -> Option<String> {
-        let key = immutable_key_code(chord.scan_code).or_else(|| self.guess_stable_key_code(chord.scan_code))?;
+        if let Some(key) = immutable_key_code(chord.scan_code) {
+            return electron_key(key).map(str::to_string);
+        }
+        let key = self.guess_stable_key_code(chord.scan_code)?;
+        // Electron mishandles OEM keys on Linux outside US Standard (microsoft/vscode#23706).
+        let oem_keys = [";", "=", ",", "-", ".", "/", "`", "[", "\\", "]"];
+        if self.linux && !self.is_us_standard && oem_keys.contains(&KEY_CODES[key].0) {
+            return None;
+        }
         electron_key(key).map(str::to_string)
     }
 

@@ -274,6 +274,7 @@ dependencies = [
  "wuff",
  "x11",
  "x11rb",
+ "xkbcommon",
  "zbus 5.19.0",
 ]
 

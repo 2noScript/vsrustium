@@ -9,7 +9,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-pub use linux::{current_key_event, current_layout_info, current_raw_mapping};
+pub use linux::{current_key_event, current_layout_info, current_raw_mapping, xkb_key_code};
 #[cfg(target_os = "macos")]
 pub use macos::{current_key_event, current_layout_info, current_raw_mapping};
 
@@ -91,6 +91,23 @@ mod tests {
         assert_eq!(mapping.keys().map(String::as_str).collect::<Vec<_>>(), MAC_KEY_CODES.map(|(code, _)| code));
         assert_eq!(mapping["ShiftLeft"], json!({ "value": "", "valueIsDeadKey": false, "withShift": "", "withShiftIsDeadKey": false, "withAltGr": "", "withAltGrIsDeadKey": false, "withShiftAltGr": "", "withShiftAltGrIsDeadKey": false }));
         assert_eq!(mapping["Space"]["value"], " ");
+    }
+
+    /// Without an X display native-keymap gives no layout and an empty map; Xvfb starts with the `evdev` rules and
+    /// the `us` layout.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn layout_and_raw_mapping_come_from_the_x_server() {
+        if std::env::var_os("DISPLAY").is_none() {
+            assert_eq!((current_layout_info(), current_raw_mapping()), (Value::Null, json!({})));
+            return;
+        }
+        let layout = current_layout_info();
+        assert_eq!((&layout["rules"], &layout["layout"], &layout["group"]), (&json!("evdev"), &json!("us"), &json!(0)));
+        let mapping = current_raw_mapping();
+        assert_eq!(mapping["KeyA"], json!({ "value": "a", "withShift": "A", "withAltGr": "a", "withShiftAltGr": "A", "withLevel5": "a", "withLevel3Level5": "a" }));
+        assert_eq!(mapping["Digit1"]["withShift"], "!");
+        assert_eq!(mapping["ShiftLeft"]["value"], "");
     }
 
     #[test]

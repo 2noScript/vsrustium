@@ -35,8 +35,9 @@ pub(crate) fn raw_mapping(name: &str) -> Value {
     Value::Object(mapping)
 }
 
+/// A mapper of the macOS fixtures, created with `OperatingSystem.Macintosh` as macLinuxKeyboardMapper.test.ts does.
 fn mapper(name: &str, is_us_standard: bool) -> KeyboardMapper {
-    KeyboardMapper::new(is_us_standard, &raw_mapping(name), false)
+    KeyboardMapper { linux: false, ..KeyboardMapper::new(is_us_standard, &raw_mapping(name), false) }
 }
 
 /// `IResolvedKeybinding`: label, aria label, electron accelerator, user settings label, WYSIWYG, dispatch parts,
@@ -173,8 +174,32 @@ fn mac_zh_hant_cmd_c() {
 fn for_layout_falls_back_to_key_codes() {
     let raw = raw_mapping("mac_en_us");
     let us = serde_json::json!({ "id": "com.apple.keylayout.US" });
-    assert!(for_layout(&us, &raw, false, false).is_some_and(|mapper| mapper.is_us_standard));
+    assert!(for_layout(&us, &raw, false, false).is_some_and(|mapper| mapper.is_us_standard || cfg!(target_os = "linux")));
     assert!(for_layout(&us, &raw, true, false).is_none());
     assert!(for_layout(&us, &serde_json::json!({}), false, false).is_none());
     assert!(for_layout(&serde_json::json!({ "id": "com.apple.keylayout.DVORAK-QWERTYCMD" }), &raw, false, false).is_none());
+}
+
+/// nativeKeyboardLayout.ts `isUSStandard` on Linux: the layout of the active XKB group.
+#[cfg(target_os = "linux")]
+#[test]
+fn us_standard_is_the_active_xkb_group_on_linux() {
+    let raw = raw_mapping("mac_en_us");
+    let is_us_standard = |layout: &str, group: u64| for_layout(&serde_json::json!({ "layout": layout, "group": group }), &raw, false, false).unwrap().is_us_standard;
+    assert!(is_us_standard("us", 0));
+    assert!(is_us_standard("de,us", 1));
+    assert!(!is_us_standard("de,us", 0));
+    assert!(!is_us_standard("us", 1));
+}
+
+/// Electron mishandles OEM keys on Linux outside US Standard (macLinuxKeyboardMapper.ts, microsoft/vscode#23706).
+#[cfg(target_os = "linux")]
+#[test]
+fn electron_accelerators_drop_oem_keys_outside_us_standard_on_linux() {
+    let raw = raw_mapping("mac_en_us");
+    let german = for_layout(&serde_json::json!({ "layout": "de", "group": 0 }), &raw, false, false).unwrap();
+    let us = for_layout(&serde_json::json!({ "layout": "us", "group": 0 }), &raw, false, false).unwrap();
+    let semicolon = ScanCodeChord { ctrl: true, shift: false, alt: false, meta: false, scan_code: scan_code("Semicolon") };
+    assert_eq!(german.electron_accelerator(&[semicolon]), None);
+    assert_eq!(us.electron_accelerator(&[semicolon]).as_deref(), Some("Ctrl+;"));
 }
