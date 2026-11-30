@@ -157,6 +157,8 @@ pub enum MenuId {
     TerminalTabContext,
     CommentThreadTitle,
     CommentThreadActions,
+    /// `MenuId.CommentThreadAdditionalActions`: secondary buttons below a thread widget's body.
+    CommentThreadAdditionalActions,
     CommentTitle,
     CommentActions,
     CommentsViewThreadActions,
@@ -954,7 +956,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 57] = [
+const API_MENUS: [(&str, MenuId); 58] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -1003,6 +1005,7 @@ const API_MENUS: [(&str, MenuId); 57] = [
     ("editor/content", MenuId::EditorContent),
     ("comments/commentThread/title", MenuId::CommentThreadTitle),
     ("comments/commentThread/context", MenuId::CommentThreadActions),
+    ("comments/commentThread/additionalActions", MenuId::CommentThreadAdditionalActions),
     ("comments/comment/title", MenuId::CommentTitle),
     ("comments/comment/context", MenuId::CommentActions),
     ("commentsView/commentThread/context", MenuId::CommentsViewThreadActions),
@@ -1114,6 +1117,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "debug/createConfiguration" => Some("contribDebugCreateConfiguration"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
                 "comments/comment/editorActions" => Some("contribCommentEditorActionsMenu"),
+                "comments/commentThread/additionalActions" => Some("contribCommentThreadAdditionalMenu"),
                 "comments/commentThread/title/context" | "comments/commentThread/comment/context" => Some("contribCommentPeekContext"),
                 "mergeEditor/result/title" => Some("contribMergeEditorMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
