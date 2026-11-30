@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -22,7 +22,7 @@ use objc2_web_kit::{WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler,
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 
-use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, MESSAGE_HANDLER, PARENT_ORIGIN, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, byte_range, is_contained, mime_type, parent_origin_hash, query_escape, resource_uri};
+use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, is_contained, mime_type, resource_response, resource_uri};
 
 pub struct Webview {
     view: Retained<WKWebView>,
@@ -69,21 +69,7 @@ impl Webview {
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
 
-        let params = [
-            ("id", id),
-            ("parentId", "1"),
-            ("origin", origin),
-            ("swVersion", "1"),
-            ("extensionId", extension_id),
-            ("platform", "electron"),
-            ("vscode-resource-base-authority", RESOURCE_AUTHORITY),
-            ("parentOrigin", PARENT_ORIGIN),
-            ("mountId", id),
-            ("disableServiceWorker", "true"),
-        ];
-        let query: Vec<String> = params.iter().map(|(key, value)| format!("{key}={}", query_escape(value))).collect();
-        let url = format!("https://{}.{HOST_SITE}/index.html?{}", parent_origin_hash(PARENT_ORIGIN, origin), query.join("&"));
-        let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
+        let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&host_page_url(id, origin, extension_id))).expect("host page URL");
         let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
         unsafe { view.loadRequest(&request) };
         // The scheme and message handlers are retained by the configuration the view copied.
@@ -393,11 +379,10 @@ define_class!(
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
-            let Ok(Value::Object(mut message)) = serde_json::from_str(&text.to_string()) else { return };
             let state = self.ivars();
-            let channel = message.remove("channel").and_then(|channel| channel.as_str().map(str::to_string)).unwrap_or_default();
-            let data = message.remove("data").unwrap_or(Value::Null);
-            let _ = state.events.unbounded_send(WebviewEvent { id: state.id.clone(), channel, data, read: None });
+            if let Some(event) = host_message(&state.id, &text.to_string()) {
+                let _ = state.events.unbounded_send(event);
+            }
         }
     }
 );
@@ -526,20 +511,10 @@ impl SchemeHandler {
     }
 }
 
-/// The answer to a resource load: 404 when the read failed, else the bytes or the byte range asked for.
 fn respond_with_resource(task: &ProtocolObject<dyn WKURLSchemeTask>, path: &str, bytes: Option<Vec<u8>>, range: Option<&str>) {
-    let Some(bytes) = bytes else { return respond(task, 404, &[], Vec::new()) };
-    let mime = mime_type(Path::new(path));
-    // service-worker.js answers with these headers; media elements ask for byte ranges.
-    let headers = [("Content-Type", mime), ("Access-Control-Allow-Origin", "*"), ("Cache-Control", "no-cache")];
-    let Some((start, end)) = range.and_then(|range| byte_range(range, bytes.len() as u64)) else {
-        return respond(task, 200, &headers, bytes);
-    };
-    let content_range = format!("bytes {start}-{end}/{}", bytes.len());
-    let mut headers = headers.to_vec();
-    headers.push(("Content-Range", &content_range));
-    headers.push(("Accept-Ranges", "bytes"));
-    respond(task, 206, &headers, bytes[start as usize..=end as usize].to_vec());
+    let (status, headers, body) = resource_response(path, bytes, range);
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(key, value)| (*key, value.as_str())).collect();
+    respond(task, status as isize, &headers, body);
 }
 
 fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, status: isize, headers: &[(&str, &str)], body: Vec<u8>) {

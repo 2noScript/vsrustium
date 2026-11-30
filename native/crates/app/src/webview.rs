@@ -184,6 +184,45 @@ pub fn mime_type(path: &Path) -> &'static str {
     }
 }
 
+/// The host page's URL, with the query webviewElement.ts `_initElement` gives the iframe.
+fn host_page_url(id: &str, origin: &str, extension_id: &str) -> String {
+    let params = [
+        ("id", id),
+        ("parentId", "1"),
+        ("origin", origin),
+        ("swVersion", "1"),
+        ("extensionId", extension_id),
+        ("platform", "electron"),
+        ("vscode-resource-base-authority", RESOURCE_AUTHORITY),
+        ("parentOrigin", PARENT_ORIGIN),
+        ("mountId", id),
+        ("disableServiceWorker", "true"),
+    ];
+    let query: Vec<String> = params.iter().map(|(key, value)| format!("{key}={}", query_escape(value))).collect();
+    format!("https://{}.{HOST_SITE}/index.html?{}", parent_origin_hash(PARENT_ORIGIN, origin), query.join("&"))
+}
+
+/// A `{ channel, data }` the bridge script posted to the native message handler, as the event of webview `id`.
+fn host_message(id: &str, text: &str) -> Option<WebviewEvent> {
+    let Ok(Value::Object(mut message)) = serde_json::from_str(text) else { return None };
+    let channel = message.remove("channel").and_then(|channel| channel.as_str().map(str::to_string)).unwrap_or_default();
+    let data = message.remove("data").unwrap_or(Value::Null);
+    Some(WebviewEvent { id: id.to_string(), channel, data, read: None })
+}
+
+/// The answer to a resource load: 404 when the read failed, else the bytes or the byte range asked for.
+fn resource_response(path: &str, bytes: Option<Vec<u8>>, range: Option<&str>) -> (u16, Vec<(&'static str, String)>, Vec<u8>) {
+    let Some(bytes) = bytes else { return (404, Vec::new(), Vec::new()) };
+    // service-worker.js answers with these headers; media elements ask for byte ranges.
+    let mut headers = vec![("Content-Type", mime_type(Path::new(path)).to_string()), ("Access-Control-Allow-Origin", "*".to_string()), ("Cache-Control", "no-cache".to_string())];
+    let Some((start, end)) = range.and_then(|range| byte_range(range, bytes.len() as u64)) else {
+        return (200, headers, bytes);
+    };
+    headers.push(("Content-Range", format!("bytes {start}-{end}/{}", bytes.len())));
+    headers.push(("Accept-Ranges", "bytes".to_string()));
+    (206, headers, bytes[start as usize..=end as usize].to_vec())
+}
+
 /// A `Range: bytes=start-end` header over `len` bytes, as the inclusive byte range to send.
 pub fn byte_range(header: &str, len: u64) -> Option<(u64, u64)> {
     let (start, end) = header.strip_prefix("bytes=")?.split_once('-')?;
