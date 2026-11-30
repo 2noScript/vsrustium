@@ -1555,7 +1555,7 @@ impl Workbench {
         let left = self.arrangement().side_bar == layout::Position::Left;
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
         let inactive = self.color("activityBar.inactiveForeground");
-        let unpinned = self.unpinned_containers();
+        let unpinned = self.unpinned_containers(layout::Part::SideBar);
         let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
         let items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
@@ -1648,7 +1648,7 @@ impl Workbench {
 
     /// The Testing container shows while it has a view (`hideIfEmpty`).
     fn testing_activity_item(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
-        if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers().iter().any(|id| id == "workbench.view.testing") {
+        if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers(layout::Part::SideBar).iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();

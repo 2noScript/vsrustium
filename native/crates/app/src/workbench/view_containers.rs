@@ -311,7 +311,7 @@ impl Workbench {
     /// The activity bar items of contributed containers with an active view.
     pub(super) fn contributed_activity_items(&self, hover: HoverOptions, inactive: gpui::Rgba, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
         let mut items = Vec::new();
-        let unpinned = self.unpinned_containers();
+        let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         for container in &self.tree_views.containers {
             if self.container_location(container.id) != Part::SideBar || self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
                 continue;

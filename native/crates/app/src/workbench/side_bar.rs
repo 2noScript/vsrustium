@@ -57,7 +57,7 @@ impl Workbench {
     /// background, the checked one in the side bar's color and connected to its content.
     fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
         let hover = HoverOptions::composite_bar(if footer { HoverPosition::Above } else { HoverPosition::Below });
-        let unpinned = self.unpinned_containers();
+        let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         let containers = self.activity_bar_containers().into_iter().filter(|(command, _)| !unpinned.iter().any(|id| id == command));
         let tabs: Vec<_> = containers.map(|(command, title)| {
             let view = self.compact_activity_view(command);

@@ -329,8 +329,8 @@ fn the_explorer_item_menu_moves_it_to_the_panel_and_its_tab_menu_resets_it(cx: &
     let (workbench, cx) = open(profile.clone(), cx);
     right_click(EXPLORER_CONTAINER, cx);
     let (items, args) = context_menu(&workbench, cx);
-    assert_eq!(items[0], ("Move To >".to_string(), "Secondary Side Bar, Panel".to_string()));
-    assert_eq!(items[1].0, "---", "no Reset Location at the default location, then the activity bar's menu");
+    assert_eq!(items[3], ("Move To >".to_string(), "Secondary Side Bar, Panel".to_string()));
+    assert_eq!(items[4].0, "---", "no Reset Location at the default location, then the activity bar's menu");
     assert_eq!(args, [json!(EXPLORER_CONTAINER)]);
     let move_to_panel = format!("moveViewContainerTo{}", location_code(Part::Panel));
     cx.simulate_keystrokes("escape");
@@ -341,12 +341,41 @@ fn the_explorer_item_menu_moves_it_to_the_panel_and_its_tab_menu_resets_it(cx: &
 
     right_click("active-composite-tab", cx);
     let (items, args) = context_menu(&workbench, cx);
-    assert_eq!(items[..2], [("Move To >".to_string(), "Primary Side Bar, Secondary Side Bar".to_string()), ("Reset Location".to_string(), "resetLocationAction".to_string())]);
-    assert_eq!(items.len(), 2, "the panel's own menu is not ported");
+    assert_eq!(items[3..6], [("Move To >".to_string(), "Primary Side Bar, Secondary Side Bar".to_string()), ("Reset Location".to_string(), "resetLocationAction".to_string()), ("---".to_string(), String::new())]);
     workbench.update(cx, |workbench, cx| workbench.hide_panel(cx));
     run_menu_item(&workbench, &items, args, "Reset Location", cx);
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
+}
+
+/// compositeBarActions.ts `showContextMenu`: an item's menu opens with Configure Keybinding, Hide '{name}' and Hide
+/// Badge, which unpin the item and turn its badges off (`viewContainerBadgeEnablementStates`). A panel tab's menu
+/// ends with its bar's: the tabs checked while pinned, then panelPart.ts `fillExtraContextMenuActions`.
+#[gpui::test]
+fn an_item_menu_hides_the_item_and_its_badge_and_a_tab_menu_ends_with_the_panels(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile.clone(), cx);
+    right_click(EXPLORER_CONTAINER, cx);
+    let (items, args) = context_menu(&workbench, cx);
+    let item = |title: &str, id: &str| (title.to_string(), id.to_string());
+    let head = [item("Configure Keybinding", "configureKeybinding/workbench.view.explorer"), item("Hide 'Explorer'", "show.toggleCompositePinned"), item("Hide Badge", "show.toggleCompositeBadge")];
+    assert_eq!(items[..3], head);
+    run_menu_item(&workbench, &items, args.clone(), "Hide Badge", cx);
+    assert_eq!(stored(&profile)["viewContainerBadgeEnablementStates"], json!({ EXPLORER_CONTAINER: false }));
+    right_click(EXPLORER_CONTAINER, cx);
+    assert_eq!(context_menu(&workbench, cx).0[2], item("Show Badge", "show.toggleCompositeBadge"));
+    run_menu_item(&workbench, &items, args, "Hide 'Explorer'", cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds(EXPLORER_CONTAINER).is_none(), "a hidden item leaves the activity bar");
+
+    workbench.update(cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    right_click("active-composite-tab", cx);
+    let (items, args) = context_menu(&workbench, cx);
+    assert_eq!(items[..3], [item("Configure Keybinding", "configureKeybinding/workbench.actions.view.problems"), item("Hide 'Problems'", "show.toggleCompositePinned"), item("Hide Badge", "show.toggleCompositeBadge")]);
+    let tail: Vec<_> = items[items.len() - 5..].iter().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(tail, ["---", "Panel Position >", "Align Panel >", "Show Icons", "Hide Panel"]);
+    run_menu_item(&workbench, &items, args, "Output", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.part_tabs(Part::Panel).iter().any(|tab| tab.id == crate::workbench::output_view::OUTPUT_VIEW_ID)), "an unpinned tab leaves the panel");
 }
 
 fn drag(from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {

@@ -139,6 +139,9 @@ impl Workbench {
     }
 
     pub(super) fn container_activity_badge(&self, container: &str) -> Option<Div> {
+        if !self.badges_enabled(container) {
+            return None;
+        }
         Some(self.activity_badge(visible_badge(&self.container_badges(container))?))
     }
 
