@@ -197,7 +197,7 @@ pub struct Hovers {
     /// `HoverWidget.isLocked`: Alt is held, so the hover stays when the pointer leaves for it.
     locked: bool,
     /// `HoverWidget.isMouseIn`.
-    mouse_in_hover: bool,
+    pub(super) mouse_in_hover: bool,
     /// hoverService.ts `_lastHoverOptions`.
     last: Option<HoverTarget>,
     /// The targets the last frame painted and the view each was painted in, for `_showAndFocusHoverForActiveElement`.

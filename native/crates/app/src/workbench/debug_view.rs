@@ -88,6 +88,10 @@ impl DebugView {
 }
 
 const ROW_HEIGHT: f32 = 22.;
+/// debug.contribution.css: `.debug-pane` and `.debug-hover-widget` `.expression` labels use `--monaco-monospace-font` at 11px on
+/// macOS; its first family, SF Mono, GPUI cannot load by name, so the editor's Menlo stands in as in walkthrough_part.rs.
+pub(super) const EXPRESSION_FONT: &str = "Menlo";
+pub(super) const EXPRESSION_FONT_SIZE: f32 = 11.;
 const INDENT: f32 = 8.;
 
 impl Workbench {
@@ -509,7 +513,7 @@ impl Workbench {
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, child_reference) = (key.clone(), session.to_owned(), variable.variables_reference);
             let lazy_button = variable.is_lazy().then(|| self.lazy_button(session, reference, variable, &key, cx));
-            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(variable, &[], lazy_button));
+            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)));
             if expandable {
                 row = row.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, child_reference, window, cx)));
             }
@@ -566,7 +570,7 @@ impl Workbench {
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
-            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None));
+            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None).debug_selector(|| format!("{key}/label")).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)));
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     workbench.start_debug_view_edit(Editing::Watch(id.clone()), window, cx);
@@ -664,7 +668,7 @@ impl Workbench {
                         .debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None, focused, list_focused, cx)
                         .when(frame.deemphasized(), |row| row.opacity(0.7))
                         .overflow_hidden()
-                        .child(div().flex_1().flex_shrink_0().whitespace_nowrap().child(frame.name.clone()))
+                        .child(div().flex_1().flex_shrink_0().whitespace_nowrap().font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)).child(frame.name.clone()))
                         .child(self.frame_file(frame, focused))
                         .on_mouse_down(MouseButton::Right, frame_menu)
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -1072,6 +1076,35 @@ mod tests {
         assert!(returns_to_tree, "the frame menu returns the focus to the Call Stack tree");
         let outline = cx.debug_bounds("list-focus-outline").expect("the focused row's outline");
         assert_eq!(outline, row);
+    }
+
+    /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.
+    #[gpui::test]
+    fn watch_expression_labels_use_the_monospace_font(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let (narrow, wide) = (String::from("iiiiiiii"), String::from("MMMMMMMM"));
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({})));
+            workbench.show_debug_view(cx);
+            workbench
+        });
+        workbench.update(cx, |workbench, cx| {
+            let watch = |id: &str, name: &String| crate::debug::WatchExpression { id: id.into(), name: name.clone() };
+            workbench.debug.model.watch_expressions = vec![watch("narrow", &narrow), watch("wide", &wide)];
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let narrow_width = cx.debug_bounds("watch/narrow/label").expect("the narrow watch row's label").size.width;
+        let wide_width = cx.debug_bounds("watch/wide/label").expect("the wide watch row's label").size.width;
+        let menlo = cx.update(|window, _| {
+            let text = format!("{wide} =not available");
+            let run = gpui::TextRun { len: text.len(), font: gpui::font(EXPRESSION_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line(text.into(), px(EXPRESSION_FONT_SIZE), &[run], None).width
+        });
+        assert_eq!((narrow_width, wide_width), (wide_width, (menlo + px(6.)).round()));
     }
 
     /// callStackView.ts `ShowMoreRenderer`.
