@@ -169,7 +169,7 @@ impl Workbench {
             "$publishDiff" => {
                 let diff = arg(1).as_array().cloned().unwrap_or_default();
                 for root in testing.collection.apply(&diff) {
-                    // The explorer shows the roots expanded, which resolves their children (treeProjection.ts `expandElement`).
+                    // treeProjection.ts `storeItem`: a controller root expands at once, which resolves its children.
                     self.host.send("ExtHostTesting", "$expandTest", vec![json!(root), json!(0)]);
                 }
                 if testing.subscribed {

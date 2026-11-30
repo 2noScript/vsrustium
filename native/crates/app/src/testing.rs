@@ -158,8 +158,8 @@ pub struct TestCollection {
 }
 
 impl TestCollection {
-    /// `apply` of a published diff; answers the ids the explorer shows expanded at once that can expand: the
-    /// roots and their children (index.ts: the top level starts expanded, and a single root shows its children there).
+    /// `apply` of a published diff; answers the controller roots that can expand, which treeProjection.ts `storeItem`
+    /// expands at once (depth 0); deeper items, a single root's children included, resolve only when expanded.
     pub fn apply(&mut self, diff: &[Value]) -> Vec<String> {
         let mut expandable_roots = Vec::new();
         for op in diff {
@@ -172,7 +172,7 @@ impl TestCollection {
                         Some(parent) => self.children.entry(parent.to_owned()).or_default().push(id.clone()),
                         None => self.roots.push(id.clone()),
                     }
-                    if item.expand == ExpandState::Expandable && parent.is_none_or(|parent| parent_id(parent).is_none()) {
+                    if item.expand == ExpandState::Expandable && parent.is_none() {
                         expandable_roots.push(id.clone());
                     }
                     self.items.insert(id, item);
@@ -183,7 +183,7 @@ impl TestCollection {
                     if !patch["expand"].is_null() {
                         item.expand = ExpandState::from_value(&patch["expand"]);
                         // `canResolveChildren` set after the add arrives as an update.
-                        if item.expand == ExpandState::Expandable && parent_id(&item.id).is_none_or(|parent| parent_id(parent).is_none()) {
+                        if item.expand == ExpandState::Expandable && parent_id(&item.id).is_none() {
                             expandable_roots.push(item.id.clone());
                         }
                     }

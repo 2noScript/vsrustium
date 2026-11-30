@@ -10,10 +10,10 @@ fn add(id: &str, expand: u8) -> Value {
 fn diffs_build_the_tree_and_remove_subtrees() {
     let mut collection = TestCollection::default();
     let roots = collection.apply(&[add("ctrl", 1), add("ctrl\0b", 0), add("ctrl\0a", 1), add("ctrl\0a\0x", 0)]);
-    assert_eq!(roots, vec!["ctrl".to_owned(), "ctrl\0a".to_owned()]);
+    assert_eq!(roots, vec!["ctrl".to_owned()], "a single root's resolvable child waits for the explorer to expand it");
     assert_eq!(collection.children_of("ctrl"), ["ctrl\0b".to_owned(), "ctrl\0a".to_owned()], "tests at one location keep the extension's order");
-    let resolvable = collection.apply(&[json!({ "op": 1, "item": { "extId": "ctrl\0b", "expand": 1, "item": { "label": "renamed" } } })]);
-    assert_eq!(resolvable, vec!["ctrl\0b".to_owned()]);
+    let resolvable = collection.apply(&[json!({ "op": 1, "item": { "extId": "ctrl", "expand": 1 } }), json!({ "op": 1, "item": { "extId": "ctrl\0b", "expand": 1, "item": { "label": "renamed" } } })]);
+    assert_eq!(resolvable, vec!["ctrl".to_owned()]);
     assert_eq!(collection.items["ctrl\0b"].label(), "renamed");
     collection.apply(&[json!({ "op": 3, "itemId": "ctrl\0a" })]);
     assert!(!collection.items.contains_key("ctrl\0a\0x"));
