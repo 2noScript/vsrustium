@@ -21,6 +21,6 @@ tests=$PWD/port/fixtures/extensions/${FIXTURE:-linux-smoke-tests}
 timeout 300 "$APP" "$dir/workspace" --user-data-dir "$dir/user-data" --skip-welcome --disable-workspace-trust \
   --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$dir/log" 2>&1
 code=$?
-grep -E "^handshake done|^(ok|FAILED) " "$dir/log"
+grep -E "^handshake done|^(ok|gap|FAILED) " "$dir/log"
 echo "linux smoke: exit $code"
 exit $code

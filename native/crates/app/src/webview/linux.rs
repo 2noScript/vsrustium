@@ -29,7 +29,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 pub use std::rc::Rc as Retained;
 use webkit2gtk::{
-    NetworkProxyMode, NetworkProxySettings, SecurityManagerExt, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
+    NetworkProxyMode, NetworkProxySettings, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
     WebViewExt, WebsiteDataManagerExt,
 };
 use x11::xlib;
@@ -96,9 +96,6 @@ impl Webview {
         let mut settings = NetworkProxySettings::new(None, &[]);
         settings.add_proxy_for_scheme("https", &format!("http://127.0.0.1:{port}"));
         context.website_data_manager().expect("a context has a data manager").set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
-        // WebKit blocks an http frame in the https host page as mixed content, loopback included, where Chromium lets
-        // http://localhost load (the Simple Browser's dev servers).
-        context.security_manager().expect("a context has a security manager").register_uri_scheme_as_secure("http");
 
         let content = UserContentManager::new();
         content.register_script_message_handler(MESSAGE_HANDLER);

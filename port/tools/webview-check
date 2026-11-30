@@ -21,7 +21,7 @@ for app in ${APP:-reference port}; do
   fi
   code=$?
   echo "== $app"
-  grep -E '(^| )(ok|FAILED) ' "$out/log" | sed -E 's/^.*(ok|FAILED) /\1 /' || tail -20 "$out/log"
+  grep -E '(^| )(ok|gap|FAILED) ' "$out/log" | sed -E 's/^.*(ok|gap|FAILED) /\1 /' || tail -20 "$out/log"
   echo "exit $code"
   [[ $code == 0 ]] || status=$code
   rm -rf "$out"

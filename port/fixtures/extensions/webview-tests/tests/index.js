@@ -1,6 +1,7 @@
 // Webview checks run in code-gpui by port/tools/webview-check. The panel tests are the ones upstream removed from
 // extensions/vscode-api-tests/src/singlefolder-tests/webview.test.ts in c5f857f0cf0 (skipped there as flaky in CI).
 const assert = require('assert');
+const http = require('http');
 const vscode = require('vscode');
 
 const disposables = [];
@@ -188,7 +189,40 @@ const checks = {
 			</script>`);
 		assert.deepStrictEqual(await response, { inside: 'inside', outside: 'denied' });
 	},
+	// Chromium lets an https page load http from loopback only (the Simple Browser's dev servers); any other http
+	// script is blocked mixed content.
+	async 'webviews should block http scripts from the network'() {
+		// An offline run would see the script blocked either way.
+		const online = await new Promise(resolve => http.get('http://example.com/', response => resolve(response.statusCode === 200)).on('error', () => resolve(false)));
+		assert.ok(online, 'http://example.com/ is reachable');
+		assert.strictEqual(await loadScript('http://example.com/'), 'blocked');
+	},
+	async 'webviews should load http scripts from loopback'() {
+		const server = http.createServer((request, response) => {
+			response.writeHead(200, { 'Content-Type': 'text/javascript' });
+			response.end('');
+		});
+		await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+		register({ dispose: () => server.close() });
+		assert.strictEqual(await loadScript(`http://127.0.0.1:${server.address().port}/`), 'loaded');
+	},
 };
+
+// Ledger rows `M23 Linux`: what the Linux build lacks, printed as `gap` and not counted as failed.
+const linuxGaps = ['webviews should load http scripts from loopback'];
+
+/** Whether a webview page's `<script src>` loaded, was blocked, or is still pending after 5 s. */
+async function loadScript(src) {
+	const webview = createPanel({ enableScripts: true });
+	const response = getMessage(webview);
+	webview.webview.html = html(`
+		<script>
+			const vscode = acquireVsCodeApi();
+			setTimeout(() => vscode.postMessage('pending'), 5000);
+		</script>
+		<script src="${src}" onload="vscode.postMessage('loaded')" onerror="vscode.postMessage('blocked')"></script>`);
+	return response;
+}
 
 exports.run = async () => {
 	const only = process.env.PORT_WEBVIEW_GREP;
@@ -201,8 +235,9 @@ exports.run = async () => {
 			await Promise.race([check(), new Promise((_, reject) => setTimeout(() => reject(new Error('timed out after 10 s')), 10000))]);
 			console.log(`ok ${name}`);
 		} catch (error) {
-			failed++;
-			console.log(`FAILED ${name}: ${error.message}`);
+			const gap = process.platform === 'linux' && linuxGaps.includes(name);
+			failed += gap ? 0 : 1;
+			console.log(`${gap ? 'gap' : 'FAILED'} ${name}: ${error.message}`);
 		}
 		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 		disposables.splice(0).forEach(disposable => disposable.dispose());
