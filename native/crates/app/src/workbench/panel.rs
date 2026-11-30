@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::json;
 
 use super::Workbench;
+use super::activity::{BadgeContent, visible_badge};
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{Alignment, Part, Position};
 use super::view_locations::{is_generated_container, location_code};
@@ -577,7 +578,18 @@ impl Workbench {
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
         let dragged = DraggedComposite { id, label: view.title.into(), icon: None, foreground, background: self.color(background) };
-        let badge = self.painted_tab_badge(view).map(|badge| {
+        let status_badge = self.tab_status_badge(view).and_then(|content| {
+            let foreground = self.foreground_or("activityBarBadge.foreground");
+            // paneCompositePart.css: a progress badge's 16px circle around the 13px mask, an icon badge's 3px padding
+            // around the codicon at the `.badge-content` 10px font size.
+            let glyph = match content {
+                BadgeContent::Progress => super::activity::progress_badge_icon(foreground),
+                BadgeContent::Icon(icon) => self.badge_icon(icon, 10., foreground),
+                BadgeContent::Text(_) => return None,
+            };
+            Some(div().debug_selector(|| "panel-tab-status-badge".into()).ml(px(2.)).flex_none().size(px(16.)).flex().items_center().justify_center().rounded(px(8.)).bg(self.color("activityBarBadge.background")).child(glyph))
+        });
+        let badge = self.painted_tab_badge(view).filter(|_| status_badge.is_none()).map(|badge| {
             let count = badge.number;
             let text = count.to_string();
             let text_width = text_width(&text, 10., window);
@@ -614,6 +626,7 @@ impl Workbench {
             // connectedPaneTabs.css: the first tab's top left corner is the part's, square in compact density.
             .when(active && !(first && self.compact_density()), |tab| tab.rounded_tl(px(7.)))
             .child(div().flex_none().w(px(text_width(view.title, 13., window))).whitespace_nowrap().line_height(px(24.)).child(view.title))
+            .children(status_badge)
             .children(badge)
             .child(self.panel_tab_hover(view, window))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -801,6 +814,16 @@ impl Workbench {
         }
     }
 
+    /// compositeBarActions.ts `getVisibleBadges`: the container's progress badge, else its first icon badge, over its
+    /// number badges.
+    fn tab_status_badge(&self, tab: &CompositeTab) -> Option<BadgeContent> {
+        let mut badges = self.container_badges(tab.id);
+        if tab.id == super::view_locations::TESTING_CONTAINER {
+            badges.extend(self.testing_badge());
+        }
+        visible_badge(&badges).filter(|content| !matches!(content, BadgeContent::Text(_)) && self.badges_enabled(tab.id))
+    }
+
     /// compositeBarActions.ts `updateActivity`: the badge shows while the container's badges are enabled.
     fn painted_tab_badge(&self, tab: &CompositeTab) -> Option<NumberBadge> {
         self.tab_badge(tab).filter(|_| self.badges_enabled(tab.id))
@@ -817,7 +840,10 @@ fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
 
 /// The width `panel_tab` paints: 16px padding each side, the title, and the badge 2px after it.
 fn panel_tab_width(view: &CompositeTab, workbench: &Workbench, window: &Window) -> f32 {
-    let badge = workbench.painted_tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), 10., window)));
+    let badge = match workbench.tab_status_badge(view) {
+        Some(_) => 18.,
+        None => workbench.painted_tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), 10., window))),
+    };
     32. + text_width(view.title, 13., window) + badge
 }
 

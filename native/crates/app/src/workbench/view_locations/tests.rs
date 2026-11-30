@@ -450,6 +450,22 @@ fn a_composite_drop_leaves_no_hover_under_the_pointer(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)), None);
 }
 
+/// compositeBarActions.ts `updateActivity`: a container moved to the panel shows its `ProgressBadge` on its tab.
+#[gpui::test]
+fn a_moved_container_tab_shows_its_progress_badge(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    let extensions = crate::workbench::extensions_view::VIEWLET_ID;
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command(&format!("moveViewContainerTo{}", location_code(Part::Panel)), vec![json!(extensions)], window, cx));
+        workbench.start_activity_progress(1, &json!(5), None, None, window, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert_eq!(cx.debug_bounds("panel-tab-status-badge").map(|bounds| bounds.size), Some(gpui::size(gpui::px(16.), gpui::px(16.))));
+}
+
 /// An activity item drags as the browser's image of its element: its icon, not its title.
 #[gpui::test]
 fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
