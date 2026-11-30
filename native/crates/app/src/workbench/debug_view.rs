@@ -73,6 +73,10 @@ pub struct DebugView {
     /// A focus change expands the first scope only when the Variables view exists by then: `renderBody` sets the
     /// input it finds without expanding (variablesView.ts).
     pub expand_first_scope: bool,
+    /// callStackView.ts builds its tree in `renderBody` too, and selects the focused frame only on a focus change after.
+    pub call_stack_view_created: bool,
+    /// Whether the Call Stack view existed at the last focus change (`updateTreeSelection` ran on it).
+    pub call_stack_selects_focus: bool,
     /// variablesView.ts `variableInternalContext`: the variable row of the last variable menu, which Set Value edits.
     pub menu_variable: Option<Editing>,
     /// debugCommands.ts `dataBreakpointInfoResponse`: the last variable menu's `dataBreakpointInfo` answer.
@@ -104,6 +108,8 @@ impl DebugView {
             exception: None,
             variables_view_created: false,
             expand_first_scope: false,
+            call_stack_view_created: false,
+            call_stack_selects_focus: false,
             menu_variable: None,
             data_breakpoint_info: None,
             edit_error: None,
@@ -121,9 +127,12 @@ const INDENT: f32 = 8.;
 pub(super) type DebugTreeRow = (gpui::AnyElement, usize, bool);
 
 impl Workbench {
-    pub(super) fn mark_variables_view_created(&mut self) {
+    pub(super) fn mark_debug_views_created(&mut self) {
         if !self.debug_view.variables_view_created && self.is_view_visible(VARIABLES_VIEW) {
             self.debug_view.variables_view_created = true;
+        }
+        if !self.debug_view.call_stack_view_created && self.is_view_visible(CALL_STACK_VIEW) {
+            self.debug_view.call_stack_view_created = true;
         }
     }
 
@@ -745,7 +754,7 @@ impl Workbench {
                         rows.push((self.debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None, false, list_focused, cx).justify_center().italic().text_color(self.color("descriptionForeground")).child(frame.name.clone()).on_mouse_down(MouseButton::Right, frame_menu).into_any_element(), frame_depth, false));
                         continue;
                     }
-                    let focused = self.debug.focus.session.as_deref() == Some(session.id.as_str()) && self.debug.focus.frame == Some(frame.id);
+                    let focused = self.debug_view.call_stack_selects_focus && self.debug.focus.session.as_deref() == Some(session.id.as_str()) && self.debug.focus.frame == Some(frame.id);
                     let (session_id, thread_id, frame_id) = (session.id.clone(), thread.id, frame.id);
                     let row = self
                         .debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None, focused, list_focused, cx)
@@ -1246,6 +1255,22 @@ mod tests {
         assert!(returns_to_tree, "the frame menu returns the focus to the Call Stack tree");
         let outline = cx.debug_bounds("list-focus-outline").expect("the focused row's outline");
         assert_eq!(outline, row);
+    }
+
+    /// callStackView.ts: a Call Stack view first shown after the stop (`openOnDebugBreak`) builds its tree without the
+    /// selection; `updateTreeSelection` selects the focused frame from the next focus change on.
+    #[gpui::test]
+    fn the_call_stack_selects_the_focused_frame_only_after_a_focus_change_it_saw(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        let focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+        let selects = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.debug_view.call_stack_selects_focus);
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus.clone(), super::super::debug_service::Reveal::No, window, cx));
+        assert!(!selects(&workbench, cx), "the view does not exist yet");
+        workbench.update(cx, |workbench, cx| workbench.show_debug_view(cx));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(!selects(&workbench, cx), "showing the view keeps the selection empty");
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus, super::super::debug_service::Reveal::No, window, cx));
+        assert!(selects(&workbench, cx));
     }
 
     /// debugViewlet.css `.debug-pane .scope`: font-weight bold, font-size 11px.

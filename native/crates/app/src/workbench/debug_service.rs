@@ -953,6 +953,7 @@ impl Workbench {
         self.debug.scopes.clear();
         self.debug.children.clear();
         self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
+        self.debug_view.call_stack_selects_focus = self.debug_view.call_stack_view_created || self.is_view_visible(super::debug_view::CALL_STACK_VIEW);
         self.disassembly_focus_changed(cx);
         if reveal != Reveal::No && let Some(frame) = self.debug.focused_frame().cloned() {
             self.reveal_stack_frame(&frame, reveal == Reveal::PreservingFocus, window, cx);
