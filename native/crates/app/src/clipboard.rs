@@ -85,7 +85,7 @@ mod pasteboard {
     }
 }
 
-/// shortcut: the file list and HTML formats are not written or read on Linux yet (port/todo.md Linux gap): Explorer's
+/// shortcut: the file list and HTML formats are not written or read on Linux yet (port/ledger.md, M23 Linux): Explorer's
 /// Copy and Paste of files does nothing there. The find text is macOS-only upstream too:
 /// clipboardService.ts reads and writes it only `if (isMacintosh)`.
 #[cfg(all(not(test), target_os = "linux"))]
