@@ -102,6 +102,7 @@ impl Workbench {
         self.register_testing_continuous_commands();
         self.register_testing_profile_commands();
         self.register_test_item_commands();
+        self.register_testing_gutter_commands();
         self.register_testing_filter_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
@@ -203,7 +204,7 @@ impl Workbench {
     }
 
     /// testingDecorations.ts: the tests whose range starts on the line; the innermost at the cursor runs.
-    fn tests_at_line(&self, path: &str, line: u32) -> Vec<String> {
+    pub(super) fn tests_at_line(&self, path: &str, line: u32) -> Vec<String> {
         let mut ids: Vec<String> = self.testing.collection.tests_in_file(path).filter(|item| item.start_line() == Some(line)).map(|item| item.id.clone()).collect();
         ids.sort();
         ids
@@ -479,8 +480,19 @@ impl Workbench {
         self.select_range(&path, crate::anything_quick_access::TextRange { start_line_number: line, start_column: column, end_line_number: line, end_column: column }, cx);
     }
 
+    /// Expands the rows above the test, as the explorer does to show it.
+    pub(super) fn expand_test_ancestors(&mut self, id: &str) {
+        let mut parent = crate::testing::parent_id(id);
+        while let Some(ancestor) = parent {
+            self.testing_view.collapsed.remove(ancestor);
+            self.testing_view.expanded.insert(ancestor.to_owned());
+            parent = crate::testing::parent_id(ancestor);
+        }
+    }
+
     /// testingDecorations.ts `RunTestDecoration` glyph of the line: the tests starting there, the worst state of
-    /// them, a run icon while none ran. A click runs them with `testing.defaultGutterClickAction`.
+    /// them, a run icon while none ran. A click runs them with `testing.defaultGutterClickAction` (Alt runs the
+    /// alternate group), or shows the line's menu as a right click does.
     pub(super) fn test_glyph(&self, editor: &OpenEditor, line: u32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.setting("testing.gutterEnabled") == false || editor.document().scheme != "file" {
             return None;
@@ -497,10 +509,8 @@ impl Workbench {
             state => state_icon(state),
         };
         let color: Rgba = self.foreground_or(color);
-        let group = match self.setting("testing.defaultGutterClickAction").as_str() {
-            Some("debug") => GROUP_DEBUG,
-            _ => GROUP_RUN,
-        };
+        let click_action = self.setting("testing.defaultGutterClickAction");
+        let index = line as usize - 1;
         Some(
             div()
                 .absolute()
@@ -509,9 +519,26 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .child(self.icon(icon, 16., 16., color))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    // macOS takes Ctrl+click for a right click.
+                    if event.modifiers.control || click_action == "contextMenu" {
+                        workbench.show_line_number_context_menu(index, event.position, false, window, cx);
+                        return;
+                    }
+                    let group = match (click_action.as_str(), event.modifiers.alt) {
+                        (Some("debug"), true) => GROUP_RUN,
+                        (Some("debug"), false) | (Some("runWithCoverage"), true) => GROUP_DEBUG,
+                        (Some("runWithCoverage"), false) => GROUP_COVERAGE,
+                        (_, true) => GROUP_DEBUG,
+                        (_, false) => GROUP_RUN,
+                    };
                     workbench.run_or_notify(&tests, group, window, cx);
+                }))
+                // The editor gutter's menu, before breakpointEditorContribution.ts's glyph margin handling.
+                .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_line_number_context_menu(index, event.position, false, window, cx);
                 }))
                 .into_any_element(),
         )
