@@ -536,6 +536,8 @@ pub struct Workbench {
     pub hovers: hover::Hovers,
     /// What the application menu shows now.
     installed_menubar: Option<menubar::Menubar>,
+    /// menubarControl.ts `menuUpdater`, pending.
+    menubar_update: Option<Task<()>>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
     profile_storage: Arc<Mutex<Storage>>,
     /// StorageScope.APPLICATION: the default profile's storage, the same as `profile_storage` in that profile.
@@ -678,7 +680,7 @@ impl Render for Workbench {
         let hover = if overlays_here { self.hover_widget(window, cx) } else { None };
         let dialog = if overlays_here { self.custom_dialog_widget(window, cx) } else { None };
         let accessible_view = self.accessible_view_widget(window, cx);
-        self.update_menubar(window, cx);
+        self.schedule_menubar_update(window, cx);
         self.with_group(main_group, |workbench| workbench.sync_window_title(window));
         div()
             .relative()
@@ -896,6 +898,7 @@ impl Workbench {
             action_bars: Default::default(),
             hovers: hover::Hovers::default(),
             installed_menubar: None,
+            menubar_update: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
