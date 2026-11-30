@@ -528,8 +528,6 @@ impl Workbench {
             .children(sashes.into_iter().map(|(sash, state, bounds)| self.part_sash(sash, state, bounds, cx)))
             .when(dragging, |section| section.child(self.part_sash_drag(cx)))
             .child(self.gripper_activity(cx));
-        // The labels drawn above asked for the decorations they lack.
-        self.send_decoration_requests(cx);
         section
     }
 

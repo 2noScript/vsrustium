@@ -17,7 +17,7 @@ use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile, ResultStat
 /// marshallingIds.ts `MarshalledId.TestItemContext`.
 const TEST_ITEM_CONTEXT_MID: u64 = 16;
 /// testTypes.ts `TestRunProfileBitset.HasNonDefaultProfile`.
-const HAS_NON_DEFAULT_PROFILE: u64 = 1 << 4;
+pub(super) const HAS_NON_DEFAULT_PROFILE: u64 = 1 << 4;
 const EXCLUDED_KEY: &str = "excludedTestItems";
 
 /// The tests a test command runs on: test ids, or a row's `TestItemTreeElement.toJSON` (its chain of serialized
@@ -117,13 +117,10 @@ impl Workbench {
         let Some(test) = testing.collection.items.get(id) else { return context };
         let controller = test.controller_id();
         let mut all = 0;
-        let mut capabilities = 0;
         for profile in &testing.profiles {
             all |= if all & profile.group != 0 { HAS_NON_DEFAULT_PROFILE } else { profile.group };
-            if profile.controller_id == controller && profile.can_run(test) {
-                capabilities |= if capabilities & profile.group != 0 { HAS_NON_DEFAULT_PROFILE } else { profile.group };
-            }
         }
+        let capabilities = self.test_capabilities(id);
         let supports_continuous = testing.profiles.iter().any(|profile| profile.controller_id == controller && profile.supports_continuous_run && profile.can_run(test));
         let refreshable = testing.controllers.get(controller).is_some_and(|controller| controller.capabilities & 2 != 0);
         let state = match testing.state_of(id).unwrap_or_default() {
@@ -166,6 +163,18 @@ impl Workbench {
             _ => return,
         }
         self.store_test_exclusions(cx);
+    }
+
+    /// testProfileService.ts `capabilitiesForTest` without its continuous run bit.
+    pub(super) fn test_capabilities(&self, id: &str) -> u64 {
+        let Some(test) = self.testing.collection.items.get(id) else { return 0 };
+        let mut capabilities = 0;
+        for profile in &self.testing.profiles {
+            if profile.controller_id == test.controller_id() && profile.can_run(test) {
+                capabilities |= if capabilities & profile.group != 0 { HAS_NON_DEFAULT_PROFILE } else { profile.group };
+            }
+        }
+        capabilities
     }
 
     /// The `excludedTestItems` workspace value.

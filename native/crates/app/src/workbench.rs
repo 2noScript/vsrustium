@@ -40,6 +40,7 @@ mod debug_view;
 mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
+mod testing_gutter;
 mod testing_item_menu;
 mod testing_profiles;
 pub(crate) mod testing_service;
@@ -687,6 +688,8 @@ impl Render for Workbench {
         let accessible_view = self.accessible_view_widget(window, cx);
         self.schedule_menubar_update(window, cx);
         self.with_group(main_group, |workbench| workbench.sync_window_title(window));
+        // The labels drawn above asked for the decorations they lack.
+        self.send_decoration_requests(window.current_view(), cx);
         div()
             .relative()
             .size_full()

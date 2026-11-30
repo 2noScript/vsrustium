@@ -77,3 +77,40 @@ fn the_views_are_panes_and_an_empty_outdated_view_collapses(cx: &mut gpui::TestA
     let state: serde_json::Value = serde_json::from_str(&state.expect("the click stores the views' state")).unwrap();
     assert_eq!(state["workbench.views.extensions.searchOutdated"]["collapsed"], serde_json::json!(false));
 }
+
+/// A gallery icon that arrives redraws the view its row drew in (the side bar's), not the Workbench and with it
+/// every part.
+#[gpui::test]
+fn an_arriving_icon_redraws_the_rows_view_alone(cx: &mut gpui::TestAppContext) {
+    use std::io::{Read, Write};
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.run_until_parked();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/icon.png", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 1024]).unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let side_bar = workbench.read_with(cx, |workbench, _| workbench.part_view_entity(crate::workbench::part_view::CachedPart::Grid(crate::workbench::layout::Part::SideBar)).unwrap().clone());
+    let (workbench_notified, side_bar_notified) = (std::rc::Rc::new(std::cell::Cell::new(0)), std::rc::Rc::new(std::cell::Cell::new(0)));
+    let _observers = cx.update(|_, cx| {
+        let (workbench_seen, side_bar_seen) = (workbench_notified.clone(), side_bar_notified.clone());
+        (cx.observe(&workbench, move |_, _| workbench_seen.set(workbench_seen.get() + 1)), cx.observe(&side_bar, move |_, _| side_bar_seen.set(side_bar_seen.get() + 1)))
+    });
+
+    workbench.update(cx, |workbench, cx| workbench.request_extension_icon(&url, side_bar.entity_id(), cx));
+    cx.run_until_parked();
+    server.join().unwrap();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.icons.contains_key(&url)));
+    assert_eq!(side_bar_notified.get(), 1, "the row's view draws the icon");
+    assert_eq!(workbench_notified.get(), 0, "the workbench stays unnotified");
+}
