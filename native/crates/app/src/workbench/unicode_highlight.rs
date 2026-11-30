@@ -59,9 +59,8 @@ impl Workbench {
         (options.non_basic_ascii || options.ambiguous_characters || options.invisible_characters).then_some(options)
     }
 
-    /// `DocumentUnicodeHighlighter`: the highlights over the whole model, with the options they were found with.
-    // shortcut: found again on the UI thread for each new model version, where upstream asks the editor worker 250ms
-    // after the last edit and moves the old marks with the text meanwhile; upgrade when large files lag on typing.
+    /// `DocumentUnicodeHighlighter`: the highlights over the whole model, with the options they were found with. Found
+    /// again for each model version, on the UI thread rather than in the worker: port/notes.md "Scheduling differences".
     pub(super) fn unicode_highlights(&self, editor: &OpenEditor) -> Option<(UnicodeHighlighterOptions, Rc<UnicodeHighlights>)> {
         let options = self.unicode_highlighter_options(editor)?;
         let key = (editor.model_id, editor.text_model().version_id);

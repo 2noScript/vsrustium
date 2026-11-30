@@ -289,7 +289,7 @@ fn char_brackets<'a>(lines: &[String], brackets: &'a [PairBracket]) -> Vec<CharB
 
 /// `BracketSelectionRangeProvider`: right of `position` the closing brackets nothing opens there, then left
 /// of it the opening brackets they close, each pair inside and out, inner pairs first.
-/// shortcut: runs to the document's ends in one go, where upstream yields every 30 ms and stops after 2 rounds.
+/// Runs to the document's ends in one go, without upstream's 30 ms yield: port/notes.md "Scheduling differences".
 fn bracket_ranges(lines: &[String], brackets: &[CharBracket], position: Position) -> Vec<Span> {
     let mut closings: HashMap<&str, VecDeque<Span>> = HashMap::new();
     let mut counts: HashMap<&str, usize> = HashMap::new();
