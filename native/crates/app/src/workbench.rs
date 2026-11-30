@@ -1557,10 +1557,10 @@ impl Workbench {
         let inactive = self.color("activityBar.inactiveForeground");
         let unpinned = self.unpinned_containers(layout::Part::SideBar);
         let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
-        let items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
+        let mut items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let icon = if active { self.active_view_icon(icon) } else { self.icon(icon, 36., 24., inactive) };
-            self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, title, cx)
+            let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), command, title, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
                 .child(self.action_hover(title, command, hover))
@@ -1573,8 +1573,14 @@ impl Workbench {
                         cx.stop_propagation();
                         workbench.drop_view_on_container(dragged.id, command, cx);
                     }))
-                })
+                });
+            (command, item)
         }).collect();
+        items.extend(self.testing_activity_item(hover, inactive, cx).map(|item| ("workbench.view.testing", item)));
+        items.extend(self.contributed_activity_items(hover, inactive, cx));
+        items.extend(self.generated_activity_items(hover, inactive, cx));
+        let order = self.activity_bar_containers();
+        items.sort_by_key(|(id, _)| order.iter().position(|(other, _)| other == id));
         // floatingPanels.css and activitybarPart.ts: compact density narrows the lane to 4px and the item gap to 4px.
         let compact = self.compact_density();
         div()
@@ -1603,16 +1609,17 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .gap(px(if compact { 4. } else { 8. }))
-                    .children(items)
-                    .children(self.testing_activity_item(hover, inactive, cx))
-                    .children(self.contributed_activity_items(hover, inactive, cx))
-                    .children(self.generated_activity_items(hover, inactive, cx)),
+                    .children(items.into_iter().map(|(_, item)| item)),
                 cx,
             ))
             // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
             .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
-            // compositeBar.ts `CompositeDragAndDrop.drop` of a composite from another bar: it moves here and opens.
-            .on_drop(cx.listener(|workbench, dragged: &panel::DraggedComposite, window, cx| workbench.move_view_container(dragged.id, layout::Part::SideBar, window, cx)))
+            // compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite dropped past the items goes after the last one.
+            .on_drop(cx.listener(|workbench, dragged: &panel::DraggedComposite, window, cx| {
+                let unpinned = workbench.unpinned_containers(layout::Part::SideBar);
+                let last = workbench.activity_bar_containers().into_iter().map(|(id, _)| id).rfind(|id| !unpinned.iter().any(|other| other == id));
+                workbench.drop_composite(dragged.id, layout::Part::SideBar, last.map(|id| (id, false)), window, cx);
+            }))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
                 self.icon(self.manage_activity_icon(), 36., 24., inactive)

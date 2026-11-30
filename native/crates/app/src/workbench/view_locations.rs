@@ -368,14 +368,14 @@ impl Workbench {
     }
 
     /// The activity bar items of the generated side bar containers: their view's icon and name.
-    pub(super) fn generated_activity_items(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    pub(super) fn generated_activity_items(&self, hover: HoverOptions, inactive: Rgba, cx: &mut Context<Self>) -> Vec<(&'static str, Stateful<Div>)> {
         let mut items = Vec::new();
         let unpinned = self.unpinned_containers(Part::SideBar);
         for id in self.generated_containers_in(Part::SideBar).into_iter().filter(|id| !unpinned.iter().any(|other| other == id)) {
             let view = self.generated_container_view(id).expect("a container with a view");
             let active = self.side_bar_view == SideBarView::Generated(id) && self.is_part_visible(Part::SideBar);
             let icon = if active { self.active_view_icon(view.icon) } else { self.icon(view.icon, 36., 24., inactive) };
-            items.push(self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), id, view.name, cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| workbench.generated_activity_item_clicked(active, id, event, cx))));
+            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), id, view.name, cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| workbench.generated_activity_item_clicked(active, id, event, cx)))));
         }
         items
     }

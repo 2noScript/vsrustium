@@ -101,7 +101,7 @@ impl Workbench {
         for id in self.generated_containers_in(super::layout::Part::SideBar) {
             containers.push((id, super::tree_view::static_id(&self.container_title(id))));
         }
-        containers
+        self.in_bar_order(Part::SideBar, containers, |(id, _)| id)
     }
 
     /// The composite bar's items, pinned or not: id and title.
@@ -114,9 +114,70 @@ impl Workbench {
 
     /// The containers unpinned from the part's composite bar.
     pub(super) fn unpinned_containers(&self, part: Part) -> Vec<String> {
+        self.stored_bar_items(part).into_iter().filter(|item| item["pinned"] == false).filter_map(|item| item["id"].as_str().map(str::to_owned)).collect()
+    }
+
+    fn stored_bar_items(&self, part: Part) -> Vec<Value> {
         let storage = self.profile_storage.lock().unwrap();
-        let items: Vec<Value> = storage.get(pinned_key(part)).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or_default();
-        items.into_iter().filter(|item| item["pinned"] == false).filter_map(|item| item["id"].as_str().map(str::to_owned)).collect()
+        storage.get(pinned_key(part)).and_then(|stored| serde_json::from_str(stored).ok()).unwrap_or_default()
+    }
+
+    /// `CompositeBarModel.items` order: the stored items take the places they hold among `items` in their stored
+    /// order, the others keep their registration place.
+    pub(super) fn in_bar_order<T>(&self, part: Part, items: Vec<T>, id: impl Fn(&T) -> &str) -> Vec<T> {
+        let stored: Vec<String> = self.stored_bar_items(part).into_iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
+        let stored_index = |item: &T| stored.iter().position(|other| other == id(item));
+        let slots: Vec<usize> = (0..items.len()).filter(|index| stored_index(&items[*index]).is_some()).collect();
+        let mut by_stored = slots.clone();
+        by_stored.sort_by_key(|index| stored_index(&items[*index]));
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        for (slot, index) in slots.into_iter().zip(by_stored) {
+            order[slot] = index;
+        }
+        let mut items: Vec<Option<T>> = items.into_iter().map(Some).collect();
+        order.into_iter().map(|index| items[index].take().expect("each item once")).collect()
+    }
+
+    /// paneCompositeBar.ts `saveCachedViewContainers`: the bar's items in order with their pinned state.
+    fn save_bar_items(&self, part: Part, ids: &[&str], unpinned: &[String]) {
+        let stored: Vec<_> = ids.iter().map(|id| json!({ "id": id, "pinned": !unpinned.iter().any(|other| other == id), "visible": true })).collect();
+        self.profile_storage.lock().unwrap().set(pinned_key(part), json!(stored).to_string());
+    }
+
+    /// compositeBar.ts `CompositeDragAndDrop.drop` of a composite on `part`'s bar, onto `target` (an item and whether
+    /// it goes before it): on its own bar it moves there (`move`), from another bar it moves to the target's index
+    /// (`getTargetIndex`, `CompositeBarModel.add`); either way it opens focused.
+    pub(super) fn drop_composite(&mut self, container: &'static str, part: Part, target: Option<(&'static str, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = if part == Part::SideBar && container == TESTING_CONTAINER { TESTING_ITEM } else { container };
+        if self.container_location(container) != part {
+            self.move_view_container(container, part, window, cx);
+            let Some((target, before)) = target else { return };
+            let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).filter(|item| *item != id).collect();
+            let index = ids.iter().position(|item| *item == target).map_or(ids.len(), |index| index + usize::from(!before));
+            ids.insert(index, id);
+            self.save_bar_items(part, &ids, &self.unpinned_containers(part));
+            return cx.notify();
+        }
+        let Some((target, before)) = target else { return };
+        let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).collect();
+        let (Some(from), Some(mut to)) = (ids.iter().position(|item| *item == id), ids.iter().position(|item| *item == target)) else { return };
+        if !before && from > to {
+            to += 1;
+        }
+        if before && from < to {
+            to -= 1;
+        }
+        if to >= ids.len() || to == from {
+            return;
+        }
+        ids.remove(from);
+        ids.insert(to, id);
+        // `CompositeBarModel.move`: a moved composite gets pinned.
+        let mut unpinned = self.unpinned_containers(part);
+        unpinned.retain(|other| other != id);
+        self.save_bar_items(part, &ids, &unpinned);
+        self.open_bar_composite(id, part, window, cx);
+        self.focus_pane_composite(part, window, cx);
     }
 
     /// viewDescriptorService.ts `getViewContainerBadgeEnablementState`.
@@ -295,7 +356,20 @@ impl Workbench {
     /// side bar take.
     pub(super) fn activity_composite_item(&self, item: Stateful<Div>, id: &'static str, title: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let dragged = DraggedComposite { id: composite_container(id), label: title.into(), foreground: self.color("modernActivityBarItem.activeForeground"), background: self.color("modernActivityBar.background") };
-        self.with_composite_menu(item, "activity", id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+        let item = self.with_composite_menu(item, "activity", id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
+        self.with_composite_drop(item, "activity", id, Part::SideBar, cx)
+    }
+
+    /// compositeBarActions.ts `onDrop` on an item: the composite goes before it when the pointer is in the item's first
+    /// half along the bar (`updateFromDragging`'s `preferTop` and `preferLeft`).
+    pub(super) fn with_composite_drop(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, part: Part, cx: &mut Context<Self>) -> Stateful<Div> {
+        item.on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
+            cx.stop_propagation();
+            let bounds = workbench.drawn_action_bar_item_bounds(bar, id, cx);
+            let pointer = window.mouse_position();
+            let before = if part == Part::SideBar { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x };
+            workbench.drop_composite(dragged.id, part, Some((id, before)), window, cx);
+        }))
     }
 
     /// paneCompositeBar.ts: a container at its default location with one view whose default container is another
@@ -379,8 +453,8 @@ impl Workbench {
             true => unpinned.push(id.to_owned()),
             false => unpinned.retain(|other| other != id),
         }
-        let stored: Vec<_> = items.iter().map(|(container, _)| json!({ "id": container, "pinned": !unpinned.iter().any(|other| other == container), "visible": true })).collect();
-        self.profile_storage.lock().unwrap().set(pinned_key(part), json!(stored).to_string());
+        let ids: Vec<_> = items.iter().map(|(container, _)| *container).collect();
+        self.save_bar_items(part, &ids, &unpinned);
         if !was_pinned && open_on_pin {
             self.open_bar_composite(id, part, window, cx);
         }

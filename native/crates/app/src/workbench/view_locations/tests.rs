@@ -408,6 +408,32 @@ fn the_explorer_item_drags_to_the_secondary_side_bar_and_its_tab_back_to_the_act
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
 }
 
+/// compositeBar.ts `CompositeDragAndDrop.drop`: an item dropped on a tab's first half lands before it and opens
+/// focused; an item dropped on its own bar's item moves there and stays there on restart.
+#[gpui::test]
+fn a_dropped_composite_takes_the_drop_index_and_reorders_its_own_bar(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, window_cx) = open(profile.clone(), cx);
+    workbench.update(window_cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    window_cx.update(|window, cx| drop(window.draw(cx)));
+    let output = workbench.read_with(window_cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("panel-composite-bar", crate::workbench::output_view::OUTPUT_VIEW_ID, cx));
+    let item = window_cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    drag(item, output.left_center() + gpui::point(gpui::px(3.), gpui::px(0.)), window_cx);
+    let tabs: Vec<_> = workbench.read_with(window_cx, |workbench, _| workbench.part_tabs(Part::Panel).iter().map(|tab| tab.id).collect());
+    let search = tabs.iter().position(|id| *id == SEARCH_CONTAINER).unwrap();
+    assert_eq!(tabs[search + 1], crate::workbench::output_view::OUTPUT_VIEW_ID, "{tabs:?}");
+    assert_eq!(window_cx.update(|window, cx| workbench.read(cx).focused_part(window, cx)), Some(crate::workbench::part_navigation::FocusPart::Panel));
+
+    window_cx.update(|window, cx| drop(window.draw(cx)));
+    let explorer = window_cx.debug_bounds(EXPLORER_CONTAINER).unwrap();
+    let scm = window_cx.debug_bounds(SCM_CONTAINER).unwrap();
+    drag(scm.center(), explorer.center() - gpui::point(gpui::px(0.), gpui::px(5.)), window_cx);
+    let bar: Vec<_> = workbench.read_with(window_cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect());
+    assert_eq!(bar[..2], [SCM_CONTAINER, EXPLORER_CONTAINER]);
+    let (restarted, window_cx) = open(profile, cx);
+    assert_eq!(restarted.read_with(window_cx, |workbench, _| workbench.activity_bar_containers()[0].0), SCM_CONTAINER);
+}
+
 /// extensions.contribution.ts and testing.contribution.ts register their containers without a fixed location: Move
 /// To takes them to the panel and the secondary side bar, where their open commands show them.
 #[gpui::test]

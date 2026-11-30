@@ -197,7 +197,10 @@ impl Workbench {
         self.leave_moved_side_bar_container();
         match self.panel.views.iter().find(|view| view.id == id) {
             Some(view) => (view.open)(self, window, cx),
-            None => self.show_view_container(id, cx),
+            None => {
+                self.show_view_container(id, cx);
+                self.focus_pane_composite(part, window, cx);
+            }
         }
     }
 
@@ -326,7 +329,8 @@ impl Workbench {
     /// The part's composite bar items, pinned or not (`visibleItems`): the built-in containers by registration order
     /// while their view is in them, then the generated ones.
     pub(super) fn part_composites(&self, part: Part) -> Vec<CompositeTab> {
-        self.part_containers(part).into_iter().filter(|tab| self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))).collect()
+        let tabs = self.part_containers(part).into_iter().filter(|tab| self.panel.views.iter().find(|view| view.view_id == tab.view).is_none_or(|view| (view.visible)(self))).collect();
+        self.in_bar_order(part, tabs, |tab| tab.id)
     }
 
     /// The part's containers that hold a view, shown or not.
@@ -430,7 +434,8 @@ impl Workbench {
             match shown.contains(&tab.id) {
                 true => {
                     let item = self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, Some(tab.id) == active, tabs.is_empty(), background, window, cx), cx);
-                    tabs.push(self.with_composite_menu(item, tabs_bar, tab.id, part, cx).into_any_element());
+                    let item = self.with_composite_menu(item, tabs_bar, tab.id, part, cx);
+                    tabs.push(self.with_composite_drop(item, tabs_bar, tab.id, part, cx).into_any_element());
                 }
                 false => overflowing.push(MenuAction::Command { id: format!("{}.focus", tab.view), title: panel_tab_label(&tab, self), enabled: true, checked: Some(tab.id) == active, alt: None }),
             }
@@ -462,10 +467,17 @@ impl Workbench {
             }))
             .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
                 workbench.panel.drop_target = None;
-                workbench.move_view_container(dragged.id, part, window, cx);
+                workbench.drop_composite(dragged.id, part, None, window, cx);
             }))
             .child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx).on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
                 workbench.drop_view_on_location(dragged.id, part, cx);
+            }))
+            // compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite dropped past the tabs goes after the last one.
+            .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
+                cx.stop_propagation();
+                workbench.panel.drop_target = None;
+                let last = workbench.part_tabs(part).last().map(|tab| (tab.id, false));
+                workbench.drop_composite(dragged.id, part, last, window, cx);
             })))
             .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars))
     }
