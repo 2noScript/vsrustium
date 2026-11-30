@@ -37,6 +37,10 @@ pub(super) fn debug_default(key: &str) -> Option<[ColorValue; 4]> {
         "editor.inlineValuesForeground" => [Hex("#ffffff80"), Hex("#00000080"), Hex("#ffffff80"), Hex("#00000080")],
         "editor.inlineValuesBackground" => [Hex("#ffc80033"), Hex("#ffc80033"), Hex("#ffc80033"), Hex("#ffc80033")],
         "statusBar.debuggingBackground" => [Hex("#CC6633"), Hex("#CC6633"), Hex("#BA592C"), Hex("#B5200D")],
+        "commandCenter.debuggingBackground" => {
+            const DEBUGGING: ColorValue = Transparent(&Key("statusBar.debuggingBackground"), 0.258);
+            [DEBUGGING, DEBUGGING, DEBUGGING, DEBUGGING]
+        }
         "statusBar.debuggingForeground" => [Key("statusBar.foreground"), Key("statusBar.foreground"), Key("statusBar.foreground"), Hex("#FFFFFF")],
         "testing.iconFailed" | "testing.iconErrored" => [Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground")],
         "testing.iconPassed" | "testing.runAction" => [Hex("#73c991"), Hex("#73c991"), Hex("#73c991"), Hex("#007100")],
