@@ -23,6 +23,10 @@ pub enum DebugPick {
     /// A launch configuration of the folder, started on accept; its gear button opens the folder's launch.json.
     Launch { folder: PathBuf, name: String },
     AddConfiguration(PathBuf),
+    /// A recently used dynamic configuration; its trash button drops it from the recent list.
+    RecentDynamic { name: String, debug_type: String },
+    /// A dynamic configuration provider's `{label}...`, its type's picker on accept.
+    Dynamic(String),
 }
 
 impl Workbench {
@@ -85,6 +89,21 @@ impl Workbench {
             accepts.insert(0, accept);
         }
 
+        let dynamic = self.dynamic_providers();
+        if !dynamic.is_empty() {
+            entries.push(Entry::Separator(Some("contributed".into())));
+        }
+        for (name, debug_type) in self.recent_dynamic_configurations() {
+            let Some(label_highlights) = matches_fuzzy_separate(filter, &name) else { continue };
+            let button = Button { handle: 0, codicon: Some("trash".into()), tooltip: Some("Remove Launch Configuration".into()), ..Button::default() };
+            entries.push(Entry::Item(Item { handle: 0, label: name.clone(), label_highlights, pickable: true, buttons: vec![button], ..Item::default() }));
+            accepts.push(Accept::Debug(DebugPick::RecentDynamic { name, debug_type }));
+        }
+        for (debug_type, label) in dynamic {
+            entries.push(Entry::Item(Item { handle: 0, label: format!("$(folder) {label}..."), pickable: true, ..Item::default() }));
+            accepts.push(Accept::Debug(DebugPick::Dynamic(debug_type)));
+        }
+
         if !folders.is_empty() {
             entries.push(Entry::Separator(Some("configure".into())));
         }
@@ -121,13 +140,21 @@ impl Workbench {
                 let outcome = self.open_folder_launch_json(&folder, window, cx);
                 super::show_failure("Add Configuration...".into(), outcome, window, cx);
             }
+            DebugPick::RecentDynamic { name, debug_type } => self.start_recent_dynamic(name, debug_type, window, cx),
+            DebugPick::Dynamic(debug_type) => self.pick_dynamic_and_start(debug_type, window, cx),
         }
     }
 
-    /// The gear button's `trigger`: `launch.openConfigFile`, then `TriggerAction.CLOSE_PICKER`.
+    /// A button's `trigger`, then `TriggerAction.CLOSE_PICKER`: the gear runs `launch.openConfigFile`, the trash
+    /// `removeRecentDynamicConfigurations`.
     pub(super) fn trigger_debug_pick(&mut self, pick: DebugPick, window: &mut Window, cx: &mut Context<Self>) {
-        let DebugPick::Launch { folder, .. } = pick else { return };
-        let outcome = self.open_folder_launch_json(&folder, window, cx);
-        super::show_failure("Configure Launch Configuration".into(), outcome, window, cx);
+        match pick {
+            DebugPick::Launch { folder, .. } => {
+                let outcome = self.open_folder_launch_json(&folder, window, cx);
+                super::show_failure("Configure Launch Configuration".into(), outcome, window, cx);
+            }
+            DebugPick::RecentDynamic { name, debug_type } => self.remove_recent_dynamic_configuration(&name, &debug_type),
+            DebugPick::AddConfiguration(_) | DebugPick::Dynamic(_) => {}
+        }
     }
 }

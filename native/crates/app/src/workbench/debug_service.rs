@@ -35,12 +35,17 @@ enum Debuggee {
 const CHOSEN_ENVIRONMENTS_KEY: &str = "debug.chosenenvironment";
 const SELECTED_CONFIG_KEY: &str = "debug.selectedconfigname";
 const SELECTED_ROOT_KEY: &str = "debug.selectedroot";
+/// `debug_pick`'s answer for an item's button: this prefix, then the item's handle.
+pub(super) const BUTTON_ANSWER: &str = "button:";
 
 /// A `$registerDebugConfigurationProvider` registration.
 #[derive(Clone, Debug)]
 pub struct ConfigurationProvider {
     pub handle: i64,
     pub debug_type: String,
+    /// `DebugConfigurationProviderTriggerKind`: 1 initial, 2 dynamic.
+    pub trigger_kind: i64,
+    pub has_provide: bool,
     pub has_resolve: bool,
     pub has_resolve2: bool,
 }
@@ -106,7 +111,7 @@ pub struct DebugService {
 
 impl DebugService {
     /// debugAdapterManager.ts `initExtensionActivationsIfNeeded`, run before the first debugger activation.
-    fn init_extension_activations(&mut self) {
+    pub(super) fn init_extension_activations(&mut self) {
         if self.early_activated.is_none() {
             self.early_activated = Some(self.debuggers.iter().map(|debugger| debugger.extension_id.clone()).filter(|id| crate::perf::activation(id).is_some()).collect());
         }
@@ -249,6 +254,8 @@ impl Workbench {
             "$acceptDAExit" => self.adapter_exited(arg(0).as_u64().unwrap_or_default() as u32, None, window, cx),
             "$registerDebugConfigurationProvider" => self.debug.providers.push(ConfigurationProvider {
                 debug_type: arg(0).as_str().unwrap_or_default().to_owned(),
+                trigger_kind: arg(1).as_i64().unwrap_or_default(),
+                has_provide: arg(2) == true,
                 has_resolve: arg(3) == true,
                 has_resolve2: arg(4) == true,
                 handle: arg(5).as_i64().unwrap_or_default(),
@@ -1446,6 +1453,14 @@ impl Workbench {
                 }
                 self.hide_quick_input_by_id(id, window, cx);
             }
+            Event::TriggerItemButton(handle, _, _) => {
+                if let Some(Owner::Debug(reply)) = self.quick_inputs.owner_mut(id)
+                    && let Some(reply) = reply.take()
+                {
+                    let _ = reply.send(Some(format!("{BUTTON_ANSWER}{handle}")));
+                }
+                self.hide_quick_input_by_id(id, window, cx);
+            }
             Event::Hide => {
                 if let Some(Owner::Debug(reply)) = self.quick_inputs.owner_mut(id)
                     && let Some(reply) = reply.take()
@@ -1609,9 +1624,14 @@ async fn create_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     }
     let unresolved = config.clone();
     let mut debug_type = config["type"].as_str().map(str::to_owned);
+    let mut folder = folder;
     if debug_type.is_none() {
-        let Some(guessed) = guess_debugger(this, cx).await? else { return Ok(false) };
+        let Some((guessed, with_config)) = guess_debugger(this, cx).await? else { return Ok(false) };
         debug_type = Some(guessed);
+        if let Some((dynamic_folder, dynamic_config)) = with_config {
+            folder = dynamic_folder;
+            config.as_object_mut().expect("a config object").extend(dynamic_config.as_object().cloned().unwrap_or_default());
+        }
     }
     let folder_uri = folder.as_deref().map(exthost::scan::file_uri);
     let resolved = resolve_by_providers(this, cx, folder_uri.clone(), debug_type.clone().unwrap_or_default(), config).await?;
@@ -1629,13 +1649,20 @@ async fn create_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
 }
 
 /// debugAdapterManager.ts `guessDebugger`: the debuggers interested in the active editor's language, picked when
-/// more than one; remembered per file in `chosenEnvironments`.
-async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) -> Result<Option<String>, String> {
+/// more than one; remembered per file in `chosenEnvironments`. A "More {0} options..." pick also answers the
+/// dynamic configuration picked and its folder.
+async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) -> Result<Option<(String, Option<(Option<PathBuf>, Value)>)>, String> {
     let (resource, language) = on_workbench(this, cx, |workbench, _, _| workbench.editors.active().map(|editor| (editor.document().uri_string(), editor.document().language_id.clone())).unzip())?;
     if let Some(resource) = &resource
-        && let Some(chosen) = on_workbench(this, cx, |workbench, _, _| workbench.debug.chosen_environments.get(resource).and_then(|chosen| chosen["type"].as_str()).map(str::to_owned))?
+        && let Some(chosen) = on_workbench(this, cx, |workbench, _, _| workbench.debug.chosen_environments.get(resource).cloned())?
+        && let Some(debug_type) = chosen["type"].as_str()
     {
-        return Ok(Some(chosen));
+        let mut with_config = None;
+        if let Some(label) = chosen["dynamicLabel"].as_str() {
+            let configurations = super::debug_dynamic::dynamic_configurations(this, cx, debug_type).await?;
+            with_config = configurations.into_iter().find(|(_, config)| config["name"].as_str() == Some(label)).map(|(launch, config)| (launch.folder(), config));
+        }
+        return Ok(Some((debug_type.to_owned(), with_config)));
     }
     let activation = on_workbench(this, cx, |workbench, _, _| {
         workbench.debug.init_extension_activations();
@@ -1643,7 +1670,8 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     })?;
     let _ = activation.0.await;
     let _ = activation.1.await;
-    let (candidates, contributed, by_language, language_label) = on_workbench(this, cx, |workbench, window, _| {
+    let (candidates, contributed, by_language, language_label, dynamic) = on_workbench(this, cx, |workbench, window, _| {
+        let dynamic = workbench.dynamic_providers();
         let context = workbench.key_context(window);
         let mut contributed = Vec::new();
         for action in crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::DebugCreateConfiguration, &context) {
@@ -1656,8 +1684,8 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         let enabled: Vec<&Debugger> = workbench.debug.debuggers.iter().filter(|debugger| holds(debugger.when()) && workbench.debug.adapter_types.contains(&debugger.debug_type)).collect();
         let interested: Vec<&Debugger> = enabled.iter().copied().filter(|debugger| language.as_deref().is_some_and(|language| debugger.interested_in_language(language))).collect();
         let mut candidates: Vec<&Debugger> = match interested.len() {
-            1 => return (vec![(interested[0].debug_type.clone(), interested[0].label().to_owned(), false)], contributed, true, language_label),
-            0 => enabled.into_iter().filter(|debugger| debugger.has_initial_configuration() || workbench.debug.providers.iter().any(|provider| provider.debug_type == debugger.debug_type)).collect(),
+            1 => return (vec![(interested[0].debug_type.clone(), interested[0].label().to_owned(), false)], contributed, true, language_label, dynamic),
+            0 => enabled.into_iter().filter(|debugger| debugger.has_initial_configuration() || workbench.debug.providers.iter().any(|provider| provider.debug_type == debugger.debug_type && provider.has_provide)).collect(),
             _ => interested,
         };
         candidates.retain(|debugger| !debugger.hidden_when().and_then(crate::contextkey::Expr::deserialize).is_some_and(|when| when.evaluate(&context)));
@@ -1668,10 +1696,10 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
             let suggested = early_activated.contains(&debugger.extension_id) || workbench.debug.used_debug_types.contains(&debugger.debug_type);
             (debugger.debug_type.clone(), debugger.label().to_owned(), suggested)
         });
-        (candidates.collect(), contributed, false, language_label)
+        (candidates.collect(), contributed, false, language_label, dynamic)
     })?;
     if by_language {
-        return remember_chosen_environment(this, cx, resource, candidates[0].0.clone());
+        return remember_chosen_environment(this, cx, resource, candidates[0].0.clone(), None);
     }
     if candidates.is_empty()
         && let Some(label) = language_label
@@ -1683,11 +1711,15 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         }
         return Ok(None);
     }
-    let (entries, picks) = select_debugger_picks(&candidates, &contributed, language_label.as_deref());
+    let (entries, picks) = select_debugger_picks(&candidates, &dynamic, &contributed, language_label.as_deref());
     let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select debugger", entries, window, cx))?;
     let Some(handle) = picked.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return Ok(None) };
     let debug_type = match &picks[handle] {
         GuessPick::Debugger(debug_type) => debug_type.clone(),
+        GuessPick::Dynamic(debug_type) => {
+            let Some(picked) = super::debug_dynamic::pick_dynamic_configuration(this, cx, debug_type.clone()).await? else { return Ok(None) };
+            return remember_chosen_environment(this, cx, resource, debug_type.clone(), Some(picked));
+        }
         // debugAdapterManager.ts: a `MenuId.DebugCreateConfiguration` item runs its command and starts nothing.
         GuessPick::Command(command) => {
             on_workbench(this, cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)))?;
@@ -1699,19 +1731,21 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
             return Ok(None);
         }
     };
-    remember_chosen_environment(this, cx, resource, debug_type)
+    remember_chosen_environment(this, cx, resource, debug_type, None)
 }
 
 enum GuessPick {
     Debugger(String),
+    /// A dynamic configuration provider's type.
+    Dynamic(String),
     Install,
     Command(String),
 }
 
-/// debugAdapterManager.ts `guessDebugger`'s picks: the Suggested debuggers, the others, Install, then the
-/// `MenuId.DebugCreateConfiguration` items; each item's handle is its index in the returned picks.
-// shortcut: no "More {0} options..." picks, the port has no dynamic configuration providers yet.
-fn select_debugger_picks(candidates: &[(String, String, bool)], contributed: &[(String, String)], language_label: Option<&str>) -> (Vec<Entry>, Vec<GuessPick>) {
+/// debugAdapterManager.ts `guessDebugger`'s picks: the Suggested debuggers, the others, the dynamic providers'
+/// "More {0} options...", Install, then the `MenuId.DebugCreateConfiguration` items; each item's handle is its index
+/// in the returned picks.
+fn select_debugger_picks(candidates: &[(String, String, bool)], dynamic: &[(String, String)], contributed: &[(String, String)], language_label: Option<&str>) -> (Vec<Entry>, Vec<GuessPick>) {
     let mut entries = Vec::new();
     let mut picks = Vec::new();
     let mut push = |entries: &mut Vec<Entry>, label: String, pick: GuessPick| {
@@ -1733,6 +1767,14 @@ fn select_debugger_picks(candidates: &[(String, String, bool)], contributed: &[(
             push(&mut entries, label.clone(), GuessPick::Debugger(debug_type.clone()));
         }
     }
+    if !dynamic.is_empty() {
+        if !entries.is_empty() {
+            entries.push(Entry::Separator(None));
+        }
+        for (debug_type, label) in dynamic {
+            push(&mut entries, format!("More {label} options..."), GuessPick::Dynamic(debug_type.clone()));
+        }
+    }
     entries.push(Entry::Separator(None));
     let install = match language_label {
         Some(label) => format!("Install an extension for {label}..."),
@@ -1745,16 +1787,21 @@ fn select_debugger_picks(candidates: &[(String, String, bool)], contributed: &[(
     (entries, picks)
 }
 
-/// debugService.ts `startDebugging`: the debugger guessed for a file is remembered for it (`chosenEnvironments`).
-fn remember_chosen_environment(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, resource: Option<String>, debug_type: String) -> Result<Option<String>, String> {
+/// debugService.ts `startDebugging`: the debugger guessed for a file is remembered for it (`chosenEnvironments`),
+/// with the dynamic configuration's name as `dynamicLabel`.
+fn remember_chosen_environment(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, resource: Option<String>, debug_type: String, with_config: Option<(Option<PathBuf>, Value)>) -> Result<Option<(String, Option<(Option<PathBuf>, Value)>)>, String> {
     if let Some(resource) = resource {
+        let mut chosen = json!({ "type": debug_type });
+        if let Some((_, config)) = &with_config {
+            chosen["dynamicLabel"] = config["name"].clone();
+        }
         on_workbench(this, cx, |workbench, _, _| {
-            workbench.debug.chosen_environments.insert(resource, json!({ "type": debug_type }));
+            workbench.debug.chosen_environments.insert(resource, chosen);
             let stored = Value::Object(workbench.debug.chosen_environments.clone()).to_string();
             workbench.workspace_storage.lock().unwrap().set(CHOSEN_ENVIRONMENTS_KEY, stored);
         })?;
     }
-    Ok(Some(debug_type))
+    Ok(Some((debug_type, with_config)))
 }
 
 /// debugConfigurationManager.ts `resolveConfigurationByProviders`: the type's providers then `*`'s, again while
@@ -2072,19 +2119,21 @@ mod tests {
         }).collect()
     }
 
-    /// debugAdapterManager.ts `guessDebugger`: the Suggested section, an unlabelled one for the others, then Install
-    /// and the `DebugCreateConfiguration` items after a separator.
+    /// debugAdapterManager.ts `guessDebugger`: the Suggested section, an unlabelled one for the others, one for the
+    /// dynamic providers, then Install and the `DebugCreateConfiguration` items after a separator.
     #[test]
     fn the_select_debugger_picks_group_the_suggested_debuggers() {
         let candidates = [("node".to_owned(), "Node.js".to_owned(), true), ("chrome".to_owned(), "Web App (Chrome)".to_owned(), false)];
         let contributed = [("x.create".to_owned(), "Create X Configuration".to_owned())];
-        let (entries, picks) = select_debugger_picks(&candidates, &contributed, Some("JavaScript"));
-        assert_eq!(rows(&entries), ["--Suggested--", "0:Node.js", "----", "1:Web App (Chrome)", "----", "2:Install an extension for JavaScript...", "3:Create X Configuration"]);
+        let dynamic = [("node".to_owned(), "Node.js".to_owned())];
+        let (entries, picks) = select_debugger_picks(&candidates, &dynamic, &contributed, Some("JavaScript"));
+        assert_eq!(rows(&entries), ["--Suggested--", "0:Node.js", "----", "1:Web App (Chrome)", "----", "2:More Node.js options...", "----", "3:Install an extension for JavaScript...", "4:Create X Configuration"]);
         assert!(matches!(&picks[1], GuessPick::Debugger(debug_type) if debug_type == "chrome"));
-        assert!(matches!(picks[2], GuessPick::Install));
-        assert!(matches!(&picks[3], GuessPick::Command(command) if command == "x.create"));
+        assert!(matches!(&picks[2], GuessPick::Dynamic(debug_type) if debug_type == "node"));
+        assert!(matches!(picks[3], GuessPick::Install));
+        assert!(matches!(&picks[4], GuessPick::Command(command) if command == "x.create"));
 
-        let (entries, _) = select_debugger_picks(&candidates[1..], &[], None);
+        let (entries, _) = select_debugger_picks(&candidates[1..], &[], &[], None);
         assert_eq!(rows(&entries), ["0:Web App (Chrome)", "----", "1:Install extension..."]);
     }
 

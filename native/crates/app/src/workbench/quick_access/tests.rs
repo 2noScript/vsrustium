@@ -308,7 +308,10 @@ fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppC
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
-        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
+        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({ "label": "Node.js" }), extension_id: "a.node".into() });
+        let provider = crate::workbench::debug_service::ConfigurationProvider { handle: 1, debug_type: "node".into(), trigger_kind: 2, has_provide: true, has_resolve: false, has_resolve2: false };
+        workbench.debug.providers.push(provider);
+        workbench.workspace_storage.lock().unwrap().set("debug.recentdynamicconfigurations", json!([{ "name": "Run Script: test", "type": "node" }]).to_string());
         workbench.debug.selected = Some((Some(folder.clone()), "Launch app.js".into()));
         workbench
     });
@@ -316,9 +319,9 @@ fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppC
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.selectandstart", Vec::new(), window, cx)));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().placeholder.clone()).as_deref(), Some("Type the name of a launch configuration to run."));
-    assert_eq!(workbench.read_with(cx, labels), ["--Most Recent--Launch app.js", "----Grouped", "----Launch lazy.js", "--configure--Add Configuration..."]);
+    assert_eq!(workbench.read_with(cx, labels), ["--Most Recent--Launch app.js", "----Grouped", "----Launch lazy.js", "--contributed--Run Script: test", "$(folder) Node.js...", "--configure--Add Configuration..."]);
     cx.simulate_input("lazy");
-    assert_eq!(workbench.read_with(cx, labels), ["--launch.json--Launch lazy.js", "--configure--Add Configuration..."]);
+    assert_eq!(workbench.read_with(cx, labels), ["--launch.json--Launch lazy.js", "--contributed--$(folder) Node.js...", "--configure--Add Configuration..."]);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.debug.selected.clone())), (true, Some((Some(folder.clone()), "Launch lazy.js".into()))), "the pick is selected and started");
