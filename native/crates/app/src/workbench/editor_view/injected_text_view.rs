@@ -71,6 +71,11 @@ impl Workbench {
                 InjectionOwner::InlineProgress => None,
                 InjectionOwner::DebugInlineValue => Some(self.debug_inline_value_element(&injection.content, left, metrics.line_height)),
                 InjectionOwner::StackFrameColumn => Some(self.stack_frame_column_element(injection.id == 1, left, metrics.line_height)),
+                InjectionOwner::InlineBreakpoint => {
+                    // The widget sits at the column before its decoration's (`getPosition`).
+                    let anchor = injection.position.column.checked_sub(1).map(|column| layout.char_x(column) * metrics.char_width);
+                    self.inline_breakpoint_element(editor, injection.id, anchor, metrics.line_height, cx)
+                }
             };
             elements.extend(element);
         }

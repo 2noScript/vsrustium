@@ -10,6 +10,7 @@ mod actions;
 mod part_navigation;
 mod activity_bar_menu;
 mod breakpoint_widget;
+mod inline_breakpoints;
 mod bulk_text_edits;
 mod configuration;
 mod configuration_migration;
@@ -625,6 +626,7 @@ impl Render for Workbench {
         self.follow_references_peek_editor();
         self.follow_hierarchy_peek_editor(window, cx);
         self.sync_stack_frame_columns();
+        self.sync_inline_breakpoints(cx);
         // The floating widgets sit on the rows of each file's diff, recomputed after an edit.
         self.update_multi_diff_editor();
         self.append_multi_diff_layout_logs();

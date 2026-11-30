@@ -83,6 +83,7 @@ pub struct DebugService {
     pub scopes: Vec<Variable>,
     pub children: HashMap<(String, i64), Vec<Variable>>,
     pub visualizers: super::debug_visualizers::DebugVisualizers,
+    pub inline_breakpoints: super::inline_breakpoints::InlineBreakpoints,
     /// Watch expression results by expression id.
     pub watch_values: HashMap<String, Variable>,
     pub repl: Vec<ReplElement>,
@@ -1512,7 +1513,7 @@ fn launch_vs_code_args(arguments: &Value) -> Vec<String> {
 }
 
 /// The DAP `Source` of a breakpoint's resource: a file's path, else the URI string.
-fn source_of_uri(uri: &Value) -> Value {
+pub(super) fn source_of_uri(uri: &Value) -> Value {
     let path = match uri["scheme"].as_str() {
         Some("file") => uri["path"].clone(),
         _ => json!(crate::debug::uri_string(uri)),

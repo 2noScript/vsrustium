@@ -140,7 +140,7 @@ impl Workbench {
             self.commands.register(id, move |workbench, _, window, cx| {
                 let Some(editor) = workbench.editors.active() else { return Outcome::done() };
                 let line = editor.selections[0].head.line as u32 + 1;
-                workbench.show_breakpoint_widget(line, None, kind, window, cx);
+                workbench.show_breakpoint_widget(line, None, None, kind, window, cx);
                 Outcome::done()
             });
         }
@@ -149,7 +149,7 @@ impl Workbench {
             let line = editor.selections[0].head.line as u32 + 1;
             let uri = editor.document().uri_string();
             let id = workbench.debug.model.breakpoints_in(&uri).find(|breakpoint| breakpoint.line_number() == line).map(|breakpoint| breakpoint.id().to_owned());
-            workbench.show_breakpoint_widget(line, id, super::breakpoint_widget::WidgetContext::Condition, window, cx);
+            workbench.show_breakpoint_widget(line, None, id, super::breakpoint_widget::WidgetContext::Condition, window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.debug.viewlet.action.removeAllBreakpoints", |workbench, _, _, cx| {

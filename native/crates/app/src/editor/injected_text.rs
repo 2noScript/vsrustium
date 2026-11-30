@@ -21,6 +21,8 @@ pub enum InjectionOwner {
     DebugInlineValue,
     /// The arrow before a top stack frame's column (callStackEditorContribution.ts `makeStackFrameColumnDecoration`).
     StackFrameColumn,
+    /// An inline breakpoint or candidate's `debug-breakpoint-placeholder` (breakpointEditorContribution.ts).
+    InlineBreakpoint,
 }
 
 impl InjectionOwner {
@@ -32,7 +34,7 @@ impl InjectionOwner {
             InjectionOwner::InlayHint => CursorStops::Right,
             // A debug inline value's `InjectedTextCursorStops.None` sits at the line's end, where Left is the one stop.
             InjectionOwner::GhostText | InjectionOwner::DecorationContent | InjectionOwner::DebugInlineValue => CursorStops::Left,
-            InjectionOwner::Color | InjectionOwner::InlineProgress | InjectionOwner::StackFrameColumn => CursorStops::Both,
+            InjectionOwner::Color | InjectionOwner::InlineProgress | InjectionOwner::StackFrameColumn | InjectionOwner::InlineBreakpoint => CursorStops::Both,
         }
     }
 }
