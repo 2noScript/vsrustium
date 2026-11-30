@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::Workbench;
 use super::debug_commands::REPL_VIEW_ID;
+use super::debug_console_find::{FIND_PADDING, repl_output_label};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::debug::ansi::AnsiColor;
@@ -49,6 +50,7 @@ pub struct DebugConsole {
     pub(super) selected_session: Option<String>,
     /// repl.ts `sessionsToIgnore`: inactive sessions whose console was cleared.
     ignored_sessions: HashSet<String>,
+    pub(super) find: super::debug_hover::TreeFind,
 }
 
 impl DebugConsole {
@@ -70,6 +72,7 @@ impl DebugConsole {
             select_commands: 0,
             selected_session: None,
             ignored_sessions: HashSet::new(),
+            find: super::debug_hover::TreeFind::new(cx),
         }
     }
 }
@@ -84,11 +87,13 @@ impl Workbench {
             open: |workbench, window, cx| workbench.open_debug_console(true, window, cx),
             render: |workbench, window, cx| workbench.debug_console_body(window, cx).into_any_element(),
             actions: |workbench, window, cx| {
+                let find = workbench.search_action("search", "repl.action.find", true, cx);
                 let clear = workbench.search_action("clear-all", "workbench.debug.panel.action.clearReplAction", true, cx);
                 div()
                     .flex()
                     .items_center()
                     .when(workbench.view_filter_in_header(REPL_VIEW_ID), |actions| actions.child(workbench.debug_console_filter_box(window, cx)))
+                    .child(workbench.action_bar_item(REPL_VIEW_ID, "find", find, cx))
                     .when(workbench.repl_sessions().len() > 1, |actions| actions.child(workbench.action_bar_item(REPL_VIEW_ID, "session", workbench.repl_session_select(cx), cx)))
                     .child(workbench.action_bar_item(REPL_VIEW_ID, "clear", clear, cx))
                     .into_any_element()
@@ -180,20 +185,7 @@ impl Workbench {
         let text = match element {
             ReplElement::Evaluation { .. } => return true,
             ReplElement::Variable { .. } => return true,
-            ReplElement::Output { value, source, count, .. } => {
-                let mut text = value.clone();
-                for _ in 1..*count {
-                    if !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(value);
-                }
-                if let Some((path, _)) = source {
-                    text.push(' ');
-                    text.push_str(path.rsplit('/').next().unwrap_or_default());
-                }
-                text
-            }
+            ReplElement::Output { value, source, count, .. } => repl_output_label(value, source.as_ref().map(|(path, _)| path.as_str()), *count),
         };
         let mut include_present = false;
         let mut include_matched = false;
@@ -382,6 +374,10 @@ impl Workbench {
             window.focus(&workbench.debug_console.filter_focus, cx);
             Outcome::done()
         });
+        self.commands.register("repl.action.find", |workbench, _, window, cx| {
+            workbench.open_repl_find(window, cx);
+            Outcome::done()
+        });
         self.commands.register("repl.action.acceptInput", |workbench, _, window, cx| {
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
             if expression.trim().is_empty() {
@@ -449,13 +445,20 @@ impl Workbench {
     pub(super) fn debug_console_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let font_size = 12.;
         let line_height = (font_size * 1.4_f32).round();
-        let mut rows = div().id("repl-tree").flex_1().min_h_0().overflow_y_scroll().px(px(10.)).py(px(4.)).flex().flex_col();
+        let padding = if self.debug_console.find.open { FIND_PADDING } else { 0. };
+        let mut rows = div().id("repl-tree").debug_selector(|| "repl-tree".into()).size_full().overflow_y_scroll().px(px(10.)).pt(px(4. + padding)).pb(px(4.)).flex().flex_col();
         let shown = self.shown_repl_session();
+        let mut shown_elements = Vec::new();
         for (index, element) in self.debug.repl.iter().enumerate() {
-            if Some(self.repl_owner(repl_element_session(element))) == shown && self.repl_element_visible(element) {
+            if Some(self.repl_owner(repl_element_session(element))) != shown || !self.repl_element_visible(element) {
+                continue;
+            }
+            shown_elements.push(element);
+            if self.repl_find_keeps(element) {
                 rows = rows.child(self.repl_element(index, element, line_height, cx));
             }
         }
+        let tree = div().relative().flex_1().min_h_0().child(rows).children(self.repl_find_widget(&shown_elements, window, cx));
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
         let input = div()
@@ -477,7 +480,7 @@ impl Workbench {
             .text_size(px(font_size))
             .line_height(px(line_height))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
-            .child(rows)
+            .child(tree)
             .child(input);
         div()
             .flex_1()
@@ -556,7 +559,7 @@ impl Workbench {
                 row.into_any_element()
             }
             ReplElement::Variable { variable, severity, .. } => {
-                let mut label = self.expression_label(variable, &[], None);
+                let mut label = self.expression_label(variable, &self.repl_find_name_highlights(variable), None);
                 if variable.name.is_empty() {
                     label = label.text_color(severity_color(*severity));
                 }
@@ -564,7 +567,7 @@ impl Workbench {
             }
             ReplElement::Evaluation { input, result, .. } => {
                 let icon = self.foreground_or("icon.foreground");
-                let mut rows = div().flex().flex_col().child(div().flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(input.clone()));
+                let mut rows = div().flex().flex_col().child(div().flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(self.repl_input_label(input)));
                 if let Some(result) = result {
                     let shown = Variable { name: String::new(), ..result.clone() };
                     rows = rows.child(div().flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label(&shown, &[], None)));
@@ -673,6 +676,38 @@ mod tests {
             assert_eq!(shown(workbench, "STARTED, failed"), [true, true, false, true]);
             assert_eq!(shown(workbench, "!failed"), [true, false, true, true]);
             assert_eq!(shown(workbench, "\\!literal"), [false, false, true, true]);
+        });
+    }
+
+    #[gpui::test]
+    fn the_find_widget_filters_the_console_and_says_when_nothing_matches(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.repl = vec![output("s", "server started"), output("s", "request failed"), ReplElement::Evaluation { session_id: "s".into(), input: "failures".into(), result: None }];
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.open_debug_console(true, window, cx);
+            drop(workbench.execute_command("repl.action.find", Vec::new(), window, cx));
+            assert!(workbench.debug_console.find.focus.is_focused(window));
+            workbench.edit_repl_find_input(|input| input.set_value("fail".into()), cx);
+            let keeps = |workbench: &Workbench| workbench.debug.repl.iter().map(|element| workbench.repl_find_keeps(element)).collect::<Vec<_>>();
+            assert_eq!(keeps(workbench), [true, true, true], "highlight mode keeps every element");
+            workbench.toggle_repl_find(true, cx);
+            assert_eq!(keeps(workbench), [false, true, true]);
+            let variable = Variable { name: "failed".into(), value: "fail".into(), ..Default::default() };
+            assert_eq!(workbench.repl_find_name_highlights(&variable), [0..4], "only the name's match, not the value's");
+            let message = |workbench: &Workbench| workbench.repl_find_message(&workbench.debug.repl.iter().collect::<Vec<_>>());
+            assert_eq!(message(workbench), None);
+            workbench.edit_repl_find_input(|input| input.set_value("zzz".into()), cx);
+            assert_eq!(message(workbench).as_deref(), Some("No results found."));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tree-find-input").is_some());
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.close_repl_find(window, cx);
+            assert_eq!(workbench.debug.repl.iter().filter(|element| workbench.repl_find_keeps(element)).count(), 3);
+            assert!(workbench.debug_console.focus.is_focused(window));
+            drop(workbench.execute_command("repl.action.find", Vec::new(), window, cx));
+            assert_eq!(workbench.debug_console.find.input.value, "zzz", "a reopened widget starts with the last pattern");
         });
     }
 

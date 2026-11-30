@@ -68,31 +68,25 @@ pub(super) struct DebugHover {
     /// Restarts the fade-in of each new value.
     shows: usize,
     /// The tree's `FindController`; like the tree, it outlives each shown value.
-    pub(super) find: DebugHoverFind,
+    pub(super) find: TreeFind,
 }
 
-pub(super) struct DebugHoverFind {
+/// abstractTree.ts `FindController` of a tree whose rows are all loaded: the debug hover's and the Debug Console's.
+pub(super) struct TreeFind {
     pub focus: FocusHandle,
     pub view: InputView,
     pub input: InputBox,
-    history: HistoryNavigator,
-    open: bool,
-    previous_pattern: String,
+    pub(super) history: HistoryNavigator,
+    pub(super) open: bool,
+    pub(super) previous_pattern: String,
     /// The Filter and Fuzzy Match toggles; unset follows `workbench.list.defaultFindMode` and `defaultFindMatchType`.
-    filter_mode: Option<bool>,
-    fuzzy: Option<bool>,
+    pub(super) filter_mode: Option<bool>,
+    pub(super) fuzzy: Option<bool>,
 }
 
-/// The open find widget's pattern the rows are matched against.
-struct FindQuery {
-    pattern: String,
-    fuzzy: bool,
-    filter_mode: bool,
-}
-
-impl DebugHover {
+impl TreeFind {
     pub fn new(cx: &mut gpui::App) -> Self {
-        let find = DebugHoverFind {
+        TreeFind {
             focus: cx.focus_handle(),
             view: InputView::default(),
             input: InputBox::default(),
@@ -101,7 +95,20 @@ impl DebugHover {
             previous_pattern: String::new(),
             filter_mode: None,
             fuzzy: None,
-        };
+        }
+    }
+}
+
+/// The open find widget's pattern the rows are matched against.
+pub(super) struct FindQuery {
+    pub(super) pattern: String,
+    pub(super) fuzzy: bool,
+    pub(super) filter_mode: bool,
+}
+
+impl DebugHover {
+    pub fn new(cx: &mut gpui::App) -> Self {
+        let find = TreeFind::new(cx);
         DebugHover {
             position: None,
             scheduled: None,

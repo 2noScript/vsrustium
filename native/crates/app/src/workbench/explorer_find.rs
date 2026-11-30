@@ -94,7 +94,7 @@ impl ExplorerFind {
 
 impl Workbench {
     /// listCommands.ts `list.find`, `list.closeFind`, `list.toggleFindMode` and `list.toggleFindMatchType`, for the
-    /// Explorer, the Outline and the debug hover, the trees with a find widget.
+    /// Explorer, the Outline, the debug hover and the Debug Console, the trees with a find widget.
     pub(super) fn register_explorer_find_commands(&mut self) {
         type Run = fn(&mut Workbench, &mut Window, &mut Context<Workbench>);
         let commands: [(&str, Run); 4] = [
@@ -123,8 +123,18 @@ impl Workbench {
             ("list.toggleFindMode", |workbench, _, cx| workbench.toggle_debug_hover_find(true, cx)),
             ("list.toggleFindMatchType", |workbench, _, cx| workbench.toggle_debug_hover_find(false, cx)),
         ];
-        for (((id, run), (_, outline_run)), (_, debug_hover_run)) in commands.into_iter().zip(outline_commands).zip(debug_hover_commands) {
+        let repl_commands: [(&str, Run); 4] = [
+            ("list.find", |workbench, window, cx| workbench.open_repl_find(window, cx)),
+            ("list.closeFind", |workbench, window, cx| workbench.close_repl_find(window, cx)),
+            ("list.toggleFindMode", |workbench, _, cx| workbench.toggle_repl_find(true, cx)),
+            ("list.toggleFindMatchType", |workbench, _, cx| workbench.toggle_repl_find(false, cx)),
+        ];
+        for ((((id, run), (_, outline_run)), (_, debug_hover_run)), (_, repl_run)) in commands.into_iter().zip(outline_commands).zip(debug_hover_commands).zip(repl_commands) {
             self.commands.register(id, move |workbench, _, window, cx| {
+                if workbench.debug_console.focus.is_focused(window) || workbench.debug_console.find.focus.is_focused(window) {
+                    repl_run(workbench, window, cx);
+                    return Outcome::done();
+                }
                 if workbench.debug_hover.shown.is_some() && (workbench.debug_hover_focus.is_focused(window) || workbench.debug_hover.find.focus.is_focused(window)) {
                     debug_hover_run(workbench, window, cx);
                     return Outcome::done();

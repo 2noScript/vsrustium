@@ -27,6 +27,7 @@ pub enum InputId {
     ExplorerFind,
     OutlineFind,
     DebugHoverFind,
+    ReplFind,
     Find,
     Replace,
     Search(SearchField),
@@ -58,12 +59,13 @@ pub enum InputId {
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 30] = [
+const INPUTS: [InputId; 31] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
     InputId::OutlineFind,
     InputId::DebugHoverFind,
+    InputId::ReplFind,
     InputId::Find,
     InputId::Replace,
     InputId::KeybindingsSearch,
@@ -176,6 +178,7 @@ impl Workbench {
             InputId::ExplorerFind => &self.explorer.find.view,
             InputId::OutlineFind => &self.outline_pane.find.view,
             InputId::DebugHoverFind => &self.debug_hover.find.view,
+            InputId::ReplFind => &self.debug_console.find.view,
             InputId::Find => &self.find.find_view,
             InputId::Replace => &self.find.replace_view,
             InputId::Search(field) => &self.search.input(field).view,
@@ -214,6 +217,7 @@ impl Workbench {
             InputId::ExplorerFind => &mut self.explorer.find.view,
             InputId::OutlineFind => &mut self.outline_pane.find.view,
             InputId::DebugHoverFind => &mut self.debug_hover.find.view,
+            InputId::ReplFind => &mut self.debug_console.find.view,
             InputId::Find => &mut self.find.find_view,
             InputId::Replace => &mut self.find.replace_view,
             InputId::Search(field) => &mut self.search.input_mut(field).view,
@@ -258,6 +262,7 @@ impl Workbench {
             InputId::ExplorerFind => &self.explorer.find.focus,
             InputId::OutlineFind => &self.outline_pane.find.focus,
             InputId::DebugHoverFind => &self.debug_hover.find.focus,
+            InputId::ReplFind => &self.debug_console.find.focus,
             InputId::Find => &self.find.find_focus,
             InputId::Replace => &self.find.replace_focus,
             InputId::Search(field) => &self.search.input(field).focus,
@@ -296,6 +301,7 @@ impl Workbench {
             InputId::ExplorerFind => Some(&self.explorer.find.input),
             InputId::OutlineFind => Some(&self.outline_pane.find.input),
             InputId::DebugHoverFind => Some(&self.debug_hover.find.input),
+            InputId::ReplFind => Some(&self.debug_console.find.input),
             InputId::Find => Some(&self.find.find_input),
             InputId::Replace => Some(&self.find.replace_input),
             InputId::Search(field) => Some(&self.search.input(field).value),
@@ -369,6 +375,10 @@ impl Workbench {
             }
             InputId::DebugHoverFind => {
                 self.edit_debug_hover_find_input(edit, cx);
+                Outcome::done()
+            }
+            InputId::ReplFind => {
+                self.edit_repl_find_input(edit, cx);
                 Outcome::done()
             }
             InputId::Find | InputId::Replace => {
@@ -586,6 +596,10 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if id == InputId::ReplFind && self.repl_find_input_key(keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if matches!(id, InputId::SettingsListKey | InputId::SettingsListValue) && self.settings_list_input_key(keystroke, window, cx) {
             cx.stop_propagation();
             return;
@@ -710,6 +724,7 @@ impl Workbench {
                 InputId::ExplorerFind => "explorer-find-input-text".into(),
                 InputId::OutlineFind => "outline-find-input-text".into(),
                 InputId::DebugHoverFind => "debug-hover-find-input-text".into(),
+                InputId::ReplFind => "repl-find-input-text".into(),
                 InputId::Find => "find-input-text".into(),
                 InputId::Replace => "replace-input-text".into(),
                 InputId::Search(field) => ("search-input-text", field as usize).into(),

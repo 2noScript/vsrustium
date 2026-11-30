@@ -529,7 +529,7 @@ impl Workbench {
         }
         context.insert(format!("viewContainer.{VIEWLET_ID}.enabled"), json!(true));
         context.insert(format!("{REPL_VIEW_ID}.active"), json!(true));
-        context.insert("inDebugRepl".into(), json!(self.debug_console.focus.is_focused(window) || self.debug_console.input_focus.is_focused(window)));
+        context.insert("inDebugRepl".into(), json!(self.debug_console.focus.is_focused(window) || self.debug_console.input_focus.is_focused(window) || self.debug_console.find.focus.is_focused(window)));
         // repl.ts: the input is a code editor and a history navigation widget.
         if self.debug_console.input_focus.is_focused(window) {
             for key in ["textInputFocus", "inputFocus", "historyNavigationWidgetFocus", "historyNavigationForwardsEnabled", "historyNavigationBackwardsEnabled"] {

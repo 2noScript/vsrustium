@@ -220,6 +220,7 @@ mod standalone_color_picker;
 mod inlay_hints;
 mod debug_inline_values;
 mod debug_hover;
+mod debug_console_find;
 mod rename;
 mod links;
 mod selection_ranges;
