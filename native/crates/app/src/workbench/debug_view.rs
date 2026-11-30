@@ -59,6 +59,11 @@ pub struct DebugView {
     pub widget_view: super::input_box_view::InputView,
     pub widget_focus: gpui::FocusHandle,
     pub toolbar_drag: Option<super::debug_toolbar::ToolbarDrag>,
+    /// The Stop button's dropdown chevron, which the `MenuId.DebugToolBarStop` menu opens under.
+    pub stop_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    pub focus_session_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// The `workbench.action.debug.focusProcess.{index}` commands the toolbar's session select registered.
+    pub focus_session_commands: usize,
     pub exception: Option<super::exception_widget::ExceptionWidget>,
     /// variablesView.ts builds its tree in `renderBody`, the first time the view shows.
     pub variables_view_created: bool,
@@ -90,6 +95,9 @@ impl DebugView {
             widget_view: Default::default(),
             widget_focus: cx.focus_handle(),
             toolbar_drag: None,
+            stop_dropdown_bounds: Default::default(),
+            focus_session_bounds: Default::default(),
+            focus_session_commands: 0,
             exception: None,
             variables_view_created: false,
             expand_first_scope: false,
@@ -306,7 +314,11 @@ impl Workbench {
         let context = self.view_container_context("debug", window);
         let holds = |expr: &Option<crate::contextkey::Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(&context));
         let foreground = self.foreground_or("icon.foreground");
-        let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == MenuId::ViewContainerTitle && item.group == "navigation" && holds(&item.when)).collect();
+        // debugToolBar.ts `debugViewTitleItems`: the toolbar's items, docked in the title while a session runs.
+        let docked = context["debugState"] != "inactive" && context["config.debug.toolBarLocation"] == "docked";
+        let mirrored = |item: &crate::menus::MenuItem| item.menu == MenuId::DebugToolBar && docked;
+        let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| (item.menu == MenuId::ViewContainerTitle || mirrored(item)) && item.group == "navigation" && holds(&item.when)).collect();
+        let stop_actions = if docked { crate::menus::menu_actions(&self.menus, MenuId::DebugToolBarStop, &context) } else { Vec::new() };
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
         // debugViewlet.css `.has-start-debug-action-item > .title-actions`, padding.css `flex: 2`: only the launch picker
         // shrinks inside them.
@@ -314,6 +326,13 @@ impl Workbench {
         let mut actions = div().debug_selector(|| "debug-title-actions".into()).flex().items_center().justify_end().gap(px(4.)).when(has_start, |actions| actions.flex_grow(2.).flex_basis(px(0.)).min_w_0());
         for item in items {
             actions = actions.child(match &item.entry {
+                Entry::Command { id, precondition, alt, .. } if item.menu == MenuId::DebugToolBar => {
+                    let (id, title, enabled) = match alt.as_ref().filter(|alt| window.modifiers().alt && holds(&alt.precondition)) {
+                        Some(alt) => (alt.id.clone(), alt.title.clone(), true),
+                        None => (id.clone(), item.title.clone(), holds(precondition)),
+                    };
+                    self.debug_toolbar_item(id, title, enabled, &context, &stop_actions, window, cx)
+                }
                 Entry::Command { id, .. } if id == "workbench.action.debug.start" => self.start_debug_item(cx).into_any_element(),
                 Entry::Command { id, precondition, .. } if id == "workbench.action.debug.configure" => self.search_action("gear", "workbench.action.debug.configure", holds(precondition), cx).flex_shrink_0().into_any_element(),
                 Entry::Command { id, .. } => self.command_button(id, item.title.clone(), Vec::new(), foreground, cx).flex_shrink_0().into_any_element(),

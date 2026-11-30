@@ -43,6 +43,14 @@ impl Workbench {
             };
             workbench.execute_command("workbench.extensions.search", vec![json!(search)], window, cx)
         });
+        // debugCommands.ts FOCUS_SESSION_ID: the session, or its stopped or first child, and its frame's editor.
+        self.commands.register("workbench.action.debug.focusProcess", |workbench, args, window, cx| {
+            let Some(session) = args.first().and_then(Value::as_str) else { return Outcome::done() };
+            let session = workbench.resolve_child_session(&session);
+            let focus = workbench.debug.focus_target(Some(&session), None);
+            workbench.set_debug_focus(focus, super::debug_service::Reveal::PreservingFocus, window, cx);
+            Outcome::done()
+        });
         self.commands.register("debug.openView", |workbench, _, _, cx| {
             workbench.show_debug_view(cx);
             Outcome::done()
@@ -486,6 +494,7 @@ impl Workbench {
         context.insert("debuggersAvailable".into(), json!(!self.debug.debuggers.is_empty()));
         context.insert("debugType".into(), json!(focused.map(|session| session.session_type()).unwrap_or_default()));
         context.insert("focusedSessionIsAttach".into(), json!(focused.is_some_and(|session| session.configuration["request"] == "attach")));
+        context.insert("multiSessionDebug".into(), json!(self.debug.multi_session_view));
         context.insert("focusedSessionIsNoDebug".into(), json!(focused.is_some_and(|session| session.configuration["noDebug"] == true)));
         for (key, capability) in [("terminateDebuggeeSupported", "supportTerminateDebuggee"), ("suspendDebuggeeSupported", "supportSuspendDebuggee"), ("terminateThreadsSupported", "supportsTerminateThreadsRequest"), ("debugSetVariableSupported", "supportsSetVariable"), ("debugSetExpressionSupported", "supportsSetExpression")] {
             context.insert(key.into(), json!(focused.is_some_and(|session| session.capabilities[capability] == true)));
@@ -505,6 +514,9 @@ impl Workbench {
         context.insert("languageSupportsDisassembleRequest".into(), json!(language.is_some_and(|language| self.debug.debuggers.iter().any(|debugger| debugger.interested_in_language(&language)))));
         let simple = state == State::Inactive && !self.workspace_folders().iter().any(|folder| !self.folder_launch(folder).configurations.is_empty());
         context.insert("debugUx".into(), json!(if simple { "simple" } else { "default" }));
+        for setting in ["debug.toolBarLocation", "debug.hideLauncherWhileDebugging"] {
+            context.insert(format!("config.{setting}"), self.setting(setting));
+        }
         context.insert(format!("viewContainer.{VIEWLET_ID}.enabled"), json!(true));
         context.insert(format!("{REPL_VIEW_ID}.active"), json!(true));
         context.insert("inDebugRepl".into(), json!(self.debug_console.focus.is_focused(window) || self.debug_console.input_focus.is_focused(window)));
