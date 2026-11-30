@@ -4,17 +4,19 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{Bounds, Context, Pixels, Point, Size, Window};
+use gpui::{Bounds, Context, Div, InteractiveElement, Pixels, Point, Rgba, Size, Stateful, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::contextkey;
-use crate::menus::{EDITOR_ACTIONS_TOGGLE, Entry, MenuAction, MenuId, MenuItem, TITLE_BAR_TOGGLES, menu_actions};
+use crate::menus::{EDITOR_ACTIONS_TOGGLE, Entry, MenuAction, MenuId, MenuItem, TITLE_BAR_TOGGLES, menu_actions, menu_group_actions};
 
 const REVEAL_PATH_COMMAND: &str = "workbench.action.revealPathInFinder";
 /// The command center's one item, `CommandCenterCenter`.
 const QUICK_OPEN_WITH_MODES: &str = "workbench.action.quickOpenWithModes";
+/// titlebarActions.ts `TitleBarLeadingActionsGroup`.
+pub(super) const TITLE_BAR_LEADING_GROUP: &str = "0_leading";
 
 impl Workbench {
     pub(super) fn register_title_bar_actions(&mut self) {
@@ -70,6 +72,28 @@ impl Workbench {
         let mut actions = vec![configure_keybinding, MenuAction::Separator];
         actions.extend(menu_actions(&self.menus, MenuId::TitleBarContext, &context));
         self.show_context_menu_actions(actions, &context, Bounds { origin: pointer, size: Size::default() }, Vec::new(), window, cx);
+    }
+
+    /// titlebarPart.ts `globalToolbarMenu`: the buttons of `MenuId.TitleBar`'s `group`, `0_leading` or `navigation`.
+    pub(super) fn title_bar_global_buttons(&self, group: &str, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<(String, Stateful<Div>)> {
+        let context = self.key_context(window);
+        let mut buttons = Vec::new();
+        for action in menu_group_actions(&self.menus, MenuId::TitleBar, &context, |item_group| item_group == group) {
+            // shortcut: a submenu gets no dropdown button, port SubmenuItemActionViewItem when an extension needs one.
+            let MenuAction::Command { id, title, .. } = action else { continue };
+            let button = match id.as_str() {
+                "notifications.toggleList" => self.notifications_title_bar_item(foreground, cx),
+                _ => self.command_button(&id, title, Vec::new(), foreground, cx),
+            };
+            let selector = format!("title-bar-action-{id}");
+            buttons.push((id, button.debug_selector(move || selector)));
+        }
+        buttons
+    }
+
+    /// `MenuId.TitleBar`'s groups but `0_leading` and `navigation`, which go to the toolbar's overflow.
+    pub(super) fn title_bar_global_secondary_actions(&self, context: &HashMap<String, Value>) -> Vec<MenuAction> {
+        menu_group_actions(&self.menus, MenuId::TitleBar, context, |group| group != TITLE_BAR_LEADING_GROUP && group != "navigation")
     }
 
     fn title_bar_context(&self, window: &Window) -> HashMap<String, Value> {

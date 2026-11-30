@@ -85,6 +85,8 @@ pub struct DebugService {
     pub initializing: bool,
     /// `viewModel.firstSessionStart`.
     pub first_session_started: bool,
+    /// debugViewModel.ts `multiSessionDebug`: set once a start leaves more than one toolbar session, cleared when none is left.
+    pub multi_session_view: bool,
     /// `chosenEnvironments`: the debugger picked for a file without a launch configuration.
     chosen_environments: Map<String, Value>,
     /// debugAdapterManager.ts `earlyActivatedExtensions`: the extensions active before the first debugger activation.
@@ -1357,6 +1359,9 @@ impl Workbench {
         }
         let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
+        if self.debug.sessions.is_empty() {
+            self.debug.multi_session_view = false;
+        }
         session.exited = true;
         session.cancel_pending();
         let dto = self.debug.session_dto(&session);
@@ -1863,6 +1868,9 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
                     workbench.open_debug_console(false, window, cx);
                 }
                 workbench.debug.first_session_started = true;
+                if workbench.toolbar_sessions().len() > 1 {
+                    workbench.debug.multi_session_view = true;
+                }
                 workbench.update_debug_status();
                 let Some(session) = workbench.debug.session(&session_id) else { return };
                 let dto = workbench.debug.session_dto(session);

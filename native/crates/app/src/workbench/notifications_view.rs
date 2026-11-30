@@ -940,18 +940,13 @@ impl Workbench {
         Some(self.status_item_hover(item, None))
     }
 
-    /// notificationsCommands.ts's `MenuId.TitleBar` bell, shown for the top right position.
-    pub(super) fn notifications_title_bar_item(&self, foreground: Rgba, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if self.notifications_position() != Position::TopRight || self.setting("workbench.notifications.showInTitleBar") == Value::Bool(false) {
-            return None;
-        }
-        let item = self
-            .icon("bell", 22., 16., foreground)
+    /// notificationsCommands.ts's `MenuId.TitleBar` bell.
+    pub(super) fn notifications_title_bar_item(&self, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.icon("bell", 22., 16., foreground)
             .id("titlebar.notifications")
             .cursor_pointer()
             .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("notifications.toggleList", Vec::new(), window, cx))))
-            .child(self.action_hover("Toggle Notifications", "notifications.toggleList", HoverOptions::instant()));
-        Some(item)
+            .child(self.action_hover("Toggle Notifications", "notifications.toggleList", HoverOptions::instant()))
     }
 
     fn notifications_tooltip(&self, in_progress: usize) -> String {

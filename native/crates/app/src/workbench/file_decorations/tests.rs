@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 
 use config::workspace::Workspace;
 use exthost::scan::scan_extension;
@@ -10,6 +12,8 @@ use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::layout::Part;
+use crate::workbench::part_view::CachedPart;
 
 #[gpui::test]
 fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppContext) {
@@ -53,6 +57,49 @@ fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppCont
     assert_eq!(receiver.try_iter().filter(|message| message.method == "$provideDecorations").count(), 0, "cached");
     let letter = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src"), true).and_then(|decoration| decoration.letter));
     assert_eq!(letter.as_deref(), Some("F"));
+}
+
+/// A decoration answer redraws the labels that asked (decorationsService.ts `onDidChangeDecorations`): the side
+/// bar's view, not the Workbench and with it every part.
+#[gpui::test]
+fn an_answer_redraws_the_side_bar_alone(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-decorations-redraw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.ts"), "").unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let folder = Workspace::folder(dir.clone());
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+    };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx)));
+    draw(cx);
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadDecorations", method: "$registerDecorationProvider".into(), args: vec![json!(7), json!("Git")] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(register, window, cx)));
+    draw(cx);
+    let side_bar_renders = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, cx| workbench.part_view_entity(CachedPart::Grid(Part::SideBar)).unwrap().read(cx).renders);
+    let before = side_bar_renders(cx);
+    let notified = Rc::new(Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+
+    let request = receiver.try_iter().find(|message| message.method == "$provideDecorations").expect("the row asked");
+    let id = request.args[1][0]["id"].to_string();
+    let reply = serde_json::Map::from_iter([(id, json!([false, "Modified", "M", null]))]);
+    let _ = request.reply.unwrap().send(Ok(Value::Object(reply)));
+    draw(cx);
+    assert_eq!(notified.get(), 0, "the workbench stays unnotified");
+    assert!(side_bar_renders(cx) > before, "the side bar draws the answer");
+    let letter = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("a.ts"), false).and_then(|decoration| decoration.letter));
+    assert_eq!(letter.as_deref(), Some("M"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]

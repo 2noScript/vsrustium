@@ -250,6 +250,7 @@ mod empty_editor_hint;
 mod text_input;
 mod timeline_view;
 mod title_bar_actions;
+use title_bar_actions::TITLE_BAR_LEADING_GROUP;
 mod type_navigation;
 pub(crate) mod unattended_restart;
 mod unicode_highlight;
@@ -687,6 +688,8 @@ impl Render for Workbench {
         let accessible_view = self.accessible_view_widget(window, cx);
         self.schedule_menubar_update(window, cx);
         self.with_group(main_group, |workbench| workbench.sync_window_title(window));
+        // The labels drawn above asked for the decorations they lack.
+        self.send_decoration_requests(window.current_view(), cx);
         div()
             .relative()
             .size_full()
@@ -718,6 +721,10 @@ impl Render for Workbench {
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
+                // The debug toolbar's items swap to their alt commands while Alt is held.
+                if workbench.debug.state() != crate::debug::session::State::Inactive {
+                    cx.notify();
+                }
                 if let Some(input) = workbench.quick_inputs.current_mut() {
                     input.modifiers_changed(event.modifiers);
                     workbench.flush_quick_input_events(window, cx);
@@ -1333,11 +1340,13 @@ impl Workbench {
             .pl(px(8.))
             .border_1()
             .rounded(px(6.))
-            .bg(self.color("commandCenter.background"))
+            .bg(self.color(if self.command_center_debugging() { "commandCenter.debuggingBackground" } else { "commandCenter.background" }))
             .border_color(self.color(if active { "commandCenter.border" } else { "commandCenter.inactiveBorder" }))
             .text_color(if active { self.color("commandCenter.foreground") } else { foreground })
             .hover(|center| center.bg(self.color("commandCenter.activeBackground")).border_color(self.color("commandCenter.activeBorder")).text_color(self.color("commandCenter.activeForeground")))
             .text_size(px(12.))
+            // `.command-center-center.multiple`: 12px padding on each side, outside the 38vw.
+            .when_some(self.command_center_debug_actions(window, cx), |center, actions| center.w(px(viewport_width * 0.38 + 2. + 24.)).pl(px(12.)).pr(px(12.)).child(actions))
             .child(div().debug_selector(|| "command-center-label".into()).child(self.command_center_label()))
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
@@ -1412,6 +1421,14 @@ impl Workbench {
         ];
         // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
         let mut actions = Vec::new();
+        // titlebarPart.ts: `MenuId.TitleBar`'s `0_leading` group and a separator lead the toolbar.
+        if !auxiliary {
+            let leading = self.title_bar_global_buttons(TITLE_BAR_LEADING_GROUP, foreground, window, cx);
+            if !leading.is_empty() {
+                actions.extend(leading.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
+                actions.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
+            }
+        }
         // titlebarPart.ts: a compact editor window shows `MenuId.CompactWindowEditorTitle` (a diff's Previous and
         // Next Change).
         if compact {
@@ -1437,8 +1454,9 @@ impl Workbench {
             }
         }
         // titlebarPart.ts: the global actions (`MenuId.TitleBar`, the bell) come after the layout controls.
-        if let Some(bell) = self.notifications_title_bar_item(foreground, cx).filter(|_| !auxiliary) {
-            actions.push(title_item(actions_bar, "notifications", bell, cx));
+        if !auxiliary {
+            let global = self.title_bar_global_buttons("navigation", foreground, window, cx);
+            actions.extend(global.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
         }
         // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
         // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
@@ -1461,8 +1479,9 @@ impl Workbench {
                 }));
             actions.push(title_item(actions_bar, "manage", manage, cx));
         }
-        // The toolbar's overflow ends it: the editor actions' secondary ones and Customize Layout.
-        if editor_actions && (layout_control_enabled || self.editors.active_index().is_some()) {
+        // The toolbar's overflow ends it: the editor actions' secondary ones, Customize Layout and the other global groups.
+        let global_overflow = !auxiliary && !self.title_bar_global_secondary_actions(&self.key_context(window)).is_empty();
+        if editor_actions && (layout_control_enabled || self.editors.active_index().is_some()) || global_overflow {
             let more = self.editor_title_more_button(foreground, true, cx);
             actions.push(title_item(actions_bar, "more", more, cx));
         }

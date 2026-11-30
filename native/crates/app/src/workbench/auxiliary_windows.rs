@@ -455,6 +455,8 @@ impl Workbench {
             true => self.window_overlays(window, cx),
             false => Vec::new(),
         };
+        // The labels drawn above asked for the decorations they lack.
+        self.send_decoration_requests(window.current_view(), cx);
         div()
             .relative()
             .size_full()

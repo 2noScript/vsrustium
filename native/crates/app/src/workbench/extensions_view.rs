@@ -10,7 +10,7 @@ use std::time::Duration;
 use exthost::extension_management::{Job, UserExtensions, add_user_extensions};
 use exthost::gallery::{ExtensionInfo, Gallery, GalleryExtension, QueryOptions};
 use exthost::scan::ScannedExtension;
-use gpui::{Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
+use gpui::{App, Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -1217,8 +1217,8 @@ impl Workbench {
         Some((count, message))
     }
 
-    /// Downloads a gallery icon once; the row shows it when it arrives.
-    pub(super) fn request_extension_icon(&mut self, url: &str, cx: &mut Context<Self>) {
+    /// Downloads a gallery icon once; the row shows it when it arrives, drawn again by `view`.
+    pub(super) fn request_extension_icon(&mut self, url: &str, view: gpui::EntityId, cx: &mut Context<Self>) {
         if self.extensions_viewlet.icons.contains_key(url) {
             return;
         }
@@ -1237,7 +1237,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 let image = bytes.ok().and_then(|bytes| image_format(&bytes).map(|format| Arc::new(Image::from_bytes(format, bytes))));
                 workbench.extensions_viewlet.icons.insert(url, image);
-                cx.notify();
+                App::notify(cx, view);
             });
         })
         .detach();

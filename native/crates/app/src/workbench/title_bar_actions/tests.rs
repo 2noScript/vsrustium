@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::reveal_path_items;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
-use crate::menus::MenuAction;
+use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
@@ -153,6 +153,40 @@ fn the_command_center_label_is_a_22px_line(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let label = cx.debug_bounds("command-center-label").expect("the command center's label");
     assert_eq!(label.size.height, px(22.));
+}
+
+/// titlebarPart.ts `createActionToolBarMenus`: `MenuId.TitleBar`'s `0_leading` group leads the toolbar, its
+/// `navigation` group follows the layout controls, sorted with the bell (order 10000), and its other groups go to the
+/// overflow.
+#[gpui::test]
+fn the_title_bar_menu_shows_contributed_global_actions(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-global-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.notifications.position": "top-right" }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, _| {
+        for (id, group) in [("port.lead", "0_leading"), ("port.nav", "navigation"), ("port.more", "1_more")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::TitleBar, entry, title: id.into(), group: group.into(), order: 1., when: None });
+        }
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let left = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).left();
+    let lead = left("title-bar-action-port.lead", cx);
+    let customize = left("workbench.action.customizeLayout", cx);
+    let nav = left("title-bar-action-port.nav", cx);
+    let bell = left("title-bar-action-notifications.toggleList", cx);
+    assert!(lead < customize && customize < nav && nav < bell, "{lead:?} {customize:?} {nav:?} {bell:?}");
+    let more = cx.debug_bounds("title-bar-more").expect("the overflow holds port.more");
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(more, true, window, cx));
+    assert_eq!(menu_titles(&workbench, cx), ["port.more"]);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// titlebarActions.ts `ToggleEditorActions`: shown while the editor actions can sit in the title bar; hiding keeps
