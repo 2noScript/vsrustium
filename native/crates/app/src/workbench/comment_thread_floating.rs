@@ -14,7 +14,7 @@ use super::comment_thread_floating_layout::{
     default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, reveal_scroll_top, rows_outline, width_beside_code,
 };
 use super::list_scroll::ListId;
-use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_BUTTON_FORM, REPLY_EDITOR_FORM, ThreadWidget};
+use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_BUTTON_FORM, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, additional_actions_height};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
 use crate::editor::{OpenEditor, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
@@ -701,6 +701,22 @@ impl Workbench {
             }
         };
 
+        // commentThreadAdditionalActions.ts `measureWidth`: the 20px margins and each button with its 10px right margin.
+        let additional = additional_actions(menu_actions(&self.menus, MenuId::CommentThreadAdditionalActions, &context));
+        let mut additional_width = 0.;
+        for action in &additional {
+            additional_width += match action {
+                MenuAction::Command { title, .. } => ui(title, gpui::FontWeight::NORMAL) + 12. + 10.,
+                MenuAction::Submenu { actions, .. } => match actions.first() {
+                    Some(MenuAction::Command { title, .. }) => ui(title, gpui::FontWeight::NORMAL) + 12. + 1. + 24. + 10.,
+                    _ => 0.,
+                },
+                MenuAction::Separator => 0.,
+            };
+        }
+        let additional_minimum = if additional.is_empty() { 0. } else { FORM_MARGINS + additional_width };
+        let additional_height = if additional.is_empty() { 0. } else { additional_actions_height(thread, replying) };
+
         let mut body_natural: f32 = 0.;
         let mut comments = Vec::new();
         for comment in &thread.comments {
@@ -726,10 +742,11 @@ impl Workbench {
             (true, None) => REPLY_BUTTON_FORM,
             (true, Some(reply)) => REPLY_EDITOR_FORM + self.comment_editor_height(reply),
         };
+        let reply_minimum = reply_minimum.max(additional_minimum);
         let widths = ContentWidths { minimum: frame + head_minimum.max(reply_minimum), natural: frame + head_natural.max(reply_minimum).max(body_natural) };
         let is_new = thread.comments.is_empty();
         let is_editing = replying || edited || (can_reply && is_new);
-        Some(Content { widths, fixed: frame + head + STROKE + form, comments, is_editing, is_new })
+        Some(Content { widths, fixed: frame + head + STROKE + form + additional_height, comments, is_editing, is_new })
     }
 
     /// `reveal` of a floating widget: scrolled into view with its code at the next layout.
@@ -981,7 +998,8 @@ impl Workbench {
             .border_t(px(STROKE))
             .border_color(state_color)
             .child(comments)
-            .when(thread.can_reply != false, |body| body.child(self.comment_reply_form(widget, thread, window, cx)));
+            .when(thread.can_reply != false, |body| body.child(self.comment_reply_form(widget, thread, window, cx)))
+            .children(self.comment_thread_additional_actions(widget, thread, window, cx));
         let element = div()
             .id(gpui::SharedString::from(format!("comment-thread-floating-{}-{}", widget.controller, widget.thread)))
             .absolute()

@@ -174,9 +174,9 @@ fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
         state_styled_in: Vec::new(),
     };
     // 22 head + 1 + (42 + 18) + 48 form + 6 arrow + 4 frame + 8 = 149, 9 lines of 18.
-    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), &[], |_| None, false, 18.), 162.);
+    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), &[], |_| None, false, 0., 18.), 162.);
     // A markdown body of two paragraphs counts two lines: 167, 10 lines.
-    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), &[], |_| None, false, 18.), 180.);
+    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), &[], |_| None, false, 0., 18.), 180.);
 }
 
 /// The zone takes the body's drawn height (`_refresh` measures the DOM): a one-line comment that wraps grows it past a
@@ -319,4 +319,69 @@ fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(*ran.lock().unwrap(), vec![json!({ "thread": thread, "commentUniqueId": 1, "text": "Looks good", "$mid": 11 })]);
     workbench.read_with(cx, |workbench, _| assert!(workbench.comments.forms.iter().any(|form| form.comment == Some(1)), "the edit form stays open"));
+}
+
+/// commentThreadAdditionalActions.ts: the `comments/commentThread/additionalActions` items show under the reply form,
+/// grow the zone by the separator and button row, and run with the `CommentThreadInstance`; a submenu's chevron opens
+/// its actions.
+#[gpui::test]
+fn additional_actions_show_under_the_body_and_run_with_the_thread(cx: &mut TestAppContext) {
+    let (workbench, cx, _host, dir) = open(cx, "comment-additional-actions", "one\ntwo\nthree\n");
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    cx.run_until_parked();
+    let zone_height = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.pane_editor().unwrap().view_zones[0].height);
+    let without = zone_height(cx);
+    assert!(cx.debug_bounds("comment-additional-actions").is_none(), "no bar without actions");
+
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    workbench.update_in(cx, |workbench, _, cx| {
+        let record = ran.clone();
+        workbench.commands.register("test.resolve", move |_, args, _, _| {
+            record.lock().unwrap().extend(args);
+            crate::commands::Outcome::done()
+        });
+        let command = |menu, id: &str, title: &str| MenuItem { menu, entry: Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None }, title: title.into(), group: "inline".into(), order: 0., when: None };
+        workbench.menus.push(command(MenuId::CommentThreadAdditionalActions, "test.resolve", "Resolve"));
+        workbench.menus.push(MenuItem { menu: MenuId::CommentThreadAdditionalActions, entry: Entry::Submenu { submenu: MenuId::Test, toggled: None }, title: "Status".into(), group: "inline".into(), order: 1., when: None });
+        workbench.menus.push(command(MenuId::Test, "test.accept", "Accept"));
+        workbench.menus.push(command(MenuId::Test, "test.reject", "Reject"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let bar = cx.debug_bounds("comment-additional-actions").expect("the bar shows under the body");
+    // 2px past the reply button's 8px margin, the 1px separator, 14px, the 22px buttons and 10px.
+    assert_eq!(f32::from(bar.size.height), 49.);
+    // 149 + 49 = 198, 11 lines of 18.
+    assert_eq!((without, zone_height(cx)), (162., 198.));
+    let node = cx.debug_bounds("comment-node-0").expect("the zone shows its comment");
+    assert!(bar.top() >= node.bottom() + px(48.), "the bar sits under the reply form");
+
+    let resolve = cx.debug_bounds("comment-additional-action-test.resolve").expect("the command shows as a button");
+    let accept = cx.debug_bounds("comment-additional-action-test.accept").expect("the submenu shows its first action");
+    assert!(resolve.right() < accept.left());
+    cx.simulate_click(resolve.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let instance = json!({ "thread": { "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 }, "$mid": 8 });
+    assert_eq!(*ran.lock().unwrap(), vec![instance.clone()]);
+
+    let dropdown = cx.debug_bounds("comment-additional-dropdown").expect("the submenu has a chevron");
+    cx.simulate_click(dropdown.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the chevron opens the submenu's actions");
+        let titles: Vec<_> = menu.levels[0].actions.iter().filter_map(|action| match action {
+            MenuAction::Command { title, .. } => Some(title.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(titles, ["Accept", "Reject"]);
+        assert_eq!(menu.args, [instance]);
+    });
 }
