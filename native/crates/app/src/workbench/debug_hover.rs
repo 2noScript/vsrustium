@@ -425,7 +425,7 @@ impl Workbench {
         .absolute()
         .inset_0();
         let contents = match shown.value.has_children() {
-            true => self.debug_hover_complex_value(shown, editor_bounds.size.height, anchor_top, window, cx),
+            true => self.debug_hover_complex_value(shown, editor_bounds.size.height, editor_bounds.origin.y - self.active_group_top(), anchor_top, window, cx),
             false => self.debug_hover_simple_value(&shown.value, editor_bounds.size.width),
         };
         let radius = super::content_hover_view::RADIUS;
@@ -490,7 +490,7 @@ impl Workbench {
     }
 
     /// `.complex-value`: the value as the title, its children as a tree, and the Alt tip.
-    fn debug_hover_complex_value(&self, shown: &ShownValue, editor_height: f32, hovered_line_top: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn debug_hover_complex_value(&self, shown: &ShownValue, editor_height: f32, editor_top: f32, hovered_line_top: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut rule = self.color("editorHoverWidget.foreground");
         (rule.r, rule.g, rule.b, rule.a) = (128. / 255., 128. / 255., 128. / 255., 0.35);
         let caption = |text: Div| text.h(px(ROW_HEIGHT)).pl(px(15.)).pr(px(2.)).text_size(px(11.)).line_height(px(ROW_HEIGHT)).overflow_hidden().whitespace_nowrap().text_ellipsis();
@@ -499,7 +499,7 @@ impl Workbench {
         // abstractTree.ts `AbstractFindController.open`: `paddingTop: 30` over the rows while the widget shows.
         // shortcut: the list keys' reveal ignores the padding, a revealed last row can sit 30px short; fix with ListScroll padding.
         let padding = if find_open { FIND_PADDING } else { 0. };
-        let height = tree_height(editor_height, tree_rows.len(), padding, hovered_line_top);
+        let height = tree_height(editor_height, editor_top, tree_rows.len(), padding, hovered_line_top);
         let tree_focused = self.debug_hover_focus.is_focused(window);
         let rows = tree_rows.into_iter().map(|row| self.debug_hover_row(row, &shown.session_id, tree_focused, cx));
         let rows = div()
@@ -1045,11 +1045,11 @@ fn hover_position(editor: &OpenEditor, line: usize, visible: f32) -> Option<Anch
 }
 
 /// debugHover.ts `layoutTree`: max(266px, 55% of the editor), at most the rows and the 10px scrollbar, and at most
-/// what keeps an above hover off the hovered line. The tree starts under the 18px title and its 1px border; the
-/// editor's own `offsetTop` in its container is 0.
-fn tree_height(editor_height: f32, rows: usize, padding: f32, hovered_line_top: f32) -> f32 {
-    let tree_top = ROW_HEIGHT + 1.;
-    let avoid_cursor = if tree_top < hovered_line_top { hovered_line_top - PAGE_PADDING } else { f32::INFINITY };
+/// what keeps an above hover off the hovered line. The tree starts under the title and its 1px border; `editor_top`
+/// is the editor's `offsetTop` in its group's `.split-view-view`: the group title and breadcrumbs above it.
+fn tree_height(editor_height: f32, editor_top: f32, rows: usize, padding: f32, hovered_line_top: f32) -> f32 {
+    let container_top = ROW_HEIGHT + 1. + editor_top;
+    let avoid_cursor = if container_top < hovered_line_top { hovered_line_top + editor_top - PAGE_PADDING } else { f32::INFINITY };
     266f32.max(editor_height * 0.55).min(padding + rows as f32 * ROW_HEIGHT + 10.).min(avoid_cursor)
 }
 

@@ -185,14 +185,17 @@ fn a_provider_range_without_an_expression_evaluates_the_range_text(cx: &mut Test
 }
 
 /// debugHover.ts `layoutTree` in a 600px editor: the rows plus the 10px scrollbar, at most 55% of the editor, and at
-/// most the hovered line's top less the 22px page padding unless the line is under the tree's top.
+/// most the hovered line's top less the 22px page padding unless the line is under the tree's top. The editor's top in
+/// its group (57px: tabs and breadcrumbs) moves both.
 #[test]
 fn the_tree_height_keeps_an_above_hover_off_the_hovered_line() {
-    assert_eq!(tree_height(600., 3, 0., 400.), 64.);
-    assert_eq!(tree_height(600., 3, 30., 400.), 94., "the open find widget's padding is content");
-    assert_eq!(tree_height(600., 100, 0., 400.), 330.);
-    assert_eq!(tree_height(600., 100, 0., 200.), 178.);
-    assert_eq!(tree_height(600., 100, 0., 19.), 330.);
+    assert_eq!(tree_height(600., 0., 3, 0., 400.), 64.);
+    assert_eq!(tree_height(600., 0., 3, 30., 400.), 94., "the open find widget's padding is content");
+    assert_eq!(tree_height(600., 0., 100, 0., 400.), 330.);
+    assert_eq!(tree_height(600., 0., 100, 0., 200.), 178.);
+    assert_eq!(tree_height(600., 0., 100, 0., 19.), 330.);
+    assert_eq!(tree_height(600., 57., 100, 0., 36.), 330., "line 3 is under the tree's top");
+    assert_eq!(tree_height(600., 57., 100, 0., 100.), 135.);
 }
 
 /// mouseTarget.ts: the caret goes to the nearer edge of the character under the mouse, a tab's middle included.
