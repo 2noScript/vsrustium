@@ -434,6 +434,22 @@ fn a_dropped_composite_takes_the_drop_index_and_reorders_its_own_bar(cx: &mut Te
     assert_eq!(restarted.read_with(window_cx, |workbench, _| workbench.activity_bar_containers()[0].0), SCM_CONTAINER);
 }
 
+/// A browser fires no mouse events during a drag and drop, so the item under the pointer shows no hover after the
+/// drop until the pointer moves.
+#[gpui::test]
+fn a_composite_drop_leaves_no_hover_under_the_pointer(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    workbench.update(cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let output = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("panel-composite-bar", crate::workbench::output_view::OUTPUT_VIEW_ID, cx));
+    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    drag(item, output.center(), cx);
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)), None);
+}
+
 /// An activity item drags as the browser's image of its element: its icon, not its title.
 #[gpui::test]
 fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
