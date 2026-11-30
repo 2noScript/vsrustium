@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton, MouseDownEvent, PromptLevel, Rgba, Stateful,
+    AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton, MouseDownEvent, Rgba, Stateful,
     MouseMoveEvent, MouseUpEvent, StyledText, Subscription, Task, Window, canvas, div, list, point, prelude::*, px, rgb, rgba,
 };
 use serde_json::{Value, json};
@@ -774,10 +774,8 @@ impl Workbench {
     fn edit_keybindings_file(&mut self, entry: &Entry, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.write_keybindings_file(entry, change, cx) {
             self.keybindings_editor.reveal_command = None;
-            if !self.skip_dialogs {
-                drop(window.prompt(PromptLevel::Critical, &error, None, &["OK"], cx));
-            }
-            return;
+            self.notify_error(error);
+            return cx.notify();
         }
         self.keybindings_changed(window, cx);
     }
