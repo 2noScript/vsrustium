@@ -470,13 +470,48 @@ fn a_moved_container_tab_shows_its_progress_badge(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
-    let (_, cx) = open(profile, cx);
+    let (workbench, cx) = open(profile, cx);
     cx.update(|window, cx| drop(window.draw(cx)));
-    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    let item = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
     cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.update(|window, cx| drop(window.draw(cx)));
     assert_eq!(cx.debug_bounds("dragged-composite-icon").map(|bounds| bounds.size), Some(gpui::size(gpui::px(36.), gpui::px(36.))));
+    let icon = workbench.read_with(cx, |workbench, _| workbench.codicon_svg("explorer-view-icon"));
+    assert!(Path::new(icon.as_ref()).exists(), "{icon} is the registered icon's codicon");
+}
+
+/// paneCompositePart.ts: with `workbench.activityBar.location` `top`, the side bar's compact composite bar is the
+/// activity bar's `PaneCompositeBar`: its tabs have the item menu and drag, reordering along the bar.
+#[gpui::test]
+fn the_compact_activity_bar_tabs_have_the_item_menu_and_drag(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    let user = dir.join("User");
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        cx.notify();
+    });
+    right_click(SEARCH_CONTAINER, cx);
+    assert_eq!(cx.debug_bounds(SEARCH_CONTAINER).unwrap().size.height, gpui::px(32.), "the compact bar's tab");
+    let (items, _) = context_menu(&workbench, cx);
+    assert!(items.iter().any(|(title, _)| title == "Hide 'Search'"), "{items:?}");
+    workbench.update_in(cx, |workbench, window, cx| workbench.hide_context_menu(window, cx));
+    let focused = cx.update(|window, cx| {
+        window.focus(&workbench.read(cx).action_bar_focus(crate::workbench::side_bar::COMPACT_ACTIVITY_BAR, SEARCH_CONTAINER, cx), cx);
+        workbench.read(cx).focused_part(window, cx)
+    });
+    assert_eq!(focused, Some(crate::workbench::part_navigation::FocusPart::SideBar));
+
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let explorer = cx.debug_bounds(EXPLORER_CONTAINER).unwrap();
+    let search = cx.debug_bounds(SEARCH_CONTAINER).unwrap();
+    drag(search.center(), explorer.left_center() + gpui::point(gpui::px(3.), gpui::px(0.)), cx);
+    let bar: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect());
+    assert_eq!(bar[..2], [SEARCH_CONTAINER, EXPLORER_CONTAINER]);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// extensions.contribution.ts and testing.contribution.ts register their containers without a fixed location: Move

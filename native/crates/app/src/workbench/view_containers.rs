@@ -331,7 +331,7 @@ impl Workbench {
                 ContainerIcon::Codicon(name) => self.codicon_svg(name),
                 ContainerIcon::File(path) => path.to_string_lossy().into_owned().into(),
             };
-            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), id, title, drag_icon, active, cx).relative().children(self.container_activity_badge(id)).cursor_pointer().child(self.action_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
+            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, title, drag_icon, active, cx).relative().children(self.container_activity_badge(id)).cursor_pointer().child(self.action_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
         }
         items
     }

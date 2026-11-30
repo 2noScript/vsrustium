@@ -1,7 +1,7 @@
 //! The side bar card (sidebarPart.ts) and, with `workbench.activityBar.location` `top` or `bottom`, its compact
 //! activity bar (`.header-or-footer` of paneCompositePart.ts).
 
-use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg};
+use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg};
 
 use super::Workbench;
 use super::hover::{HoverOptions, HoverPosition};
@@ -17,6 +17,9 @@ pub(super) const VIEW_CONTAINERS: [(&str, &str, &str, &str, Option<SideBarView>)
     ("run-view-icon", "run-view-icon", "Run and Debug", "workbench.view.debug", Some(SideBarView::Debug)),
     ("extensions-view-icon", "extensions-view-icon", "Extensions", "workbench.view.extensions", Some(SideBarView::Extensions)),
 ];
+
+/// The action bar of the compact composite bar in the side bar's header or footer.
+pub(super) const COMPACT_ACTIVITY_BAR: &str = "compact-activity";
 
 impl Workbench {
     /// `workbench.activityBar.location` is `top` or `bottom`.
@@ -63,9 +66,8 @@ impl Workbench {
             let view = self.compact_activity_view(command);
             let active = view == self.side_bar_view;
             let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
-            self.compact_activity_icon(command, color)
-                .h(px(32.))
-                .id(command)
+            let tab = self.action_bar_item(COMPACT_ACTIVITY_BAR, command, self.compact_activity_icon(command, color).h(px(32.)).id(command), cx);
+            self.activity_composite_item(tab, COMPACT_ACTIVITY_BAR, command, title, self.compact_activity_drag_icon(command), active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
                 .when(active, |tab| tab.bg(self.color("sideBar.background")).when(footer, |tab| tab.rounded_b(px(7.))).when(!footer, |tab| tab.rounded_t(px(7.))))
@@ -75,7 +77,22 @@ impl Workbench {
                     _ => workbench.activity_item_clicked(active, command, event, window, cx),
                 }))
         }).collect();
-        div().h(px(32.)).flex_none().flex().bg(self.tab_strip_background()).children(tabs)
+        self.action_bar(COMPACT_ACTIVITY_BAR, false, div().h(px(32.)).flex_none().flex().bg(self.tab_strip_background()), cx).children(tabs)
+    }
+
+    /// `compact_activity_icon`'s glyph as a drag image.
+    fn compact_activity_drag_icon(&self, container: &'static str) -> SharedString {
+        if let Some((_, icon, ..)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
+            return self.codicon_svg(icon);
+        }
+        match self.compact_activity_view(container) {
+            SideBarView::Testing => self.codicon_svg("beaker"),
+            SideBarView::Contributed(id) => match &self.tree_views.containers.iter().find(|contributed| contributed.id == id).expect("a contributed container").icon {
+                ContainerIcon::Codicon(name) => self.codicon_svg(name),
+                ContainerIcon::File(path) => path.to_string_lossy().into_owned().into(),
+            },
+            _ => self.codicon_svg(self.generated_container_view(container).expect("a container with a view").icon),
+        }
     }
 
     /// The side bar view an `activity_bar_containers` entry opens.

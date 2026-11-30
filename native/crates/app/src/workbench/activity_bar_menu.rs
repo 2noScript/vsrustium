@@ -352,19 +352,20 @@ impl Workbench {
         }))
     }
 
-    /// An activity bar item with its context menu and its drag as a `composite`, which the panel and the secondary
-    /// side bar take.
-    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, id: &'static str, title: &'static str, icon: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// An item of the activity bar, or of the compact one in the side bar, with its context menu and its drag as a
+    /// `composite`, which the panel and the secondary side bar take.
+    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
         let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
-        let item = self.with_composite_menu(item, "activity", id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
-        self.with_composite_drop(item, "activity", id, Part::SideBar, cx)
+        let item = self.with_composite_menu(item, bar, id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
+        self.with_composite_drop(item, bar, id, Part::SideBar, cx)
     }
 
     /// shortcut: the drag image draws the codicon, not a product icon theme's glyph; take `styled_icon`'s lookup when a
     /// product icon theme's drag matters.
     pub(super) fn codicon_svg(&self, name: &str) -> SharedString {
-        crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(name)).to_string_lossy().into_owned().into()
+        let codicon = crate::codicons::icon_ids(name).last().copied().expect("icon_ids starts with the id");
+        crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(codicon)).to_string_lossy().into_owned().into()
     }
 
     /// compositeBarActions.ts `onDrop` on an item: the composite goes before it when the pointer is in the item's first
@@ -374,7 +375,8 @@ impl Workbench {
             cx.stop_propagation();
             let bounds = workbench.drawn_action_bar_item_bounds(bar, id, cx);
             let pointer = window.mouse_position();
-            let before = if part == Part::SideBar { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x };
+            // The activity bar is the one vertical composite bar.
+            let before = if bar == "activity" { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x };
             workbench.drop_composite(dragged.id, part, Some((id, before)), window, cx);
         }))
     }

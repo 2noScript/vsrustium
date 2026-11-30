@@ -46,6 +46,7 @@ impl Workbench {
         let bar = self.focused_action_bar(window);
         match bar {
             Some("activity" | "global-activity") => return Some(FocusPart::ActivityBar),
+            Some(super::side_bar::COMPACT_ACTIVITY_BAR) => return Some(FocusPart::SideBar),
             Some(bar) if super::panel::PANEL_TITLE_BARS.contains(&bar) => return Some(FocusPart::Panel),
             Some(bar) if super::panel::AUXILIARY_BAR_TITLE_BARS.contains(&bar) => return Some(FocusPart::AuxiliaryBar),
             _ => {}
