@@ -19,6 +19,11 @@ pub const TEST_RESULTS_VIEW_ID: &str = "workbench.panel.testResults";
 /// `Testing.ExplorerViewId`, the Test Explorer view in the Testing container.
 pub(super) const TESTING_VIEW: &str = "workbench.view.testing";
 const ROW_HEIGHT: f32 = 22.;
+const VIEW_MODE_KEY: &str = "testing.viewMode";
+const VIEW_SORTING_KEY: &str = "testing.viewSorting";
+const SORT_BY_LOCATION: &str = "location";
+const SORT_BY_STATUS: &str = "status";
+const SORT_BY_DURATION: &str = "duration";
 
 /// The view state of the explorer and the results editor.
 pub struct TestingView {
@@ -200,6 +205,19 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        for (id, key, value) in [
+            ("testing.viewAsList", VIEW_MODE_KEY, "list"),
+            ("testing.viewAsTree", VIEW_MODE_KEY, "true"),
+            ("testing.sortByStatus", VIEW_SORTING_KEY, SORT_BY_STATUS),
+            ("testing.sortByLocation", VIEW_SORTING_KEY, SORT_BY_LOCATION),
+            ("testing.sortByDuration", VIEW_SORTING_KEY, SORT_BY_DURATION),
+        ] {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                workbench.workspace_storage.lock().unwrap().set(key, value.to_owned());
+                cx.notify();
+                Outcome::done()
+            });
+        }
     }
 
     /// The command's tests, else testExplorerActions.ts's "No tests found here" notification.
@@ -323,7 +341,9 @@ impl Workbench {
                     actions = actions.child(self.dropdown_chevron("testing-continuous-run-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_continuous_run_dropdown(anchor, window, cx), cx));
                 }
             }
-            actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
+            // `ShowMostRecentOutputAction`, navigation order `Collapse`, enabled by `testing.hasAnyResults`.
+            actions = actions.child(self.search_action("terminal", "testing.showMostRecentOutput", !self.testing.results.is_empty(), cx));
+            actions = actions.child(self.testing_more_actions(cx));
         }
         let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.testing_view.scroll).track_focus(&self.testing_view.tree_focus).flex().flex_col();
         if !has_tests {
@@ -333,15 +353,122 @@ impl Workbench {
         } else {
             let mut rows = Vec::new();
             let visible = self.testing_filtered_tests().map(|(visible, _)| visible);
-            for id in self.testing_top_level() {
+            for id in self.explorer_children(None) {
                 self.test_rows(&id, 0, visible.as_ref(), &mut rows, window, cx);
             }
             self.reveal_selected_test_row(rows.iter().position(|(id, _)| self.testing_view.selected.as_ref() == Some(id)), rows.len(), window);
             body = body.children(rows.into_iter().map(|(_, row)| row));
         }
         let filter = has_tests.then(|| self.testing_filter_box(window, cx));
-        let body = div().flex_1().min_h_0().flex().flex_col().children(filter).child(body).into_any_element();
-        super::view_panes::ViewPane { id: TESTING_VIEW, title: "Test Explorer".into(), description: None, actions: has_tests.then(|| actions.into_any_element()), draws_more: false, show_actions: false, body }
+        let summary = has_tests.then(|| self.result_summary()).flatten();
+        let body = div().flex_1().min_h_0().flex().flex_col().children(filter).children(summary).child(body).into_any_element();
+        super::view_panes::ViewPane { id: TESTING_VIEW, title: "Test Explorer".into(), description: None, actions: has_tests.then(|| actions.into_any_element()), draws_more: has_tests, show_actions: false, body }
+    }
+
+    /// testingExplorerView.ts `ResultSummaryView` while no result exists: "No test results yet." in its 27px
+    /// container (testing.css `.result-summary-container`).
+    fn result_summary(&self) -> Option<Div> {
+        self.testing.results.is_empty().then(|| div().h(px(27.)).flex_none().px(px(12.)).pb(px(8.)).child("No test results yet."))
+    }
+
+    /// The view title's "...": the `viewAs`, `sortBy` and `displayAction` groups of testExplorerActions.ts.
+    fn testing_more_actions(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let foreground = self.foreground_or("icon.foreground");
+        self.icon("ellipsis", 22., 16., foreground)
+            .id("testing-more")
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_testing_more_menu(event.position, window, cx);
+            }))
+            .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if event.is_keyboard() {
+                    workbench.show_testing_more_menu(event.position(), window, cx);
+                }
+            }))
+            .child(self.hover_target("testing-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::action_item()))
+    }
+
+    pub(super) fn show_testing_more_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = self.testing_more_menu_actions();
+        let actions = self.view_secondary_actions(TESTING_VIEW, actions);
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, gpui::Bounds::new(position, Default::default()), Vec::new(), window, cx);
+    }
+
+    pub(super) fn testing_more_menu_actions(&self) -> Vec<MenuAction> {
+        let list = self.testing_list_mode();
+        let sorting = self.testing_sorting();
+        let command = |id: &str, title: &str, checked: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked, alt: None };
+        vec![
+            command("testing.viewAsList", "View as List", list),
+            command("testing.viewAsTree", "View as Tree", !list),
+            MenuAction::Separator,
+            command("testing.sortByStatus", "Sort by Status", sorting == SORT_BY_STATUS),
+            command("testing.sortByLocation", "Sort by Location", sorting == SORT_BY_LOCATION),
+            command("testing.sortByDuration", "Sort by Duration", sorting == SORT_BY_DURATION),
+            MenuAction::Separator,
+            command("testing.collapseAll", "Collapse All Tests", false),
+            command("testing.clearTestResults", "Clear All Results", false),
+        ]
+    }
+
+    /// constants.ts `TestExplorerViewMode`, stored as testingExplorerView.ts `testing.viewMode` (`list` or `true`).
+    pub(super) fn testing_list_mode(&self) -> bool {
+        self.workspace_storage.lock().unwrap().get(VIEW_MODE_KEY) == Some("list")
+    }
+
+    /// `TestExplorerViewSorting`, stored as `testing.viewSorting`, `location` by default.
+    fn testing_sorting(&self) -> String {
+        self.workspace_storage.lock().unwrap().get(VIEW_SORTING_KEY).unwrap_or(SORT_BY_LOCATION).to_owned()
+    }
+
+    /// The explorer's rows under `parent` (the top level for `None`, without the root of a single controller):
+    /// treeProjection.ts or listProjection.ts, sorted by testingExplorerView.ts `TreeSorter`.
+    pub(super) fn explorer_children(&self, parent: Option<&str>) -> Vec<String> {
+        let collection = &self.testing.collection;
+        let mut children = match (parent, self.testing_list_mode()) {
+            (None, _) if collection.roots.len() > 1 => collection.roots.clone(),
+            (None, false) => self.testing_top_level(),
+            (Some(id), false) => collection.children_of(id).to_vec(),
+            (None, true) => collection.roots.first().map(|root| self.test_leaves(root)).unwrap_or_default(),
+            (Some(id), true) if crate::testing::parent_id(id).is_none() => self.test_leaves(id),
+            (Some(_), true) => Vec::new(),
+        };
+        match self.testing_sorting().as_str() {
+            SORT_BY_STATUS => children.sort_by_key(|id| std::cmp::Reverse(self.testing.state_of(id).unwrap_or_default().priority())),
+            SORT_BY_DURATION => children.sort_by(|a, b| self.test_duration(b).unwrap_or(0.).total_cmp(&self.test_duration(a).unwrap_or(0.))),
+            _ => {}
+        }
+        children
+    }
+
+    /// listProjection.ts: the tests under the root without children, in location order.
+    fn test_leaves(&self, root: &str) -> Vec<String> {
+        let collection = &self.testing.collection;
+        let mut leaves = Vec::new();
+        let mut stack: Vec<&String> = collection.children_of(root).iter().rev().collect();
+        while let Some(id) = stack.pop() {
+            match collection.children_of(id) {
+                [] => leaves.push(id.clone()),
+                children => stack.extend(children.iter().rev()),
+            }
+        }
+        leaves.sort_by(|a, b| crate::testing::compare_tests(&collection.items[a], &collection.items[b]));
+        leaves
+    }
+
+    /// getComputedState.ts `getComputedDuration`: the test's own duration, else the sum of its children's.
+    fn test_duration(&self, id: &str) -> Option<f64> {
+        let own = self.testing.results.iter().find(|result| result.items.contains_key(id)).and_then(|result| result.items[id].own_duration);
+        if own.is_some() {
+            return own;
+        }
+        let durations: Vec<f64> = self.testing.collection.children_of(id).iter().filter_map(|child| self.test_duration(child)).collect();
+        (!durations.is_empty()).then(|| durations.iter().sum())
     }
 
     fn testing_button(&self, label: &str, command: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -368,10 +495,14 @@ impl Workbench {
             return;
         }
         let Some(item) = self.testing.collection.items.get(id) else { return };
-        let children = self.testing.collection.children_of(id);
-        let expandable = item.expand != ExpandState::NotExpandable || !children.is_empty();
-        // index.ts: the top level starts expanded, deeper rows collapsed.
-        let expanded = expandable && !self.testing_view.collapsed.contains(id) && (depth == 0 || self.testing_view.expanded.contains(id));
+        let list_mode = self.testing_list_mode();
+        let children = self.explorer_children(Some(id));
+        let is_root = crate::testing::parent_id(id).is_none();
+        let expandable = match list_mode {
+            true => is_root,
+            false => item.expand != ExpandState::NotExpandable || !children.is_empty(),
+        };
+        let expanded = expandable && self.test_row_expanded(id);
         let state = self.testing.state_of(id).unwrap_or_default();
         let (icon, color) = state_icon(state);
         // icons.ts: `.computed-state.retired` takes the state's retired color; Running has none.
@@ -420,8 +551,13 @@ impl Workbench {
             })
             .child(self.icon(icon, 22., 16., icon_color))
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.label().to_owned()));
-        if let Some(description) = item.item["description"].as_str() {
-            row = row.child(div().ml(px(6.)).text_size(px(12.)).opacity(0.7).whitespace_nowrap().child(description.to_owned()));
+        // listProjection.ts `ListTestItemElement.description`: the labels between the root and the test.
+        let description = match list_mode && !is_root {
+            true => Some(self.test_ancestor_labels(id)).filter(|labels| !labels.is_empty()),
+            false => item.item["description"].as_str().map(str::to_owned),
+        };
+        if let Some(description) = description {
+            row = row.child(div().ml(px(6.)).text_size(px(12.)).opacity(0.7).whitespace_nowrap().child(description));
         }
         // testing.css `.test-is-hidden`: dimmed, with `testing-hidden` beside it unless the row is hovered.
         if self.testing.excluded.iter().any(|excluded| excluded == id) {
@@ -460,10 +596,27 @@ impl Workbench {
         }));
         rows.push((id.to_owned(), row.into_any_element()));
         if expanded {
-            for child in children {
+            for child in &children {
                 self.test_rows(child, depth + 1, visible, rows, window, cx);
             }
         }
+    }
+
+    /// index.ts `getChildrenForParent`: a controller root starts expanded, deeper tests collapsed.
+    pub(super) fn test_row_expanded(&self, id: &str) -> bool {
+        !self.testing_view.collapsed.contains(id) && (crate::testing::parent_id(id).is_none() || self.testing_view.expanded.contains(id))
+    }
+
+    /// display.ts `flatTestItemDelimiter` between the labels of the test's ancestors below its root.
+    pub(super) fn test_ancestor_labels(&self, id: &str) -> String {
+        let mut labels = Vec::new();
+        let mut parent = crate::testing::parent_id(id);
+        while let Some(ancestor) = parent.filter(|ancestor| crate::testing::parent_id(ancestor).is_some()) {
+            labels.push(self.testing.collection.items[ancestor].label());
+            parent = crate::testing::parent_id(ancestor);
+        }
+        labels.reverse();
+        labels.join(" \u{203a} ")
     }
 
     /// testingExplorerView.ts `revealById`: `reveal(focusTarget, 0.5)` once the tree has painted with the row.
@@ -630,3 +783,6 @@ impl Workbench {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

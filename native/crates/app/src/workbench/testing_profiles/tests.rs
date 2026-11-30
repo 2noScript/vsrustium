@@ -46,7 +46,7 @@ fn the_run_group_chevron_keeps_the_view_title_actions_in_the_side_bar(cx: &mut T
     cx.run_until_parked();
     let title = cx.debug_bounds("side-bar-title-label").expect("the side bar title draws");
     let side_bar_right = cx.debug_bounds("testing-tree").expect("the tree draws").right();
-    for selector in ["codicon-run-all", "codicon-chevron-down", "codicon-debug-alt-small", "codicon-collapse-all"] {
+    for selector in ["codicon-run-all", "codicon-chevron-down", "codicon-debug-alt-small", "codicon-terminal", "codicon-ellipsis"] {
         let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
         assert!(bounds.origin.y < title.bottom() && bounds.right() < side_bar_right, "{selector} at {bounds:?}, title {title:?}");
     }

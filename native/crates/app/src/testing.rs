@@ -134,7 +134,7 @@ impl TestItem {
 
 /// testingExplorerView.ts `TreeSorter` by location: tests in one file with ranges by start line, then by sortText or
 /// label, except that two of them at one location without sortText keep the extension's order (#163449).
-fn compare_tests(a: &TestItem, b: &TestItem) -> Ordering {
+pub(crate) fn compare_tests(a: &TestItem, b: &TestItem) -> Ordering {
     let (uri_a, uri_b) = (&a.item["uri"], &b.item["uri"]);
     let in_same_location = !uri_a.is_null() && uri_a == uri_b && !a.item["range"].is_null() && !b.item["range"].is_null();
     if in_same_location && a.start_line() != b.start_line() {
