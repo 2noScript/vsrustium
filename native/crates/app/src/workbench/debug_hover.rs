@@ -1,6 +1,7 @@
 //! debugHover.ts and the hover handling of debugEditorContribution.ts: while a session is stopped, the value of the
 //! expression under the mouse in the focused frame's file takes the place of the editor hover; Alt switches back.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -13,11 +14,12 @@ use gpui::{
     canvas, deferred, div, point, prelude::*, px, rgba,
 };
 use regex::Regex;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::content_hover::{Anchor, HoverSource, MouseTarget, anchor_at};
 use super::debug_service::{answer, evaluate_lazy, on_workbench};
+use super::debug_visualizers::RowKey;
 use super::explorer_find::{TreeFindLook, label_matches};
 use super::find_widget::HISTORY_LIMIT;
 use super::input_box_view::{InputId, InputView};
@@ -146,10 +148,28 @@ struct TreeRow<'a> {
     key: String,
     depth: usize,
     parent_reference: i64,
-    variable: &'a Variable,
+    /// A visualized item's label and description stand in for its name and value.
+    variable: Cow<'a, Variable>,
+    source: RowSource,
+    children: HoverChildren,
     expanded: bool,
     /// The find pattern's matched chars in the name.
     highlights: Vec<Range<usize>>,
+}
+
+/// The tree element a row draws: a `Variable`, or a `VisualizedExpression` whose `original` (only the visualized
+/// variable, not the tree's children) shows Remove Visualizer.
+enum RowSource {
+    Variable,
+    Visualized { original: Option<RowKey> },
+}
+
+/// Where an expanded row's children come from.
+#[derive(Clone)]
+enum HoverChildren {
+    None,
+    Variables(i64),
+    Visualized(String, i64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -552,11 +572,37 @@ impl Workbench {
                 continue;
             }
             let key = format!("{parent}/{}", variable.name);
+            let original: RowKey = (session.to_owned(), reference, variable.name.clone());
+            if let Some(visualized) = self.debug.visualizers.visualized.get(&original) {
+                self.collect_visualized_hover_rows(&visualized.tree_id, &visualized.item, Some(original), key, depth, rows);
+                continue;
+            }
             let expanded = variable.has_children() && self.debug_hover.expanded.contains(&key);
-            rows.push(TreeRow { key: key.clone(), depth, parent_reference: reference, variable, expanded, highlights: highlights.unwrap_or_default() });
+            let children = if variable.has_children() { HoverChildren::Variables(variable.variables_reference) } else { HoverChildren::None };
+            let row = TreeRow { key: key.clone(), depth, parent_reference: reference, variable: Cow::Borrowed(variable), source: RowSource::Variable, children, expanded, highlights: highlights.unwrap_or_default() };
+            rows.push(row);
             if expanded {
                 self.collect_debug_hover_rows(session, variable.variables_reference, &key, depth + 1, query, rows);
             }
+        }
+    }
+
+    /// debugHover.ts registers `VisualizedVariableRenderer`: a visualized row, then its expanded tree children.
+    fn collect_visualized_hover_rows<'a>(&'a self, tree_id: &str, item: &Value, original: Option<RowKey>, key: String, depth: usize, rows: &mut Vec<TreeRow<'a>>) {
+        let item_id = item["id"].as_i64().unwrap_or_default();
+        // DebugTreeItemCollapsibleState.None
+        let expandable = item["collapsibleState"].as_u64().unwrap_or_default() != 0;
+        let expanded = expandable && self.debug_hover.expanded.contains(&key);
+        let variable = Variable { name: item["label"].as_str().unwrap_or_default().to_owned(), value: item["description"].as_str().unwrap_or_default().to_owned(), ..Variable::default() };
+        let children = if expandable { HoverChildren::Visualized(tree_id.to_owned(), item_id) } else { HoverChildren::None };
+        rows.push(TreeRow { key: key.clone(), depth, parent_reference: 0, variable: Cow::Owned(variable), source: RowSource::Visualized { original }, children, expanded, highlights: Vec::new() });
+        if !expanded {
+            return;
+        }
+        let Some(children) = self.debug.visualizers.tree_children.get(&(tree_id.to_owned(), item_id)) else { return };
+        for child in children {
+            let child_key = format!("{key}/{}", child["id"].as_i64().unwrap_or_default());
+            self.collect_visualized_hover_rows(tree_id, child, None, child_key, depth + 1, rows);
         }
     }
 
@@ -692,39 +738,48 @@ impl Workbench {
 
     /// A `VariablesRenderer` row; a click toggles an expandable one without focusing the tree (`mouseSupport: false`).
     fn debug_hover_row(&self, row: TreeRow<'_>, session: &str, tree_focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let expandable = row.variable.has_children();
+        let expandable = !matches!(row.children, HoverChildren::None);
         let foreground = self.foreground_or("icon.foreground");
         // tree.css `.monaco-tl-twistie`: 16px wide, `padding-right: 6px`, the chevron moved 3px right.
         let twistie = div().id("twistie").w(px(22.)).pl(px(3.)).pr(px(3.)).flex_none().when(expandable, |twistie| {
             twistie.child(self.icon(if row.expanded { "chevron-down" } else { "chevron-right" }, 16., 16., foreground))
         });
-        let (key, session_id, reference, expanded) = (row.key.clone(), session.to_owned(), row.variable.variables_reference, row.expanded);
+        let (key, session_id, children, expanded) = (row.key.clone(), session.to_owned(), row.children.clone(), row.expanded);
         // abstractTree.ts `onViewPointer`: a twistie click only toggles, a row click toggles and then focuses and selects.
         let twistie = twistie.when(expandable, |twistie| {
-            let (key, session_id) = (key.clone(), session_id.clone());
+            let (key, session_id, children) = (key.clone(), session_id.clone(), children.clone());
             twistie.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.toggle_debug_hover_row(&key, &session_id, reference, !expanded, event.modifiers().alt, window, cx);
+                workbench.toggle_debug_hover_row(&key, &session_id, &children, !expanded, event.modifiers().alt, window, cx);
             }))
         });
         // abstractTree.ts `TreeRenderer.DefaultIndent` (8px) plus `workbench.tree.indent` per level.
         let indent = 8. + INDENT * row.depth as f32;
-        let lazy_button = row.variable.is_lazy().then(|| self.lazy_button(session, row.parent_reference, row.variable, &row.key, cx));
-        let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(self.expression_label(row.variable, &row.highlights, lazy_button).font_family(super::debug_view::EXPRESSION_FONT).text_size(px(super::debug_view::EXPRESSION_FONT_SIZE)));
+        let lazy_button = row.variable.is_lazy().then(|| self.lazy_button(session, row.parent_reference, &row.variable, &row.key, cx));
+        let focused = self.debug_hover.focused.as_ref() == Some(&row.key);
+        let group = gpui::SharedString::from(row.key.clone());
+        let actions = match &row.source {
+            RowSource::Variable => self.visualizer_actions(&(session.to_owned(), row.parent_reference, row.variable.name.clone()), &group, focused, cx),
+            RowSource::Visualized { original: Some(original) } => Some(self.remove_visualizer_action(&row.key, original.clone(), &group, focused, cx)),
+            RowSource::Visualized { original: None } => None,
+        };
+        let label = self.expression_label(&row.variable, &row.highlights, lazy_button).font_family(super::debug_view::EXPRESSION_FONT).text_size(px(super::debug_view::EXPRESSION_FONT_SIZE));
+        let mut element = div().id(group.clone()).group(group).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(label).children(actions);
         element = element.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
             if expandable {
-                workbench.toggle_debug_hover_row(&key, &session_id, reference, !expanded, event.modifiers().alt, window, cx);
+                workbench.toggle_debug_hover_row(&key, &session_id, &children, !expanded, event.modifiers().alt, window, cx);
             }
             workbench.debug_hover.focused = Some(key.clone());
             workbench.debug_hover.selected = Some(key.clone());
             cx.notify();
         }));
-        let (menu_session, parent_reference, variable) = (session.to_owned(), row.parent_reference, row.variable.clone());
-        element = element.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-            let row = VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, session: menu_session.clone(), parent_reference, variable: variable.clone() };
-            workbench.show_variable_menu(row, Bounds::new(event.position, Default::default()), window, cx);
-        }));
-        let focused = self.debug_hover.focused.as_ref() == Some(&row.key);
+        if let RowSource::Variable = row.source {
+            let (menu_session, parent_reference, variable) = (session.to_owned(), row.parent_reference, row.variable.clone().into_owned());
+            element = element.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                let row = VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, session: menu_session.clone(), parent_reference, variable: variable.clone() };
+                workbench.show_variable_menu(row, Bounds::new(event.position, Default::default()), window, cx);
+            }));
+        }
         let selected = self.debug_hover.selected.as_ref() == Some(&row.key);
         // debugHover.css takes the hover background off the rows.
         if focused || selected {
@@ -736,11 +791,11 @@ impl Workbench {
     /// abstractTree.ts `TreeMouseController.onViewPointer` on an expandable row: it takes the focus and toggles, with
     /// Alt recursively.
     #[allow(clippy::too_many_arguments, reason = "the row and the click")]
-    fn toggle_debug_hover_row(&mut self, key: &str, session: &str, reference: i64, expand: bool, recursive: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_debug_hover_row(&mut self, key: &str, session: &str, children: &HoverChildren, expand: bool, recursive: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.debug_hover.focused = Some(key.to_owned());
-        self.set_debug_hover_row_expanded(key, session, reference, expand, window, cx);
-        if recursive {
-            self.set_debug_hover_descendants_expanded(key, session, reference, expand);
+        self.set_debug_hover_row_expanded(key, session, children, expand, window, cx);
+        if let (true, HoverChildren::Variables(reference)) = (recursive, children) {
+            self.set_debug_hover_descendants_expanded(key, session, *reference, expand);
         }
     }
 
@@ -748,9 +803,9 @@ impl Workbench {
         let Some(shown) = self.focused_debug_hover_tree(window) else { return };
         let session = shown.session_id.clone();
         let Some(focused) = self.debug_hover.focused.clone() else { return };
-        let Some((reference, expanded)) = self.debug_hover_tree_rows(shown).iter().find(|row| row.key == focused).map(|row| (row.variable.variables_reference, row.expanded)) else { return };
-        if reference > 0 {
-            self.toggle_debug_hover_row(&focused, &session, reference, !expanded, true, window, cx);
+        let Some((children, expanded)) = self.debug_hover_tree_rows(shown).iter().find(|row| row.key == focused).map(|row| (row.children.clone(), row.expanded)) else { return };
+        if !matches!(children, HoverChildren::None) {
+            self.toggle_debug_hover_row(&focused, &session, &children, !expanded, true, window, cx);
         }
     }
 
@@ -773,11 +828,15 @@ impl Workbench {
         }
     }
 
-    fn set_debug_hover_row_expanded(&mut self, key: &str, session: &str, reference: i64, expand: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_debug_hover_row_expanded(&mut self, key: &str, session: &str, children: &HoverChildren, expand: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !expand {
             self.debug_hover.expanded.remove(key);
         } else if self.debug_hover.expanded.insert(key.to_owned()) {
-            self.fetch_children(session, reference, window, cx);
+            match children {
+                HoverChildren::Variables(reference) => self.fetch_children(session, *reference, window, cx),
+                HoverChildren::Visualized(tree_id, item_id) => self.fetch_visualized_children(tree_id, *item_id, window, cx),
+                HoverChildren::None => {}
+            }
         }
         cx.notify();
     }
@@ -787,7 +846,7 @@ impl Workbench {
     pub(super) fn debug_hover_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(shown) = self.focused_debug_hover_tree(window) else { return false };
         let session = shown.session_id.clone();
-        let rows: Vec<(String, usize, i64, bool)> = self.debug_hover_tree_rows(shown).iter().map(|row| (row.key.clone(), row.depth, row.variable.variables_reference, row.expanded)).collect();
+        let rows: Vec<(String, usize, HoverChildren, bool)> = self.debug_hover_tree_rows(shown).iter().map(|row| (row.key.clone(), row.depth, row.children.clone(), row.expanded)).collect();
         if rows.is_empty() {
             return true;
         }
@@ -811,13 +870,12 @@ impl Workbench {
             }
             "list.expand" | "list.collapse" | "list.toggleExpand" => {
                 let Some(index) = focus else { return true };
-                let (key, depth, reference, expanded) = &rows[index];
-                // Variable::has_children.
-                let expandable = *reference > 0;
+                let (key, depth, children, expanded) = &rows[index];
+                let expandable = !matches!(children, HoverChildren::None);
                 match id {
-                    "list.toggleExpand" if expandable => self.set_debug_hover_row_expanded(key, &session, *reference, !expanded, window, cx),
-                    "list.expand" if expandable && !expanded => self.set_debug_hover_row_expanded(key, &session, *reference, true, window, cx),
-                    "list.collapse" if *expanded => self.set_debug_hover_row_expanded(key, &session, *reference, false, window, cx),
+                    "list.toggleExpand" if expandable => self.set_debug_hover_row_expanded(key, &session, children, !expanded, window, cx),
+                    "list.expand" if expandable && !expanded => self.set_debug_hover_row_expanded(key, &session, children, true, window, cx),
+                    "list.collapse" if *expanded => self.set_debug_hover_row_expanded(key, &session, children, false, window, cx),
                     "list.expand" if rows.get(index + 1).is_some_and(|child| child.1 > *depth) => self.focus_debug_hover_row(&rows[index + 1].0, index + 1, list, cx),
                     "list.collapse" => {
                         if let Some(parent) = rows[..index].iter().rposition(|parent| parent.1 < *depth) {
@@ -892,7 +950,7 @@ impl Workbench {
         let rows = self.debug_hover_tree_rows(shown);
         let Some(index) = self.debug_hover.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.key == *focused)) else { return };
         let row = &rows[index];
-        let expandable = row.variable.has_children();
+        let expandable = !matches!(row.children, HoverChildren::None);
         context.insert("treeElementCanCollapse".into(), json!(expandable && row.expanded));
         context.insert("treeElementCanExpand".into(), json!(expandable && !row.expanded));
         context.insert("treeElementHasChild".into(), json!(rows.get(index + 1).is_some_and(|child| child.depth > row.depth)));

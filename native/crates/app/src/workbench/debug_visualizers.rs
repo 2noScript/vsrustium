@@ -205,7 +205,7 @@ impl Workbench {
     }
 
     /// variablesView.ts `useVisualizer`: a command visualizer runs, a tree visualizer replaces the row.
-    fn use_visualizer(&mut self, row: RowKey, visualizer: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn use_visualizer(&mut self, row: RowKey, visualizer: Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = visualizer["id"].clone();
         let resolve = visualizer["visualization"].is_null().then(|| self.host.call("ExtHostDebugService", "$resolveDebugVisualizer", vec![id.clone()]));
         cx.spawn_in(window, async move |this, cx| {
@@ -285,6 +285,16 @@ impl Workbench {
         Some(self.row_action_bar(group, focused).child(button).into_any_element())
     }
 
+    /// `VisualizedVariableRenderer.renderActionBar` on a visualized variable.
+    pub(super) fn remove_visualizer_action(&self, key: &str, original: RowKey, group: &gpui::SharedString, focused: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let foreground = self.foreground_or("icon.foreground");
+        let button = self.visualizer_button(&format!("{key}/remove-viz"), Some("eye".into()), "Remove Visualizer".into(), foreground).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            workbench.remove_visualizer(&original, cx);
+        }));
+        self.row_action_bar(group, focused).child(button).into_any_element()
+    }
+
     fn visualizer_button(&self, id: &str, icon: Option<String>, title: String, foreground: Rgba) -> gpui::Stateful<gpui::Div> {
         let label = match icon {
             Some(icon) => self.icon(&icon, 20., 16., foreground),
@@ -340,12 +350,7 @@ impl Workbench {
                     .child(div().ml(px(6.)).text_color(value_color).overflow_hidden().text_ellipsis().child(description.to_owned())),
             );
         if let Some(original) = original.cloned() {
-            let foreground = self.foreground_or("icon.foreground");
-            let button = self.visualizer_button(&format!("{key}/remove-viz"), Some("eye".into()), "Remove Visualizer".into(), foreground).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                workbench.remove_visualizer(&original, cx);
-            }));
-            row = row.child(self.row_action_bar(&group, focused).child(button));
+            row = row.child(self.remove_visualizer_action(&key, original, &group, focused, cx));
         }
         let can_edit = item["canEdit"] == true;
         let (row_key, tree) = (key.clone(), tree_id.to_owned());
@@ -384,7 +389,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn fetch_visualized_children(&mut self, tree_id: &str, item_id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn fetch_visualized_children(&mut self, tree_id: &str, item_id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.debug.visualizers.trees.contains_key(tree_id) {
             return;
         }
@@ -570,6 +575,25 @@ mod tests {
         respond(&workbench, cx, &request, true, json!({ "variables": [{ "name": "x", "value": "4", "variablesReference": 0 }] }));
         let calls = answer_calls(&host, cx, tree_answer);
         assert!(!methods(&calls).contains(&"$getVisualizerTreeItem"), "a removed visualizer is no longer preferred");
+    }
+
+    /// watchExpressionsView.ts registers `VisualizedVariableRenderer`: a watch expression's visualized child draws
+    /// its tree's item and children.
+    #[gpui::test]
+    fn a_watch_expressions_visualized_child_draws_its_tree(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = visualizer_session(cx);
+        answer_calls(&host, cx, tree_answer);
+        workbench.update_in(cx, |workbench, window, cx| workbench.use_visualizer(("s".into(), 4, "x".into()), tree_visualizer(), window, cx));
+        answer_calls(&host, cx, tree_answer);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.show_debug_view(cx);
+            workbench.debug.model.watch_expressions.push(crate::debug::WatchExpression { id: "w".into(), name: "obj".into() });
+            workbench.debug.watch_values.insert("w".into(), Variable { name: "obj".into(), value: "Object".into(), variables_reference: 4, ..Variable::default() });
+            workbench.debug_view.expanded.insert("watch/w".into());
+            workbench.toggle_visualized_row("watch/w/x", false, TREE, 7, window, cx);
+        });
+        answer_calls(&host, cx, tree_answer);
+        assert!(cx.debug_bounds("watch/w/x/8").is_some(), "the tree's child row draws under the watch expression");
     }
 
     /// `VisualizedVariableRenderer.getInputBoxOptions`: an item that `canEdit` opens with its description, and the

@@ -291,7 +291,7 @@ fn alt_click_toggles_the_loaded_subtree(cx: &mut TestAppContext) {
     respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
     respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "alpha", "value": "Object", "variablesReference": 8 }] }))], cx);
     let toggle = |key: &str, reference: i64, expand: bool, alt: bool, cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row(key, "s", reference, expand, alt, window, cx));
+        workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row(key, "s", &HoverChildren::Variables(reference), expand, alt, window, cx));
         cx.run_until_parked();
     };
     toggle("hover/alpha", 8, true, false, cx);
@@ -370,10 +370,10 @@ fn the_find_widget_filters_the_hover_tree(cx: &mut TestAppContext) {
     respond(&workbench, &host, &[("evaluate", json!({ "result": "Object", "variablesReference": 7 }))], cx);
     let children = json!({ "variables": [{ "name": "alpha", "value": "Object", "variablesReference": 8 }, { "name": "beta", "value": "2" }, { "name": "gamma", "value": "3" }] });
     respond(&workbench, &host, &[("variables", children)], cx);
-    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row("hover/alpha", "s", 8, true, false, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row("hover/alpha", "s", &HoverChildren::Variables(8), true, false, window, cx));
     cx.run_until_parked();
     respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "bet", "value": "1" }] }))], cx);
-    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row("hover/alpha", "s", 8, false, false, window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_debug_hover_row("hover/alpha", "s", &HoverChildren::Variables(8), false, false, window, cx));
     workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.parent().unwrap().join("keybindings.json")));
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_hover_focus, cx));
     let rows = |cx: &mut VisualTestContext| {
@@ -431,6 +431,75 @@ fn a_lazy_row_takes_its_value_from_the_eye_button(cx: &mut TestAppContext) {
     let requests = respond(&workbench, &host, &[], cx);
     assert_eq!(requests[0]["arguments"]["variablesReference"], 9, "the evaluated row expands");
     assert!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.expanded.contains("hover/size")));
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// debugHover.ts registers `VisualizedVariableRenderer`: a hover child offers its visualizers, a used tree
+/// visualizer replaces the row with its item, which expands into `$getVisualizerTreeItemChildren`.
+#[gpui::test]
+fn a_visualized_child_shows_its_tree_in_the_hover(cx: &mut TestAppContext) {
+    let file = temp_file("viz", "function f(obj) {\n  return obj;\n}\n");
+    let (workbench, host, cx) = workbench(cx, &file, json!({ "supportsEvaluateForHovers": true }));
+    let tree = "port.viz\0tree";
+    workbench.update_in(cx, |workbench, window, cx| {
+        let description = json!({ "contributes": { "debugVisualizers": [{ "id": "v", "when": "variableName == 'x'" }] } });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.viz".into(), location: "/viz".into(), description });
+        for (method, args) in [("$registerDebugVisualizer", vec![json!("port.viz"), json!("v")]), ("$registerDebugVisualizerTree", vec![json!(tree), json!(false)])] {
+            drop(workbench.handle_debug_request(ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: method.into(), args }, window, cx));
+        }
+        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(Position::new(1, 10))]);
+        drop(workbench.execute_command("editor.debug.action.showDebugHover", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    let visualizers = json!([{ "id": 1, "name": "Tree", "visualization": { "type": 1, "id": tree } }, { "id": 2, "name": "Other" }]);
+    let answer = |method: &str| match method {
+        "$provideDebugVisualizers" => visualizers.clone(),
+        "$getVisualizerTreeItem" => json!({ "id": 7, "label": "x", "description": "tree", "collapsibleState": 1 }),
+        "$getVisualizerTreeItemChildren" => json!([{ "id": 8, "label": "child", "description": "c", "collapsibleState": 0 }]),
+        _ => Value::Null,
+    };
+    let drain = |bodies: &[(&str, Value)], cx: &mut VisualTestContext| loop {
+        cx.run_until_parked();
+        let messages: Vec<HostMessage> = host.try_iter().collect();
+        if messages.is_empty() {
+            return;
+        }
+        for message in messages {
+            if message.method == "$sendDAMessage" {
+                let request = &message.args[1];
+                let Some((_, body)) = bodies.iter().find(|(command, _)| request["command"] == *command) else { continue };
+                let response = json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": true, "command": request["command"], "body": body });
+                let accept = ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), response] };
+                workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept, window, cx)));
+            } else if let Some(reply) = message.reply {
+                let _ = reply.send(Ok(answer(message.method)));
+            }
+        }
+    };
+    let children = json!({ "variables": [{ "name": "x", "value": "1" }, { "name": "y", "value": "2" }] });
+    drain(&[("evaluate", json!({ "result": "Object", "variablesReference": 7 })), ("variables", children)], cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.debug_hover.focused = Some("hover/x".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("visualize-variable").is_some(), "the focused x shows its two visualizers behind Visualize Variable...");
+
+    let rows = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let shown = workbench.debug_hover.shown.as_ref().unwrap();
+            workbench.debug_hover_tree_rows(shown).iter().map(|row| format!("{} {}: {}", row.key, row.variable.name, row.variable.value)).collect::<Vec<_>>()
+        })
+    };
+    workbench.update_in(cx, |workbench, window, cx| workbench.use_visualizer(("s".into(), 7, "x".into()), visualizers[0].clone(), window, cx));
+    drain(&[], cx);
+    assert_eq!(rows(cx), ["hover/x x: tree", "hover/y y: 2"]);
+
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_hover_focus, cx));
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.parent().unwrap().join("keybindings.json")));
+    cx.simulate_keystrokes("right");
+    drain(&[], cx);
+    assert_eq!(rows(cx), ["hover/x x: tree", "hover/x/8 child: c", "hover/y y: 2"]);
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
