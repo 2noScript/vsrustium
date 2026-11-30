@@ -2,7 +2,7 @@
 //! the order `SaveParticipantsContribution` registers them; the selections stay as they were before the save.
 
 use super::edit::EditReason;
-use super::indentation::trim_trailing_whitespace_edits;
+use super::indentation::{in_string_or_untokenized, trim_trailing_whitespace_edits};
 use super::{ContentChanged, OpenEditor, Position};
 
 /// The `files.*` settings of the model's language and resource that turn each participant on.
@@ -36,10 +36,7 @@ impl OpenEditor {
     fn trim_trailing_whitespace_on_save(&mut self, trim_in_regex_and_strings: bool, spared_cursors: &[Position]) -> Option<ContentChanged> {
         let document = self.document();
         let (lines, tokens) = (&document.lines, &document.tokens);
-        let keep = |line: usize, offset: usize| {
-            use textmate::StandardTokenType::{RegEx, String};
-            !trim_in_regex_and_strings && matches!(tokens.token_type_at(lines, line, offset), String | RegEx)
-        };
+        let keep = |line: usize, offset: usize| !trim_in_regex_and_strings && in_string_or_untokenized(tokens, lines, line, offset);
         let edits = trim_trailing_whitespace_edits(lines, spared_cursors, keep).into_iter().map(|(start, end, text)| (start, end, text, false)).collect();
         drop(document);
         self.execute_edits(edits, Some(self.selections.clone()), EditReason::Unknown("trimTrailingWhitespace"))

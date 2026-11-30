@@ -261,18 +261,50 @@ impl Tokenization {
     pub fn language_at(&self, lines: &[String], index: usize, offset: usize) -> Option<std::rc::Rc<str>> {
         self.grammar.as_ref()?;
         self.tokenize_to(lines, index);
+        self.stored_language_at(index, offset)
+    }
+
+    /// `tokenizeIfCheap` then `getLanguageIdAtPosition`: a line past the cheap one is read with the tokens it has.
+    pub fn language_at_if_cheap(&self, lines: &[String], index: usize, offset: usize) -> Option<std::rc::Rc<str>> {
+        self.grammar.as_ref()?;
+        if self.is_cheap_to_tokenize(lines, index) {
+            self.tokenize_to(lines, index);
+        }
+        self.stored_language_at(index, offset)
+    }
+
+    fn stored_language_at(&self, index: usize, offset: usize) -> Option<std::rc::Rc<str>> {
         let tokenized = self.lines.borrow();
         let tokens = &tokenized.tokens[index];
         tokens.iter().find(|token| token.end > offset).or(tokens.last()).and_then(|token| token.scopes.language.clone())
     }
 
+    /// textModelTokens.ts `hasAccurateTokensForLine`: line `index` is before the first one with an untrusted end state.
+    pub fn has_accurate_tokens_for_line(&self, lines: &[String], index: usize) -> bool {
+        self.first_untrusted_line(lines).is_none_or(|first_untrusted| index < first_untrusted)
+    }
+
+    /// `getFirstInvalidEndStateLineNumber`: the first line waiting for its tokens, none once every line has them.
+    pub fn first_untrusted_line(&self, lines: &[String]) -> Option<usize> {
+        self.grammar.as_ref()?;
+        self.synced(lines).invalid.min()
+    }
+
     /// `getStandardTokenType` of the token at byte `offset` of line `index` (`findTokenIndexAtOffset`).
     pub fn token_type_at(&self, lines: &[String], index: usize, offset: usize) -> textmate::StandardTokenType {
+        if self.grammar.is_some() {
+            self.tokenize_to(lines, index);
+        }
+        self.stored_token_type_at(lines, index, offset)
+    }
+
+    /// `getLineTokens(...).getStandardTokenType`: the type at byte `offset` from the tokens line `index` has, which a
+    /// line not tokenized yet has none of.
+    pub fn stored_token_type_at(&self, lines: &[String], index: usize, offset: usize) -> textmate::StandardTokenType {
         if self.grammar.is_none() {
             return textmate::StandardTokenType::Other;
         }
-        self.tokenize_to(lines, index);
-        let tokenized = self.lines.borrow();
+        let tokenized = self.synced(lines);
         let tokens = &tokenized.tokens[index];
         tokens.iter().find(|token| token.end > offset).or(tokens.last()).map_or(textmate::StandardTokenType::Other, |token| token.token_type)
     }
@@ -771,6 +803,22 @@ mod tests {
         assert_eq!(tokens.line_tokens(&lines, 2).iter().find(|(_, token_type, _)| *token_type == textmate::StandardTokenType::Comment), None);
     }
 
+    /// `tokenizeIfCheap` tokenizes only the first untrusted line; a line past it is read with the tokens it has and
+    /// keeps no accurate tokens (`hasAccurateTokensForLine`).
+    #[test]
+    fn only_the_first_untrusted_line_is_cheap_to_tokenize() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let lines: Vec<String> = ["let a = 1;", "let b = 2;", "let c = 3;"].map(String::from).into();
+        let tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        tokens.language_at_if_cheap(&lines, 2, 0);
+        assert!(!tokens.has_accurate_tokens_for_line(&lines, 0));
+        tokens.language_at_if_cheap(&lines, 0, 0);
+        assert!(tokens.has_accurate_tokens_for_line(&lines, 0));
+        assert!(!tokens.has_accurate_tokens_for_line(&lines, 1));
+        assert!(Tokenization::new(None).has_accurate_tokens_for_line(&lines, 2));
+    }
+
     /// textModelTokens.ts `tokenizeHeuristically`: lines in view far below the tokenized ones get their tokens from a
     /// state guessed from the less indented lines above, without the lines between; the background tokenizes them again.
     #[test]
@@ -808,8 +856,9 @@ mod tests {
     }
 
     /// Typing latency on a 52k-line TypeScript file (textModel.ts repeated): the median per edit of one typed char
-    /// then the tokens of 60 visible lines and the bracket match, at lines 100, 25000 and 49000; the gate is 16 ms.
-    /// Run in release: `cargo test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture`.
+    /// then the tokens of 60 visible lines, the bracket match, the section headers and the unicode highlights, at lines
+    /// 100, 25000 and 49000; the gate is 16 ms. Also the gates of port/notes.md "Scheduling differences".
+    /// Run in release: `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture`.
     #[test]
     #[ignore]
     fn typing_latency_on_a_large_file() {
@@ -829,13 +878,33 @@ mod tests {
         let mut group = crate::editor::EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
+        let unicode_options = crate::editor::unicode_highlighter::UnicodeHighlighterOptions {
+            non_basic_ascii: false,
+            ambiguous_characters: true,
+            invisible_characters: true,
+            include_comments: false,
+            include_strings: true,
+            allowed_code_points: Vec::new(),
+            allowed_locales: vec!["en".into()],
+        };
         let frame = |editor: &crate::editor::OpenEditor, line: usize, column: usize| {
-            let lines = &editor.document().lines;
-            editor.document().tokens.tokenize_viewport(lines, line.saturating_sub(30), line + 29);
+            let document = editor.document();
+            let lines = &document.lines;
+            document.tokens.tokenize_viewport(lines, line.saturating_sub(30), line + 29);
             for index in line.saturating_sub(30)..(line + 30).min(lines.len()) {
-                editor.document().tokens.highlights(&theme, &languages, lines, index, 4);
+                document.tokens.highlights(&theme, &languages, lines, index, 4);
             }
-            editor.document().tokens.bracket_match(&theme, &languages, lines, (line, column));
+            document.tokens.bracket_match(&theme, &languages, lines, (line, column));
+            // The workbench's section headers (minimap_view.rs `section_headers`) and unicode highlights of each model version.
+            let find = crate::editor::section_headers::FindOptions {
+                region_start: document.folding_markers.as_deref().map(|markers| &markers.start_with_flags),
+                mark_regex: Some(crate::editor::section_headers::MARK_SECTION_HEADER_REGEX),
+                block_comment: document.block_comment.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
+            };
+            for header in crate::editor::section_headers::find_section_headers(lines, &find).iter().filter(|header| header.should_be_in_comments) {
+                document.tokens.stored_token_type_at(lines, header.start.line, 0);
+            }
+            crate::editor::unicode_highlighter::compute_unicode_highlights(lines, 0, &unicode_options);
         };
         let background = |editor: &mut crate::editor::OpenEditor| {
             let mut document = editor.document_mut();
@@ -865,7 +934,37 @@ mod tests {
             eprintln!("line {line}: median {:.2} ms, max {:.2} ms", times[5], times[10]);
             medians.push(times[5]);
         }
+        // bracketSelections.ts yields after `_maxDuration` (30 ms): a scan under it gives upstream's ranges.
+        let mut bracket_scans = Vec::new();
+        for line in [100, 25_010, 49_010] {
+            editor.type_text("x").unwrap();
+            background(editor);
+            let position = crate::editor::Position::new(line, 9);
+            editor.bracket_selection_ranges(&languages, position);
+            let start = Instant::now();
+            editor.bracket_selection_ranges(&languages, position);
+            bracket_scans.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        eprintln!("bracket selection scans {bracket_scans:.2?} ms");
+        // `tokenizeIfCheap` and `hasAccurateTokensForLine`: on a file just opened, trim and comment tokenize no far lines.
+        std::fs::write(&path, &text).unwrap();
+        let document = crate::editor::TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut group = crate::editor::EditorGroup::default();
+        group.open(document, false);
+        let editor = group.active_mut().unwrap();
+        frame(editor, 0, 0);
+        editor.move_to(crate::editor::Position::new(49_000, 0), false);
+        let start = Instant::now();
+        editor.trim_trailing_whitespace(false);
+        let trim = start.elapsed().as_secs_f64() * 1000.;
+        let start = Instant::now();
+        editor.comment_lines(crate::editor::LineCommentKind::Toggle, true, true, &languages);
+        let comment = start.elapsed().as_secs_f64() * 1000.;
+        eprintln!("on a file just opened: trim {trim:.2} ms, comment at line 49000 {comment:.2} ms");
         assert!(medians.iter().all(|&median| median < 16.), "medians {medians:?} ms, the gate is 16 ms");
+        assert!(bracket_scans.iter().all(|&scan| scan < 30.), "bracket selection scans {bracket_scans:?} ms, upstream yields at 30 ms");
+        assert!(trim < 16. && comment < 16., "trim {trim} ms, comment {comment} ms, the gate is 16 ms");
     }
 
     /// Every colorize-tests fixture gives the reference's tokens, scopes and, in each default theme, colors.

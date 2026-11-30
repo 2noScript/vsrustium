@@ -3,6 +3,7 @@
 
 use super::edit::command;
 use super::{ContentChanged, Indentation, OpenEditor, Position, guess_indentation, indent_guides};
+use crate::syntax::Tokenization;
 
 impl OpenEditor {
     /// `model.updateOptions`: the indent guides follow the new sizes.
@@ -38,12 +39,7 @@ impl OpenEditor {
     pub fn trim_trailing_whitespace(&mut self, trim_in_regex_and_strings: bool) -> Option<ContentChanged> {
         let document = self.document();
         let (lines, tokens) = (&document.lines, &document.tokens);
-        let in_string_or_regex = |line: usize, offset: usize| {
-            use textmate::StandardTokenType::{RegEx, String};
-            // shortcut: the line is tokenized when needed, where upstream skips lines without accurate tokens.
-            matches!(tokens.token_type_at(lines, line, offset), String | RegEx)
-        };
-        let edits = trim_trailing_whitespace_edits(lines, &[], |line, offset| !trim_in_regex_and_strings && in_string_or_regex(line, offset));
+        let edits = trim_trailing_whitespace_edits(lines, &[], |line, offset| !trim_in_regex_and_strings && in_string_or_untokenized(tokens, lines, line, offset));
         drop(document);
         self.push_undo_stop();
         let change = self.execute_edits_tracking_primary(edits, command("editor.action.trimTrailingWhitespace"));
@@ -83,6 +79,13 @@ fn indentation_edits(lines: &[String], tab_size: usize, to_spaces: bool) -> Vec<
         edits.push((Position::new(line, 0), Position::new(line, indentation_end), converted));
     }
     edits
+}
+
+/// trimTrailingWhitespaceCommand.ts without `trimInRegexesAndStrings`: whitespace stays on a line without accurate
+/// tokens, which is not tokenized for it, and where it starts in a string or regex.
+pub(super) fn in_string_or_untokenized(tokens: &Tokenization, lines: &[String], line: usize, offset: usize) -> bool {
+    use textmate::StandardTokenType::{RegEx, String};
+    !tokens.has_accurate_tokens_for_line(lines, line) || matches!(tokens.token_type_at(lines, line, offset), String | RegEx)
 }
 
 /// `trimTrailingWhitespace`: deletes each line's trailing whitespace, not left of a cursor on the line (the last
@@ -174,6 +177,22 @@ mod tests {
         let in_string = |line: usize, offset: usize| line == 0 && offset >= 10 || line == 1 || line == 2 && offset < 1;
         let edits = trim_trailing_whitespace_edits(&lines, &[], in_string);
         assert_eq!(edits, [(Position::new(2, 2), Position::new(2, 4), String::new())]);
+    }
+
+    /// trimTrailingWhitespaceCommand.ts: a line without accurate tokens keeps its whitespace rather than being tokenized.
+    #[test]
+    fn trim_skips_lines_without_accurate_tokens() {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let languages = crate::languages::Languages::new(&[exthost::scan::scan_extension(&app_root.join("extensions/typescript-basics"), true).unwrap()]);
+        let mut model = editor("a;  \nb;  ", "\n");
+        model.document_mut().tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        model.trim_trailing_whitespace(false);
+        assert_eq!(model.document().lines, ["a;  ", "b;  "]);
+        let document = model.document();
+        document.tokens.token_type_at(&document.lines, 0, 0);
+        drop(document);
+        model.trim_trailing_whitespace(false);
+        assert_eq!(model.document().lines, ["a;", "b;  "]);
     }
 
     #[test]
