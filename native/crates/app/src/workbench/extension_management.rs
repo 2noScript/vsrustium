@@ -278,6 +278,62 @@ impl Workbench {
         Outcome::Pending(receiver)
     }
 
+    /// `InstallAnotherVersionAction.run`: the compatible versions in a pick, then the picked one installs; the
+    /// installed version picked again does nothing.
+    pub(super) fn install_another_version(&mut self, extension: &crate::extensions_model::Extension, window: &mut Window, cx: &mut Context<Self>) {
+        let identifier = extension.identifier();
+        let pre_release = match &extension.local {
+            Some(_) => extension.pre_release(),
+            None => extension.gallery.as_ref().is_some_and(|gallery| gallery.is_pre_release_version),
+        };
+        let current = extension.local.as_ref().and_then(|local| local.description["version"].as_str()).map(str::to_owned);
+        let gallery = self.gallery();
+        let lookup = cx.background_executor().spawn(async move {
+            let versions = gallery.get_all_compatible_versions(&identifier.id, identifier.uuid.as_deref(), pre_release);
+            (identifier.id, versions)
+        });
+        cx.spawn_in(window, async move |workbench, cx| {
+            let (id, versions) = lookup.await;
+            let versions = match versions {
+                Ok(versions) => versions,
+                Err(error) => return workbench.update(cx, |workbench, cx| {
+                    workbench.notify_error(format!("{error:#}"));
+                    cx.notify();
+                }),
+            };
+            if versions.is_empty() {
+                return cx.update(|window, cx| drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, "This extension has no other versions.", None, &["OK"], None, cx)));
+            }
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut items = Vec::new();
+            for (handle, version) in versions.iter().enumerate() {
+                let date = chrono::DateTime::parse_from_rfc3339(&version.date).map_or(now, |date| date.timestamp_millis());
+                let mut description = crate::timeline::from_now_ago(date, now);
+                if version.is_pre_release_version {
+                    description.push_str(" (pre-release)");
+                }
+                if current.as_deref() == Some(version.version.as_str()) {
+                    description.push_str(" (current)");
+                }
+                let item = crate::quick_input::Item { handle: handle as i64, id: Some(version.version.clone()), label: version.version.clone(), description: Some(description), pickable: true, ..Default::default() };
+                items.push(crate::quick_input::Entry::Item(item));
+            }
+            let mut input = crate::quick_input::QuickInput::new(0, crate::quick_input::Kind::QuickPick);
+            input.placeholder = Some("Select Version to Install".into());
+            input.match_on_detail = true;
+            input.set_items(items);
+            let picked = workbench.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx))?;
+            let Some(picked) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return Ok(()) };
+            let version = &versions[picked as usize];
+            if current.as_deref() == Some(version.version.as_str()) {
+                return Ok(());
+            }
+            let (number, pre_release) = (version.version.clone(), version.is_pre_release_version);
+            workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery(id, Some(number), pre_release, cx)))
+        })
+        .detach();
+    }
+
     /// The gallery the installs query: Open VSX unless a test points `gallery_url` elsewhere.
     pub(super) fn gallery(&self) -> Gallery {
         Gallery { service_url: self.gallery_url.clone(), product_version: crate::VERSION.clone() }

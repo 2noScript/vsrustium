@@ -115,3 +115,63 @@ fn the_manage_menu_sets_a_theme_of_the_extension(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.setFileIconTheme", vec![json!("vscode.vscode-theme-seti")], window, cx)));
     assert_eq!(picks(cx), ("Select File Icon Theme".to_string(), vec!["Seti (Visual Studio Code)".to_string()]));
 }
+
+/// extensions.contribution.ts: an uninstalled gallery extension offers Install Specific Version..., and the Ignore
+/// Recommendation pair toggles the profile's globally ignored recommendations.
+#[gpui::test]
+fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), ..Default::default() };
+    let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
+    let titles = |cx: &mut gpui::VisualTestContext| {
+        let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&extension, false, window));
+        actions.into_iter().filter_map(|action| match action {
+            MenuAction::Command { title, .. } => Some(title),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(cx), ["Install", "Install Specific Version...", "Copy", "Copy Extension ID", "Copy Link"]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.ignoreRecommendation", vec![json!("Pub.Ext")], window, cx)));
+    let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(crate::extension_recommendations::IGNORED_RECOMMENDATIONS_KEY).map(str::to_owned));
+    assert_eq!(stored.as_deref(), Some(r#"["pub.ext"]"#));
+    assert_eq!(titles(cx).last().map(String::as_str), Some("Undo Ignored Recommendation"));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.undoIgnoredRecommendation", vec![json!("pub.ext")], window, cx)));
+    assert_eq!(titles(cx).last().map(String::as_str), Some("Copy Link"));
+
+    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), has_pre_release_version: true, ..Default::default() };
+    let switch = |pre_release: bool, cx: &mut gpui::VisualTestContext| {
+        let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "preRelease": pre_release }) };
+        let installed = Extension { local: Some(local), gallery: Some(gallery.clone()), state: ExtensionState::Installed, ..extension.clone() };
+        let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&installed, false, window));
+        actions.into_iter().filter_map(|action| match action {
+            MenuAction::Command { title, .. } if title.starts_with("Switch") => Some(title),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(switch(false, cx), ["Switch to Pre-Release Version"]);
+    assert_eq!(switch(true, cx), ["Switch to Release Version"]);
+}
+
+/// extensionsWidgets.ts `ExtensionRuntimeStatusWidget`: an activated extension's row shows its code loading plus
+/// activate call time.
+#[gpui::test]
+fn an_activated_extensions_row_shows_its_activation_time(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    let local = ScannedExtension { id: "test.timed".into(), location: app_root.clone(), description: json!({ "name": "timed", "displayName": "Timed" }) };
+    workbench.update(cx, |workbench, _| workbench.extensions_viewlet.installed = vec![local]);
+    crate::perf::extension_activated(&[json!({ "value": "test.timed" }), json!(30), json!(3), json!(5), json!({ "startup": false, "activationEvent": "*" })]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("@installed")], window, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("activation-time test.timed 33ms").is_some());
+}

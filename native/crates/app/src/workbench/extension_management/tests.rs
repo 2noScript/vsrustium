@@ -112,6 +112,44 @@ fn a_gallery_install_brings_its_dependencies_and_pack_first(cx: &mut TestAppCont
     assert_eq!(sent_jobs(&fixture.messages), ["a.dep", "a.leaf", "a.member", "a.root"]);
 }
 
+/// extensionsActions.ts `InstallAnotherVersionAction`: a pre-release install picks from every compatible version, the
+/// installed one marked current, and the picked version installs.
+#[gpui::test]
+fn install_specific_version_installs_the_picked_version(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("another-version", &[("a.yaml", &[], &[])], cx);
+    let description = json!({ "name": "yaml", "publisher": "a", "version": "2.1.2026112008", "preRelease": true, "uuid": "uuid-a.yaml" });
+    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description };
+    workbench.update(cx, |workbench, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        workbench.extensions = vec![installed.clone()];
+        workbench.extensions_viewlet.installed = vec![installed];
+    });
+    let enabled = workbench.update_in(cx, |workbench, window, _| {
+        let extension = workbench.find_extension("a.yaml").unwrap();
+        let actions = workbench.manage_extension_actions(&extension, false, window);
+        actions.into_iter().find_map(|action| match action {
+            crate::menus::MenuAction::Command { id, enabled, .. } if id == "workbench.extensions.action.install.anotherVersion" => Some(enabled),
+            _ => None,
+        })
+    });
+    assert_eq!(enabled, Some(true));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.install.anotherVersion", vec![json!("a.yaml")], window, cx)));
+    cx.run_until_parked();
+    let picks = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the version pick");
+        let rows = input.order.iter().map(|row| (input.rows[*row].item.label.clone(), input.rows[*row].item.description.clone().unwrap_or_default()));
+        (input.placeholder.clone().unwrap_or_default(), rows.collect::<Vec<_>>())
+    });
+    assert_eq!(picks.0, "Select Version to Install");
+    let labels: Vec<&str> = picks.1.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["2.1.2026112008", "2.0.0"]);
+    assert!(picks.1[0].1.ends_with(" (pre-release) (current)"), "{}", picks.1[0].1);
+    assert!(!picks.1[1].1.contains('('), "{}", picks.1[1].1);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(sent_jobs(&fixture.messages), ["a.yaml"]);
+}
+
 /// The deltas sent to the host: the ids started and the ids stopped.
 fn sent_deltas(messages: &Receiver<HostMessage>) -> Vec<(Vec<String>, Vec<String>)> {
     let mut deltas = Vec::new();

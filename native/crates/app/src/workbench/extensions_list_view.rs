@@ -254,11 +254,13 @@ impl Workbench {
         if extension.state == ExtensionState::Uninstalled {
             header = header.children(self.install_count_small(&extension)).children(self.rating_small(&extension));
         }
+        header = header.children(self.activation_time(&extension));
         let description = match extension.gallery.as_ref().filter(|gallery| !gallery.localized_languages.is_empty()) {
             Some(gallery) => gallery.localized_languages.iter().map(|name| capitalize(name)).collect::<Vec<_>>().join(", "),
             None => extension.description().to_owned(),
         };
-        let description = div().pr(px(8.)).overflow_hidden().whitespace_nowrap().text_ellipsis().when_some(description_color, |text, color| text.text_color(color)).child(description);
+        // extension.css: the description's `line-height: normal` is 15px at 13px, and the footer's 24px height leaves out its 2px padding (content-box).
+        let description = div().pr(px(8.)).line_height(px(15.)).overflow_hidden().whitespace_nowrap().text_ellipsis().when_some(description_color, |text, color| text.text_color(color)).child(description);
         let publisher = div()
             .flex_1()
             .min_w_0()
@@ -269,7 +271,7 @@ impl Workbench {
             .font_weight(FontWeight::SEMIBOLD)
             .when(!is_selected, |text| text.text_color(if disabled { self.color("disabledForeground") } else { self.color("descriptionForeground") }))
             .child(extension.publisher_display_name().to_owned());
-        let footer = div().h(px(24.)).pt(px(2.)).pr(px(2.)).flex().items_center().justify_end().overflow_hidden().child(publisher).child(self.extension_actions(&extension, false, cx));
+        let footer = div().h(px(26.)).pt(px(2.)).pr(px(2.)).flex().items_center().justify_end().overflow_hidden().child(publisher).child(self.extension_actions(&extension, false, cx));
         let icon = self.extension_icon(&extension, 36.).mr(px(16.));
         let bookmark = self.pre_release_bookmark(&extension);
         let id = extension.identifier().id;
@@ -375,6 +377,15 @@ impl Workbench {
         };
         let foreground = self.foreground_or("sideBar.foreground");
         Some(div().ml_auto().mr(px(6.)).flex().items_center().text_size(px(11.)).child(self.icon("cloud-download", 16., 16., foreground).mr(px(2.))).child(label))
+    }
+
+    /// `ExtensionRuntimeStatusWidget`: the history codicon and the activation time of an activated extension.
+    fn activation_time(&self, extension: &Extension) -> Option<Div> {
+        let activation = crate::perf::activation(&extension.identifier().id)?;
+        let foreground = self.foreground_or("sideBar.foreground");
+        let time = format!("{}ms", activation.code_loading + activation.activate_call);
+        let selector = format!("activation-time {} {time}", extension.identifier().id);
+        Some(div().debug_selector(move || selector).ml(px(2.)).flex().items_center().text_size(px(11.)).child(self.icon("history", 16., 16., foreground)).child(time))
     }
 
     /// `RatingsWidget` small: one star and the rating rounded to halves, when someone rated it.
@@ -559,7 +570,24 @@ impl Workbench {
         context.insert("extensionHasProductIconThemes".into(), json!(has_themes(ThemeType::ProductIcon)));
         context.insert("extension".into(), json!(id));
         context.insert("isBuiltinExtension".into(), json!(extension.is_builtin()));
-        context.insert("isGalleryExtension".into(), json!(extension.gallery.is_some()));
+        // `CONTEXT_HAS_GALLERY`: the port always has the Open VSX gallery.
+        context.insert("hasGallery".into(), json!(true));
+        context.insert("isGalleryExtension".into(), json!(extension.identifier().uuid.is_some()));
+        // The port has no `extensions.allowed` policy nor a malicious or deprecated list, so every extension is allowed.
+        context.insert("isExtensionAllowed".into(), json!(true));
+        context.insert("isPreReleaseExtensionAllowed".into(), json!(true));
+        context.insert("extensionDisallowInstall".into(), json!(false));
+        context.insert("isWorkspaceScopedExtension".into(), json!(false));
+        // Workspace recommendations are the only recommendations the port has (`getAllRecommendationsWithReason`).
+        let lower = id.to_lowercase();
+        let workspace_recommended = self.workspace_recommendations().contains(&lower);
+        context.insert("isExtensionRecommended".into(), json!(workspace_recommended));
+        context.insert("isExtensionWorkspaceRecommended".into(), json!(workspace_recommended));
+        let ignored = crate::extension_recommendations::parse_ignored(self.profile_storage.lock().unwrap().get(crate::extension_recommendations::IGNORED_RECOMMENDATIONS_KEY));
+        context.insert("isUserIgnoredRecommendation".into(), json!(ignored.contains(&lower)));
+        context.insert("installedExtensionIsOptedToPreRelease".into(), json!(extension.local.is_some() && extension.pre_release()));
+        context.insert("galleryExtensionIsPreReleaseVersion".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.is_pre_release_version)));
+        context.insert("galleryExtensionHasPreReleaseVersion".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.has_pre_release_version)));
         // extensions.contribution.ts sets it from product.json `extensionsGallery.itemUrl`; every gallery entry of the port has its `detail_link`.
         context.insert("galleryHasExtensionLink".into(), json!(extension.gallery.is_some()));
         context.insert("extensionHasConfiguration".into(), json!(contributes("configuration")));
@@ -570,7 +598,7 @@ impl Workbench {
         context
     }
 
-    fn manage_extension_actions(&self, extension: &Extension, in_editor: bool, window: &Window) -> Vec<MenuAction> {
+    pub(super) fn manage_extension_actions(&self, extension: &Extension, in_editor: bool, window: &Window) -> Vec<MenuAction> {
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
         let context = self.extension_context(extension, in_editor, window);
         let menu = |keep: &dyn Fn(&str) -> bool| crate::menus::menu_group_actions(&self.menus, MenuId::ExtensionContext, &context, keep);
@@ -600,8 +628,8 @@ impl Workbench {
                 let checked = self.is_auto_update_enabled_for(extension);
                 update.push(MenuAction::Command { id: "workbench.extensions.action.toggleAutoUpdateForExtension".into(), title: "Auto Update".into(), enabled: true, checked, alt: None });
             }
-            // shortcut: Install Specific Version... stays disabled until the gallery's `getAllCompatibleVersions` and its version pick are ported.
-            install.push(action("workbench.extensions.action.install.anotherVersion", "Install Specific Version...", false));
+            let another_version = !extension.is_builtin() && identifier.uuid.is_some();
+            install.push(action("workbench.extensions.action.install.anotherVersion", "Install Specific Version...", another_version));
             install.push(action("extensions.uninstall", "Uninstall", !extension.is_builtin()));
         } else if extension.state == ExtensionState::Uninstalled && gallery {
             install.insert(0, command("extensions.install", "Install"));

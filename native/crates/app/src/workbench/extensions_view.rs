@@ -558,6 +558,28 @@ impl Workbench {
                 None => Outcome::error(format!("Extension '{id}' not found.")),
             }
         });
+        self.commands.register("workbench.extensions.action.install.anotherVersion", |workbench, args, window, cx| {
+            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) {
+                workbench.install_another_version(&extension, window, cx);
+            }
+            Outcome::done()
+        });
+        // `TogglePreReleaseExtensionAction.run`: opens the extension and installs it with the other kind.
+        for (command, pre_release) in [("workbench.extensions.action.switchToPreRlease", true), ("workbench.extensions.action.switchToRelease", false)] {
+            self.commands.register(command, move |workbench, args, window, cx| {
+                let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) else { return Outcome::done() };
+                let id = extension.identifier().id;
+                workbench.open_extension_editor(extension, true, window, cx);
+                workbench.install_from_gallery(id, None, pre_release, cx)
+            });
+        }
+        for (command, ignore) in [("workbench.extensions.action.ignoreRecommendation", true), ("workbench.extensions.action.undoIgnoredRecommendation", false)] {
+            self.commands.register(command, move |workbench, args, window, cx| {
+                let id = args.first().and_then(Value::as_str).unwrap_or_default();
+                workbench.toggle_global_ignored_recommendation(id, ignore, window, cx);
+                Outcome::done()
+            });
+        }
         self.commands.register("workbench.extensions.action.copyExtension", |workbench, args, _, cx| {
             let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) else { return Outcome::done() };
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text(&extension)));
@@ -900,6 +922,29 @@ impl Workbench {
         let configs = self.extensions_configs();
         let ignored = recommendations::parse_ignored(self.profile_storage.lock().unwrap().get(recommendations::IGNORED_RECOMMENDATIONS_KEY));
         recommendations::allowed_recommendations(&recommendations::workspace_recommendations(&configs), &ignored)
+    }
+
+    /// extensionIgnoredRecommendationsService.ts `toggleGlobalIgnoredRecommendation`, then the recommendation views
+    /// load again (`onDidChangeRecommendations`).
+    fn toggle_global_ignored_recommendation(&mut self, id: &str, ignore: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = id.to_lowercase();
+        let mut storage = self.profile_storage.lock().unwrap();
+        let mut ignored = recommendations::parse_ignored(storage.get(recommendations::IGNORED_RECOMMENDATIONS_KEY));
+        if ignored.contains(&id) == ignore {
+            return;
+        }
+        match ignore {
+            true => ignored.push(id),
+            false => ignored.retain(|ignored| *ignored != id),
+        }
+        storage.set(recommendations::IGNORED_RECOMMENDATIONS_KEY, json!(ignored).to_string());
+        drop(storage);
+        for index in 0..self.extensions_viewlet.panes.len() {
+            if model::is_recommendations_query(&Query::parse(&self.extensions_viewlet.panes[index].query).value) {
+                self.load_recommendations_pane(index, window, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// `getExtensionsConfigs`: the workspace file's first, then each folder's.
