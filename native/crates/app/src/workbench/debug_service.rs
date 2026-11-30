@@ -35,6 +35,7 @@ enum Debuggee {
 const CHOSEN_ENVIRONMENTS_KEY: &str = "debug.chosenenvironment";
 const SELECTED_CONFIG_KEY: &str = "debug.selectedconfigname";
 const SELECTED_ROOT_KEY: &str = "debug.selectedroot";
+const SELECTED_TYPE_KEY: &str = "debug.selectedtype";
 /// `debug_pick`'s answer for an item's button: this prefix, then the item's handle.
 pub(super) const BUTTON_ANSWER: &str = "button:";
 
@@ -101,6 +102,8 @@ pub struct DebugService {
     used_debug_types: HashSet<String>,
     /// The launch configuration the Run and Debug view's dropdown selects: its folder and name.
     pub selected: Option<(Option<PathBuf>, String)>,
+    /// debugConfigurationManager.ts `selectedType` of a dynamic selection: its provider's type.
+    pub selected_type: Option<String>,
     /// breakpointsView.ts `hintContainer`: the unverified breakpoints message the Breakpoints header shows.
     pub breakpoints_hint: Option<String>,
     /// breakpointsView.ts `hintDelayer`, pending.
@@ -412,6 +415,7 @@ impl Workbench {
         self.debug.chosen_environments = storage.get(CHOSEN_ENVIRONMENTS_KEY).and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default();
         let name = storage.get(SELECTED_CONFIG_KEY).map(str::to_owned);
         let root = storage.get(SELECTED_ROOT_KEY).and_then(crate::editor_history::file_path);
+        self.debug.selected_type = storage.get(SELECTED_TYPE_KEY).map(str::to_owned);
         drop(storage);
         self.debug.selected = name.map(|name| (root, name));
         let ids = self.debug.model.all_ids();
@@ -435,6 +439,10 @@ impl Workbench {
                 storage.delete(SELECTED_CONFIG_KEY);
                 storage.delete(SELECTED_ROOT_KEY);
             }
+        }
+        match &self.debug.selected_type {
+            Some(debug_type) => storage.set(SELECTED_TYPE_KEY, debug_type.clone()),
+            None => storage.delete(SELECTED_TYPE_KEY),
         }
         drop(storage);
         self.update_debug_status();

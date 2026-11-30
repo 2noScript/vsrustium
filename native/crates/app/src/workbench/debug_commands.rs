@@ -24,6 +24,10 @@ impl Workbench {
         self.register_variable_menu_commands();
         let start = |no_debug: bool| {
             move |workbench: &mut Workbench, _: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| {
+                if let Some((folder, name, debug_type)) = workbench.selected_dynamic() {
+                    workbench.start_dynamic(folder, name, debug_type, json!({ "noDebug": no_debug, "startedByUser": true }), window, cx);
+                    return Outcome::done();
+                }
                 let (folder, name) = workbench.selected_launch();
                 let target = name.map_or(Value::Null, Value::String);
                 Outcome::Pending(workbench.start_debugging(folder, target, json!({ "noDebug": no_debug, "startedByUser": true }), DebugTasks::PreLaunch, window, cx))
@@ -242,9 +246,12 @@ impl Workbench {
         });
     }
 
-    /// `debugService.getConfigurationManager().selectedConfiguration`: the stored choice while it exists, else the
-    /// first folder's first configuration.
+    /// `debugService.getConfigurationManager().selectedConfiguration`: the stored choice while it exists or is a
+    /// dynamic one, else the first folder's first configuration.
     pub(crate) fn selected_launch(&self) -> (Option<PathBuf>, Option<String>) {
+        if let Some((folder, name, _)) = self.selected_dynamic() {
+            return (folder, Some(name));
+        }
         let folders = self.workspace_folders();
         if let Some((root, name)) = &self.debug.selected {
             let folder = root.clone().or_else(|| folders.first().cloned());
@@ -363,6 +370,9 @@ impl Workbench {
         match self.debug.state() {
             State::Inactive => {
                 self.debug_view.run_to_cursor = breakpoint;
+                if let Some((folder, name, debug_type)) = self.selected_dynamic() {
+                    return self.start_dynamic(folder, name, debug_type, json!({}), window, cx);
+                }
                 let (folder, name) = self.selected_launch();
                 drop(self.start_debugging(folder, name.map_or(Value::Null, Value::String), json!({}), DebugTasks::PreLaunch, window, cx));
             }

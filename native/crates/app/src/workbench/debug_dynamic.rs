@@ -103,14 +103,15 @@ impl Workbench {
         self.store_recent_dynamic_configurations(&recent);
     }
 
-    /// `selectConfiguration(launch, name, config, { type })`: the name selected and put first in the recent list.
-    // shortcut: the selection keeps the name but not the type, so the Run and Debug dropdown and F5 fall back to launch.json's first configuration; upgrade with debugConfigurationManager.ts `selectedType`.
+    /// `selectConfiguration(launch, name, config, { type })`: the name selected under the provider's type and put
+    /// first in the recent list.
     fn select_dynamic_configuration(&mut self, folder: Option<PathBuf>, name: String, debug_type: String) {
         let mut recent = self.recent_dynamic_configurations();
         recent.retain(|(known_name, known_type)| *known_name != name || *known_type != debug_type);
-        recent.insert(0, (name.clone(), debug_type));
+        recent.insert(0, (name.clone(), debug_type.clone()));
         self.store_recent_dynamic_configurations(&recent);
         self.debug.selected = Some((folder, name));
+        self.debug.selected_type = Some(debug_type);
         self.store_selected_configuration();
     }
 
@@ -134,6 +135,22 @@ impl Workbench {
     pub(super) fn start_recent_dynamic(&mut self, name: String, debug_type: String, window: &mut Window, cx: &mut Context<Self>) {
         let (folder, _) = self.selected_launch();
         self.select_dynamic_configuration(folder.clone(), name.clone(), debug_type.clone());
+        self.start_dynamic(folder, name, debug_type, json!({ "startedByUser": true }), window, cx);
+    }
+
+    /// The selected launch's dynamic selection, when launch.json has no configuration of its name
+    /// (debugConfigurationManager.ts `selectConfiguration` asks the type's providers then).
+    pub(super) fn selected_dynamic(&self) -> Option<(Option<PathBuf>, String, String)> {
+        let (root, name) = self.debug.selected.clone()?;
+        let debug_type = self.debug.selected_type.clone()?;
+        let folder = root.or_else(|| self.workspace_folders().first().cloned());
+        let in_launch_json = folder.as_ref().is_some_and(|folder| self.folder_launch(folder).configuration_names().contains(&name));
+        (!in_launch_json).then_some((folder, name, debug_type))
+    }
+
+    /// `selectedConfiguration.getConfig()` of a dynamic selection: the type's provider's configuration of that name
+    /// for the folder, started with `options`.
+    pub(super) fn start_dynamic(&mut self, folder: Option<PathBuf>, name: String, debug_type: String, options: Value, window: &mut Window, cx: &mut Context<Self>) {
         let launches: Vec<Launch> = folder.clone().map(Launch::Folder).into_iter().collect();
         cx.spawn_in(window, async move |this, cx| {
             let configurations = match provide_dynamic_configurations(&this, cx, &debug_type, launches).await {
@@ -141,7 +158,7 @@ impl Workbench {
                 Err(message) => return drop(on_workbench(&this, cx, |workbench, _, _| workbench.notify_error(message))),
             };
             let config = configurations.into_iter().map(|(_, config)| config).find(|config| config["name"].as_str() == Some(&name));
-            let _ = on_workbench(&this, cx, |workbench, window, cx| drop(workbench.start_debugging(folder, config.unwrap_or(Value::Null), json!({ "startedByUser": true }), DebugTasks::PreLaunch, window, cx)));
+            let _ = on_workbench(&this, cx, |workbench, window, cx| drop(workbench.start_debugging(folder, config.unwrap_or(Value::Null), options, DebugTasks::PreLaunch, window, cx)));
         })
         .detach();
     }
@@ -237,6 +254,7 @@ impl Workbench {
             return self.notify_error(error);
         }
         self.debug.selected = Some((folder, name.clone()));
+        self.debug.selected_type = None;
         self.store_selected_configuration();
         self.remove_recent_dynamic_configuration(&name, debug_type);
     }

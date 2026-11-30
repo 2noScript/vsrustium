@@ -335,6 +335,65 @@ fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppC
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// debugConfigurationManager.ts `selectConfiguration(launch, name, undefined, { type })`: a picked dynamic
+/// configuration stays selected under its type (`debug.selectedtype`), F5 asks its provider for it again, and a
+/// launch.json pick drops the type.
+#[gpui::test]
+fn a_dynamic_selection_keeps_its_type_for_f5(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-debug-dynamic-{}", std::process::id()));
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(folder.join(".vscode/launch.json"), json!({ "configurations": [{ "name": "Launch app.js", "type": "node", "request": "launch" }] }).to_string()).unwrap();
+    let workspace = config::workspace::Workspace::folder(folder.clone());
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx);
+        let provider = crate::workbench::debug_service::ConfigurationProvider { handle: 1, debug_type: "node".into(), trigger_kind: 2, has_provide: true, has_resolve: false, has_resolve2: false };
+        workbench.debug.providers.push(provider);
+        workbench
+    });
+    cx.run_until_parked();
+    let provided = |cx: &mut gpui::VisualTestContext| {
+        let mut provided = 0;
+        loop {
+            cx.run_until_parked();
+            let messages: Vec<_> = host.try_iter().collect();
+            if messages.is_empty() {
+                return provided;
+            }
+            for message in messages {
+                let answer = match message.method {
+                    "$provideDebugConfigurations" => {
+                        provided += 1;
+                        json!([{ "name": "Run Script: test", "type": "node-terminal", "request": "launch" }])
+                    }
+                    _ => serde_json::Value::Null,
+                };
+                if let Some(reply) = message.reply {
+                    let _ = reply.send(Ok(answer));
+                }
+            }
+        }
+    };
+    let selection = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.selected_launch().1, workbench.workspace_storage.lock().unwrap().get("debug.selectedtype").map(str::to_owned)));
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.start_recent_dynamic("Run Script: test".into(), "node".into(), window, cx));
+    assert_eq!(provided(cx), 1);
+    assert_eq!(selection(cx), (Some("Run Script: test".into()), Some("node".into())));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.start", Vec::new(), window, cx)));
+    assert_eq!(provided(cx), 1, "F5 starts the dynamic selection");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.accept_debug_pick(super::start_debug::DebugPick::Launch { folder: folder.clone(), name: "Launch app.js".into() }, window, cx));
+    provided(cx);
+    assert_eq!(selection(cx), (Some("Launch app.js".into()), None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn removing_a_recently_used_pick_keeps_the_others() {
     let mut input = crate::quick_input::QuickInput::new(1, crate::quick_input::Kind::QuickPick);

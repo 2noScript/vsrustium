@@ -132,6 +132,7 @@ impl Workbench {
         match pick {
             DebugPick::Launch { folder, name } => {
                 self.debug.selected = Some((Some(folder.clone()), name.clone()));
+                self.debug.selected_type = None;
                 self.store_selected_configuration();
                 drop(self.start_debugging(Some(folder), json!(name), json!({ "startedByUser": true }), DebugTasks::PreLaunch, window, cx));
             }
