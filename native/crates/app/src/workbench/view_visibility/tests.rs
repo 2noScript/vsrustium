@@ -95,9 +95,14 @@ fn the_debug_container_more_actions_list_its_view_container_title_items(cx: &mut
         } }),
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
-    workbench.update_in(cx, |workbench, window, cx| workbench.show_views_submenu("debug", gpui::point(gpui::px(100.), gpui::px(10.)), window, cx));
+    workbench.update(cx, |workbench, cx| workbench.show_debug_view(cx));
     cx.run_until_parked();
-    let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].actions.clone());
+    let more = cx.debug_bounds("debug-more").expect("the title shows its \"...\"");
+    cx.simulate_click(more.center(), gpui::Modifiers::none());
+    // sidebarPart.ts `getTitleAreaDropDownAnchorAlignment`: below the button, left aligned in a left side bar.
+    let origin = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the \"...\" opens its menu").levels[0].origin);
+    assert_eq!(origin, more.bottom_left());
+    let menu = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().unwrap().levels[0].actions.clone());
     let commands: Vec<&str> = menu.iter().filter_map(|action| match action {
         MenuAction::Command { id, .. } => Some(id.as_str()),
         _ => None,

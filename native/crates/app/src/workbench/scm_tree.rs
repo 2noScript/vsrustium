@@ -53,12 +53,23 @@ impl Workbench {
         let foreground = self.foreground_or("sideBar.foreground");
         let key = (provider.handle, group.handle, path);
         let expanded = !self.scm.collapsed_folders.contains(&key);
-        let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(&label), is_root: false, expanded }, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
+        let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(&label), is_root: false, expanded }, self.theme.kind, 13., ROW_HEIGHT, foreground));
+        let label_margin = if icon.is_some() { 6. } else { 3. };
         let id = gpui::SharedString::from(format!("scm-folder-{}-{}-{}", provider.handle, group.handle, key.2.display()));
         let context = self.scm_context(provider, Some(group), None, window);
         let root = PathBuf::from(provider.root_uri["path"].as_str().unwrap_or_default());
         let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
-        let args: Vec<Value> = folder_resources(&root.join(&key.2), &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect();
+        let folder = root.join(&key.2);
+        let args: Vec<Value> = folder_resources(&folder, &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect();
+        // renderCompressedElements: `fileDecorations: { colors: false, badges: true }`; labels.ts titles the label with
+        // its path, then the decoration's tooltip.
+        let decoration = self.file_decoration(&folder, true);
+        let badge = self.decoration_badge(decoration.as_ref(), foreground);
+        let title = match decoration.as_ref().and_then(|decoration| decoration.tooltip.as_deref()) {
+            Some(tooltip) => format!("{} \u{2022} {tooltip}", crate::quick_input::path_label(&folder, None)),
+            None => crate::quick_input::path_label(&folder, None),
+        };
+        let hover = self.hover_target(gpui::SharedString::from(format!("{id}-hover")), super::hover::HoverContent::Text(title), super::hover::HoverOptions::mouse());
         let actions = self.inline_actions(MenuId::ScmResourceFolderContext, None, &context, args.clone(), foreground, cx);
         let selector = id.to_string();
         div()
@@ -66,7 +77,9 @@ impl Workbench {
             .debug_selector(move || selector)
             .group(id.clone())
             .h(px(ROW_HEIGHT))
-            .pl(px(INDENT * (1 + depth) as f32))
+            .relative()
+            // A group's children: one tree level (8px) further in than the group row's twistie.
+            .pl(px(INDENT * (2 + depth) as f32 + 7.))
             .pr(px(12.))
             .flex()
             .items_center()
@@ -82,10 +95,13 @@ impl Workbench {
                 let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceFolderContext, &context, |group| group != "inline");
                 workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
             }))
+            .child(hover)
             .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground))
-            .child(icon.mr(px(6.)))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(label))
+            // explorerViewer.ts as the Explorer: a theme without folder icons (Seti) puts the label right after the twistie.
+            .children(icon.map(|icon| icon.ml(px(3.))))
+            .child(div().flex_1().min_w_0().ml(px(label_margin)).overflow_hidden().whitespace_nowrap().child(label))
             .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
+            .children(badge)
     }
 
     pub(super) fn scm_tree_mode(&self) -> bool {

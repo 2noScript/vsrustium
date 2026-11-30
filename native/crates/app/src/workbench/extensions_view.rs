@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::extension_bisect::BisectState;
+use super::themes::ThemeType;
 use super::input_box_view::InputView;
 use super::view_panes::{MINIMUM_BODY_SIZE, PaneContainer};
 use crate::commands::Outcome;
@@ -388,6 +389,12 @@ impl Workbench {
         enablement.cannot_change(&inputs, index).is_none()
     }
 
+    /// `isDisabledGlobally`: the profile's disabled list names the extension, whatever the workspace says.
+    pub(crate) fn is_disabled_globally(&self, identifier: &Identifier) -> bool {
+        let mut profile = self.profile_storage.lock().unwrap();
+        Enablement { profile: &mut profile, workspace: None }.is_disabled_globally(identifier)
+    }
+
     /// A gallery result as the view shows it: the installed copy's state when it is installed.
     fn gallery_extension(&self, gallery: &GalleryExtension, local: &[Extension]) -> Extension {
         let lower = gallery.id.to_lowercase();
@@ -577,6 +584,22 @@ impl Workbench {
             let id = args.first().and_then(Value::as_str).unwrap_or_default();
             workbench.execute_command("workbench.action.openGlobalKeybindings", vec![json!(format!("@ext:{id}"))], window, cx)
         });
+        let theme_actions = [
+            ("workbench.extensions.action.setColorTheme", ThemeType::Color),
+            ("workbench.extensions.action.setFileIconTheme", ThemeType::FileIcon),
+            ("workbench.extensions.action.setProductIconTheme", ThemeType::ProductIcon),
+        ];
+        for (command, theme_type) in theme_actions {
+            self.commands.register(command, move |workbench, args, window, cx| {
+                let id = args.first().and_then(Value::as_str).unwrap_or_default();
+                // `computeEnablement`: an installed and enabled extension; the picker answers nothing without its themes.
+                let local = workbench.local_extensions().into_iter().find(|extension| extension.identifier().id.eq_ignore_ascii_case(id));
+                if let Some(extension) = local.filter(|extension| extension.state == ExtensionState::Installed && extension.enablement.is_enabled()) {
+                    workbench.show_extension_theme_picker(theme_type, &extension.identifier().id, window, cx);
+                }
+                Outcome::done()
+            });
+        }
         self.commands.register("workbench.extensions.action.toggleAutoUpdateForExtension", |workbench, args, _, cx| {
             let id = args.first().and_then(Value::as_str).unwrap_or_default().to_lowercase();
             workbench.toggle_auto_update_for(&id, cx);
