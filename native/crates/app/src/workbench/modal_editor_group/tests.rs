@@ -377,3 +377,27 @@ fn use_modal_all_opens_editors_in_the_modal_part_with_the_diff_change_actions(cx
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.id, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn use_modal_all_reveals_an_opened_editor_in_its_group_unless_an_index_is_given(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "use-modal-all-reveal");
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    let a = serde_json::json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        workbench.update_setting("workbench.editor.useModal", serde_json::json!("all"));
+        workbench.try_show_text_document(&a, &serde_json::json!({ "revealIfOpened": true, "index": 0 }), window, cx).unwrap();
+        assert_eq!(workbench.editors.id, MODAL_GROUP, "an index skips the reveal");
+        workbench.close_modal_group(window, cx);
+        workbench.try_show_text_document(&a, &serde_json::json!({ "revealIfOpened": true }), window, cx).unwrap();
+        assert_eq!(workbench.editors.id, 0, "revealIfOpened finds the group before the modal part");
+        assert!(!workbench.modal_group_open());
+        workbench.update_setting("workbench.editor.revealIfOpen", serde_json::json!(true));
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        assert_eq!(workbench.editors.id, MODAL_GROUP, "an editor open nowhere goes to the modal part");
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        assert_eq!(workbench.editors.id, 0, "workbench.editor.revealIfOpen reveals it in its group");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

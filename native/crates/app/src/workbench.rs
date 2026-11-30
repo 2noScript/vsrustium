@@ -1183,15 +1183,21 @@ impl Workbench {
 
     /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file.
     pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.enter_modal_group_for_all(window, cx) {
+        let revealed = self.reveal_group(&Value::Null, |editor| editor.document().is(scheme, &path));
+        if revealed.is_none() && self.enter_modal_group_for_all(window, cx) {
             return self.open_file_in_active_group(scheme, path, pinned, window, cx);
         }
         // editorGroupFinder.ts `handleModalEditorPart`: an editor opened without preserveFocus closes the modal.
-        if pinned {
+        if pinned && self.setting("workbench.editor.useModal") != serde_json::json!("all") {
             self.close_modal_editor(window, cx);
         }
-        self.leave_side_group();
-        self.leave_locked_group(scheme, &path);
+        match revealed {
+            Some(group) => self.activate_group(group),
+            None => {
+                self.leave_side_group();
+                self.leave_locked_group(scheme, &path);
+            }
+        }
         self.open_file_in_active_group(scheme, path, pinned, window, cx);
     }
 

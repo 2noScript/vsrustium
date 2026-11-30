@@ -490,10 +490,13 @@ impl Workbench {
         }
         let (scheme, ref path) = uri_parts(uri)?;
         self.activate_column(&options["position"], Some((scheme, path)));
-        if !super::editor_groups::explicit_group(&options["position"]) {
+        let revealed = self.reveal_group(options, |editor| editor.document().is(scheme, path));
+        if let Some(group) = revealed {
+            self.activate_group(group);
+        } else if !super::editor_groups::explicit_group(&options["position"]) {
             self.enter_modal_group_for_all(window, cx);
         }
-        if !options["position"].as_i64().is_some_and(|column| column >= 0) {
+        if revealed.is_none() && !options["position"].as_i64().is_some_and(|column| column >= 0) {
             self.leave_locked_group(scheme, path);
         }
         let pinned = options["pinned"] == json!(true);

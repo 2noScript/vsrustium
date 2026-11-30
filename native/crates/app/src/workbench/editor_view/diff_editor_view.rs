@@ -178,7 +178,10 @@ impl Workbench {
     /// opens (a preview unless `pinned` or `preview: false`).
     pub(in crate::workbench) fn show_diff_editor(&mut self, original: Side, modified: Side, label: Option<String>, options: &Value, window: &mut Window, cx: &mut Context<Self>) {
         self.activate_column(&options["position"], None);
-        if !crate::workbench::editor_groups::explicit_group(&options["position"]) {
+        let revealed = self.reveal_group(options, |editor| self.editors.diffs.get(&editor.model_id).is_some_and(|diff| diff.original == original && diff.modified == modified));
+        if let Some(group) = revealed {
+            self.activate_group(group);
+        } else if !crate::workbench::editor_groups::explicit_group(&options["position"]) {
             self.enter_modal_group_for_all(window, cx);
         }
         let existing = self.editors.editors.iter().position(|editor| self.editors.diffs.get(&editor.model_id).is_some_and(|diff| diff.original == original && diff.modified == modified));

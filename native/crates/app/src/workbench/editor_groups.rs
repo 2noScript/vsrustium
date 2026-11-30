@@ -520,6 +520,29 @@ impl Workbench {
         self.activate_group(target);
     }
 
+    /// editorGroupFinder.ts `doFindGroup` for an open without a group or `options.index`: the most recently active group
+    /// with the editor active for `revealIfVisible`, else, for `revealIfOpened` or `workbench.editor.revealIfOpen`, one
+    /// that has it open, a group with it active first. The modal group counts only with `useModal: all`
+    /// (`handleModalEditorPart` sends any other open from it to the main part).
+    pub(super) fn reveal_group(&self, options: &Value, is_editor: impl Fn(&crate::editor::OpenEditor) -> bool) -> Option<u32> {
+        if explicit_group(&options["position"]) || options["index"].is_number() {
+            return None;
+        }
+        let modal_counts = self.setting("workbench.editor.useModal") == json!("all");
+        let groups: Vec<u32> = self.editors.group_ids_mru().into_iter().filter(|group| *group != MODAL_GROUP || modal_counts).collect();
+        let active_in = |group: &u32| {
+            let (editors, active) = self.editors.group_tabs(*group);
+            active.is_some_and(|index| is_editor(&editors[index]))
+        };
+        if options["revealIfVisible"] == json!(true) && let Some(group) = groups.iter().find(|group| active_in(group)) {
+            return Some(*group);
+        }
+        if options["revealIfOpened"] != json!(true) && self.setting("workbench.editor.revealIfOpen") != json!(true) {
+            return None;
+        }
+        let opened_in = |group: &u32| self.editors.group_tabs(*group).0.iter().any(&is_editor);
+        groups.iter().find(|group| active_in(group)).or_else(|| groups.iter().find(|group| opened_in(group))).copied()
+    }
 }
 
 /// editorGroupFinder.ts `doFindGroup`: a column (`>= 0`) or SIDE (-2) names the group; ACTIVE (-1) or none leaves it
