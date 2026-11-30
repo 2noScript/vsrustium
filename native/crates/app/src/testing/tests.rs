@@ -63,7 +63,7 @@ fn output_goes_to_the_task_and_marks_the_test() {
 #[test]
 fn default_profile_respects_tags() {
     let test = TestItem { id: "c\0a".into(), expand: ExpandState::NotExpandable, item: json!({ "tags": ["c\0slow"] }) };
-    let profile = |id, tag: Option<&str>, is_default| Profile { controller_id: "c".into(), profile_id: id, label: String::new(), group: GROUP_RUN, is_default, tag: tag.map(str::to_owned), supports_continuous_run: false };
+    let profile = |id, tag: Option<&str>, is_default| Profile { controller_id: "c".into(), profile_id: id, label: String::new(), group: GROUP_RUN, is_default, tag: tag.map(str::to_owned), supports_continuous_run: false, has_configuration_handler: false };
     let profiles = [profile(1, Some("fast"), true), profile(2, Some("slow"), false), profile(3, None, false)];
     assert_eq!(default_profile(&profiles, GROUP_RUN, &test).map(|profile| profile.profile_id), Some(2));
     assert_eq!(default_profile(&profiles, GROUP_DEBUG, &test), None);
