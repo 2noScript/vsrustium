@@ -192,11 +192,14 @@ fn api_menu_keys_reach_their_menus() {
         ("viewContainer/title", MenuId::ViewContainerTitle),
         ("extension/context", MenuId::ExtensionContext),
         ("editor/title/run", MenuId::EditorTitleRun),
+        ("notebook/cell/execute", MenuId::NotebookCellExecute),
+        ("notebook/kernelSource", MenuId::NotebookKernelSource),
+        ("notebook/variables/context", MenuId::NotebookVariablesContext),
     ];
     for (key, menu) in keys {
         let item = json!({ "command": "k.run", "when": "viewContainer == workbench.view.debug" });
         let mut contributor = extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [item] } }));
-        contributor.description["enabledApiProposals"] = json!(["contribSourceControlHistoryItemMenu", "contribViewContainerTitle"]);
+        contributor.description["enabledApiProposals"] = json!(["contribSourceControlHistoryItemMenu", "contribViewContainerTitle", "notebookKernelSource"]);
         let items = extension_menus(&[contributor]);
         let reached: Vec<_> = items.iter().map(|item| item.menu).collect();
         assert_eq!(reached, [menu], "{key}");

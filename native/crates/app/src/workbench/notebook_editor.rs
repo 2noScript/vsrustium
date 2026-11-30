@@ -111,6 +111,9 @@ pub struct NotebookViews {
     cell_clipboard: Option<(Vec<Value>, bool)>,
     /// `CellViewModel.lineNumbers` other than `inherit`, by cell URI: whether the cell shows line numbers.
     cell_line_numbers: HashMap<String, bool>,
+    /// notebookKernelServiceImpl.ts `getRunningSourceActions`: the label of the kernel source action running, by
+    /// notebook.
+    pub(super) running_sources: HashMap<String, String>,
 }
 
 impl NotebookViews {
@@ -127,6 +130,7 @@ impl NotebookViews {
             find: find::NotebookFind::new(cx),
             view_states: Default::default(),
             cell_line_numbers: HashMap::new(),
+            running_sources: HashMap::new(),
         }
     }
 }
@@ -145,6 +149,8 @@ struct NotebookView {
     shown_empty: HashSet<String>,
     /// The cell whose toolbar `...` dropdown is open (`cell-toolbar-dropdown-active`).
     toolbar_menu: Option<u64>,
+    /// The cell whose run button dropdown is open (`cell-run-toolbar-dropdown-active`).
+    run_menu: Option<u64>,
     /// Header cells whose section is collapsed (foldingModel.ts), by handle.
     collapsed: HashSet<u64>,
     /// A cell editor had the keyboard at the last render (`editorFocused` of the view state).
@@ -1128,7 +1134,7 @@ impl Workbench {
     fn notebook_toolbar(&self, model: &NotebookModel, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("foreground");
         let icon_color = self.color("icon.foreground");
-        let button = |id: &'static str, icon: &str, label: &str, command: &'static str, args: Vec<Value>, cx: &mut Context<Self>| {
+        let button = |id: &'static str, icon: &'static str, label: &str, command: &'static str, args: Vec<Value>, cx: &mut Context<Self>| {
             div()
                 .id(id)
                 .h(px(22.))
@@ -1139,15 +1145,19 @@ impl Workbench {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
-                .child(self.icon(icon, 16., 16., icon_color))
+                .child(self.badge_icon(icon, 16., icon_color))
                 .child(label.to_owned())
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     drop(workbench.execute_command(command, args.clone(), window, cx));
                 }))
         };
-        // `updateKernelStatusAction`: the bound kernel, else the only one.
+        // `updateKernelStatusAction`: a running kernel source action with the spinning executing icon, else the bound
+        // kernel, else the only one.
         let kernel = self.host.notebooks.kernels.resolve(&model.view_type, &model.uri_string()).map(|kernel| kernel.label.clone());
-        let kernel_label = kernel.unwrap_or("Select Kernel".into());
+        let (kernel_icon, kernel_label) = match self.notebook_views.running_sources.get(&model.uri_string()) {
+            Some(action) => ("sync~spin", action.clone()),
+            None => ("server-environment", kernel.unwrap_or("Select Kernel".into())),
+        };
         let toolbar = div().h(px(TOOLBAR_HEIGHT)).flex_none().px(px(8.)).flex().items_center().gap(px(4.)).text_size(px(13.)).text_color(foreground);
         // The interactive window's and REPL editor's toolbar (`MenuId.InteractiveToolbar`): its `navigation` items on the
         // left with the toolbar's context (notebookEditorToolbar.ts), the kernel picker on the right.
@@ -1173,7 +1183,7 @@ impl Workbench {
             }
             items.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
             let toolbar = toolbar.children(items.into_iter().map(|(_, _, element)| element));
-            return toolbar.child(div().flex_1()).child(button("notebook-kernel", "server-environment", &kernel_label, "_notebook.selectKernel", Vec::new(), cx));
+            return toolbar.child(div().flex_1()).child(button("notebook-kernel", kernel_icon, &kernel_label, "_notebook.selectKernel", Vec::new(), cx));
         }
         toolbar
             .child(button("notebook-insert-code", "add", "Code", "notebook.cell.insertCodeCellBelowAndFocusContainer", Vec::new(), cx))
@@ -1183,7 +1193,7 @@ impl Workbench {
             .child(button("notebook-run-all", "run-all", "Run All", "notebook.execute", Vec::new(), cx))
             .children(self.notebook_toolbar_more(window, cx).map(|more| more.ml(px(4.))))
             .child(div().flex_1())
-            .child(button("notebook-kernel", "server-environment", &kernel_label, "_notebook.selectKernel", Vec::new(), cx))
+            .child(button("notebook-kernel", kernel_icon, &kernel_label, "_notebook.selectKernel", Vec::new(), cx))
     }
 
     /// notebookCellList.ts: the cells at their tops less the scroll, the webview placed over the list.
@@ -1324,7 +1334,7 @@ impl Workbench {
             .child(self.cell_status_bar(model, row.index, focused, window, cx));
         container = container.child(editor_box);
         if row.kind == CODE {
-            container = container.child(self.cell_run_gutter(tab, model, row, cx)).children(self.output_toolbars(tab, model, row, cx));
+            container = container.child(self.cell_run_gutter(tab, model, row, window, cx)).children(self.output_toolbars(tab, model, row, cx));
         }
         container.children(shows_toolbar.then(|| self.cell_toolbar(tab, model, row, window, cx)).flatten())
     }
@@ -1383,7 +1393,7 @@ impl Workbench {
 
     /// cellExecution.ts and the run toolbar: the run button over the gutter of a focused cell, the execution order
     /// (`[n]`) or the running state at the bottom of the gutter.
-    fn cell_run_gutter(&self, tab: u32, model: &NotebookModel, row: &CellRow, cx: &mut Context<Self>) -> Div {
+    fn cell_run_gutter(&self, tab: u32, model: &NotebookModel, row: &CellRow, window: &Window, cx: &mut Context<Self>) -> Div {
         let cell = &model.cells[row.index];
         let state = self.host.notebooks.kernels.state(&model.uri_string(), cell.handle);
         // cellExecution.ts: the order shows with a kernel that implements it, or without a kernel.
@@ -1399,9 +1409,6 @@ impl Workbench {
         let run = self
             .icon(if state.is_some() { "stop" } else { "play" }, 22., 16., self.color("icon.foreground"))
             .id(("notebook-run-cell", row.handle as usize))
-            .absolute()
-            .top(px(row.layout.editor_top + 4.))
-            .left(px(layout::CODE_CELL_LEFT_MARGIN + 6.))
             .rounded(px(5.))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
@@ -1412,7 +1419,17 @@ impl Workbench {
             .child(self.hover_target(("notebook-run-cell-hover", row.handle as usize), HoverContent::Text("Execute Cell".into()), HoverOptions::mouse()));
         // The interactive window's and REPL editor's `cellExecuteToolbar` (`MenuId.InteractiveCellExecute`) is empty.
         let composite = self.host.notebooks.interactives.iter().any(|interactive| interactive.notebook == model.uri_string());
-        let shows_run = !composite && (self.notebook_views.views.get(&tab).is_some_and(|view| view.hovered == Some(row.handle)) || self.host.notebooks.editor(tab).is_some_and(|editor| editor.focus == row.index));
+        let dropdown_open = self.context_menu.is_some() && self.notebook_views.views.get(&tab).is_some_and(|view| view.run_menu == Some(row.handle));
+        let shows_run = !composite && (dropdown_open || self.notebook_views.views.get(&tab).is_some_and(|view| view.hovered == Some(row.handle)) || self.host.notebooks.editor(tab).is_some_and(|editor| editor.focus == row.index));
+        let secondary = self.cell_execute_actions(model, row, window);
+        // notebook.css: the 35px `.run-button-container` centers its toolbar; a lone button has 6px padding, the
+        // dropdown-with-primary (22px button, 12px chevron 3px over it) none, its icon 3px from the top.
+        let (top, left) = if secondary.is_empty() { (4., 6.) } else { (0., 2.) };
+        let run = match secondary.is_empty() {
+            true => run.into_any_element(),
+            false => self.cell_run_dropdown(tab, model, row, run, secondary, cx).into_any_element(),
+        };
+        let run = div().absolute().top(px(row.layout.editor_top + top)).left(px(layout::CODE_CELL_LEFT_MARGIN + left)).child(run);
         div()
             .child(
                 div()

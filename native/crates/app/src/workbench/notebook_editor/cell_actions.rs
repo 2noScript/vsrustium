@@ -64,12 +64,11 @@ pub(in crate::workbench) fn toggled_cell_toolbar_position(setting: &Value, view_
 }
 
 impl Workbench {
-    /// notebookEditorWidgetContextKeys.ts `_updateKernelContext` and `_updateForInstalledExtension`. The port has no
-    /// kernel source actions (`notebook/kernelSource`), so their count is 0.
+    /// notebookEditorWidgetContextKeys.ts `_updateKernelContext` and `_updateForInstalledExtension`.
     pub(in crate::workbench) fn notebook_kernel_context(&self, model: &NotebookModel, context: &mut HashMap<String, Value>) {
         let (all, _) = self.host.notebooks.kernels.matching(&model.view_type, &model.uri_string());
         context.insert("notebookKernelCount".into(), json!(all.len()));
-        context.insert("notebookKernelSourceCount".into(), json!(0));
+        context.insert("notebookKernelSourceCount".into(), json!(super::super::kernel_picker::kernel_source_actions(&self.menus, context).len()));
         let extension = KERNEL_EXTENSIONS.iter().find(|(view_type, _)| *view_type == model.view_type).map(|(_, id)| *id);
         let missing = extension.is_some_and(|id| !self.extensions.iter().any(|extension| extension.id.eq_ignore_ascii_case(id)));
         context.insert("notebookMissingKernelExtension".into(), json!(missing));
@@ -151,6 +150,44 @@ impl Workbench {
         let more = menu_group_actions(&self.menus, title_menu, &context, |group| !is_inline(group));
         let delete = menu_group_actions(&self.menus, delete_menu, &context, is_inline);
         (primary, more, delete)
+    }
+
+    /// codeCellRunToolbar.ts `secondaryMenu`: the run button's dropdown, `MenuId.NotebookCellExecute`'s non-inline
+    /// groups for the row's cell.
+    pub(super) fn cell_execute_actions(&self, model: &NotebookModel, row: &CellRow, window: &Window) -> Vec<MenuAction> {
+        let context = self.cell_toolbar_context(model, row, window);
+        menu_group_actions(&self.menus, MenuId::NotebookCellExecute, &context, |group| !is_inline(group))
+    }
+
+    /// codeCellRunToolbar.ts `DropdownWithPrimaryActionViewItem`: the run button, then a chevron (More...) opening
+    /// the execute menu for the cell; dropdown.css's 5px corners and one hover background over both.
+    pub(super) fn cell_run_dropdown(&self, tab: u32, model: &NotebookModel, row: &CellRow, primary: gpui::Stateful<Div>, actions: Vec<MenuAction>, cx: &mut Context<Self>) -> Div {
+        let bounds = Rc::new(Cell::new(gpui::Bounds::default()));
+        let measured = bounds.clone();
+        let handle = row.handle;
+        let args = vec![json!({ "start": row.index, "end": row.index + 1, "ui": true }), model.uri.clone()];
+        let open = self.context_menu.is_some() && self.notebook_views.views.get(&tab).is_some_and(|view| view.run_menu == Some(handle));
+        let chevron = self
+            .icon("chevron-down", 12., 12., self.color("icon.foreground"))
+            .id(("notebook-cell-run-dropdown", handle as usize))
+            .debug_selector(move || format!("notebook-cell-run-dropdown-{handle}"))
+            .h(px(22.))
+            .ml(px(-3.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when(open, |chevron| chevron.bg(self.color("toolbar.activeBackground")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(self.hover_target(("notebook-cell-run-dropdown-hover", handle as usize), HoverContent::Text("More...".into()), HoverOptions::mouse()))
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if let Some(view) = workbench.notebook_views.views.get_mut(&tab) {
+                    view.run_menu = Some(handle);
+                }
+                let context = workbench.key_context(window);
+                workbench.show_context_menu_actions(actions.clone(), &context, bounds.get(), args.clone(), window, cx);
+            }));
+        div().flex().items_center().rounded(px(5.)).hover(|item| item.bg(self.color("toolbar.hoverBackground"))).child(primary).child(chevron)
     }
 
     /// One `.action-item.menu-entry`: 24px square, 1px 2px margins, its command's icon.

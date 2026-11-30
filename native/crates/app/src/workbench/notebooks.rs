@@ -105,36 +105,12 @@ impl Workbench {
         }
     }
 
-    /// notebookVariableCommands.ts `_executeNotebookVariableProvider`: the named variables of the notebook's bound
-    /// kernel, when it has a variable provider.
-    fn execute_notebook_variable_provider(&mut self, resource: Option<&Value>, cx: &mut Context<Self>) -> Outcome {
-        let Some(model) = resource.and_then(|uri| self.host.notebooks.model(&notebook::uri_string(uri))) else { return Outcome::Ready(Ok(json!([]))) };
-        let (uri, key, view_type) = (model.uri.clone(), model.uri_string(), model.view_type.clone());
-        let kernels = &mut self.host.notebooks.kernels;
-        let Some(handle) = kernels.matching(&view_type, &key).1.filter(|kernel| kernel.has_variable_provider).map(|kernel| kernel.handle) else { return Outcome::Ready(Ok(json!([]))) };
-        let request_id = format!("{handle}variables{}", kernels.variable_request_index);
-        kernels.variable_request_index += 1;
-        kernels.variable_requests.insert(request_id.clone(), Vec::new());
-        let call = self.host.call_cancellable("ExtHostNotebookKernels", "$provideVariables", vec![json!(handle), json!(request_id), uri, Value::Null, json!("named"), json!(0)]);
-        let (sender, receiver) = oneshot::channel();
-        cx.spawn(async move |workbench, cx| {
-            let answer = call.await;
-            let collected = workbench.update(cx, |workbench, _| workbench.host.notebooks.kernels.variable_requests.remove(&request_id).unwrap_or_default()).unwrap_or_default();
-            let _ = sender.send(match answer {
-                Ok(Err(error)) => Err(error),
-                _ => Ok(json!(collected)),
-            });
-        })
-        .detach();
-        Outcome::Pending(receiver)
-    }
-
     pub(super) fn register_notebook_commands(&mut self) {
         self.commands.register("notebook.cell.changeLanguage", |workbench, args, window, cx| {
             workbench.change_cell_language(&args, window, cx);
             Outcome::done()
         });
-        self.commands.register("_executeNotebookVariableProvider", |workbench, args, _, cx| workbench.execute_notebook_variable_provider(args.first(), cx));
+        self.register_notebook_variable_commands();
         self.commands.register("_resolveNotebookContentProvider", |workbench, _, _, _| Outcome::Ready(Ok(json!(workbench.notebook_types().iter().map(NotebookType::info).collect::<Vec<_>>()))));
         self.commands.register("_executeDataToNotebook", |_, args, _, cx| {
             let view_type = args.first().and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -1148,7 +1124,13 @@ impl Workbench {
                 if let Some(execution) = self.host.notebooks.kernels.executions.remove(&handle) {
                     self.complete_cell_execution(&execution.notebook, execution.cell_handle, arg(1), cx);
                     self.scroll_interactive_to_executed(&execution.notebook, execution.cell_handle, cx);
+                    self.init_notebook_variables_view(Some(&execution.notebook), cx);
+                    self.notebook_variables_changed(&execution.notebook, true, cx);
                 }
+                Outcome::done()
+            }
+            "$variablesUpdated" => {
+                self.notebook_variables_changed(&notebook::uri_string(arg(0)), true, cx);
                 Outcome::done()
             }
             "$postMessage" => {
@@ -1177,6 +1159,8 @@ impl Workbench {
         let execution = notebook::kernels::Execution { notebook: key.clone(), cell_handle, state: ExecutionState::Pending };
         self.host.notebooks.kernels.executions.insert(handle, execution);
         self.scroll_interactive_to_executed(&key, cell_handle, cx);
+        self.init_notebook_variables_view(Some(&key), cx);
+        self.notebook_variables_changed(&key, false, cx);
         Ok(Value::Null)
     }
 

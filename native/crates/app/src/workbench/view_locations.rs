@@ -11,6 +11,7 @@ use super::layout::Part;
 use super::search_view::SideBarView;
 use super::tree_view::static_id;
 use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, DEBUG_WELCOME_VIEW, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
+use super::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
 use super::view_panes::{EMPTY_VIEW, FILE_VIEW, OPEN_EDITORS_VIEW, OUTLINE_VIEW, PaneContainer, SCM_CHANGES_VIEW, SCM_HISTORY_VIEW, SCM_REPOSITORIES_VIEW, TIMELINE_VIEW, ViewPane};
 use crate::commands::Outcome;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
@@ -113,6 +114,7 @@ impl Workbench {
             view(CALL_STACK_VIEW, "Call Stack", DEBUG_CONTAINER, "debug-alt"),
             view(LOADED_SCRIPTS_VIEW, "Loaded Scripts", DEBUG_CONTAINER, "debug-alt"),
             view(BREAKPOINTS_VIEW, "Breakpoints", DEBUG_CONTAINER, "debug-alt"),
+            view(NOTEBOOK_VARIABLES_VIEW, "Notebook Variables", DEBUG_CONTAINER, "debug-alt"),
         ];
         views.extend(self.panel.views.iter().map(|panel_view| view(panel_view.view_id, panel_view.title, panel_view.id, panel_view_icon(panel_view.id))));
         for tree_view in &self.tree_views.views {
@@ -431,7 +433,7 @@ impl Workbench {
                 let provider = self.active_scm_provider().expect("Graph shows with a history provider");
                 self.scm_graph_pane(provider, window, cx)
             }
-            VARIABLES_VIEW | WATCH_VIEW | CALL_STACK_VIEW | LOADED_SCRIPTS_VIEW | BREAKPOINTS_VIEW | DEBUG_WELCOME_VIEW => self.debug_view_pane(id, window, cx),
+            VARIABLES_VIEW | WATCH_VIEW | CALL_STACK_VIEW | LOADED_SCRIPTS_VIEW | BREAKPOINTS_VIEW | DEBUG_WELCOME_VIEW | NOTEBOOK_VARIABLES_VIEW => self.debug_view_pane(id, window, cx),
             _ => match self.panel.views.iter().find(|view| view.view_id == id) {
                 Some(view) => {
                     let (title, render, actions) = (view.title, view.render, view.actions);
@@ -599,7 +601,7 @@ impl Workbench {
             OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW => !self.view_hidden(container, view.id),
             SCM_HISTORY_VIEW => self.active_scm_provider().is_some_and(|provider| provider.has_history_provider),
             SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty() && !self.view_hidden(container, view.id),
-            VARIABLES_VIEW | WATCH_VIEW | CALL_STACK_VIEW | LOADED_SCRIPTS_VIEW | BREAKPOINTS_VIEW => self.debug_views().iter().any(|(id, _)| *id == view.id),
+            VARIABLES_VIEW | WATCH_VIEW | CALL_STACK_VIEW | LOADED_SCRIPTS_VIEW | BREAKPOINTS_VIEW | NOTEBOOK_VARIABLES_VIEW => self.debug_views().iter().any(|(id, _)| *id == view.id),
             id => match (self.panel.views.iter().find(|panel_view| panel_view.view_id == id), self.tree_views.views.iter().find(|tree_view| tree_view.id == id)) {
                 (Some(panel_view), _) => (panel_view.visible)(self),
                 (None, Some(tree_view)) => tree_view.when.as_ref().is_none_or(|when| when.evaluate(&self.context_keys)) && !self.view_hidden(container, id),

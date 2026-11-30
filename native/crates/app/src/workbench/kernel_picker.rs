@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
+use crate::contextkey::Context as ContextKeys;
 use crate::extension_enablement::EnablementState;
+use crate::menus::{MenuAction, MenuId, MenuItem, menu_actions};
 use crate::notebook::kernels::{Kernel, association_args};
 use crate::quick_input::{Button, Entry, Item, Kind, QuickInput};
 
@@ -27,6 +29,19 @@ enum SourcePick {
     Install(Vec<String>),
     /// `install`: Browse marketplace for kernel extensions.
     Marketplace,
+    /// `isSourcePick`: a `notebook/kernelSource` command, run with the notebook (`SourceAction.runAction`).
+    Action { id: String, title: String },
+}
+
+/// notebookKernelServiceImpl.ts `getSourceActions`: the commands of `MenuId.NotebookKernelSource` whose `when` holds.
+pub(super) fn kernel_source_actions(menus: &[MenuItem], context: &dyn ContextKeys) -> Vec<(String, String)> {
+    let mut actions = Vec::new();
+    for action in menu_actions(menus, MenuId::NotebookKernelSource, context) {
+        if let MenuAction::Command { id, title, .. } = action {
+            actions.push((id, title));
+        }
+    }
+    actions
 }
 
 impl Workbench {
@@ -130,7 +145,7 @@ impl Workbench {
         let Some(key) = self.active_notebook_editor().map(|editor| editor.notebook.clone()) else { return Outcome::Ready(Ok(json!(false))) };
         let model = self.host.notebooks.model(&key).expect("an editor shows an open notebook");
         let (view_type, uri) = (model.view_type.clone(), model.uri.clone());
-        let picks = self.kernel_sources(&key, &view_type);
+        let picks = self.kernel_sources(&key, &view_type, window);
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some(if kernel_list_empty { "Select Kernel" } else { "Select Another Kernel" }.into());
         input.placeholder = Some("Type to choose a kernel source".into());
@@ -155,6 +170,7 @@ impl Workbench {
                     SourcePick::Group { source, kernels } => workbench.show_extension_kernel_picker(&source, &kernels, &view_type, &uri, window, cx),
                     SourcePick::Marketplace => workbench.show_kernel_extensions(&view_type, &[], window, cx),
                     SourcePick::Install(ids) => workbench.show_kernel_extensions(&view_type, &ids, window, cx),
+                    SourcePick::Action { id, title } => workbench.run_kernel_source_action(&key, &uri, &id, &title, window, cx),
                 }
             });
             let _ = sender.send(match outcome {
@@ -167,10 +183,12 @@ impl Workbench {
         Outcome::Pending(receiver)
     }
 
-    /// `_calculdateKernelSources` (source actions are not asked: the port has no kernel source action providers).
-    fn kernel_sources(&self, key: &str, view_type: &str) -> Vec<(Item, SourcePick)> {
+    /// `_calculdateKernelSources`: the kernels by extension, then the `notebook/kernelSource` actions (the port has no
+    /// `registerKernelSourceActionProvider` providers).
+    fn kernel_sources(&self, key: &str, view_type: &str, window: &Window) -> Vec<(Item, SourcePick)> {
         let (all, _) = self.host.notebooks.kernels.matching(view_type, key);
-        if all.is_empty() {
+        let actions = kernel_source_actions(&self.menus, &self.key_context(window));
+        if all.is_empty() && actions.is_empty() {
             return self.kernel_recommendations(key);
         }
         let mut groups: Vec<(String, Vec<&Kernel>)> = Vec::new();
@@ -191,7 +209,38 @@ impl Workbench {
             let ids = kernels.iter().map(|kernel| kernel.id.clone()).collect();
             picks.push((Item { label: source.clone(), pickable: true, ..Default::default() }, SourcePick::Group { source, kernels: ids }));
         }
+        for (id, title) in actions {
+            picks.push((Item { label: title.clone(), pickable: true, ..Default::default() }, SourcePick::Action { id, title }));
+        }
         picks
+    }
+
+    /// `SourceAction.runAction`: the command with the notebook (`MarshalledId.NotebookActionContext`); while it runs
+    /// the kernel status shows its label, and a second pick waits for the same run.
+    fn run_kernel_source_action(&mut self, key: &str, uri: &Value, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        if self.notebook_views.running_sources.contains_key(key) {
+            return Outcome::Ready(Ok(json!(true)));
+        }
+        self.notebook_views.running_sources.insert(key.to_owned(), title.to_owned());
+        cx.notify();
+        let run = self.execute_command(id, vec![json!({ "uri": uri, "$mid": 14 })], window, cx);
+        let key = key.to_owned();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        cx.spawn(async move |workbench, cx| {
+            if let Outcome::Pending(pending) = run {
+                // `_runAction` only warns when the command fails.
+                if let Ok(Err(error)) = pending.await {
+                    eprintln!("Kernel source command failed: {error}");
+                }
+            }
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.notebook_views.running_sources.remove(&key);
+                cx.notify();
+            });
+            let _ = sender.send(Ok(json!(true)));
+        })
+        .detach();
+        Outcome::Pending(receiver)
     }
 
     /// `_getKernelRecommendationsQuickPickItems`: Install/Enable suggested extensions for a Python notebook (none

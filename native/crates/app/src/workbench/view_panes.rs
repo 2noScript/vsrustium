@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::extensions_view::VIEWLET_ID as EXTENSIONS_CONTAINER;
 use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
+use super::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
 use super::testing_view::TESTING_VIEW;
 use super::view_locations::{EXPLORER_CONTAINER, SCM_CONTAINER, SEARCH_CONTAINER, SEARCH_VIEW, TESTING_CONTAINER};
 use super::view_visibility::container_storage_id;
@@ -104,7 +105,7 @@ fn view_weight(id: &str) -> f32 {
         TESTING_VIEW => 80.,
         OUTLINE_VIEW | TIMELINE_VIEW | CALL_STACK_VIEW => 30.,
         WATCH_VIEW => 10.,
-        LOADED_SCRIPTS_VIEW => 5.,
+        LOADED_SCRIPTS_VIEW | NOTEBOOK_VARIABLES_VIEW => 5.,
         _ => 20.,
     }
 }

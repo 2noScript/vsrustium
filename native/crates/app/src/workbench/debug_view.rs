@@ -12,6 +12,7 @@ use super::Workbench;
 use super::call_stack_menu::CallStackItem;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
+use super::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
 use super::variable_menu::VariableMenuRow;
 use crate::debug::session::{Session, StackFrame, State, Variable};
 use crate::input_box::InputBox;
@@ -92,7 +93,7 @@ impl DebugView {
             run_to_cursor: None,
             selected: None,
             focused_row: None,
-            list_focus: [VARIABLES_VIEW, WATCH_VIEW, CALL_STACK_VIEW, BREAKPOINTS_VIEW, LOADED_SCRIPTS_VIEW].into_iter().map(|id| (id, cx.focus_handle())).collect(),
+            list_focus: [VARIABLES_VIEW, WATCH_VIEW, CALL_STACK_VIEW, BREAKPOINTS_VIEW, LOADED_SCRIPTS_VIEW, NOTEBOOK_VARIABLES_VIEW].into_iter().map(|id| (id, cx.focus_handle())).collect(),
             hint: None,
             widget_view: Default::default(),
             widget_focus: cx.focus_handle(),
@@ -136,6 +137,9 @@ impl Workbench {
             if !self.debug.model.breakpoints.is_empty() || !self.debug.model.function_breakpoints.is_empty() || !self.debug.model.exception_breakpoints.is_empty() {
                 views.push((BREAKPOINTS_VIEW, false));
             }
+            if self.notebook_variables.registered {
+                views.push((NOTEBOOK_VARIABLES_VIEW, false));
+            }
             return views;
         }
         let loaded = self.debug.focused_session().is_some_and(|session| session.capabilities["supportsLoadedSourcesRequest"] == true);
@@ -143,6 +147,10 @@ impl Workbench {
         let mut views = vec![(VARIABLES_VIEW, false), (WATCH_VIEW, false), (CALL_STACK_VIEW, false), (BREAKPOINTS_VIEW, false)];
         if loaded {
             views.insert(3, (LOADED_SCRIPTS_VIEW, true));
+        }
+        // notebookVariables.ts `initializeView`: order 50, after Breakpoints.
+        if self.notebook_variables.registered {
+            views.push((NOTEBOOK_VARIABLES_VIEW, false));
         }
         views
     }
@@ -347,6 +355,9 @@ impl Workbench {
 
     /// A view of the container as a pane: its name, its title actions and its rows.
     pub(super) fn debug_view_pane(&self, id: &'static str, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
+        if id == NOTEBOOK_VARIABLES_VIEW {
+            return self.notebook_variables_pane(window, cx);
+        }
         let (title, actions) = match id {
             WATCH_VIEW => ("Watch", vec![("add", "workbench.debug.viewlet.action.addWatchExpression", true), ("close-all", "workbench.debug.viewlet.action.removeAllWatchExpressions", !self.debug.model.watch_expressions.is_empty())]),
             BREAKPOINTS_VIEW => (
@@ -593,7 +604,7 @@ impl Workbench {
         }
     }
 
-    fn row_selected(&self, key: &str) -> bool {
+    pub(super) fn row_selected(&self, key: &str) -> bool {
         self.debug_view.selected.as_deref() == Some(key)
     }
 

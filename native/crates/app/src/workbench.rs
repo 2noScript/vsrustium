@@ -138,6 +138,7 @@ pub mod logs_actions;
 pub mod interactive;
 mod kernel_picker;
 mod notebook_editor;
+mod notebook_variables;
 mod repl_notebook;
 mod notebook_outline;
 mod notebook_status_bar;
@@ -505,6 +506,7 @@ pub struct Workbench {
     pub search_editor_widget: search_editor_widget::SearchEditorWidget,
     pub webview_panels: webview_panels::WebviewPanels,
     notebook_views: notebook_editor::NotebookViews,
+    notebook_variables: notebook_variables::NotebookVariables,
     /// breadcrumbsControl.ts `_updateEditorTypeControl` per group: computed when the group's active editor (or the
     /// two settings) changes, keyed by that state, never when extensions register editors afterwards.
     editor_type_controls: std::cell::RefCell<HashMap<u32, (String, Option<editor_type_picker::EditorTypes>)>>,
@@ -890,6 +892,7 @@ impl Workbench {
             search_editor_widget: search_editor_widget::SearchEditorWidget::new(cx),
             webview_panels: Default::default(),
             notebook_views: notebook_editor::NotebookViews::new(cx),
+            notebook_variables: Default::default(),
             editor_type_controls: Default::default(),
             memento_custom_editors: None,
             scm: scm_view::ScmView::new(cx),
@@ -1245,6 +1248,8 @@ impl Workbench {
         self.reveal_active_file();
         self.record_editor_history();
         self.capture_notebook_status_editor();
+        self.init_notebook_variables_view(None, cx);
+        self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
         self.drop_closed_playground();
         self.sync_terminal_editors(cx);

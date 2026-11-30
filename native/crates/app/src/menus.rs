@@ -134,6 +134,12 @@ pub enum MenuId {
     NotebookCellDelete,
     /// `MenuId.NotebookCellInsert`: the cell toolbar's Insert Cell submenu.
     NotebookCellInsert,
+    /// `MenuId.NotebookCellExecute`: the dropdown beside a code cell's run button.
+    NotebookCellExecute,
+    /// `MenuId.NotebookKernelSource`: the kernel sources the kernel picker offers.
+    NotebookKernelSource,
+    /// `MenuId.NotebookVariablesContext`: a Notebook Variables row's context menu.
+    NotebookVariablesContext,
     /// `MenuId.InteractiveCellTitle` and `InteractiveCellDelete`: the cell toolbar of an interactive window or REPL.
     InteractiveCellTitle,
     InteractiveCellDelete,
@@ -543,6 +549,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     // shortcut: the `inline` View Binary Data items wait for the rows' action bars (ledger debug row).
     (MenuId::DebugVariablesContext, None, "debug.setVariable", "Set Value", "3_modification", 10., Some("debugSetVariableSupported || variableEvaluateNamePresent && debugSetExpressionSupported"), Some("!variableIsReadonly")),
     (MenuId::DebugVariablesContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "5_cutcopypaste", 10., None, None),
+    (MenuId::NotebookVariablesContext, None, "workbench.debug.viewlet.action.copyWorkspaceVariableValue", "Copy Value", "navigation", 20., Some("variableValue"), None),
     (MenuId::DebugVariablesContext, None, "debug.copyEvaluatePath", "Copy as Expression", "5_cutcopypaste", 20., Some("variableEvaluateNamePresent"), None),
     (MenuId::DebugVariablesContext, None, "debug.addToWatchExpressions", "Add to Watch", "z_commands", 100., Some("variableEvaluateNamePresent"), None),
     (MenuId::DebugVariablesContext, None, "debug.breakWhenValueIsRead", "Break on Value Read", "z_commands", 200., Some("breakWhenValueIsReadSupported"), None),
@@ -750,6 +757,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::NotebookCellTitle, None, "notebook.cell.split", "Split Cell", "inline/cell", 5., Some("notebookEditable && notebookCellEditable && !notebookCellInputIsCollapsed"), None),
     (MenuId::NotebookCellTitle, None, "notebook.cell.clearOutputs", "Clear Cell Outputs", "inline/output", 6., Some("notebookCellType == 'code' && (notebookKernelCount > 0 || notebookKernelSourceCount > 0) && notebookCellHasOutputs && notebookEditable && notebookCellEditable && !config.notebook.consolidatedOutputButton"), None),
     (MenuId::NotebookCellDelete, None, "notebook.cell.delete", "Delete Cell", "inline/cell", 0., Some("notebookEditable"), None),
+    (MenuId::NotebookCellExecute, None, "notebook.cell.executeCellsAbove", "Execute Above Cells", "", 0., Some("notebookCellType == 'code' && (notebookKernelCount > 0 || notebookKernelSourceCount > 0 || notebookMissingKernelExtension) && config.notebook.consolidatedRunButton == true"), None),
+    (MenuId::NotebookCellExecute, None, "notebook.cell.executeCellAndBelow", "Execute Cell and Below", "", 0., Some("notebookCellType == 'code' && (notebookKernelCount > 0 || notebookKernelSourceCount > 0 || notebookMissingKernelExtension) && config.notebook.consolidatedRunButton == true"), None),
     (MenuId::InteractiveCellDelete, None, "notebook.cell.delete", "Delete Cell", "inline/cell", 0., None, None),
     // The cell toolbar's `...`: notebookClipboard.ts, coreActions.ts, cellCommands.ts and layoutActions.ts in
     // `CellOverflowToolbarGroups`; Show Cell Line Numbers is added in `workbench_menus` for its check.
@@ -1031,6 +1040,9 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("interactive/toolbar", MenuId::InteractiveToolbar),
     ("notebook/toolbar", MenuId::NotebookToolbar),
     ("notebook/cell/title", MenuId::NotebookCellTitle),
+    ("notebook/cell/execute", MenuId::NotebookCellExecute),
+    ("notebook/kernelSource", MenuId::NotebookKernelSource),
+    ("notebook/variables/context", MenuId::NotebookVariablesContext),
     ("interactive/cell/title", MenuId::InteractiveCellTitle),
     ("scm/sourceControl", MenuId::ScmSourceControl),
     ("scm/repositories/title", MenuId::ScmSourceControlTitle),
@@ -1190,6 +1202,7 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "diffEditor/gutter/selection" => Some("contribDiffEditorGutterToolBarMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
+                "notebook/kernelSource" => Some("notebookKernelSource"),
                 _ => None,
             };
             if let Some(proposal) = proposal.filter(|proposal| !extension.description["enabledApiProposals"].as_array().is_some_and(|proposals| proposals.iter().any(|enabled| enabled == proposal))) {

@@ -555,6 +555,62 @@ fn the_variable_provider_command_collects_what_the_bound_kernel_sends(cx: &mut T
     assert_eq!(collected[0]["variable"]["name"], "a");
 }
 
+/// notebookVariables.ts: with `notebook.variablesView` on, an execution of a notebook whose kernel provides variables
+/// adds the Notebook Variables view to Run and Debug; it lists the root variables 100ms after the execution ends, splits
+/// 250 indexed children into pages of 100, and its row menu copies the value (notebookVariableCommands.ts).
+#[gpui::test]
+fn the_notebook_variables_view_lists_the_kernels_variables(cx: &mut TestAppContext) {
+    use crate::workbench::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a = 1", "outputs": [], "metadata": {} }]), cx);
+    let kernel = json!({ "id": "pub.ext/k", "notebookType": "jupyter-notebook", "label": "K", "hasVariableProvider": true, "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] });
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.debug_views().iter().any(|(id, _)| *id == NOTEBOOK_VARIABLES_VIEW));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.handle_notebook_request("MainThreadNotebookKernels", "$addKernel", &[json!(3), kernel], window, cx);
+        let uri = workbench.host.notebooks.models[0].uri.clone();
+        workbench.host.notebooks.kernels.select(Some("pub.ext/k"), "jupyter-notebook", &uri);
+        let cell = workbench.host.notebooks.models[0].cells[0].handle;
+        workbench.handle_notebook_request("MainThreadNotebookKernels", "$createExecution", &[json!(7), json!("pub.ext/k"), uri, json!(cell)], window, cx);
+    });
+    assert!(!shown(cx), "off by default");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("notebook.variablesView", json!(true));
+        let uri = workbench.host.notebooks.models[0].uri.clone();
+        let cell = workbench.host.notebooks.models[0].cells[0].handle;
+        workbench.handle_notebook_request("MainThreadNotebookKernels", "$createExecution", &[json!(8), json!("pub.ext/k"), uri, json!(cell)], window, cx);
+        workbench.handle_notebook_request("MainThreadNotebookKernels", "$completeExecution", &[json!(8), json!({})], window, cx);
+    });
+    assert!(shown(cx));
+    let enabled = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["notebookVariableViewEnabled"].clone());
+    assert_eq!(enabled, json!(true));
+    cx.executor().advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    let call = receiver.try_iter().find(|message| message.method == "$provideVariables").expect("the root is asked for");
+    assert_eq!((call.args[3].clone(), call.args[4].clone()), (json!(null), json!("named")));
+    let request = call.args[1].clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        for variable in [json!({ "id": 1, "name": "a", "value": "1", "type": "int", "hasNamedChildren": false, "indexedChildrenCount": 0 }), json!({ "id": 2, "name": "items", "value": "[0, 1, ...]", "hasNamedChildren": false, "indexedChildrenCount": 250 })] {
+            workbench.handle_notebook_request("MainThreadNotebookKernels", "$receiveVariable", &[request.clone(), variable], window, cx);
+        }
+    });
+    let _ = call.reply.expect("a call").send(Ok(json!(null)));
+    cx.run_until_parked();
+    let names = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.notebook_variable_names());
+    assert_eq!(names(cx), ["a", "items"]);
+    workbench.update(cx, |workbench, cx| workbench.toggle_notebook_variable_row("2", cx));
+    assert_eq!(names(cx), ["a", "items", "  [0..99]", "  [100..199]", "  [200..249]"]);
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_notebook_variable_row_menu("1", window, cx));
+    let (titles, args) = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the menu shows");
+        let titles: Vec<String> = menu.levels[0].actions.iter().filter_map(|action| match action { crate::menus::MenuAction::Command { title, .. } => Some(title.clone()), _ => None }).collect();
+        (titles, menu.args.clone())
+    });
+    assert_eq!(titles, ["Copy Value"]);
+    assert_eq!((args[0]["name"].clone(), args[0]["value"].clone(), args[0]["type"].clone()), (json!("a"), json!("1"), json!("int")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.debug.viewlet.action.copyWorkspaceVariableValue", args, window, cx)));
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("1"));
+}
+
 /// editorStatus.ts keeps the `activeCodeEditor` of the moment the notebook editor became active: a notebook opened on
 /// a code cell shows that cell editor's entries, one opened on a markdown cell shows none, also once a code cell has
 /// the focus.
@@ -602,6 +658,47 @@ fn renderer_messages_wait_for_the_renderer_activation(cx: &mut TestAppContext) {
     post("three", cx);
     let posted: Vec<_> = receiver.try_iter().filter(|message| message.method == "$postRendererMessage").map(|message| message.args[2].clone()).collect();
     assert_eq!(posted, [json!("three")]);
+}
+
+/// notebookKernelServiceImpl.ts `getSourceActions`: a `notebook/kernelSource` command counts in
+/// `notebookKernelSourceCount` and replaces the recommendations of the sources picker; picked, it runs with the
+/// notebook (`MarshalledId.NotebookActionContext`) and the kernel status shows it until it ends.
+#[gpui::test]
+fn kernel_source_actions_run_from_the_kernel_picker(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    let receiver = std::cell::RefCell::new(Some(receiver));
+    workbench.update(cx, |workbench, _| {
+        let description = json!({
+            "enabledApiProposals": ["notebookKernelSource"],
+            "contributes": { "commands": [{ "command": "pub.connect", "title": "Connect to a Server" }], "menus": { "notebook/kernelSource": [{ "command": "pub.connect", "when": "notebookType == 'jupyter-notebook'" }] } }
+        });
+        workbench.menus.extend(crate::menus::extension_menus(&[exthost::scan::ScannedExtension { id: "pub.source".into(), location: "/ext".into(), description }]));
+        let ran = ran.clone();
+        workbench.commands.register("pub.connect", move |_, args, _, _| {
+            ran.borrow_mut().push(args);
+            crate::commands::Outcome::Pending(receiver.borrow_mut().take().unwrap())
+        });
+    });
+    let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!(context["notebookKernelSourceCount"], json!(1));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let rows = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        input.order.iter().map(|row| input.rows[*row].item.label.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(rows, ["Connect to a Server"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let uri = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].uri.clone());
+    assert_eq!(*ran.borrow(), [vec![json!({ "uri": uri, "$mid": 14 })]]);
+    let running = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.notebook_views.running_sources.values().cloned().collect::<Vec<_>>());
+    assert_eq!(running(cx), ["Connect to a Server"]);
+    sender.send(Ok(json!(null))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(running(cx), Vec::<String>::new());
 }
 
 /// notebookKernelQuickPickStrategy.ts `KernelPickerMRUStrategy`: with no kernel the sources picker recommends
@@ -870,6 +967,30 @@ fn the_cell_toolbar_menus(cx: &mut TestAppContext) {
     let (primary, more, _) = toolbar(1, cx);
     assert_eq!(primary, ["Execute Above Cells", "Execute Cell and Below", "Split Cell"]);
     assert_eq!(more[6], "Change Cell to Markdown");
+}
+
+/// codeCellRunToolbar.ts: `notebook.consolidatedRunButton` moves Execute Above Cells and Execute Cell and Below from
+/// the cell toolbar to the run button's dropdown (`MenuId.NotebookCellExecute`), which a code cell only has.
+#[gpui::test]
+fn the_cell_execute_menu(cx: &mut TestAppContext) {
+    let cells = json!([
+        { "cellKind": 1, "language": "markdown", "source": "# Title", "outputs": [], "metadata": {} },
+        { "cellKind": 2, "language": "python", "source": "x", "outputs": [], "metadata": {} },
+    ]);
+    let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    let menus = |index: usize, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let model = &workbench.host.notebooks.models[0];
+            let row = workbench.notebook_rows(workbench.host.notebooks.editors[0].tab_model_id, model).into_iter().nth(index).unwrap();
+            (titles(&workbench.cell_execute_actions(model, &row, window)), titles(&workbench.cell_toolbar_actions(model, &row, window).0))
+        })
+    };
+    assert_eq!(menus(1, cx).0, Vec::<String>::new(), "no dropdown by default");
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("notebook.consolidatedRunButton", json!(true)));
+    let (execute, primary) = menus(1, cx);
+    assert_eq!(execute, ["Execute Above Cells", "Execute Cell and Below"]);
+    assert_eq!(primary, ["Split Cell"]);
+    assert_eq!(menus(0, cx).0, Vec::<String>::new());
 }
 
 /// foldingController.ts: Fold Cell and Unfold Cell on the innermost section of the focused markdown cell; collapsed
