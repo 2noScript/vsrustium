@@ -671,7 +671,7 @@ impl Workbench {
                 // `SessionsRenderer`: the state of the session's first stopped thread.
                 let state = session.threads.iter().find(|thread| thread.stopped).map_or_else(|| "Running".to_owned(), |thread| thread.state_label());
                 // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label1`.
-                let state = state.split(' ').map(|word| word.chars().next().map_or_else(String::new, |first| first.to_uppercase().chain(word.chars().skip(1)).collect())).collect::<Vec<_>>().join(" ");
+                let state = super::capitalize_words(&state);
                 let state = div().flex_none().ml_auto().mr(px(8.)).px(px(4.)).rounded(px(3.)).text_size(px(12.)).bg(label_background).text_color(label_foreground).child(state);
                 let item = CallStackItem::Session(session.id.clone());
                 rows.push(self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
