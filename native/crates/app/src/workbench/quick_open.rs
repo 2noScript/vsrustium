@@ -333,6 +333,11 @@ impl Workbench {
 
     /// `applyTextEditorOptions`: the selection, validated against the text, then revealed in the center.
     pub(super) fn select_range(&mut self, path: &Path, range: TextRange, cx: &mut Context<Self>) {
+        self.select_range_revealed(path, range, VerticalReveal::Center, cx);
+    }
+
+    /// `applyTextEditorOptions` with a `selectionRevealType`.
+    pub(super) fn select_range_revealed(&mut self, path: &Path, range: TextRange, reveal: VerticalReveal, cx: &mut Context<Self>) {
         let viewport = self.editors.viewport;
         let Some(editor) = self.editors.active_mut().filter(|editor| editor.document().path == path) else { return };
         let document = editor.document();
@@ -344,8 +349,15 @@ impl Workbench {
         let selection = Selection { anchor: validate(range.start_line_number, range.start_column), head: validate(range.end_line_number, range.end_column) };
         drop(document);
         editor.set_selections(vec![selection]);
-        editor.reveal_range(selection.start(), selection.end(), VerticalReveal::Center, viewport);
+        // A new editor has no size yet: it reveals once laid out, as an editor opens at its size upstream.
+        let before_layout = viewport.height == 0. && matches!(reveal, VerticalReveal::CenterIfOutsideViewport);
+        if !before_layout {
+            editor.reveal_range(selection.start(), selection.end(), reveal, viewport);
+        }
         self.host.send_selection(editor, "code.navigation");
+        if before_layout {
+            self.editors.reveal_after_layout = Some(selection.start());
+        }
         self.editor_scrolled(cx);
     }
 }

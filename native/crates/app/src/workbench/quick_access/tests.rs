@@ -178,6 +178,7 @@ fn help_lists_the_providers_and_shows_the_picked_one(cx: &mut TestAppContext) {
         "@:|Go to Symbol in Editor by Category|[]",
         r#"#|Go to Symbol in Workspace|[["⌘", "T"]]"#,
         r#">|Show and Run Commands|[["⇧", "⌘", "P"]]"#,
+        "debug |Start Debugging|[]",
         r#"edt |Show All Opened Editors By Appearance|[["⌥", "⌘", "Tab"]]"#,
         "edt active |Show Editors in Active Group by Most Recently Used|[]",
         "edt mru |Show All Opened Editors By Most Recently Used|[]",
@@ -282,6 +283,46 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     cx.simulate_modifiers_change(gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.is_view_visible("workbench.view.search"))), (true, true), "the second pick, Search, opens");
+}
+
+/// debugQuickAccess.ts: `debug ` lists the launch configurations, the selected one under Most Recent, a separator at
+/// each presentation group, then Add Configuration; a pick starts its configuration.
+#[gpui::test]
+fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-debug-picker-{}", std::process::id()));
+    let folder = dir.join("folder");
+    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let launch = json!({ "configurations": [
+        { "name": "Launch app.js", "type": "node", "request": "launch" },
+        { "name": "Launch lazy.js", "type": "node", "request": "launch" },
+        { "name": "Grouped", "type": "node", "request": "launch", "presentation": { "group": "a" } },
+        { "name": "Hidden", "type": "node", "request": "launch", "presentation": { "hidden": true } },
+    ] });
+    std::fs::write(folder.join(".vscode/launch.json"), launch.to_string()).unwrap();
+    let workspace = config::workspace::Workspace::folder(folder.clone());
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
+        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
+        workbench.debug.selected = Some((Some(folder.clone()), "Launch app.js".into()));
+        workbench
+    });
+    cx.run_until_parked();
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.selectandstart", Vec::new(), window, cx)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().placeholder.clone()).as_deref(), Some("Type the name of a launch configuration to run."));
+    assert_eq!(workbench.read_with(cx, labels), ["--Most Recent--Launch app.js", "----Grouped", "----Launch lazy.js", "--configure--Add Configuration..."]);
+    cx.simulate_input("lazy");
+    assert_eq!(workbench.read_with(cx, labels), ["--launch.json--Launch lazy.js", "--configure--Add Configuration..."]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.debug.selected.clone())), (true, Some((Some(folder.clone()), "Launch lazy.js".into()))), "the pick is selected and started");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

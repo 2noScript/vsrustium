@@ -66,20 +66,22 @@ pub enum Accept {
     WorkspaceSymbol(workspace_symbols::WorkspaceSymbol),
     /// A `view ` pick.
     View(views::ViewTarget),
+    Debug(start_debug::DebugPick),
     Nothing,
 }
 
 /// `getHelpPicks`: the help entries with a `commandCenterOrder`, by that order, of the providers the port has
-/// (Search for Text, Go to Symbol, Start Debugging and Run Task wait for theirs), with `commandCenterLabel`.
-const HELP_ENTRIES: [(&str, Provider, Option<&str>); 4] = [
+/// (Search for Text, Go to Symbol and Run Task wait for theirs), with `commandCenterLabel`.
+const HELP_ENTRIES: [(&str, Provider, Option<&str>); 5] = [
     ("Go to File", Provider::Files, Some("workbench.action.quickOpen")),
     ("Show and Run Commands", Provider::Commands, Some("workbench.action.showCommands")),
     ("Go to Symbol in Editor", Provider::Symbols, Some("workbench.action.gotoSymbol")),
+    ("Start Debugging", Provider::Debug, Some("workbench.action.debug.selectandstart")),
     ("More", Provider::Help, None),
 ];
 
 /// The `helpEntries` of each provider the port has, as the `?` picker lists them: prefix, description, command.
-const PROVIDER_HELP: [(&str, &str, Option<&str>); 12] = [
+const PROVIDER_HELP: [(&str, &str, Option<&str>); 13] = [
     ("", "Go to File", Some("workbench.action.quickOpen")),
     (goto_line::GO_TO_LINE_PREFIX, "Go to Line/Column", Some("workbench.action.gotoLine")),
     (goto_line::GO_TO_OFFSET_PREFIX, "Go to Offset", Some("workbench.action.gotoOffset")),
@@ -88,6 +90,7 @@ const PROVIDER_HELP: [(&str, &str, Option<&str>); 12] = [
     (goto_symbol::PREFIX_BY_CATEGORY, "Go to Symbol in Editor by Category", None),
     (workspace_symbols::PREFIX, "Go to Symbol in Workspace", Some("workbench.action.showAllSymbols")),
     (views::PREFIX, "Open View", Some("workbench.action.openView")),
+    (start_debug::PREFIX, "Start Debugging", Some("workbench.action.debug.selectandstart")),
     (terminal_quick_access::TERMINAL_PREFIX, "Show All Opened Terminals", Some("workbench.action.quickOpenTerm")),
     (editor_quick_access::ACTIVE_GROUP_PREFIX, "Show Editors in Active Group by Most Recently Used", Some("workbench.action.showEditorsInActiveGroup")),
     (editor_quick_access::ALL_PREFIX, "Show All Opened Editors By Appearance", Some("workbench.action.showAllEditors")),
@@ -105,6 +108,7 @@ enum Provider {
     Symbols,
     WorkspaceSymbols,
     Views,
+    Debug,
     /// The `edt` providers, by their prefix.
     Editors(&'static str),
 }
@@ -125,6 +129,7 @@ impl Provider {
             _ if value.starts_with(goto_symbol::PREFIX) => Provider::Symbols,
             _ if value.starts_with(workspace_symbols::PREFIX) => Provider::WorkspaceSymbols,
             _ if value.starts_with(views::PREFIX) => Provider::Views,
+            _ if value.starts_with(start_debug::PREFIX) => Provider::Debug,
             _ => Provider::Files,
         }
     }
@@ -141,6 +146,7 @@ impl Provider {
             Provider::Symbols => goto_symbol::PREFIX,
             Provider::WorkspaceSymbols => workspace_symbols::PREFIX,
             Provider::Views => views::PREFIX,
+            Provider::Debug => start_debug::PREFIX,
         }
     }
 
@@ -155,6 +161,7 @@ impl Provider {
             Provider::Symbols => Some(goto_symbol::PLACEHOLDER.into()),
             Provider::WorkspaceSymbols => Some(workspace_symbols::PLACEHOLDER.into()),
             Provider::Views => Some(views::PLACEHOLDER.into()),
+            Provider::Debug => Some(start_debug::PLACEHOLDER.into()),
         }
     }
 }
@@ -327,6 +334,10 @@ impl Workbench {
                 let (entries, accepts) = self.view_picks(&filter);
                 Some((entries, accepts, false))
             }
+            Provider::Debug => {
+                let (entries, accepts) = self.debug_picks(&filter);
+                Some((entries, accepts, false))
+            }
             Provider::GotoLine | Provider::GotoOffset => Some((Vec::new(), self.goto_line_picks(id, &value, cx), false)),
         };
         let input = self.quick_inputs.get_mut(id).expect("checked above");
@@ -486,6 +497,11 @@ impl Workbench {
                     input.remove_item(handle);
                 }
             }
+            Event::TriggerItemButton(handle, _, _) if matches!(self.quick_access_pick(id, handle), Some(Accept::Debug(_))) => {
+                let Some(Accept::Debug(pick)) = self.quick_access_pick(id, handle) else { return };
+                self.hide_quick_input_by_id(id, window, cx);
+                self.trigger_debug_pick(pick, window, cx);
+            }
             Event::TriggerItemButton(handle, button, _) if matches!(self.quick_access_pick(id, handle), Some(Accept::Terminal(_))) => {
                 let Some(Accept::Terminal(terminal)) = self.quick_access_pick(id, handle) else { return };
                 if self.trigger_terminal_pick_button(terminal, button, window, cx)
@@ -550,6 +566,7 @@ impl Workbench {
             Accept::Symbol(target) => return self.go_to_symbol(&target, in_background, false, window, cx),
             Accept::WorkspaceSymbol(symbol) => return self.open_workspace_symbol(symbol, in_background, window, cx),
             Accept::View(target) => return self.accept_view_pick(target, window, cx),
+            Accept::Debug(pick) => return self.accept_debug_pick(pick, window, cx),
             Accept::Nothing => return,
         };
         self.quick_access.history.push(&id);
@@ -627,6 +644,7 @@ fn show_command_error(label: &str, error: &Value, window: &mut Window, cx: &mut 
 
 mod goto_line;
 pub(super) mod goto_symbol;
+pub(super) mod start_debug;
 mod views;
 mod workspace_symbols;
 
