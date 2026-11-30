@@ -487,7 +487,7 @@ impl Workbench {
         context.insert("debugType".into(), json!(focused.map(|session| session.session_type()).unwrap_or_default()));
         context.insert("focusedSessionIsAttach".into(), json!(focused.is_some_and(|session| session.configuration["request"] == "attach")));
         context.insert("focusedSessionIsNoDebug".into(), json!(focused.is_some_and(|session| session.configuration["noDebug"] == true)));
-        for (key, capability) in [("terminateDebuggeeSupported", "supportTerminateDebuggee"), ("suspendDebuggeeSupported", "supportSuspendDebuggee"), ("terminateThreadsSupported", "supportsTerminateThreadsRequest")] {
+        for (key, capability) in [("terminateDebuggeeSupported", "supportTerminateDebuggee"), ("suspendDebuggeeSupported", "supportSuspendDebuggee"), ("terminateThreadsSupported", "supportsTerminateThreadsRequest"), ("debugSetVariableSupported", "supportsSetVariable"), ("debugSetExpressionSupported", "supportsSetExpression")] {
             context.insert(key.into(), json!(focused.is_some_and(|session| session.capabilities[capability] == true)));
         }
         context.insert("breakpointsExist".into(), json!(!self.debug.model.breakpoints.is_empty()));
