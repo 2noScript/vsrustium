@@ -398,14 +398,14 @@ impl Workbench {
                     Err(error) => return workbench.update(cx, |workbench, cx| notify_failure(workbench, format!("{error:#}"), cx)),
                 },
             };
+            let file_name = match vsix_file_name(&found.id, &found.version, target_platform) {
+                Ok(file_name) => file_name,
+                Err(error) => return workbench.update(cx, |workbench, cx| notify_failure(workbench, format!("{error:#}"), cx)),
+            };
             let dialog = FileDialog { title: Some("Select folder to download the VSIX".into()), button_label: Some("Download".into()), folders: true, ..FileDialog::default() };
             let picked = workbench.update(cx, |workbench, cx| workbench.show_open_dialog(dialog, cx))?;
             let Some(folder) = picked.await.unwrap_or_default().into_iter().next() else { return Ok(()) };
-            let suffix = match target_platform {
-                exthost::gallery::UNDEFINED | exthost::gallery::UNIVERSAL | exthost::gallery::UNKNOWN => String::new(),
-                platform => format!("-{platform}"),
-            };
-            let location = folder.join(format!("{}-{}{suffix}.vsix", found.id, found.version));
+            let location = folder.join(file_name);
             let mut progress = Notification::new(Severity::Info, "Downloading VSIX...");
             progress.progress = Some(Progress { infinite: true, ..Progress::default() });
             let key = workbench.update(cx, |workbench, cx| {
@@ -723,6 +723,21 @@ fn version_pick(versions: &[GalleryVersion], current: Option<&str>, placeholder:
     input.match_on_detail = true;
     input.set_items(items);
     input
+}
+
+/// `<id>-<version>[-<platform>].vsix`; the gallery's id and version are untrusted, so a part that is not a plain file
+/// name component (empty, `..`, a separator) is rejected before it is joined to the picked folder.
+fn vsix_file_name(id: &str, version: &str, target_platform: &str) -> anyhow::Result<String> {
+    for part in [id, version] {
+        if part.is_empty() || part.contains(['/', '\\']) || part.contains("..") {
+            anyhow::bail!("The gallery sent an invalid extension id or version: '{part}'.");
+        }
+    }
+    let suffix = match target_platform {
+        exthost::gallery::UNDEFINED | exthost::gallery::UNIVERSAL | exthost::gallery::UNKNOWN => String::new(),
+        platform => format!("-{platform}"),
+    };
+    Ok(format!("{id}-{version}{suffix}.vsix"))
 }
 
 fn notify_failure(workbench: &mut Workbench, message: String, cx: &mut Context<Workbench>) {

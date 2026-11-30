@@ -57,6 +57,32 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     (Fixture { dir, messages }, workbench, cx)
 }
 
+/// extensionsActions.ts `InstallAction` on an unsigned extension: the prompt is refused in tests (skipDialogs), and the
+/// signed install fails `NotSigned`; "Install Anyway" (`donotVerifySignature`) installs it.
+#[gpui::test]
+fn install_anyway_installs_an_unsigned_extension(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("install-unsigned", &[("a.yaml", &[], &[])], cx);
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("extensions.verifySignature", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.installUnsigned", vec![json!("a.yaml")], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, true, cx)));
+    cx.run_until_parked();
+    assert_eq!(sent_jobs(&fixture.messages), Vec::<String>::new(), "refused prompt and the signed install send nothing");
+    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, false, cx)));
+    cx.run_until_parked();
+    assert_eq!(sent_jobs(&fixture.messages), ["a.yaml"]);
+}
+
+/// The gallery's id and version are untrusted: one that would leave the picked folder names no file.
+#[test]
+fn a_vsix_name_rejects_a_path_from_the_gallery() {
+    use super::vsix_file_name;
+    assert_eq!(vsix_file_name("a.yaml", "2.0.0", exthost::gallery::UNDEFINED).unwrap(), "a.yaml-2.0.0.vsix");
+    for (id, version) in [("..", "1.0.0"), ("a/../../b", "1.0.0"), ("a.b", "..\\x"), ("", "1.0.0"), ("a.b", "")] {
+        assert!(vsix_file_name(id, version, exthost::gallery::UNDEFINED).is_err(), "{id} {version}");
+    }
+}
+
 /// The jobs sent to the host: a gallery install by its id, a VSIX install as `vsix`.
 fn sent_jobs(messages: &Receiver<HostMessage>) -> Vec<String> {
     let mut jobs = Vec::new();
