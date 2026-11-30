@@ -287,6 +287,31 @@ fn a_separator_s_buttons_show_while_an_item_of_its_section_is_active(cx: &mut Te
     assert!(cx.debug_bounds("quick-input-header-button").is_some(), "an item of the separator's section is active");
 }
 
+/// A row hovered before the user types keeps its index while the list narrows under the pointer.
+#[gpui::test]
+fn a_hovered_row_index_past_a_narrowed_list_draws(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let item = |handle: i64| Entry::Item(Item { handle, label: format!("item {handle}"), pickable: true, ..Item::default() });
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items((0..8).map(item).collect());
+        workbench.quick_inputs.hovered = Some(7);
+        let input = workbench.quick_inputs.get_mut(id).unwrap();
+        input.set_items(vec![item(0)]);
+        input.focused = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quick-input-label").is_some(), "the narrowed list draws");
+}
+
 /// quickInputList.ts `showHover` and `QuickInputHoverDelegate`: an item's tooltip shows right of its row after the
 /// hover delay and stays while the user types; an item without one has its description's hover.
 #[gpui::test]
