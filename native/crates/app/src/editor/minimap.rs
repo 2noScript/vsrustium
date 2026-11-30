@@ -84,8 +84,7 @@ impl MinimapLayoutInfo {
 
 /// minimap.ts `MinimapSamplingState`: with `fill` or `fit` and more view lines than the canvas has rows, each
 /// minimap line shows one sampled view line.
-// shortcut: sampled afresh each frame, where upstream keeps the mapping sticky through `onLinesDeleted` and
-// `onLinesInserted`; upgrade if the sampled lines visibly jump while typing in a long file.
+#[derive(Clone)]
 pub struct MinimapSampling {
     ratio: f64,
     /// The 1-based view line of each minimap line.
@@ -93,15 +92,61 @@ pub struct MinimapSampling {
 }
 
 impl MinimapSampling {
-    /// `MinimapSamplingState.compute` without a previous state.
-    pub fn new(view_line_count: usize, minimap_line_count: usize) -> Self {
+    /// `MinimapSamplingState.compute`: an old state's sampled lines are kept where they still fall in their
+    /// minimap line's view lines.
+    pub fn compute(view_line_count: usize, minimap_line_count: usize, old: Option<&MinimapSampling>) -> Self {
         let ratio = view_line_count as f64 / minimap_line_count as f64;
-        let mut lines = vec![1];
-        if minimap_line_count > 1 {
-            lines = (0..minimap_line_count - 1).map(|i| (i as f64 * ratio + ratio / 2.).round() as usize).collect();
-            lines.push(view_line_count);
+        let half_ratio = ratio / 2.;
+        let Some(old) = old.filter(|old| !old.lines.is_empty()) else {
+            let mut lines = vec![1];
+            if minimap_line_count > 1 {
+                lines = (0..minimap_line_count - 1).map(|i| (i as f64 * ratio + half_ratio).round() as usize).collect();
+                lines.push(view_line_count);
+            }
+            return MinimapSampling { ratio, lines };
+        };
+        let mut lines = Vec::with_capacity(minimap_line_count);
+        let (mut old_index, mut min_view_line) = (0, 1);
+        for i in 0..minimap_line_count {
+            let from = min_view_line.max((i as f64 * ratio).round() as usize);
+            let to = from.max(((i + 1) as f64 * ratio).round() as usize);
+            while old_index < old.lines.len() && old.lines[old_index] < from {
+                old_index += 1;
+            }
+            let selected = if old_index < old.lines.len() && old.lines[old_index] <= to {
+                old_index += 1;
+                old.lines[old_index - 1]
+            } else if i == 0 {
+                1
+            } else if i + 1 == minimap_line_count {
+                view_line_count
+            } else {
+                (i as f64 * ratio + half_ratio).round() as usize
+            };
+            lines.push(selected);
+            min_view_line = selected;
         }
         MinimapSampling { ratio, lines }
+    }
+
+    /// `MinimapSamplingState.onLinesDeleted`: sampled lines in `from..=to` move to the line before, later ones up.
+    pub fn on_lines_deleted(&mut self, from: usize, to: usize) {
+        for line in self.lines.iter_mut().rev() {
+            if *line < from {
+                break;
+            }
+            *line = if *line <= to { 1.max(from - 1) } else { *line - (to - from + 1) };
+        }
+    }
+
+    /// `MinimapSamplingState.onLinesInserted`: sampled lines from `from` move down.
+    pub fn on_lines_inserted(&mut self, from: usize, to: usize) {
+        for line in self.lines.iter_mut().rev() {
+            if *line < from {
+                break;
+            }
+            *line += to - from + 1;
+        }
     }
 
     /// `modelLineToMinimapLine`, both 1-based.
@@ -830,12 +875,23 @@ mod tests {
 
     #[test]
     fn sampling_maps_view_lines_to_minimap_lines() {
-        let sampling = MinimapSampling::new(10, 4);
+        let sampling = MinimapSampling::compute(10, 4, None);
         assert_eq!(sampling.lines, [1, 4, 6, 10]);
         assert_eq!((1..=10).map(|line| sampling.minimap_line(line)).collect::<Vec<_>>(), [1, 1, 1, 2, 2, 2, 3, 3, 4, 4]);
         assert_eq!(sampling.decoration_lines(1, 2), (1, 2));
         assert_eq!(sampling.decoration_lines(9, 10), (3, 4));
-        assert_eq!(MinimapSampling::new(5, 1).lines, [1]);
+        assert_eq!(MinimapSampling::compute(5, 1, None).lines, [1]);
+    }
+
+    #[test]
+    fn sampling_stays_on_the_same_lines_through_edits() {
+        let mut sampling = MinimapSampling::compute(10, 4, None);
+        sampling.on_lines_inserted(2, 2);
+        assert_eq!(MinimapSampling::compute(11, 4, Some(&sampling)).lines, [1, 5, 7, 11]);
+        assert_eq!(MinimapSampling::compute(11, 4, None).lines, [1, 4, 7, 11]);
+        sampling.on_lines_deleted(4, 5);
+        assert_eq!(sampling.lines, [1, 3, 5, 9]);
+        assert_eq!(MinimapSampling::compute(9, 4, Some(&sampling)).lines, [1, 3, 5, 9]);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use crate::editor::minimap::{
 };
 use crate::editor::folding::FoldDecoration;
 use crate::editor::section_headers::{FindOptions, MARK_SECTION_HEADER_REGEX, SectionHeader, find_section_headers, fit_section_header};
-use crate::editor::{OpenEditor, Position, VERTICAL_SCROLLBAR_WIDTH, Viewport};
+use crate::editor::{OpenEditor, Position, TextModel, VERTICAL_SCROLLBAR_WIDTH, Viewport};
 use crate::theme::relative_luminance;
 
 /// minimap.css `.minimap-slider` opacity transition, and `_hideSliderAfterScrollScheduler`.
@@ -34,6 +34,8 @@ const MINIMAP_HIDE_DELAY: Duration = Duration::from_millis(500);
 const SHADOW_STRIP_WIDTH: f32 = 6.;
 const SHADOW_ALPHA: f32 = 0.08;
 const SHADOW_SIGMA: f32 = 3.;
+/// sectionHeaders.ts `onDidChangeModelTokens`: `computeSectionHeaders.schedule(1000)`.
+const TOKENS_CHANGED_DELAY: Duration = Duration::from_millis(1000);
 
 #[derive(Default)]
 pub(super) struct Minimap {
@@ -41,6 +43,8 @@ pub(super) struct Minimap {
     pub info: Option<(MinimapLayoutInfo, f64)>,
     /// `_lastRenderData.renderedLayout` with the model it showed: the next layout keeps the lines from jumping back.
     rendered: Cell<Option<(u32, MinimapLayout)>>,
+    /// `_samplingState` with the model, its version and whether its view lines were its model lines.
+    sampling: RefCell<Option<(u32, u32, bool, MinimapSampling)>>,
     image: RefCell<Option<Arc<RenderImage>>>,
     /// The RGBA lines behind `image`, whose unchanged rows the next frame copies.
     lines: RefCell<Option<RenderedLines>>,
@@ -59,7 +63,7 @@ pub(super) struct Minimap {
     /// `active` of `autohide: scroll`: shown after a scroll until 500ms pass without the pointer over it.
     active: Option<Task<()>>,
     /// The section headers of a model version and the find options they were found with.
-    section_headers: RefCell<Option<(SectionHeaderKey, Rc<Vec<SectionHeader>>)>>,
+    section_headers: RefCell<Option<FoundSectionHeaders>>,
 }
 
 /// A section header in the minimap's lines: its view line (1-based), label and separator line.
@@ -163,10 +167,30 @@ fn layout_input(outer_width: f32, outer_height: f32, content_left: f32, char_wid
     }
 }
 
-/// `MinimapSamplingState.compute` for the editor's view lines; only the heights count, the widths are 0.
-fn minimap_sampling(editor: &OpenEditor, viewport: Viewport, pixel_ratio: f64, options: MinimapOptions) -> MinimapSampling {
+/// `MinimapSamplingState.compute` for the editor's view lines from `old`; only the heights count, the widths are 0.
+fn minimap_sampling(editor: &OpenEditor, viewport: Viewport, pixel_ratio: f64, options: MinimapOptions, old: Option<&MinimapSampling>) -> MinimapSampling {
     let input = layout_input(0., viewport.height, 0., viewport.char_width, viewport.line_height, editor.view_line_count(), pixel_ratio as f32, options);
-    MinimapSampling::new(editor.view_line_count(), contained_minimap_line_count(&input).minimap_line_count as usize)
+    MinimapSampling::compute(editor.view_line_count(), contained_minimap_line_count(&input).minimap_line_count as usize, old)
+}
+
+/// `MinimapSamplingState.onLinesDeleted` and `onLinesInserted` for the model's replaces since `version`, as
+/// textModel.ts `_doApplyEdits` reports them: the lines past the edited ones are deleted or inserted.
+// shortcut: replayed only while view lines are model lines; with word wrap or folds the state is kept as after
+// `onFlushed`, upgrade when the port keeps the view line events of wrapped and folded lines.
+fn follow_edits(sampling: &mut MinimapSampling, model: &TextModel, version: u32) {
+    if !model.edits.first().is_some_and(|(first, ..)| *first <= version) {
+        return;
+    }
+    for &(_, start, end, new_end, _) in model.edits.iter().filter(|(edit_version, ..)| *edit_version >= version) {
+        let (deleting, inserting) = (end.line - start.line, new_end.line - start.line);
+        let splice = start.line + 1 + deleting.min(inserting);
+        if deleting > inserting {
+            sampling.on_lines_deleted(splice + 1, start.line + 1 + deleting);
+        }
+        if inserting > deleting {
+            sampling.on_lines_inserted(splice + 1, start.line + 1 + inserting);
+        }
+    }
 }
 
 /// The 1-based view line a 1-based minimap line shows.
@@ -175,6 +199,24 @@ fn sampled_view_line(sampling: Option<&MinimapSampling>, minimap_line: usize) ->
 }
 
 impl Workbench {
+    /// `_recreateLineSampling` from the last frame's state, moved through the edits since.
+    fn sticky_minimap_sampling(&self, editor: &OpenEditor, viewport: Viewport, pixel_ratio: f64, options: MinimapOptions) -> MinimapSampling {
+        let model = editor.text_model();
+        let view_is_model = editor.view_line_count() == model.document.lines.len();
+        let mut cached = self.minimap.sampling.borrow_mut();
+        let mut old = cached.take().filter(|(model_id, ..)| *model_id == editor.model_id);
+        if let Some((_, version, old_view_is_model, sampling)) = &mut old
+            && *version != model.version_id
+            && *old_view_is_model
+            && view_is_model
+        {
+            follow_edits(sampling, &model, *version);
+        }
+        let sampling = minimap_sampling(editor, viewport, pixel_ratio, options, old.as_ref().map(|(.., sampling)| sampling));
+        *cached = Some((editor.model_id, model.version_id, view_is_model, sampling.clone()));
+        sampling
+    }
+
     /// `InnerMinimap.render`: the slider's layout, the lines and decorations of the lines it covers.
     pub(super) fn minimap(&self, editor: &OpenEditor, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let (info, pixel_ratio) = self.minimap.info?;
@@ -183,7 +225,7 @@ impl Workbench {
         }
         let viewport = self.editors.viewport;
         let settings = self.minimap_settings();
-        let sampling = info.is_sampling.then(|| Rc::new(minimap_sampling(editor, viewport, pixel_ratio, settings.layout)));
+        let sampling = info.is_sampling.then(|| Rc::new(self.sticky_minimap_sampling(editor, viewport, pixel_ratio, settings.layout)));
         let layout = self.minimap_layout(editor, info, pixel_ratio, viewport, sampling.as_deref());
         let image = self.minimap_image(editor, &info, &layout, sampling.as_deref());
         let fills = self.minimap_decorations(editor, &info, &layout, sampling.as_deref());
@@ -440,17 +482,24 @@ impl Workbench {
 
     /// sectionHeaders.ts `SectionHeaderDetector` and `getSectionHeaderDecorationsInViewport`: the headers from a font
     /// size above the first line to the last.
-    // shortcut: found again on the UI thread for each new model version, where upstream asks the editor worker 250ms
-    // after the last edit and moves the old headers with the text meanwhile; upgrade when large files lag on typing.
+    /// Found again for each model version, on the UI thread rather than in the worker: port/notes.md "Scheduling
+    /// differences". New tokens find them again at most once a second (`onDidChangeModelTokens`), and once all are in.
     #[allow(clippy::too_many_arguments)]
     fn minimap_section_labels(&self, editor: &OpenEditor, info: &MinimapLayoutInfo, pixel_ratio: f64, layout: &MinimapLayout, options: &SectionHeaderOptions, sampling: Option<&MinimapSampling>) -> Vec<SectionLabel> {
         let key = (editor.model_id, editor.text_model().version_id, options.show_region, options.mark_regex.clone());
+        let first_untrusted = {
+            let document = editor.document();
+            document.tokens.first_untrusted_line(&document.lines)
+        };
         let mut cached = self.minimap.section_headers.borrow_mut();
-        let headers = match cached.as_ref().filter(|(cached_key, _)| *cached_key == key) {
-            Some((_, headers)) => headers.clone(),
+        let fresh = cached.as_ref().filter(|(cached_key, tokens_at, found, _)| {
+            *cached_key == key && (*tokens_at == first_untrusted || (first_untrusted.is_some() && found.elapsed() < TOKENS_CHANGED_DELAY))
+        });
+        let headers = match fresh {
+            Some((.., headers)) => headers.clone(),
             None => {
                 let headers = Rc::new(section_headers(editor, options));
-                *cached = Some((key, headers.clone()));
+                *cached = Some((key, first_untrusted, Instant::now(), headers.clone()));
                 headers
             }
         };
@@ -578,6 +627,9 @@ impl Workbench {
 
 type SectionHeaderKey = (u32, u32, bool, Option<String>);
 
+/// Section headers with their key, the first line then waiting for tokens, and when they were found.
+type FoundSectionHeaders = (SectionHeaderKey, Option<usize>, Instant, Rc<Vec<SectionHeader>>);
+
 /// The `editor.minimap` section header options as editorOptions.ts `EditorMinimap.validate` reads them.
 pub(super) struct SectionHeaderOptions {
     show_region: bool,
@@ -641,7 +693,7 @@ fn section_headers(editor: &OpenEditor, options: &SectionHeaderOptions) -> Vec<S
     headers.retain(|header| {
         let text = &document.lines[header.start.line];
         let offset = text.char_indices().nth(header.start.column).map_or(text.len(), |(offset, _)| offset);
-        !header.should_be_in_comments || document.tokens.token_type_at(&document.lines, header.start.line, offset) == textmate::StandardTokenType::Comment
+        !header.should_be_in_comments || document.tokens.stored_token_type_at(&document.lines, header.start.line, offset) == textmate::StandardTokenType::Comment
     });
     headers
 }
@@ -696,3 +748,28 @@ fn bytes(color: Rgba) -> [u8; 4] {
     [color.r, color.g, color.b, color.a].map(byte)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::test_editor;
+
+    #[test]
+    fn sampling_follows_the_lines_each_edit_inserts_and_deletes() {
+        let mut editor = test_editor("0\n1\n2\n3\n4\n5\n6\n7\n8\n9", "\n");
+        let version = editor.text_model().version_id;
+        let sampled = MinimapSampling::compute(10, 4, None);
+        editor.move_to(Position::new(1, 0), false);
+        editor.type_text("\n");
+        editor.move_to(Position::new(5, 0), false);
+        editor.move_to(Position::new(7, 0), true);
+        editor.type_text("x");
+        let mut followed = sampled.clone();
+        follow_edits(&mut followed, &editor.text_model(), version);
+        // textModel.ts `_doApplyEdits`: the newline inserts line 3, the two-line replace deletes lines 7 to 8.
+        let mut expected = sampled.clone();
+        expected.on_lines_inserted(3, 3);
+        expected.on_lines_deleted(7, 8);
+        assert_ne!(followed.lines, sampled.lines);
+        assert_eq!(followed.lines, expected.lines);
+    }
+}
