@@ -1,6 +1,5 @@
-//! The Testing view container (testingExplorerView.ts), the Test Results editor (testResultsViewContent.ts with
-//! its tree and the task output), the run glyphs of testingDecorations.ts and the commands of
-//! testExplorerActions.ts.
+//! The Testing view container (testingExplorerView.ts), the Test Results panel view's registration, the run glyphs
+//! of testingDecorations.ts and the commands of testExplorerActions.ts.
 
 use std::collections::HashSet;
 
@@ -26,9 +25,11 @@ pub struct TestingView {
     /// Rows the user collapsed; others below the roots start collapsed until expanded (`expanded`).
     pub collapsed: HashSet<String>,
     pub expanded: HashSet<String>,
-    /// The result and test the results editor shows the output of.
-    pub selected_result: Option<String>,
-    pub selected_test: Option<String>,
+    /// The Test Results view: the opened subject, the selected row and the rows flipped from their default
+    /// collapse state.
+    pub results_subject: Option<super::testing_results::InspectSubject>,
+    pub results_selected: Option<String>,
+    pub results_toggled: HashSet<String>,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Where the run and the debug group dropdowns' chevrons last painted.
@@ -42,8 +43,9 @@ impl TestingView {
         TestingView {
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
-            selected_result: None,
-            selected_test: None,
+            results_subject: None,
+            results_selected: None,
+            results_toggled: HashSet::new(),
             continuous_dropdown_bounds: Default::default(),
             run_dropdown_bounds: Default::default(),
             debug_dropdown_bounds: Default::default(),
@@ -103,6 +105,7 @@ impl Workbench {
         self.register_testing_profile_commands();
         self.register_test_item_commands();
         self.register_testing_gutter_commands();
+        self.register_testing_results_commands();
         self.register_testing_filter_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
@@ -151,13 +154,6 @@ impl Workbench {
             let ids: Vec<String> = args.iter().skip(1).filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
             Outcome::Ready(Ok(json!(workbench.run_tests(&ids, None, group, window, cx))))
         });
-        self.commands.register("testing.reRunLastRun", |workbench, _, window, cx| {
-            let Some(last) = workbench.testing.results.first() else { return Outcome::done() };
-            let ids: Vec<String> = last.request["targets"].as_array().into_iter().flatten().flat_map(|target| target["testIds"].as_array().into_iter().flatten()).filter_map(|id| id.as_str().map(str::to_owned)).collect();
-            let group = last.request["group"].as_u64().unwrap_or(GROUP_RUN);
-            workbench.run_or_notify(&ids, group, window, cx);
-            Outcome::done()
-        });
         self.commands.register("testing.cancelRun", |workbench, _, _, _| {
             workbench.cancel_test_runs();
             Outcome::done()
@@ -187,7 +183,7 @@ impl Workbench {
     }
 
     /// The command's tests, else testExplorerActions.ts's "No tests found here" notification.
-    fn run_or_notify(&mut self, ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_or_notify(&mut self, ids: &[String], group: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.run_tests(ids, None, group, window, cx).is_none() {
             self.notify_error("No tests found here");
         }
@@ -212,8 +208,9 @@ impl Workbench {
 
     /// `testing.automaticallyOpenTestResults`: `openOnTestStart` opens the results without focus.
     pub(super) fn show_test_results_on_start(&mut self, run: &str, cx: &mut Context<Self>) {
-        self.testing_view.selected_result = Some(run.to_owned());
-        self.testing_view.selected_test = None;
+        // testResultsTree.ts `attachToResults`: a new run reveals its first task.
+        self.testing_view.results_subject = Some(super::testing_results::InspectSubject::Task { result: run.to_owned(), task: 0 });
+        self.testing_view.results_selected = None;
         if self.setting("testing.automaticallyOpenTestResults") == "openOnTestStart" {
             self.open_panel_view(TEST_RESULTS_VIEW_ID, cx);
         }
@@ -225,7 +222,6 @@ impl Workbench {
     pub(super) fn test_run_finished(&mut self, run: &str, cx: &mut Context<Self>) {
         let failed = self.testing.results.iter().find(|result| result.id == run).is_some_and(|result| result.count(ResultState::Failed) + result.count(ResultState::Errored) > 0);
         if failed && self.setting("testing.automaticallyOpenTestResults") == "openOnTestFailure" {
-            self.testing_view.selected_result = Some(run.to_owned());
             self.open_panel_view(TEST_RESULTS_VIEW_ID, cx);
         }
     }
@@ -238,7 +234,7 @@ impl Workbench {
             view_id: "workbench.panel.testResults.view",
             title: "Test Results",
             open: |workbench, _, cx| workbench.open_panel_view(TEST_RESULTS_VIEW_ID, cx),
-            render: |workbench, _, cx| workbench.test_results_body(cx).into_any_element(),
+            render: |workbench, window, cx| workbench.test_results_body(window, cx).into_any_element(),
             actions: |_, _, _| gpui::Empty.into_any_element(),
             visible: |workbench| !workbench.testing.results.is_empty(),
             badge: |_| None,
@@ -542,54 +538,5 @@ impl Workbench {
                 }))
                 .into_any_element(),
         )
-    }
-
-    /// The Test Results editor: the selected result's tests with their states, then the output of its tasks.
-    pub(super) fn test_results_body(&self, cx: &mut Context<Self>) -> Div {
-        let result = match &self.testing_view.selected_result {
-            Some(id) => self.testing.results.iter().find(|result| result.id == *id),
-            None => self.testing.results.first(),
-        };
-        let mut tree = div().id("test-results-tree").w(px(260.)).flex_none().overflow_y_scroll().border_r_1().border_color(self.color("panel.border")).flex().flex_col();
-        let mut output = div().id("test-results-output").flex_1().min_w_0().overflow_y_scroll().p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();
-        let Some(result) = result else {
-            return div().flex_1().min_h_0().flex().child(div().p(px(12.)).child("No test results yet."));
-        };
-        let mut queue: Vec<(String, usize)> = result.roots.iter().rev().map(|id| (id.clone(), 0)).collect();
-        while let Some((id, depth)) = queue.pop() {
-            let item = &result.items[&id];
-            let state = result.computed_state(&id);
-            let (icon, color) = state_icon(state);
-            let duration = item.own_duration.map(|duration| format!("{}ms", duration.round())).unwrap_or_default();
-            let selected = self.testing_view.selected_test.as_deref() == Some(id.as_str());
-            let select_id = id.clone();
-            tree = tree.child(
-                div()
-                    .id(gpui::SharedString::from(format!("result:{id}")))
-                    .h(px(ROW_HEIGHT))
-                    .pl(px(8. * depth as f32 + 4.))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .when(selected, |row| row.bg(self.color("list.inactiveSelectionBackground")))
-                    .child(self.icon(icon, 22., 16., self.foreground_or(color)))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.label().to_owned()))
-                    .child(div().ml_auto().mr(px(6.)).opacity(0.7).text_size(px(11.)).child(duration))
-                    .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
-                        workbench.testing_view.selected_test = Some(select_id.clone());
-                        cx.notify();
-                    })),
-            );
-            queue.extend(item.children.iter().rev().map(|child| (child.clone(), depth + 1)));
-        }
-        let lines: Vec<String> = match self.testing_view.selected_test.as_ref().and_then(|id| result.items.get(id)) {
-            // The selected test's messages: its errors, then what it wrote.
-            Some(item) => item.tasks.iter().flat_map(|task| task.messages.iter()).map(|message| message["message"].as_str().or(message["message"]["value"].as_str()).unwrap_or_default().to_owned()).collect(),
-            None => result.tasks.iter().map(|task| task.output.clone()).collect(),
-        };
-        for line in lines.iter().flat_map(|text| super::debug_console::strip_ansi(text).lines().map(str::to_owned).collect::<Vec<_>>()) {
-            output = output.child(div().whitespace_nowrap().child(line));
-        }
-        div().flex_1().min_h_0().flex().child(tree).child(output)
     }
 }

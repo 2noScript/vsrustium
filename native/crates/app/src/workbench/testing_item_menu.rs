@@ -34,6 +34,19 @@ pub(super) fn test_ids(args: &[Value]) -> Vec<String> {
     ids
 }
 
+/// testingContextKeys.ts `testResultStateToContextValues`.
+pub(super) fn result_state_context(state: ResultState) -> &'static str {
+    match state {
+        ResultState::Unset => "unset",
+        ResultState::Queued => "queued",
+        ResultState::Running => "running",
+        ResultState::Passed => "passed",
+        ResultState::Failed => "failed",
+        ResultState::Skipped => "skipped",
+        ResultState::Errored => "errored",
+    }
+}
+
 impl Workbench {
     pub(super) fn register_test_item_commands(&mut self) {
         // `RunVisibleAction`: the shown tests within the row's.
@@ -123,15 +136,7 @@ impl Workbench {
         let capabilities = self.test_capabilities(id);
         let supports_continuous = testing.profiles.iter().any(|profile| profile.controller_id == controller && profile.supports_continuous_run && profile.can_run(test));
         let refreshable = testing.controllers.get(controller).is_some_and(|controller| controller.capabilities & 2 != 0);
-        let state = match testing.state_of(id).unwrap_or_default() {
-            ResultState::Unset => "unset",
-            ResultState::Queued => "queued",
-            ResultState::Running => "running",
-            ResultState::Passed => "passed",
-            ResultState::Failed => "failed",
-            ResultState::Skipped => "skipped",
-            ResultState::Errored => "errored",
-        };
+        let state = result_state_context(testing.state_of(id).unwrap_or_default());
         for (key, value) in [
             ("testing.hasNonDefaultProfile", json!(all & HAS_NON_DEFAULT_PROFILE != 0)),
             ("testId", json!(id.rsplit('\0').next())),

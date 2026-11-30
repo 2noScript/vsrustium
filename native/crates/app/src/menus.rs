@@ -136,6 +136,11 @@ pub enum MenuId {
     TestProfilesContext,
     /// `MenuId.TestItemGutter`: a test's items in the editor gutter's menu.
     TestItemGutter,
+    /// `MenuId.TestPeekElement`, `TestMessageContext` and `TestMessageContent`: a Test Results row's actions, a
+    /// message row's, and the message view's floating button.
+    TestPeekElement,
+    TestMessageContext,
+    TestMessageContent,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
@@ -1015,6 +1020,9 @@ const API_MENUS: &[(&str, MenuId)] = &[
     ("testing/item/context", MenuId::TestItem),
     ("testing/profiles/context", MenuId::TestProfilesContext),
     ("testing/item/gutter", MenuId::TestItemGutter),
+    ("testing/item/result", MenuId::TestPeekElement),
+    ("testing/message/context", MenuId::TestMessageContext),
+    ("testing/message/content", MenuId::TestMessageContent),
     ("debug/callstack/context", MenuId::DebugCallStackContext),
     ("debug/variables/context", MenuId::DebugVariablesContext),
     ("debug/watch/context", MenuId::DebugWatchContext),
