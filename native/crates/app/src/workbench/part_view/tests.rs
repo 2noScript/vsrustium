@@ -87,12 +87,15 @@ fn the_side_bar_draws_again_on_a_workbench_change_and_its_own_scroll_only(cx: &m
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The panel, the status bar, the activity bar and the title bar are cached: a scroll of the Explorer leaves them as
-/// drawn, a workbench change draws them again.
+/// The panel, the secondary side bar, the status bar, the activity bar and the title bar are cached: a scroll of the
+/// Explorer leaves them as drawn, a workbench change draws them again.
 #[gpui::test]
 fn the_other_parts_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("panel", cx);
-    workbench.update(cx, |workbench, cx| workbench.set_part_hidden(Part::Panel, false, cx));
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_part_hidden(Part::Panel, false, cx);
+        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
+    });
     cx.run_until_parked();
     let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
     cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
@@ -101,7 +104,7 @@ fn the_other_parts_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext
     cx.run_until_parked();
 
     let (renders, status_bar, activity_bar) = (part_renders(&workbench, Part::Panel, cx), view_renders(&workbench, CachedPart::StatusBar, cx), part_renders(&workbench, Part::ActivityBar, cx));
-    let title_bar = view_renders(&workbench, CachedPart::TitleBar, cx);
+    let (title_bar, auxiliary_bar) = (view_renders(&workbench, CachedPart::TitleBar, cx), part_renders(&workbench, Part::AuxiliaryBar, cx));
     cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), modifiers: Modifiers::none(), ..Default::default() });
     cx.run_until_parked();
     draw(cx);
@@ -110,6 +113,7 @@ fn the_other_parts_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext
     assert_eq!(view_renders(&workbench, CachedPart::StatusBar, cx), status_bar, "the Explorer's scroll reuses the status bar");
     assert_eq!(part_renders(&workbench, Part::ActivityBar, cx), activity_bar, "the Explorer's scroll reuses the activity bar");
     assert_eq!(view_renders(&workbench, CachedPart::TitleBar, cx), title_bar, "the Explorer's scroll reuses the title bar");
+    assert_eq!(part_renders(&workbench, Part::AuxiliaryBar, cx), auxiliary_bar, "the Explorer's scroll reuses the secondary side bar");
 
     workbench.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
@@ -118,6 +122,7 @@ fn the_other_parts_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext
     assert!(view_renders(&workbench, CachedPart::StatusBar, cx) > status_bar, "a workbench change draws the status bar");
     assert!(part_renders(&workbench, Part::ActivityBar, cx) > activity_bar, "a workbench change draws the activity bar");
     assert!(view_renders(&workbench, CachedPart::TitleBar, cx) > title_bar, "a workbench change draws the title bar");
+    assert!(part_renders(&workbench, Part::AuxiliaryBar, cx) > auxiliary_bar, "a workbench change draws the secondary side bar");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

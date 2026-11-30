@@ -524,13 +524,7 @@ impl Workbench {
         let mut section = div().relative().h(px(height)).flex_none();
         for &(part, rect) in &parts {
             let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
-            let content = match part {
-                Part::ActivityBar => self.part_view(CachedPart::Grid(Part::ActivityBar), cx),
-                Part::SideBar => self.part_view(CachedPart::Grid(Part::SideBar), cx),
-                Part::Editor => self.part_view(CachedPart::Grid(Part::Editor), cx),
-                Part::Panel => self.part_view(CachedPart::Grid(Part::Panel), cx),
-                Part::AuxiliaryBar => self.auxiliary_bar_part(window, cx).into_any_element(),
-            };
+            let content = self.part_view(CachedPart::Grid(part), cx);
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
         }

@@ -91,6 +91,7 @@ impl Workbench {
             CachedPart::Grid(Part::Editor) => self.in_part(super::editor_groups::MAIN_PART, |workbench| workbench.editor_groups_part(window, cx)),
             CachedPart::Grid(Part::Panel) => self.panel_part(window, cx),
             CachedPart::Grid(Part::ActivityBar) => self.activity_bar(window, cx),
+            CachedPart::Grid(Part::AuxiliaryBar) => self.auxiliary_bar_part(window, cx),
             // The title and the status bar's editor items follow the main part's active editor (windowTitle.ts and
             // editorStatus.ts are scoped to the window's part).
             CachedPart::TitleBar => {
@@ -103,7 +104,6 @@ impl Workbench {
                 let main_group = self.part_active_group(super::editor_groups::MAIN_PART).expect("the main part has a group");
                 self.with_group(main_group, |workbench| workbench.status_bar(window, cx)).w_full()
             }
-            _ => unreachable!("{part:?} is drawn by the workbench"),
         };
         // The labels drawn above asked for the decorations they lack.
         self.send_decoration_requests(window.current_view(), cx);
