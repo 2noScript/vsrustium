@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use config::configuration::Overrides;
 use config::service::Settings;
@@ -611,11 +611,16 @@ impl FileTree {
     /// `nested` (explorerModel.ts `fetchChildren`). Names are matched lowercased, as `getPlatformAwareName` on a disk
     /// without PathCaseSensitive.
     /// A folder is read again when its mtime changes; one changed in the last 2 s, on every call, as the file system's
-    /// mtime granularity may hide a second change (git's racy entries). `modified` order reads every file's mtime.
+    /// mtime granularity may hide a second change (git's racy entries). A sub-second mtime (APFS keeps nanoseconds)
+    /// shows a fine granularity, so there 100 ms is enough. `modified` order reads every file's mtime.
     fn entries(&self, folder: &Path) -> Vec<Entry> {
         let sorter = self.file_sorter();
         let mtime = std::fs::metadata(folder).and_then(|metadata| metadata.modified()).ok();
-        let settled = mtime.filter(|mtime| SystemTime::now().duration_since(*mtime).is_ok_and(|age| age.as_secs() >= 2));
+        let settled = mtime.filter(|mtime| {
+            let fine = mtime.duration_since(UNIX_EPOCH).is_ok_and(|since| since.subsec_nanos() != 0);
+            let racy = if fine { Duration::from_millis(100) } else { Duration::from_secs(2) };
+            SystemTime::now().duration_since(*mtime).is_ok_and(|age| age >= racy)
+        });
         let cacheable = sorter.order != "modified" && self.new_item.as_ref().is_none_or(|item| item.parent != folder);
         let Some(mtime) = settled.filter(|_| cacheable) else { return self.read_entries(folder, sorter) };
         let nesting = ["explorer.fileNesting.enabled", "explorer.fileNesting.patterns"].map(|key| self.nesting_setting(folder, key));
@@ -859,6 +864,31 @@ mod tests {
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the mtime did not change, so the folder was not read");
         set_mtime(5);
         assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A sub-second mtime marks a fine-grained file system, where a folder unchanged for 100 ms is cached; a
+    /// whole-second mtime under 2 s old is read on every call.
+    #[test]
+    fn a_fine_grained_mtime_settles_after_100_ms() {
+        let root = std::env::temp_dir().join(format!("explorer-fine-mtime-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() - 1;
+        let fine = UNIX_EPOCH + Duration::new(second, 500_000_000);
+        let whole = UNIX_EPOCH + Duration::from_secs(second + 1);
+        let set_mtime = |mtime| std::fs::File::open(&root).unwrap().set_modified(mtime).unwrap();
+        set_mtime(fine);
+        let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
+        assert_eq!(names(&tree), [("a.txt".to_string(), 1)]);
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        set_mtime(fine);
+        assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the fine mtime is over 100 ms old, so the folder was cached");
+        set_mtime(whole);
+        assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
+        std::fs::write(root.join("c.txt"), "").unwrap();
+        set_mtime(whole);
+        assert_eq!(names(&tree).len(), 3, "a whole-second mtime under 2 s old is read on every call");
         std::fs::remove_dir_all(root).unwrap();
     }
 
