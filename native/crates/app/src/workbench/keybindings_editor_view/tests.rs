@@ -255,6 +255,10 @@ fn writes_wait_until_an_open_keybindings_json_is_saved(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("cmd-backspace");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+    // keybindingsEditor.ts `onKeybindingEditingError`: an error notification, not a dialog.
+    let errors = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| (item.severity, item.message.raw.clone())).collect::<Vec<_>>());
+    assert_eq!(errors, [(crate::notifications::Severity::Error, super::DIRTY_FILE_ERROR.to_owned())]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()));
 }
 
 #[gpui::test]

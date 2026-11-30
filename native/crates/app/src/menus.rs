@@ -103,7 +103,11 @@ pub enum MenuId {
     DiffEditorHunkToolbar,
     /// `MenuId.MultiDiffEditorFileToolbar`: a multi diff editor file header's toolbar.
     MultiDiffEditorFileToolbar,
+    /// `MenuId.MergeInputResultToolbar`: the merge editor result's title toolbar.
+    MergeInputResultToolbar,
     EditorTitle,
+    /// `MenuId.EditorTitleRun`: the editor title's Run or Debug... split button.
+    EditorTitleRun,
     /// `MenuId.InteractiveToolbar`: the interactive window's and REPL editor's toolbar.
     InteractiveToolbar,
     /// `MenuId.NotebookOutputToolbar`: the `...` dropdown left of a notebook output.
@@ -156,6 +160,12 @@ pub enum MenuId {
     CommentTitle,
     CommentActions,
     CommentsViewThreadActions,
+    /// `MenuId.CommentEditorActions`: secondary buttons left of a reply or edit form's actions.
+    CommentEditorActions,
+    /// `MenuId.CommentThreadTitleContext`: the context menu of a thread widget's header.
+    CommentThreadTitleContext,
+    /// `MenuId.CommentThreadCommentContext`: the context menu of a comment in a thread widget.
+    CommentThreadCommentContext,
     TerminalStickyScrollContext,
     /// A `contributes.submenus` entry, `MenuId.for('api:<id>')`, by registration order.
     Api(usize),
@@ -552,6 +562,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EditorTitleContext, Some(MenuId::EditorSplitMoveSubmenu), "", "Split & Move", "5_split", 15., None, None),
     (MenuId::EditorTitleContext, None, "workbench.action.moveEditorToNewWindow", "Move into New Window", "7_new_window", 10., None, None),
     (MenuId::EditorTitleContext, None, "workbench.action.copyEditorToNewWindow", "Copy into New Window", "7_new_window", 20., None, None),
+    // debug.contribution.ts: Run or Debug..., a split button (`isSplitButton: { togglePrimaryAction: true }`).
+    (MenuId::EditorTitle, Some(MenuId::EditorTitleRun), "", "Run or Debug...", "navigation", -1., None, None),
     // editor.contribution.ts: the editor title's `...` (its groups but `navigation`). Lock Group is a title icon in an
     // editor window and Maximize Group needs several groups.
     (MenuId::EditorTitle, Some(MenuId::DiffEditorViewSubmenu), "", "Diff View", "1_diff", 10., Some("isInDiffEditor && !isSessionsWindow"), None),
@@ -937,7 +949,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 52] = [
+const API_MENUS: [(&str, MenuId); 57] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -952,6 +964,7 @@ const API_MENUS: [(&str, MenuId); 52] = [
     ("diffEditor/gutter/hunk", MenuId::DiffEditorHunkToolbar),
     ("multiDiffEditor/resource/title", MenuId::MultiDiffEditorFileToolbar),
     ("editor/title", MenuId::EditorTitle),
+    ("editor/title/run", MenuId::EditorTitleRun),
     ("interactive/toolbar", MenuId::InteractiveToolbar),
     ("notebook/toolbar", MenuId::NotebookToolbar),
     ("notebook/cell/title", MenuId::NotebookCellTitle),
@@ -988,6 +1001,10 @@ const API_MENUS: [(&str, MenuId); 52] = [
     ("comments/comment/title", MenuId::CommentTitle),
     ("comments/comment/context", MenuId::CommentActions),
     ("commentsView/commentThread/context", MenuId::CommentsViewThreadActions),
+    ("comments/comment/editorActions", MenuId::CommentEditorActions),
+    ("comments/commentThread/title/context", MenuId::CommentThreadTitleContext),
+    ("comments/commentThread/comment/context", MenuId::CommentThreadCommentContext),
+    ("mergeEditor/result/title", MenuId::MergeInputResultToolbar),
     ("terminal/context", MenuId::TerminalInstanceContext),
     ("terminal/title/context", MenuId::TerminalTabContext),
 ];
@@ -1091,6 +1108,9 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "editor/content" => Some("contribEditorContentMenu"),
                 "debug/createConfiguration" => Some("contribDebugCreateConfiguration"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
+                "comments/comment/editorActions" => Some("contribCommentEditorActionsMenu"),
+                "comments/commentThread/title/context" | "comments/commentThread/comment/context" => Some("contribCommentPeekContext"),
+                "mergeEditor/result/title" => Some("contribMergeEditorMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
                 _ => None,

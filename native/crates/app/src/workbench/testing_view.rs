@@ -80,6 +80,15 @@ impl Workbench {
         self.testing.is_continuous().then_some(super::activity::Badge::Icon("eye"))
     }
 
+    /// testingExplorerView.ts `getLocalizedBadgeString`.
+    pub(super) fn testing_badge_description(&self, count: u64) -> String {
+        match self.setting("testing.countBadge").as_str() {
+            Some("passed") => format!("{count} passed tests"),
+            Some("skipped") => format!("{count} skipped tests"),
+            _ => format!("{count} failed tests"),
+        }
+    }
+
     pub(super) fn register_testing_commands(&mut self) {
         self.commands.register("workbench.view.testing", |workbench, _, _, cx| {
             workbench.show_view_container(super::view_locations::TESTING_CONTAINER, cx);

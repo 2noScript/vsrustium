@@ -133,8 +133,19 @@ impl Workbench {
         let details = div().pl(px(20.)).flex_1().min_w_0().overflow_hidden().child(header).child(body);
         // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
         let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
+        let context = self.comment_context(widget.controller, thread, comment, window);
+        let args = Self::comment_node_args(widget.controller, widget.thread, comment);
         div()
             .relative()
+            .debug_selector(move || format!("comment-node-{index}"))
+            // commentNode.ts `onContextMenu`: `comments/commentThread/comment/context` with the `commentNodeContext`.
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let actions = menu_actions(&workbench.menus, MenuId::CommentThreadCommentContext, &context);
+                if !actions.is_empty() {
+                    workbench.show_context_menu_actions(actions, &context, gpui::Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                }
+            }))
             .pt(px(8.))
             .pb(px(8.))
             .pl(px(20.))
@@ -206,36 +217,13 @@ impl Workbench {
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentActions, &context).into_iter().enumerate() {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
-            let (background, foreground, hover) = match index {
-                0 => ("button.background", "button.foreground", "button.hoverBackground"),
-                _ => ("button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"),
-            };
-            let button = div()
-                .id(gpui::SharedString::from(format!("comment-edit-action-{id}")))
-                .h(px(22.))
-                .ml(px(5.))
-                // button.css `.monaco-text-button.small` (CommentFormActions' `small: true`).
-                .px(px(6.))
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .bg(self.color(background))
-                .text_color(self.color(foreground))
-                .when(!enabled, |button| button.opacity(0.4))
-                .when(enabled, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(|button| button.bg(self.color(hover)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |workbench, _, window, cx| workbench.run_comment_edit_action(&id, controller, thread_handle, comment_id, window, cx)))
-                })
-                .child(title);
-            buttons.push(button);
+            let key = format!("comment-edit-action-{id}");
+            buttons.push(self.comment_form_button(key, title, enabled, index == 0, move |workbench, window, cx| workbench.run_comment_edit_action(&id, controller, thread_handle, comment_id, window, cx), cx));
         }
-        let actions = div().mt(px(10.)).pt(px(10.)).mb(px(10.)).flex().flex_row_reverse().children(buttons.into_iter().rev());
-        div().mt(px(5.)).mr(px(12.)).child(input).child(actions).into_any_element()
+        let editor_actions = self.comment_editor_actions(&context, controller, thread_handle, Some(comment_id), cx);
+        let actions = div().mt(px(10.)).pt(px(10.)).mb(px(10.)).flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions);
+        // review.css: `.edit-textarea` keeps 12px from the right, the form actions do not.
+        div().mt(px(5.)).child(div().mr(px(12.)).child(input)).child(actions).into_any_element()
     }
 
     /// `createReactionsContainer`: each reaction with a count, its icon or label and the count, active when the user

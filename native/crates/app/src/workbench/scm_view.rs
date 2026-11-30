@@ -1147,6 +1147,53 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("command-button-hover-{id}")), HoverContent::Text(title), HoverOptions::action_item()))
     }
 
+    /// A split button submenu (menuEntryActionViewItem.ts `DropdownWithDefaultActionViewItem`, `togglePrimaryAction`):
+    /// the command last run from its dropdown, stored per workspace as `<submenu>_lastActionId`, else the first, and
+    /// a chevron that opens the submenu. None when the submenu has no commands.
+    pub(in crate::workbench) fn split_button(&self, submenu: MenuId, submenu_title: String, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        let actions = crate::menus::menu_actions(&self.menus, submenu, context);
+        let storage_key = format!("{submenu:?}_lastActionId");
+        let last = self.workspace_storage.lock().unwrap().get(&storage_key).map(str::to_string);
+        let commands = || actions.iter().filter_map(|action| match action {
+            crate::menus::MenuAction::Command { id, title, .. } => Some((id, title)),
+            _ => None,
+        });
+        let (id, title) = commands().find(|(id, _)| last.as_ref() == Some(*id)).or_else(|| commands().next())?;
+        let primary_selector = format!("split-button-primary-{id}");
+        let primary = self.command_button(id, title.clone(), args.clone(), foreground, cx).debug_selector(move || primary_selector);
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        let context = context.clone();
+        // shortcut: every group's split button of this submenu shows open, upgrade when two groups show one.
+        let open = self.context_menu.as_ref().is_some_and(|menu| menu.primary_action_storage_key.as_ref() == Some(&storage_key));
+        let hover = self.color("toolbar.hoverBackground");
+        // menuEntryActionViewItem.css: a 16px chevron label pulled 3px under the primary action (`margin-left: -3px`);
+        // absolute in a 13px right padding, as a negative margin zeroes the button's width in taffy.
+        let dropdown = self
+            .icon("chevron-down", 16., 12., foreground)
+            .h(px(22.))
+            .absolute()
+            .right_0()
+            .rounded(px(5.))
+            .when(open, |icon| icon.bg(self.color("toolbar.activeBackground")))
+            .id(gpui::SharedString::from(format!("split-button-dropdown-{submenu:?}")))
+            .debug_selector(move || format!("split-button-dropdown-{submenu:?}"))
+            .cursor_pointer()
+            .hover(move |icon| icon.bg(hover))
+            .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
+                workbench.show_context_menu_actions(actions, &context, bounds.get(), args.clone(), window, cx);
+                if let Some(menu) = workbench.context_menu.as_mut() {
+                    menu.primary_action_storage_key = Some(storage_key.clone());
+                }
+            }))
+            .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(self.hover_target(gpui::SharedString::from(format!("split-button-hover-{submenu:?}")), HoverContent::Text(submenu_title), HoverOptions::action_item()));
+        Some(div().id(gpui::SharedString::from(format!("split-button-{submenu:?}"))).relative().flex().flex_none().pr(px(13.)).rounded(px(5.)).hover(move |button| button.bg(hover)).child(primary).child(dropdown))
+    }
+
 }
 
 /// actionViewItems.ts `EventHelper.stop(e, true)` on mouse down: an action takes no focus and the header under it

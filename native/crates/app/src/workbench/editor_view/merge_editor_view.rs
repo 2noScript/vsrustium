@@ -775,7 +775,7 @@ impl Workbench {
         let base_scroll = self.merge_base_scroll(merge, result, &base_zones, layout);
         let input = |workbench: &Self, input: Input, window: &mut Window, cx: &mut Context<Self>| workbench.merge_input_pane(merge, input, window, cx).flex_1().min_w_0().min_h_0();
         let base = |workbench: &Self, window: &mut Window, cx: &mut Context<Self>| workbench.merge_base_pane(merge, &base_zones, base_scroll, window, cx).flex_1().min_w_0().min_h_0();
-        let result_pane = div().flex().flex_col().min_h_0().min_w_0().child(self.merge_result_title(merge, result, cx)).child(self.merge_result_area(merge, result, window, cx));
+        let result_pane = div().flex().flex_col().min_h_0().min_w_0().child(self.merge_result_title(merge, result, window, cx)).child(self.merge_result_area(merge, result, window, cx));
         let base_on_top = |body: Div, window: &mut Window, cx: &mut Context<Self>, size: f32| match layout.show_base {
             true => body.child(base(self, window, cx).flex_none().h(relative(size)).border_b_1().border_color(border)),
             false => body,
@@ -863,7 +863,7 @@ impl Workbench {
 
     /// resultCodeEditorView.ts title: "Result", the result's path, the remaining conflicts counter and Reset. Complete
     /// Merge is git's `git.acceptMerge` in the result's `editor/content` floating menu.
-    fn merge_result_title(&self, merge: &MergeInput, result: &OpenEditor, cx: &mut Context<Self>) -> Div {
+    fn merge_result_title(&self, merge: &MergeInput, result: &OpenEditor, window: &Window, cx: &mut Context<Self>) -> Div {
         let count = merge.model.as_ref().map_or(0, MergeModel::unhandled_count);
         let counter = if count == 1 { "1 Conflict Remaining".to_string() } else { format!("{count} Conflicts Remaining") };
         let path = self.merge_result_path(result);
@@ -881,8 +881,22 @@ impl Workbench {
                     .when(count > 0, |counter| counter.cursor_pointer().on_click(cx.listener(|workbench, _, _, cx| workbench.go_to_unhandled_conflict(true, cx))))
                     .child(counter),
             )
-            // `MergeInputResultToolbar`: Reset.
+            // `MergeInputResultToolbar`: Reset, then the contributed `mergeEditor/result/title` primary commands.
             .child(self.merge_toolbar_button("mergeEditor.resetResultToBaseAndAutoMerge", "discard", "Reset Result", cx).flex_none())
+            .children(self.merge_result_contributed_actions(window, cx))
+    }
+
+    /// codeEditorView.ts `TitleMenu`: the `primary` group as icon buttons.
+    fn merge_result_contributed_actions(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
+        let context = self.key_context(window);
+        let foreground = self.color("icon.foreground");
+        let mut buttons = Vec::new();
+        for action in crate::menus::menu_group_actions(&self.menus, crate::menus::MenuId::MergeInputResultToolbar, &context, |group| group == "primary") {
+            let crate::menus::MenuAction::Command { id, title, enabled: true, .. } = action else { continue };
+            let selector = format!("merge-result-action-{id}");
+            buttons.push(self.command_button(&id, title, Vec::new(), foreground, cx).flex_none().debug_selector(|| selector));
+        }
+        buttons
     }
 
     /// resultCodeEditorView.ts `getUriLabel(resultUri, { relative: true })`.

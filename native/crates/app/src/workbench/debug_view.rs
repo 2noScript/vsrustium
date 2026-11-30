@@ -56,6 +56,11 @@ pub struct DebugView {
     pub widget_focus: gpui::FocusHandle,
     pub toolbar_drag: Option<super::debug_toolbar::ToolbarDrag>,
     pub exception: Option<super::exception_widget::ExceptionWidget>,
+    /// variablesView.ts builds its tree in `renderBody`, the first time the view shows.
+    pub variables_view_created: bool,
+    /// A focus change expands the first scope only when the Variables view exists by then: `renderBody` sets the
+    /// input it finds without expanding (variablesView.ts).
+    pub expand_first_scope: bool,
 }
 
 impl DebugView {
@@ -76,6 +81,8 @@ impl DebugView {
             widget_focus: cx.focus_handle(),
             toolbar_drag: None,
             exception: None,
+            variables_view_created: false,
+            expand_first_scope: false,
         }
     }
 }
@@ -84,6 +91,12 @@ const ROW_HEIGHT: f32 = 22.;
 const INDENT: f32 = 8.;
 
 impl Workbench {
+    pub(super) fn mark_variables_view_created(&mut self) {
+        if !self.debug_view.variables_view_created && self.is_view_visible(VARIABLES_VIEW) {
+            self.debug_view.variables_view_created = true;
+        }
+    }
+
     /// `CONTEXT_DEBUG_UX` `simple`: no session and no launch configuration, the welcome view instead of the debug views.
     pub(super) fn debug_ux_simple(&self) -> bool {
         self.debug.state() == State::Inactive && self.debug.sessions.is_empty() && !self.workspace_folders().iter().any(|folder| !self.folder_launch(folder).configurations.is_empty())
@@ -111,7 +124,8 @@ impl Workbench {
     /// into the container.
     pub(super) fn debug_side_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("sideBar.foreground");
-        let title = self.side_bar_title(DEBUG_CONTAINER, "Run and Debug").child(self.debug_container_actions(window, cx));
+        let (has_start, actions) = self.debug_container_actions(window, cx);
+        let title = self.side_bar_title_shared(crate::nls::localize_in(DEBUG_CONTAINER, "Run and Debug").into_owned(), has_start).child(actions);
         let frame = self.side_bar_frame().text_color(foreground).child(title);
         let container = super::view_panes::PaneContainer::Debug;
         let ids = self.panes(container).view.as_ref().expect("panes are laid out before they draw").ids().to_vec();
@@ -230,60 +244,67 @@ impl Workbench {
         let name = selected.unwrap_or_else(|| "No Configurations".into());
         let start_color = self.color("debugIcon.startForeground");
         let hover = self.color("toolbar.hoverBackground");
+        let border = self.color("dropdown.border");
+        let foreground = self.color("dropdown.foreground");
+        // debugViewlet.css `.start-debug-action-item`: it alone shrinks, its configuration label to an ellipsis.
         div()
+            .debug_selector(|| "start-debug-action-item".into())
             .flex()
             .items_center()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(border)
+            .bg(self.color("dropdown.background"))
+            .child(self.icon("debug-start", 22., 16., start_color).flex_shrink_0().id("debug-start").cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                workbench.execute_command("workbench.action.debug.start", Vec::new(), window, cx);
+            })))
             .child(
                 div()
+                    .id("debug-configuration")
                     .flex()
+                    .flex_1()
                     .items_center()
+                    .min_w_0()
                     .h(px(22.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(self.color("dropdown.border"))
-                    .bg(self.color("dropdown.background"))
-                    .child(self.icon("debug-start", 22., 16., start_color).id("debug-start").cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
-                        workbench.execute_command("workbench.action.debug.start", Vec::new(), window, cx);
-                    })))
-                    .child(
-                        div()
-                            .id("debug-configuration")
-                            .max_w(px(120.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .pl(px(4.))
-                            .pr(px(20.))
-                            .text_size(px(12.))
-                            .text_color(self.color("dropdown.foreground"))
-                            .cursor_pointer()
-                            .child(name)
-                            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
-                                workbench.execute_command("workbench.action.debug.selectandstart", Vec::new(), window, cx);
-                            })),
-                    ),
+                    .gap(px(4.))
+                    .pl(px(6.))
+                    .pr(px(4.))
+                    .border_l_1()
+                    .border_color(border)
+                    .text_color(foreground)
+                    .cursor_pointer()
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(name))
+                    .child(self.icon("chevron-down", 10., 10., foreground).flex_shrink_0().opacity(0.75))
+                    .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                        workbench.execute_command("workbench.action.debug.selectandstart", Vec::new(), window, cx);
+                    })),
             )
     }
 
     /// The container's `MenuId.ViewContainerTitle` (viewMenuActions.ts `ViewContainerMenuActions`): its `navigation`
     /// items, Start Debugging as the launch picker (debugViewlet.ts `getActionViewItem`), then the `...`.
-    fn debug_container_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn debug_container_actions(&self, window: &Window, cx: &mut Context<Self>) -> (bool, Div) {
         let context = self.view_container_context("debug", window);
         let holds = |expr: &Option<crate::contextkey::Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(&context));
         let foreground = self.foreground_or("icon.foreground");
         let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == MenuId::ViewContainerTitle && item.group == "navigation" && holds(&item.when)).collect();
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
-        let mut actions = div().flex().items_center().gap(px(4.));
+        // debugViewlet.css `.has-start-debug-action-item > .title-actions`, padding.css `flex: 2`: only the launch picker
+        // shrinks inside them.
+        let has_start = items.iter().any(|item| matches!(&item.entry, Entry::Command { id, .. } if id == "workbench.action.debug.start"));
+        let mut actions = div().debug_selector(|| "debug-title-actions".into()).flex().items_center().justify_end().gap(px(4.)).when(has_start, |actions| actions.flex_grow(2.).flex_basis(px(0.)).min_w_0());
         for item in items {
             actions = actions.child(match &item.entry {
                 Entry::Command { id, .. } if id == "workbench.action.debug.start" => self.start_debug_item(cx).into_any_element(),
-                Entry::Command { id, precondition, .. } if id == "workbench.action.debug.configure" => self.search_action("gear", "workbench.action.debug.configure", holds(precondition), cx).into_any_element(),
-                Entry::Command { id, .. } => self.command_button(id, item.title.clone(), Vec::new(), foreground, cx).into_any_element(),
-                Entry::Submenu { submenu, .. } => self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), Vec::new(), foreground, cx).into_any_element(),
+                Entry::Command { id, precondition, .. } if id == "workbench.action.debug.configure" => self.search_action("gear", "workbench.action.debug.configure", holds(precondition), cx).flex_shrink_0().into_any_element(),
+                Entry::Command { id, .. } => self.command_button(id, item.title.clone(), Vec::new(), foreground, cx).flex_shrink_0().into_any_element(),
+                Entry::Submenu { submenu, .. } => self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), Vec::new(), foreground, cx).flex_shrink_0().into_any_element(),
             });
         }
         let more = self.has_view_toggle("debug") || !self.view_container_secondary_menu(&context).is_empty();
-        actions.when(more, |actions| actions.child(self.view_container_more_actions("debug", cx)))
+        (has_start, actions.when(more, |actions| actions.child(self.view_container_more_actions("debug", cx).flex_shrink_0())))
     }
 
     /// A view of the container as a pane: its name, its title actions and its rows.
@@ -462,7 +483,7 @@ impl Workbench {
         let first_cheap = self.debug.scopes.iter().position(|scope| !scope.expensive);
         for (index, scope) in self.debug.scopes.iter().enumerate() {
             let key = format!("scope/{}", scope.name);
-            let expanded = self.row_expanded(&key, Some(index) == first_cheap);
+            let expanded = self.row_expanded(&key, self.debug_view.expand_first_scope && Some(index) == first_cheap);
             let reference = scope.variables_reference;
             let row_key = key.clone();
             let session_id = session.clone();
@@ -512,7 +533,7 @@ impl Workbench {
         self.debug_view.selected.as_deref() == Some(key)
     }
 
-    fn row_expanded(&self, key: &str, default: bool) -> bool {
+    pub(super) fn row_expanded(&self, key: &str, default: bool) -> bool {
         if self.debug_view.expanded.contains(key) {
             return true;
         }

@@ -138,6 +138,27 @@ fn reopen_closed_editor_brings_back_the_last_closed_file(cx: &mut TestAppContext
     assert_eq!(groups(&workbench, cx).0, vec![vec!["a.txt".to_string(), "b.txt".to_string()]]);
 }
 
+/// editorActions.ts `ClearEditorHistoryAction` confirms through `dialogService.confirm`, which
+/// `window.dialogStyle: custom` shows as the workbench's custom dialog with the warning codicon.
+#[gpui::test]
+fn clear_editor_history_confirms_in_the_dialog_style(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("clear-history", &["a.txt", "b.txt"], cx);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.dialogStyle": "custom" }"#).unwrap();
+    workbench.update(cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    });
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    run(&workbench, "workbench.action.clearEditorHistory", cx);
+    let shown = workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| (shown.dialog.icon, shown.dialog.message.clone())).collect::<Vec<_>>());
+    assert_eq!(shown, [("warning", "Do you want to clear the history of recently opened editors?".to_owned())]);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    run(&workbench, "workbench.action.reopenClosedEditor", cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["a.txt".to_string()]], "Clear forgets the closed editor");
+}
+
 #[test]
 fn a_drag_splits_at_the_edges_and_moves_in_the_center() {
     use super::split_direction;

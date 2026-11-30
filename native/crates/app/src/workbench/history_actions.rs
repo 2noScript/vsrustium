@@ -61,9 +61,9 @@ impl Workbench {
                 workbench.clear_history();
                 return Outcome::done();
             }
-            let answer = window.prompt(PromptLevel::Warning, "Do you want to clear the history of recently opened editors?", Some("This action is irreversible!"), &["Clear", "Cancel"], cx);
+            let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, "Do you want to clear the history of recently opened editors?", Some("This action is irreversible!"), &["Clear", "Cancel"], None, cx);
             cx.spawn(async move |workbench, cx| {
-                if answer.await == Ok(0) {
+                if matches!(answer.await, Ok((0, _))) {
                     let _ = workbench.update(cx, |workbench, _| workbench.clear_history());
                 }
             })

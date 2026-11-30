@@ -248,6 +248,12 @@ fn a_hovered_status_item_is_outlined_and_its_icons_take_the_hover_foreground(cx:
     let (outlined, icons) = painted(cx);
     assert!(outlined, "the hovered problems entry has the dashed outline");
     assert!(!icons.is_empty() && icons.iter().all(|color| *color == gpui::rgb(0xFF0000).into()), "{icons:?}");
+    // CSS `:hover` follows only the pointer: typing with the pointer still keeps the whole hover.
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    let (outlined, icons) = painted(cx);
+    assert!(outlined, "a key press keeps the outline");
+    assert!(!icons.is_empty() && icons.iter().all(|color| *color == gpui::rgb(0xFF0000).into()), "a key press keeps the icons' hover color: {icons:?}");
 }
 
 #[gpui::test]

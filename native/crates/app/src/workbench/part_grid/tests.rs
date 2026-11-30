@@ -337,6 +337,22 @@ fn a_panel_view_dropped_on_the_secondary_side_bar_opens_there_and_stays_there(cx
     assert_eq!(stored(&stores), serde_json::json!({ "viewContainerLocations": {}, "viewLocations": {}, "viewContainerBadgeEnablementStates": {} }));
 }
 
+/// extensionsViewlet.ts: the Extensions search box's `inputBoxFocus` is the widget's own context key, set wherever its
+/// container is; `activeViewlet` and `sideBarFocus` stay the side bar's.
+#[gpui::test]
+fn the_extensions_search_box_keys_apply_in_the_panel(cx: &mut TestAppContext) {
+    use super::super::extensions_view::VIEWLET_ID;
+    let stores = stores();
+    let (workbench, window_cx) = open(None, &stores, cx);
+    workbench.update_in(window_cx, |workbench, window, cx| workbench.move_view_container(VIEWLET_ID, Part::Panel, window, cx));
+    window_cx.run_until_parked();
+    workbench.update_in(window_cx, |workbench, window, cx| window.focus(&workbench.extensions_viewlet.search_focus.clone(), cx));
+    window_cx.run_until_parked();
+    let context = workbench.update_in(window_cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!(context.get("inputBoxFocus"), Some(&serde_json::json!(true)));
+    assert_eq!(context.get("activeViewlet"), None);
+}
+
 /// progressService.ts `showOnActivityBar`: the badge after the 300 ms delay, kept 300 ms once shown.
 #[gpui::test]
 fn progress_at_a_view_container_badges_its_activity_bar_item(cx: &mut TestAppContext) {

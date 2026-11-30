@@ -431,6 +431,11 @@ impl Workbench {
                     let button = self.submenu_button(*submenu, Some(&crate::menus::CommandIcon::Codicon("gear".into())), item.title.clone(), context.clone(), Vec::new(), foreground, cx);
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
+                crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::EditorTitleRun, .. } => {
+                    if let Some(button) = self.split_button(*submenu, item.title.clone(), &context, resource.clone(), foreground, cx) {
+                        actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
+                    }
+                }
                 crate::menus::Entry::Submenu { .. } => {}
             }
         }
@@ -3543,6 +3548,54 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.showMultipleEditorTabs", Vec::new(), window, cx));
         let (_, _, _, label) = title_bar(cx);
         assert_eq!(label, "Search", "with tabs the command center names the workspace");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// debug.contribution.ts Run or Debug... and menuEntryActionViewItem.ts `DropdownWithDefaultActionViewItem`: the
+    /// `editor/title/run` commands draw as a split button whose primary is the first, until another runs from the
+    /// chevron's dropdown and becomes the primary, remembered as `EditorTitleRun_lastActionId`.
+    #[gpui::test]
+    fn editor_title_run_is_a_split_button_whose_dropdown_picks_the_primary(cx: &mut TestAppContext) {
+        use crate::menus::{Entry, MenuId, MenuItem};
+        let (dir, workbench, cx) = workbench_in("editor-title-run", "{}", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (id, title, order) in [("port.run", "Port Run", 1.), ("port.debug", "Port Debug", 2.)] {
+                let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+                workbench.menus.push(MenuItem { menu: MenuId::EditorTitleRun, entry, title: title.into(), group: "navigation".into(), order, when: None });
+                workbench.command_icons.insert(id.into(), crate::menus::CommandIcon::Codicon("play".into()));
+            }
+            let entry = Entry::Command { id: "port.preview".into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::EditorTitle, entry, title: "Preview".into(), group: "navigation".into(), order: 0., when: None });
+            workbench.command_icons.insert("port.preview".into(), crate::menus::CommandIcon::Codicon("open-preview".into()));
+            workbench.open_file(file.clone(), true, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("split-button-primary-port.run").is_some(), "the first command is the primary");
+        let chevron = cx.debug_bounds("split-button-dropdown-EditorTitleRun").expect("the chevron draws").center();
+        let preview = cx.debug_bounds("codicon-open-preview").expect("the next action draws");
+        assert!(cx.debug_bounds("split-button-dropdown-EditorTitleRun").unwrap().right() <= preview.left(), "the split button keeps its width");
+        cx.simulate_click(chevron, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let titles = workbench.read_with(cx, |workbench, _| {
+            let menu = workbench.context_menu.as_ref().expect("the chevron opens the submenu");
+            menu.levels[0].actions.iter().filter_map(|action| match action {
+                crate::menus::MenuAction::Command { title, .. } => Some(title.clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        });
+        assert_eq!(titles, ["Port Run", "Port Debug"]);
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("EditorTitleRun_lastActionId").map(str::to_string));
+        assert_eq!(stored.as_deref(), Some("port.debug"));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("split-button-primary-port.debug").is_some(), "the command run from the dropdown is the primary");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

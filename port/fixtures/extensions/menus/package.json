@@ -23,6 +23,16 @@
 			{
 				"command": "port.menus.extensionReport",
 				"title": "Port Extension Action"
+			},
+			{
+				"command": "port.menus.run",
+				"title": "Port Run",
+				"icon": "$(play)"
+			},
+			{
+				"command": "port.menus.debug",
+				"title": "Port Debug",
+				"icon": "$(debug-alt)"
 			}
 		],
 		"menus": {
@@ -36,6 +46,16 @@
 					"command": "port.menus.containerMore",
 					"group": "1_port",
 					"when": "viewContainer == workbench.view.debug"
+				}
+			],
+			"editor/title/run": [
+				{
+					"command": "port.menus.run",
+					"group": "navigation@1"
+				},
+				{
+					"command": "port.menus.debug",
+					"group": "navigation@2"
 				}
 			],
 			"extension/context": [
