@@ -76,6 +76,7 @@ pub struct DebugService {
     /// The scopes of the focused frame, then each expanded row's children by `(session, variablesReference)`.
     pub scopes: Vec<Variable>,
     pub children: HashMap<(String, i64), Vec<Variable>>,
+    pub visualizers: super::debug_visualizers::DebugVisualizers,
     /// Watch expression results by expression id.
     pub watch_values: HashMap<String, Variable>,
     pub repl: Vec<ReplElement>,
@@ -304,7 +305,7 @@ impl Workbench {
                 }
                 self.breakpoints_changed(change, true, cx);
             }
-            // Visualizers serve the chat-era "visualize" UI of the variables view, which has no desktop caller here.
+            "$registerDebugVisualizer" | "$unregisterDebugVisualizer" | "$registerDebugVisualizerTree" | "$unregisterDebugVisualizerTree" => self.handle_visualizer_request(&request.method, &args),
             _ => {}
         }
         Outcome::done()
@@ -1082,8 +1083,9 @@ impl Workbench {
                     evaluate_lazy(&this, cx, &session_id, variable).await;
                 }
             }
-            let _ = on_workbench(&this, cx, |workbench, _, cx| {
+            let _ = on_workbench(&this, cx, |workbench, window, cx| {
                 workbench.debug.children.insert(key, variables);
+                workbench.visualize_children(&session_id, reference, window, cx);
                 cx.notify();
             });
         })

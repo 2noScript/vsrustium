@@ -34,6 +34,7 @@ mod refactor_preview;
 mod view_containers;
 mod view_visibility;
 mod debug_toolbar;
+mod debug_visualizers;
 pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;

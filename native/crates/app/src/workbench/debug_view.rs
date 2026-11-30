@@ -35,6 +35,8 @@ pub enum Editing {
     Variable { session: String, parent_reference: i64, name: String, watch: bool },
     /// A watch expression's value (`setSelectedExpression(expression, settingWatch: true)`).
     WatchValue(String),
+    /// A visualized tree item's value (`VisualizedExpression` with `treeItem.canEdit`).
+    Visualized { tree_id: String, item_id: i64 },
     NewFunctionBreakpoint,
 }
 
@@ -428,7 +430,7 @@ impl Workbench {
 
     /// A tree row; listWidget.ts `MouseController` moves the list focus to a clicked or right-clicked row and the
     /// selection to a clicked one.
-    fn debug_row(&self, key: String, depth: usize, twistie: Option<bool>, selected: bool, list_focused: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn debug_row(&self, key: String, depth: usize, twistie: Option<bool>, selected: bool, list_focused: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let is_focus = self.debug_view.focused_row.as_deref() == Some(key.as_str());
         let (clicked, right_clicked) = (key.clone(), key.clone());
         let row = div()
@@ -541,6 +543,11 @@ impl Workbench {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
         for variable in children {
             let key = format!("{parent}/{}", variable.name);
+            let visualizer_row = (session.to_owned(), reference, variable.name.clone());
+            if let Some(visualized) = self.debug.visualizers.visualized.get(&visualizer_row) {
+                self.visualized_rows(&visualized.tree_id, &visualized.item, Some(&visualizer_row), key, depth, list_focused, rows, window, cx);
+                continue;
+            }
             let expandable = variable.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, child_reference) = (key.clone(), session.to_owned(), variable.variables_reference);
@@ -550,7 +557,9 @@ impl Workbench {
                 continue;
             }
             let lazy_button = variable.is_lazy().then(|| self.lazy_button(session, reference, variable, &key, cx));
-            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)));
+            let group = gpui::SharedString::from(key.clone());
+            let actions = self.visualizer_actions(&visualizer_row, &group, self.debug_view.focused_row.as_deref() == Some(key.as_str()), cx);
+            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).group(group).child(self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))).children(actions);
             // variablesView.ts `onMouseDblClick`: a variable that `canSetExpressionValue` opens its value's input.
             let editable = !in_watch && self.can_set_variable_value(variable);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
@@ -891,6 +900,7 @@ impl Workbench {
             Editing::Watch(id) => self.debug.model.watch_expressions.iter().find(|expression| expression.id == *id).map(|expression| expression.name.clone()),
             Editing::WatchValue(id) => self.debug.watch_values.get(id).map(|value| value.value.clone()),
             Editing::Variable { session, parent_reference, name, .. } => self.debug.children.get(&(session.clone(), *parent_reference)).and_then(|children| children.iter().find(|child| child.name == *name)).map(|variable| variable.value.clone()),
+            Editing::Visualized { tree_id, item_id } => self.visualized_item(tree_id, *item_id).map(|item| item["description"].as_str().unwrap_or_default().to_owned()),
             Editing::NewWatch | Editing::NewFunctionBreakpoint => None,
         };
         if let Some(value) = initial_value {
@@ -905,7 +915,7 @@ impl Workbench {
 
     /// The inline input of the Variables, Watch and Breakpoints views: Enter accepts, Escape cancels, as the trees'
     /// `renderInputBox` does; a failed setVariable's message shows under it (inputBox.css `.monaco-inputbox-message`).
-    fn debug_input_row(&self, key: String, depth: usize, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn debug_input_row(&self, key: String, depth: usize, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let focused = self.debug_view.input_focus.is_focused(window);
         let error = self.debug_view.edit_error.as_ref().filter(|_| matches!(self.debug_view.editing, Some(Editing::Variable { .. })));
         let border = self.color(if error.is_some() { "inputValidation.errorBorder" } else { "focusBorder" });
@@ -969,6 +979,7 @@ impl Workbench {
                 let value = self.debug_view.input.value.clone();
                 return self.set_variable_value(target, value, window, cx);
             }
+            Some(Editing::Visualized { tree_id, item_id }) => return self.edit_visualized_item(tree_id, item_id, self.debug_view.input.value.clone(), window, cx),
             _ => {}
         }
         self.store_debug_model();

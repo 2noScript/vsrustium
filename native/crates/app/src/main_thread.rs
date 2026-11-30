@@ -265,8 +265,10 @@ impl WorkbenchMainThread {
 
 /// Workbench calls whose host method ends with a `CancellationToken` (extHost.protocol.ts): rpcProtocol.ts sends
 /// them as requests with cancellation, so the host passes a token instead of `undefined`.
-const TOKEN_METHODS: [(&str, &str); 12] = [
+const TOKEN_METHODS: [(&str, &str); 14] = [
     ("ExtHostDebugService", "$provideDebugConfigurations"),
+    ("ExtHostDebugService", "$provideDebugVisualizers"),
+    ("ExtHostDebugService", "$resolveDebugVisualizer"),
     ("ExtHostDebugService", "$resolveDebugConfiguration"),
     ("ExtHostDebugService", "$resolveDebugConfigurationWithSubstitutedVariables"),
     ("ExtHostTesting", "$runControllerTests"),
