@@ -117,6 +117,8 @@ const ROW_HEIGHT: f32 = 22.;
 pub(super) const EXPRESSION_FONT: &str = "Menlo";
 pub(super) const EXPRESSION_FONT_SIZE: f32 = 11.;
 const INDENT: f32 = 8.;
+/// A tree row with its depth and whether it is selected, for the indent guides.
+pub(super) type DebugTreeRow = (gpui::AnyElement, usize, bool);
 
 impl Workbench {
     pub(super) fn mark_variables_view_created(&mut self) {
@@ -382,7 +384,7 @@ impl Workbench {
             CALL_STACK_VIEW => self.call_stack_rows(list_focused, cx),
             BREAKPOINTS_VIEW => self.breakpoint_rows(list_focused, window, cx),
             LOADED_SCRIPTS_VIEW => self.loaded_script_rows(list_focused, cx),
-            _ => vec![self.debug_welcome(window, cx).into_any_element()],
+            _ => vec![(self.debug_welcome(window, cx).into_any_element(), 0, false)],
         };
         let bar = (!actions.is_empty()).then(|| {
             let bar = div().flex().gap(px(2.)).children(actions.into_iter().map(|(icon, command, enabled)| self.action_bar_item(id, command, self.search_action(icon, command, enabled, cx), cx)));
@@ -392,7 +394,13 @@ impl Workbench {
         let body = div().id(id).flex_1().min_h_0().overflow_y_scroll().when_some(list_focus.cloned(), |body, focus| {
             body.track_focus(&focus).capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx))
         });
-        let body = body.children(rows).into_any_element();
+        let depths = rows.iter().map(|(_, depth, _)| *depth).collect();
+        let active: Vec<usize> = rows.iter().enumerate().filter(|(_, (_, _, selected))| *selected).map(|(index, _)| index).collect();
+        let group = gpui::SharedString::from(format!("{id}-tree"));
+        let guides = self.tree_guides_in_group(group.clone(), depths, &active);
+        let inset = self.pane_row_inset();
+        let rows = rows.into_iter().enumerate().map(|(index, (row, _, _))| div().relative().child(row).children(guides.row(index, inset)));
+        let body = body.group(group).children(rows).into_any_element();
         super::view_panes::ViewPane { id, title: title.into(), description: None, actions: bar, draws_more: false, show_actions: false, body }
     }
 
@@ -532,7 +540,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn variables_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn variables_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let Some(session) = self.debug.focus.session.clone() else { return Vec::new() };
         let mut rows = Vec::new();
         let first_cheap = self.debug.scopes.iter().position(|scope| !scope.expensive);
@@ -542,12 +550,11 @@ impl Workbench {
             let reference = scope.variables_reference;
             let row_key = key.clone();
             let session_id = session.clone();
-            rows.push(
-                self.debug_row(key.clone(), 0, Some(expanded), self.row_selected(&key), list_focused, cx)
-                    .child(div().debug_selector(|| format!("{key}/label")).font_weight(gpui::FontWeight::BOLD).text_size(px(11.)).child(scope.name.clone()))
-                    .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, reference, window, cx)))
-                    .into_any_element(),
-            );
+            let row = self
+                .debug_row(key.clone(), 0, Some(expanded), self.row_selected(&key), list_focused, cx)
+                .child(div().debug_selector(|| format!("{key}/label")).font_weight(gpui::FontWeight::BOLD).text_size(px(11.)).child(scope.name.clone()))
+                .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, reference, window, cx)));
+            rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {
                 self.variable_children(&session, reference, &key, 1, false, list_focused, &mut rows, window, cx);
             }
@@ -556,7 +563,7 @@ impl Workbench {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, list_focused: bool, rows: &mut Vec<gpui::AnyElement>, window: &Window, cx: &mut Context<Self>) {
+    fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, list_focused: bool, rows: &mut Vec<DebugTreeRow>, window: &Window, cx: &mut Context<Self>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
         for variable in children {
             let key = format!("{parent}/{}", variable.name);
@@ -570,7 +577,7 @@ impl Workbench {
             let (row_key, session_id, child_reference) = (key.clone(), session.to_owned(), variable.variables_reference);
             let edit = Editing::Variable { session: session.to_owned(), parent_reference: reference, name: variable.name.clone(), watch: in_watch };
             if self.debug_view.editing.as_ref() == Some(&edit) {
-                rows.push(self.debug_input_row(key, depth, list_focused, window, cx));
+                rows.push((self.debug_input_row(key, depth, list_focused, window, cx), depth, false));
                 continue;
             }
             let lazy_button = variable.is_lazy().then(|| self.lazy_button(session, reference, variable, &key, cx));
@@ -597,7 +604,7 @@ impl Workbench {
                 };
                 workbench.show_variable_menu(row, gpui::Bounds::new(event.position, Default::default()), window, cx);
             }));
-            rows.push(row.into_any_element());
+            rows.push((row.into_any_element(), depth, self.row_selected(&key)));
             if expanded {
                 self.variable_children(session, variable.variables_reference, &key, depth + 1, in_watch, list_focused, rows, window, cx);
             }
@@ -628,13 +635,13 @@ impl Workbench {
         cx.notify();
     }
 
-    fn watch_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn watch_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let mut rows = Vec::new();
         let session = self.debug.focus.session.clone().unwrap_or_default();
         for expression in &self.debug.model.watch_expressions {
             let key = format!("watch/{}", expression.id);
             if [Some(Editing::Watch(expression.id.clone())), Some(Editing::WatchValue(expression.id.clone()))].contains(&self.debug_view.editing) {
-                rows.push(self.debug_input_row(key, 0, list_focused, window, cx));
+                rows.push((self.debug_input_row(key, 0, list_focused, window, cx), 0, false));
                 continue;
             }
             let value = self.debug.watch_values.get(&expression.id).cloned().unwrap_or_else(|| Variable { name: expression.name.clone(), value: "not available".into(), ..Variable::default() });
@@ -656,18 +663,18 @@ impl Workbench {
                 let row = VariableMenuRow::WatchExpression { id: menu_id.clone(), name: menu_name.clone() };
                 workbench.show_variable_menu(row, gpui::Bounds::new(event.position, Default::default()), window, cx);
             }));
-            rows.push(row.into_any_element());
+            rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {
                 self.variable_children(&session, value.variables_reference, &key, 1, true, list_focused, &mut rows, window, cx);
             }
         }
         if self.debug_view.editing == Some(Editing::NewWatch) {
-            rows.push(self.debug_input_row("watch/new".into(), 0, list_focused, window, cx));
+            rows.push((self.debug_input_row("watch/new".into(), 0, list_focused, window, cx), 0, false));
         }
         rows
     }
 
-    fn call_stack_rows(&self, list_focused: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn call_stack_rows(&self, list_focused: bool, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let mut rows = Vec::new();
         let call_stack_menu = |item: CallStackItem| cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_call_stack_menu(&item, gpui::Bounds::new(event.position, Default::default()), window, cx));
         let sessions = &self.debug.sessions;
@@ -694,7 +701,7 @@ impl Workbench {
                 let state = super::capitalize_words(&state);
                 let state = div().flex_none().ml_auto().px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(state);
                 let item = CallStackItem::Session(session.id.clone());
-                rows.push(self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
+                rows.push((self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), session_depth, false));
             }
             for thread in &session.threads {
                 let thread_key = format!("thread/{}/{}", session.id, thread.id);
@@ -702,7 +709,7 @@ impl Workbench {
                 let show_thread = session.threads.len() > 1;
                 if show_thread {
                     let item = CallStackItem::Thread(session.id.clone(), thread.id);
-                    rows.push(self.debug_row(thread_key.clone(), depth, Some(true), false, list_focused, cx).child(thread.name.clone()).child(state_label(thread.state_label())).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
+                    rows.push((self.debug_row(thread_key.clone(), depth, Some(true), false, list_focused, cx).child(thread.name.clone()).child(state_label(thread.state_label())).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), depth, false));
                 }
                 let frame_depth = depth + usize::from(show_thread);
                 let frames = &thread.frames;
@@ -717,7 +724,7 @@ impl Workbench {
                         let folded = &frames[index - 1..index - 1 + run];
                         let keys: Vec<String> = folded.iter().map(|frame| format!("deemphasized/{}/{}", session.id, frame.id)).collect();
                         let label = show_more_label(folded);
-                        rows.push(
+                        rows.push((
                             self.debug_row(format!("more-frames/{}/{}", session.id, frame.id), frame_depth, None, false, list_focused, cx)
                                 .justify_center()
                                 .text_color(self.color("textLink.foreground"))
@@ -727,13 +734,15 @@ impl Workbench {
                                     cx.notify();
                                 }))
                                 .into_any_element(),
-                        );
+                            frame_depth,
+                            false,
+                        ));
                         index += run - 1;
                         continue;
                     }
                     let frame_menu = call_stack_menu(CallStackItem::Frame(session.id.clone(), thread.id, index - 1));
                     if frame.presentation_hint.as_deref() == Some("label") {
-                        rows.push(self.debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None, false, list_focused, cx).justify_center().italic().text_color(self.color("descriptionForeground")).child(frame.name.clone()).on_mouse_down(MouseButton::Right, frame_menu).into_any_element());
+                        rows.push((self.debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None, false, list_focused, cx).justify_center().italic().text_color(self.color("descriptionForeground")).child(frame.name.clone()).on_mouse_down(MouseButton::Right, frame_menu).into_any_element(), frame_depth, false));
                         continue;
                     }
                     let focused = self.debug.focus.session.as_deref() == Some(session.id.as_str()) && self.debug.focus.frame == Some(frame.id);
@@ -749,17 +758,16 @@ impl Workbench {
                             let focus = super::debug_service::DebugFocus { session: Some(session_id.clone()), thread: Some(thread_id), frame: Some(frame_id) };
                             workbench.set_debug_focus(focus, super::debug_service::Reveal::PreservingFocus, window, cx);
                         }));
-                    rows.push(row.into_any_element());
+                    rows.push((row.into_any_element(), frame_depth, focused));
                 }
                 if thread.stopped && thread.total_frames.is_some() {
                     let (session_id, thread_id) = (session.id.clone(), thread.id);
-                    rows.push(
-                        self.debug_row(format!("more/{}/{}", session.id, thread.id), frame_depth, None, false, list_focused, cx)
-                            .text_color(self.color("textLink.foreground"))
-                            .child("Load More Stack Frames")
-                            .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.fetch_more_frames(&session_id, thread_id, cx)))
-                            .into_any_element(),
-                    );
+                    let row = self
+                        .debug_row(format!("more/{}/{}", session.id, thread.id), frame_depth, None, false, list_focused, cx)
+                        .text_color(self.color("textLink.foreground"))
+                        .child("Load More Stack Frames")
+                        .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.fetch_more_frames(&session_id, thread_id, cx)));
+                    rows.push((row.into_any_element(), frame_depth, false));
                 }
             }
         }
@@ -806,7 +814,7 @@ impl Workbench {
         view.set_body_limits(index, minimum, if all_others_collapsed { f32::INFINITY } else { minimum });
     }
 
-    fn breakpoint_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn breakpoint_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let mut rows = Vec::new();
         let model = &self.debug.model;
         let focused = self.debug.focus.session.as_deref();
@@ -879,10 +887,11 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        rows
+        // A flat list: no row has a parent whose guides it could make active.
+        rows.into_iter().map(|row| (row, 0, false)).collect()
     }
 
-    fn loaded_script_rows(&self, list_focused: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn loaded_script_rows(&self, list_focused: bool, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let Some(session) = self.debug.focused_session() else { return Vec::new() };
         session
             .loaded_sources
@@ -890,7 +899,7 @@ impl Workbench {
             .map(|source| {
                 let name = source["name"].as_str().or(source["path"].as_str()).unwrap_or_default().to_owned();
                 let key = format!("source/{name}");
-                self.debug_row(key.clone(), 0, None, self.row_selected(&key), list_focused, cx).child(name).into_any_element()
+                (self.debug_row(key.clone(), 0, None, self.row_selected(&key), list_focused, cx).child(name).into_any_element(), 0, self.row_selected(&key))
             })
             .collect()
     }
@@ -1272,6 +1281,23 @@ mod tests {
         let row = cx.debug_bounds("scope/Local: main").expect("the scope row");
         let label = cx.debug_bounds("scope/Local: main/label").expect("the scope row's label");
         assert_eq!(label.left() - row.left(), px(30.));
+    }
+
+    /// abstractTree.ts `_renderIndentGuides` in the Variables tree: a variable under its scope draws its scope's guide
+    /// 16px into the row (tree.css `.monaco-tl-indent`).
+    #[gpui::test]
+    fn a_variable_row_draws_its_scopes_indent_guide(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.scopes = vec![Variable { name: "Local".into(), variables_reference: 4, ..Variable::default() }];
+            workbench.debug.children.insert(("s".into(), 4), vec![Variable { name: "x".into(), value: "1".into(), ..Variable::default() }]);
+            workbench.debug_view.expanded.insert("scope/Local".into());
+            workbench.show_debug_view(cx);
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let row = cx.debug_bounds("scope/Local/x").expect("the variable row");
+        let guide = cx.debug_bounds("tree-guide").expect("the variable's guide");
+        assert_eq!((guide.left() - row.left(), guide.top(), guide.size.height), (px(16.), row.top(), row.size.height));
     }
 
     /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.
