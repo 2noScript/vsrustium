@@ -38,21 +38,7 @@ pie showData
 
 ## Download
 
-Releases are on [GitHub](https://github.com/rokartur/vsrustium/releases), signed with a Developer ID and notarized, one zip per Mac:
-
-| Mac | file |
-|---|---|
-| Apple silicon (arm64), M1 and later | `VSRustium-<version>-darwin-arm64.zip` |
-| Intel (x64) | `VSRustium-<version>-darwin-x64.zip` |
-
-The app updates itself from there, with the build for its Mac:
-
-| channel | builds | setting |
-|---|---|---|
-| latest | stable releases | `update.releaseChannel: latest` (default) |
-| pre-release | Insiders builds, `1.147.0-insider` | `update.releaseChannel: pre-release` |
-
-Settings, keybindings, snippets and extensions can be imported from VS Code, Cursor and VSCodium on first start.
+[Latest release](https://github.com/rokartur/vsrustium/releases/latest): `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
 
 ## Build
 
@@ -69,17 +55,6 @@ cd native && cargo run --release -p app -- <folder>
 ```
 
 `VSCODE_SRC` points the build and the tools at another VS Code checkout than `upstream/`; `VSCODE_GPUI_EXTENSIONS` at another compiled copy of the built-in extensions. The checks and `port/tools/package-app` (the signed `VSRustium.app`, its update zip and feed entry; header of the script for its options) take the built-in extensions, the test extensions and the Info.plist document types from a compiled reference checkout of the same tag, `REF` (default `~/Developer/vscode-ref`, with `pnpm run compile` and `pnpm run electron` run in it).
-
-## Repository
-
-| path | what |
-|---|---|
-| `native/crates/app` | the app: workbench, editor, services, the main-thread side of the extension API |
-| `native/crates/exthost` | the extension host seam: framing, RPC and handshake with VS Code's host |
-| `native/crates/{config,diff,files,search,storage,textmate,pixeldiff}` | configuration, diff, file system, search, storage, TextMate grammars, pixel comparison |
-| `port/ledger.md` | the port's state in one file: the work (decisions, milestones and their done-when checks) and one row per unit of VS Code 1.147.0 with its milestone, status, open gaps and the check behind it |
-| `port/notes.md` | design notes and accepted platform differences |
-| `port/tools` | build, packaging and the checks against the reference: api-tests, pixel-check, ui-pair, settings-check |
 
 ## License
 
