@@ -686,6 +686,8 @@ impl Render for Workbench {
         let accessible_view = self.accessible_view_widget(window, cx);
         self.schedule_menubar_update(window, cx);
         self.with_group(main_group, |workbench| workbench.sync_window_title(window));
+        // The labels drawn above asked for the decorations they lack.
+        self.send_decoration_requests(window.current_view(), cx);
         div()
             .relative()
             .size_full()

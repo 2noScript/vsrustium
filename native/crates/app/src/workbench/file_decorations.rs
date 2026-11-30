@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui::{Context, Div, ParentElement, Rgba, Styled, div, px};
+use gpui::{App, Context, Div, EntityId, ParentElement, Rgba, Styled, div, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -28,14 +28,14 @@ impl Workbench {
             _ => {}
         }
         drop(decorations);
-        self.send_decoration_requests(cx);
+        self.send_decoration_requests(cx.entity_id(), cx);
         cx.notify();
         Outcome::done()
     }
 
     /// `DecorationRequestsQueue`: the resources labels asked for since the last frame, one `$provideDecorations`
-    /// per provider.
-    pub(super) fn send_decoration_requests(&mut self, cx: &mut Context<Self>) {
+    /// per provider. The answer redraws `view`, the one whose labels asked.
+    pub(super) fn send_decoration_requests(&mut self, view: EntityId, cx: &mut Context<Self>) {
         let requests = self.decorations.borrow_mut().take_requests();
         for (handle, requests) in requests {
             let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": { "$mid": 1, "scheme": "file", "path": path } })).collect();
@@ -44,7 +44,7 @@ impl Workbench {
                 let Ok(Ok(reply)) = reply.await else { return };
                 let _ = workbench.update(cx, |workbench, cx| {
                     workbench.decorations.borrow_mut().answered(handle, &requests, &reply);
-                    cx.notify();
+                    App::notify(cx, view);
                 });
             })
             .detach();
