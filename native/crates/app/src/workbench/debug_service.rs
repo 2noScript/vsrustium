@@ -87,6 +87,10 @@ pub struct DebugService {
     pub first_session_started: bool,
     /// `chosenEnvironments`: the debugger picked for a file without a launch configuration.
     chosen_environments: Map<String, Value>,
+    /// debugAdapterManager.ts `earlyActivatedExtensions`: the extensions active before the first debugger activation.
+    early_activated: Option<HashSet<String>>,
+    /// debugAdapterManager.ts `usedDebugTypes`: the types of the sessions started.
+    used_debug_types: HashSet<String>,
     /// The launch configuration the Run and Debug view's dropdown selects: its folder and name.
     pub selected: Option<(Option<PathBuf>, String)>,
     /// breakpointsView.ts `hintContainer`: the unverified breakpoints message the Breakpoints header shows.
@@ -98,6 +102,13 @@ pub struct DebugService {
 }
 
 impl DebugService {
+    /// debugAdapterManager.ts `initExtensionActivationsIfNeeded`, run before the first debugger activation.
+    fn init_extension_activations(&mut self) {
+        if self.early_activated.is_none() {
+            self.early_activated = Some(self.debuggers.iter().map(|debugger| debugger.extension_id.clone()).filter(|id| crate::perf::activation(id).is_some()).collect());
+        }
+    }
+
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|session| session.id == id)
     }
@@ -114,6 +125,9 @@ impl DebugService {
         let disposed: Vec<String> = self.inactive_sessions.iter().filter(|inactive| self.should_dispose_session(inactive, &session)).map(|inactive| inactive.id.clone()).collect();
         self.inactive_sessions.retain(|inactive| !disposed.contains(&inactive.id));
         self.repl.retain(|element| !disposed.iter().any(|id| id == super::debug_console::repl_element_session(element)));
+        if let Some(debug_type) = session.configuration["type"].as_str() {
+            self.used_debug_types.insert(debug_type.to_owned());
+        }
         self.sessions.push(session);
     }
 
@@ -1377,12 +1391,12 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `quickInputService.pick` for the start flow: answers the picked index, `None` when dismissed.
-    pub(super) fn debug_pick(&mut self, placeholder: &str, items: Vec<(String, Option<String>)>, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<String>> {
+    /// `quickInputService.pick` for the start flow: answers the picked item's handle, `None` when dismissed.
+    pub(super) fn debug_pick(&mut self, placeholder: &str, entries: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) -> oneshot::Receiver<Option<String>> {
         let (sender, receiver) = oneshot::channel();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.into());
-        input.set_items(items.into_iter().enumerate().map(|(handle, (label, description))| Entry::Item(Item { handle: handle as i64, label, description, ..Item::default() })).collect());
+        input.set_items(entries);
         let id = self.quick_inputs.add(input, Owner::Debug(Some(sender)));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -1600,10 +1614,13 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     {
         return Ok(Some(chosen));
     }
-    let activation = on_workbench(this, cx, |workbench, _, _| (workbench.host.activate_by_event("onDebugInitialConfigurations"), workbench.host.activate_by_event("onDebug")))?;
+    let activation = on_workbench(this, cx, |workbench, _, _| {
+        workbench.debug.init_extension_activations();
+        (workbench.host.activate_by_event("onDebugInitialConfigurations"), workbench.host.activate_by_event("onDebug"))
+    })?;
     let _ = activation.0.await;
     let _ = activation.1.await;
-    let (candidates, contributed, by_language) = on_workbench(this, cx, |workbench, window, _| {
+    let (candidates, contributed, by_language, language_label) = on_workbench(this, cx, |workbench, window, _| {
         let context = workbench.key_context(window);
         let mut contributed = Vec::new();
         for action in crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::DebugCreateConfiguration, &context) {
@@ -1611,35 +1628,102 @@ async fn guess_debugger(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
                 contributed.push((id, title));
             }
         }
+        let language_label = language.as_deref().map(|language| workbench.languages.name(language).to_owned());
         let holds = |when: Option<&str>| when.and_then(crate::contextkey::Expr::deserialize).is_none_or(|when| when.evaluate(&context));
         let enabled: Vec<&Debugger> = workbench.debug.debuggers.iter().filter(|debugger| holds(debugger.when()) && workbench.debug.adapter_types.contains(&debugger.debug_type)).collect();
         let interested: Vec<&Debugger> = enabled.iter().copied().filter(|debugger| language.as_deref().is_some_and(|language| debugger.interested_in_language(language))).collect();
-        let mut candidates: Vec<(String, String)> = match interested.len() {
-            1 => return (vec![(interested[0].debug_type.clone(), interested[0].label().to_owned())], contributed, true),
-            0 => enabled.iter().filter(|debugger| debugger.has_initial_configuration() || workbench.debug.providers.iter().any(|provider| provider.debug_type == debugger.debug_type)).map(|debugger| (debugger.debug_type.clone(), debugger.label().to_owned())).collect(),
-            _ => interested.iter().map(|debugger| (debugger.debug_type.clone(), debugger.label().to_owned())).collect(),
+        let mut candidates: Vec<&Debugger> = match interested.len() {
+            1 => return (vec![(interested[0].debug_type.clone(), interested[0].label().to_owned(), false)], contributed, true, language_label),
+            0 => enabled.into_iter().filter(|debugger| debugger.has_initial_configuration() || workbench.debug.providers.iter().any(|provider| provider.debug_type == debugger.debug_type)).collect(),
+            _ => interested,
         };
-        candidates.retain(|(debug_type, _)| workbench.debug.debugger(debug_type).is_none_or(|debugger| !debugger.hidden_when().and_then(crate::contextkey::Expr::deserialize).is_some_and(|when| when.evaluate(&context))));
-        candidates.sort_by(|first, second| first.1.cmp(&second.1));
-        (candidates, contributed, false)
+        candidates.retain(|debugger| !debugger.hidden_when().and_then(crate::contextkey::Expr::deserialize).is_some_and(|when| when.evaluate(&context)));
+        candidates.sort_by(|first, second| first.label().cmp(second.label()));
+        // Suggested: a debugger whose extension activated early, or whose type a session already used.
+        let early_activated = workbench.debug.early_activated.as_ref().expect("set before the activation above");
+        let candidates = candidates.into_iter().map(|debugger| {
+            let suggested = early_activated.contains(&debugger.extension_id) || workbench.debug.used_debug_types.contains(&debugger.debug_type);
+            (debugger.debug_type.clone(), debugger.label().to_owned(), suggested)
+        });
+        (candidates.collect(), contributed, false, language_label)
     })?;
-    let debug_type = if by_language {
-        candidates[0].0.clone()
-    } else {
-        if candidates.is_empty() && contributed.is_empty() {
-            on_workbench(this, cx, |workbench, _, _| workbench.notify_error("The active file can not be debugged. Make sure it is saved and that you have a debug extension installed for that file type."))?;
-            return Ok(None);
+    if by_language {
+        return remember_chosen_environment(this, cx, resource, candidates[0].0.clone());
+    }
+    if candidates.is_empty()
+        && let Some(label) = language_label
+    {
+        let label = if label.contains(' ') { format!("'{label}'") } else { label };
+        let message = format!("You don't have an extension for debugging {label}. Should we find a {label} extension in the Marketplace?");
+        if super::explorer_actions::confirm(this, cx, gpui::PromptLevel::Warning, message, None, &format!("Find {label} extension")).await {
+            on_workbench(this, cx, |workbench, window, cx| drop(workbench.execute_command("debug.installAdditionalDebuggers", vec![json!(label)], window, cx)))?;
         }
-        let items = candidates.iter().chain(&contributed).map(|(_, label)| (label.clone(), None)).collect();
-        let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select debugger", items, window, cx))?;
-        let Some(index) = picked.await.ok().flatten().and_then(|index| index.parse::<usize>().ok()) else { return Ok(None) };
+        return Ok(None);
+    }
+    let (entries, picks) = select_debugger_picks(&candidates, &contributed, language_label.as_deref());
+    let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select debugger", entries, window, cx))?;
+    let Some(handle) = picked.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return Ok(None) };
+    let debug_type = match &picks[handle] {
+        GuessPick::Debugger(debug_type) => debug_type.clone(),
         // debugAdapterManager.ts: a `MenuId.DebugCreateConfiguration` item runs its command and starts nothing.
-        if let Some((command, _)) = index.checked_sub(candidates.len()).and_then(|index| contributed.get(index)) {
+        GuessPick::Command(command) => {
             on_workbench(this, cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)))?;
             return Ok(None);
         }
-        candidates[index].0.clone()
+        GuessPick::Install => {
+            let args = language_label.into_iter().map(Value::from).collect();
+            on_workbench(this, cx, |workbench, window, cx| drop(workbench.execute_command("debug.installAdditionalDebuggers", args, window, cx)))?;
+            return Ok(None);
+        }
     };
+    remember_chosen_environment(this, cx, resource, debug_type)
+}
+
+enum GuessPick {
+    Debugger(String),
+    Install,
+    Command(String),
+}
+
+/// debugAdapterManager.ts `guessDebugger`'s picks: the Suggested debuggers, the others, Install, then the
+/// `MenuId.DebugCreateConfiguration` items; each item's handle is its index in the returned picks.
+// shortcut: no "More {0} options..." picks, the port has no dynamic configuration providers yet.
+fn select_debugger_picks(candidates: &[(String, String, bool)], contributed: &[(String, String)], language_label: Option<&str>) -> (Vec<Entry>, Vec<GuessPick>) {
+    let mut entries = Vec::new();
+    let mut picks = Vec::new();
+    let mut push = |entries: &mut Vec<Entry>, label: String, pick: GuessPick| {
+        entries.push(Entry::Item(Item { handle: picks.len() as i64, label, ..Item::default() }));
+        picks.push(pick);
+    };
+    let (suggested, other): (Vec<_>, Vec<_>) = candidates.iter().partition(|(_, _, suggested)| *suggested);
+    if !suggested.is_empty() {
+        entries.push(Entry::Separator(Some("Suggested".into())));
+        for (debug_type, label, _) in suggested {
+            push(&mut entries, label.clone(), GuessPick::Debugger(debug_type.clone()));
+        }
+    }
+    if !other.is_empty() {
+        if !entries.is_empty() {
+            entries.push(Entry::Separator(None));
+        }
+        for (debug_type, label, _) in other {
+            push(&mut entries, label.clone(), GuessPick::Debugger(debug_type.clone()));
+        }
+    }
+    entries.push(Entry::Separator(None));
+    let install = match language_label {
+        Some(label) => format!("Install an extension for {label}..."),
+        None => "Install extension...".to_owned(),
+    };
+    push(&mut entries, install, GuessPick::Install);
+    for (command, title) in contributed {
+        push(&mut entries, title.clone(), GuessPick::Command(command.clone()));
+    }
+    (entries, picks)
+}
+
+/// debugService.ts `startDebugging`: the debugger guessed for a file is remembered for it (`chosenEnvironments`).
+fn remember_chosen_environment(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, resource: Option<String>, debug_type: String) -> Result<Option<String>, String> {
     if let Some(resource) = resource {
         on_workbench(this, cx, |workbench, _, _| {
             workbench.debug.chosen_environments.insert(resource, json!({ "type": debug_type }));
@@ -1664,6 +1748,7 @@ async fn resolve_by_providers(this: &WeakEntity<Workbench>, cx: &mut AsyncWindow
         for kind in [resolved_type.clone(), "*".to_owned()] {
             if kind != "*" {
                 let events = on_workbench(this, cx, |workbench, _, _| {
+                    workbench.debug.init_extension_activations();
                     ["onDebugResolve".to_owned(), "onDebug".to_owned(), format!("onDebugResolve:{kind}")].map(|event| workbench.host.activate_by_event(&event))
                 })?;
                 for event in events {
@@ -1946,5 +2031,64 @@ async fn launch_or_attach(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCont
     match result {
         Ok(_) => Ok(()),
         Err(error) => Err((error_message(&error), error["showUser"] != false)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(entries: &[Entry]) -> Vec<String> {
+        entries.iter().map(|entry| match entry {
+            Entry::Item(item) => format!("{}:{}", item.handle, item.label),
+            Entry::Separator(label) => format!("--{}--", label.as_deref().unwrap_or_default()),
+            Entry::Header(_) => unreachable!(),
+        }).collect()
+    }
+
+    /// debugAdapterManager.ts `guessDebugger`: the Suggested section, an unlabelled one for the others, then Install
+    /// and the `DebugCreateConfiguration` items after a separator.
+    #[test]
+    fn the_select_debugger_picks_group_the_suggested_debuggers() {
+        let candidates = [("node".to_owned(), "Node.js".to_owned(), true), ("chrome".to_owned(), "Web App (Chrome)".to_owned(), false)];
+        let contributed = [("x.create".to_owned(), "Create X Configuration".to_owned())];
+        let (entries, picks) = select_debugger_picks(&candidates, &contributed, Some("JavaScript"));
+        assert_eq!(rows(&entries), ["--Suggested--", "0:Node.js", "----", "1:Web App (Chrome)", "----", "2:Install an extension for JavaScript...", "3:Create X Configuration"]);
+        assert!(matches!(&picks[1], GuessPick::Debugger(debug_type) if debug_type == "chrome"));
+        assert!(matches!(picks[2], GuessPick::Install));
+        assert!(matches!(&picks[3], GuessPick::Command(command) if command == "x.create"));
+
+        let (entries, _) = select_debugger_picks(&candidates[1..], &[], None);
+        assert_eq!(rows(&entries), ["0:Web App (Chrome)", "----", "1:Install extension..."]);
+    }
+
+    /// debugAdapterManager.ts `guessDebugger`: no debugger for the file's language asks to find one, and the confirmed
+    /// dialog searches the Extensions view (debugCommands.ts `debug.installAdditionalDebuggers`).
+    #[gpui::test]
+    fn a_file_without_a_debugger_offers_to_find_an_extension_for_its_language(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
+            workbench.skip_dialogs = true;
+            workbench
+        });
+        let dir = std::env::temp_dir().join(format!("code-gpui-guess-debugger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "notes").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("notes.txt"), true, window, cx));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.start", Vec::new(), window, cx)));
+        for _ in 0..5 {
+            cx.run_until_parked();
+            for message in host.try_iter() {
+                if let Some(reply) = message.reply {
+                    let _ = reply.send(Ok(Value::Null));
+                }
+            }
+        }
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.search.value.clone()), "@category:debuggers 'Plain Text'");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
