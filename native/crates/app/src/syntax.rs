@@ -1,7 +1,8 @@
 //! Token colors in the editor: the theme's `tokenColors` as `ColorThemeData.tokenColors` hands them
 //! to vscode-textmate, and the text model's TextMate tokens (textModelTokens.ts), kept per line.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use std::ops::Range;
 
@@ -91,7 +92,8 @@ pub struct Tokenization {
     grammar: Option<Grammar>,
     /// Filled while drawing, so behind a RefCell.
     lines: RefCell<TokenStore>,
-    brackets: OnceCell<DocumentBrackets>,
+    /// Dropped whenever a line's tokens change (bracketPairsTree.ts `handleDidChangeTokens`).
+    brackets: RefCell<Option<Rc<DocumentBrackets>>>,
     /// `DefaultBackgroundTokenizer._isScheduled`.
     background_scheduled: Cell<bool>,
 }
@@ -136,7 +138,7 @@ impl TokenStore {
 
 impl Tokenization {
     pub fn new(grammar: Option<Grammar>) -> Self {
-        Tokenization { grammar, lines: RefCell::default(), brackets: OnceCell::new(), background_scheduled: Cell::new(false) }
+        Tokenization { grammar, lines: RefCell::default(), brackets: RefCell::default(), background_scheduled: Cell::new(false) }
     }
 
     /// The token styles of line `index` over its tab-expanded text, brackets in their pair colors
@@ -408,7 +410,7 @@ impl Tokenization {
     /// are untrusted, the last one kept to compare with; the first line keeps its stale tokens, the others have none
     /// until tokenized. The bracket tree is parsed again on its next read, reusing the nodes the edit left.
     pub fn accept_edit(&mut self, start: usize, end: usize, new_line_count: usize) {
-        self.brackets = OnceCell::new();
+        *self.brackets.get_mut() = None;
         let store = self.lines.get_mut();
         if store.tokens.is_empty() {
             return;
@@ -423,7 +425,7 @@ impl Tokenization {
 
     /// tokenization.ts `ForceRetokenizeAction`: `resetTokenization`, then `forceTokenization` of every line.
     pub fn force_retokenize(&mut self, lines: &[String]) {
-        self.brackets = OnceCell::new();
+        *self.brackets.get_mut() = None;
         self.lines.get_mut().reset(lines.len());
         if self.grammar.is_some() && !lines.is_empty() {
             self.tokenize_to(lines, lines.len() - 1);
@@ -442,13 +444,18 @@ impl Tokenization {
 
     /// The bracket pairs hold token styles of the theme they were paired under.
     pub fn theme_changed(&mut self) {
-        self.brackets = OnceCell::new();
+        *self.brackets.get_mut() = None;
         let store = self.lines.get_mut();
         store.brackets = BracketCache::new(store.tokens.len());
     }
 
-    fn brackets(&self, theme: &Theme, languages: &Languages, lines: &[String]) -> &DocumentBrackets {
-        self.brackets.get_or_init(|| self.document_brackets(&theme.tokens, languages, lines, "", false))
+    fn brackets(&self, theme: &Theme, languages: &Languages, lines: &[String]) -> Rc<DocumentBrackets> {
+        if let Some(brackets) = &*self.brackets.borrow() {
+            return brackets.clone();
+        }
+        let brackets = Rc::new(self.document_brackets(&theme.tokens, languages, lines, "", false));
+        *self.brackets.borrow_mut() = Some(brackets.clone());
+        brackets
     }
 
     /// The bracket pairs over the tokens as they are, as bracketPairsTree.ts reads the token store while the background
@@ -517,6 +524,7 @@ impl Tokenization {
             store.tokens[line] = tokens;
             store.brackets.lines[line] = None;
             store.plain_brackets.lines[line] = None;
+            *self.brackets.borrow_mut() = None;
             state = Some(end_state);
         }
         store.invalid.add_range(first..last + 1);
@@ -551,22 +559,20 @@ impl Tokenization {
     }
 
     /// `_backgroundTokenizeForAtLeast1ms`: tokenizes lines with an untrusted end state, at least one, until `budget`
-    /// has passed; true while some are left. Once none are, the bracket pairs are paired again over the new tokens.
+    /// has passed; true while some are left.
     pub fn tokenize_in_background(&mut self, lines: &[String], budget: Duration) -> bool {
-        let tokenized_any = self.grammar.is_some() && self.tokenize_for(lines, budget, usize::MAX);
+        if self.grammar.is_some() {
+            self.tokenize_for(lines, budget, usize::MAX);
+        }
         let left = self.grammar.is_some() && !self.synced(lines).invalid.is_empty();
         if !left {
             self.background_scheduled.set(false);
-            if tokenized_any {
-                self.brackets = OnceCell::new();
-            }
         }
         left
     }
 
-    /// Tokenizes lines with an untrusted end state, at least one, until `budget` has passed or `max_lines` are done;
-    /// true if it did any.
-    fn tokenize_for(&self, lines: &[String], budget: Duration, max_lines: usize) -> bool {
+    /// Tokenizes lines with an untrusted end state, at least one, until `budget` has passed or `max_lines` are done.
+    fn tokenize_for(&self, lines: &[String], budget: Duration, max_lines: usize) {
         let started = Instant::now();
         let mut store = self.synced(lines);
         let mut tokenized = 0;
@@ -577,7 +583,6 @@ impl Tokenization {
                 break;
             }
         }
-        tokenized > 0
     }
 
     /// The store, reset when the document has another line count than it tracks (also before the first read).
@@ -599,6 +604,7 @@ impl Tokenization {
         store.tokens[line] = tokens;
         store.brackets.lines[line] = None;
         store.plain_brackets.lines[line] = None;
+        *self.brackets.borrow_mut() = None;
         store.set_end_state(line, state);
     }
 }
@@ -853,6 +859,22 @@ mod tests {
         lines[0] = "/* f(1);".into();
         tokens.accept_edit(0, 0, 1);
         assert_eq!(tokens.pairs(&languages, &lines, "typescript").pairs_in_lines(0..lines.len()).len(), 0, "the comment opened above hides line 2's brackets");
+    }
+
+    /// bracketPairsTree.ts `handleDidChangeTokens`: lines the view tokenizes after the pairs were read get their
+    /// bracket colors on the next read, though no background tokenization is left to run.
+    #[test]
+    fn brackets_follow_lines_tokenized_after_the_pairs_were_read() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let theme = load_theme(&extensions, "Dark Modern").unwrap();
+        let lines: Vec<String> = (0..BRACKET_TOKENIZE_LINES + 10).map(|_| "f(1);".to_owned()).collect();
+        let mut tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        let colored = tokens.highlights(&theme, &languages, &lines, 0, 4);
+        let last = lines.len() - 1;
+        tokens.highlights(&theme, &languages, &lines, last, 4);
+        assert!(!tokens.tokenize_in_background(&lines, Duration::from_secs(1)), "the view tokenized every line");
+        assert_eq!(tokens.highlights(&theme, &languages, &lines, last, 4), colored);
     }
 
     /// Typing latency on a 52k-line TypeScript file (textModel.ts repeated): the median per edit of one typed char
