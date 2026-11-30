@@ -60,6 +60,8 @@ openssl = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
 x11 = { version = "2", features = ["xlib"] }
+# The x11rb gpui_linux's X11 backend uses.
+x11rb = "0.13"
 
 [build-dependencies]
 regex = "1"

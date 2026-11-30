@@ -188,3 +188,17 @@ fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
     assert_eq!(opened, [(None, None), (Some(dir.join("project")), Some("top.txt".into())), (Some(dir.join("project/sub")), Some("deep.txt".into()))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Chromium keeps a Linux window's z-order level: the toggle sets `isWindowAlwaysOnTop` and toggles it back.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn always_on_top_toggles_the_context_key_on_linux(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let on_top = |cx: &mut TestAppContext| window.update(cx, |_, window, _| super::is_always_on_top(window)).unwrap();
+    let toggle = |cx: &mut TestAppContext| window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| _ = workbench.execute_command("workbench.action.toggleWindowAlwaysOnTop", vec![], window, cx))).unwrap();
+    assert!(!on_top(cx));
+    toggle(cx);
+    assert!(on_top(cx));
+    toggle(cx);
+    assert!(!on_top(cx));
+}

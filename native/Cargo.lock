@@ -272,6 +272,7 @@ dependencies = [
  "webkit2gtk",
  "wuff",
  "x11",
+ "x11rb",
  "zbus 5.19.0",
 ]
 

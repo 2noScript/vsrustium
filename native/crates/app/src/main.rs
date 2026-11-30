@@ -129,6 +129,8 @@ mod user_data_profile;
 mod windows_state;
 mod workbench;
 mod workspace_trust;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
