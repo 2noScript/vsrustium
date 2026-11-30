@@ -582,7 +582,9 @@ impl Workbench {
         let mut content_height = LINE_HEIGHT;
         // `.markdown-hover > .hover-contents`: max-width 500px, word-wrap.
         let wraps = !is_markdown && !preview && language_status.is_none();
-        if wraps && content_width > TEXT_MAX_WIDTH {
+        // Only text past the max width wraps: one that fits keeps its line in a box of its rounded width.
+        let overflows = wraps && content_width > TEXT_MAX_WIDTH;
+        if overflows {
             content_width = TEXT_MAX_WIDTH;
             content_height = wrapped_lines(&hover.text, window) as f32 * LINE_HEIGHT;
         }
@@ -645,7 +647,7 @@ impl Workbench {
             })
             .when_some(language_status.map(|(_, rows)| rows), |panel, rows| panel.child(rows))
             .when_some(markdown, |panel, markdown| panel.child(self.hover_markdown(markdown, hover, cx)))
-            .when(wraps, |panel| panel.child(div().whitespace_normal().child(hover.text.clone())))
+            .when(wraps, |panel| panel.child(div().debug_selector(|| "workbench-hover-text".into()).when(overflows, |text| text.whitespace_normal()).child(hover.text.clone())))
             .when(policy, |panel| panel.child(self.policy_status_bar(cx)))
             .when(preview, |panel| panel.child(
                 div()
