@@ -8,7 +8,10 @@ use gpui::{Bounds, ClipboardItem, Context, Pixels, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::debug_service::answer;
+use super::debug_view::Editing;
 use crate::commands::Outcome;
+use crate::debug::DataBreakpoint;
 use crate::debug::session::Variable;
 use crate::menus::{MenuId, menu_group_actions};
 
@@ -18,35 +21,91 @@ pub(super) enum VariableMenuRow {
     Variable { menu: MenuId, session: String, parent_reference: i64, variable: Variable },
     /// A Watch view root: the watch expression's id and name.
     WatchExpression { id: String, name: String },
-    /// A Watch view row under an expression.
-    WatchVariable(Variable),
+    /// A Watch view row under an expression: its session, the parent's `variablesReference` and the variable.
+    WatchVariable { session: String, parent_reference: i64, variable: Variable },
 }
 
 impl Workbench {
+    /// variablesView.ts `openContextMenuForVariableTreeElement` and watchExpressionsView.ts `onContextMenu`: a session
+    /// that `supportsDataBreakpoints` answers `dataBreakpointInfo` first, which sets the Break on Value items' keys.
     pub(super) fn show_variable_menu(&mut self, row: VariableMenuRow, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let VariableMenuRow::Variable { variable, .. } = &row
+            && variable.value.is_empty()
+        {
+            return;
+        }
+        self.debug_view.menu_variable = match &row {
+            VariableMenuRow::Variable { session, parent_reference, variable, .. } => Some(Editing::Variable { session: session.clone(), parent_reference: *parent_reference, name: variable.name.clone(), watch: false }),
+            VariableMenuRow::WatchVariable { session, parent_reference, variable } => Some(Editing::Variable { session: session.clone(), parent_reference: *parent_reference, name: variable.name.clone(), watch: true }),
+            VariableMenuRow::WatchExpression { .. } => None,
+        };
+        let Some((session_id, arguments)) = self.data_breakpoint_info_arguments(&row) else {
+            return self.open_variable_menu(&row, None, anchor, window, cx);
+        };
+        let reply = self.dap_request(&session_id, "dataBreakpointInfo", arguments);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let info = match answer(reply).await {
+                Ok(info) => info,
+                // The Variables view's menu does not open on a failed request; the Watch view's opens without the items.
+                Err(_) if matches!(row, VariableMenuRow::Variable { .. }) => return,
+                Err(_) => Value::Null,
+            };
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.debug_view.data_breakpoint_info = Some(info.clone());
+                workbench.open_variable_menu(&row, Some(&info), anchor, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_variable_menu(&mut self, row: &VariableMenuRow, data_breakpoint_info: Option<&Value>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut context = self.key_context(window);
-        let Some((menu, args)) = self.variable_menu_context(&row, &mut context) else { return };
+        if let Some(info) = data_breakpoint_info {
+            insert_data_breakpoint_keys(info, &mut context);
+        }
+        let (menu, args) = self.variable_menu_context(row, &mut context);
         let actions = menu_group_actions(&self.menus, menu, &context, |group| group != "inline");
         self.show_context_menu_actions(actions, &context, anchor, args, window, cx);
     }
 
+    /// variablesView.ts `getContextForVariableMenuWithDataAccess` and watchExpressionsView.ts
+    /// `getContextForWatchExpressionMenuWithDataAccess`: the `dataBreakpointInfo` request of the row's session.
+    fn data_breakpoint_info_arguments(&self, row: &VariableMenuRow) -> Option<(String, Value)> {
+        let session = match row {
+            VariableMenuRow::Variable { session, .. } | VariableMenuRow::WatchVariable { session, .. } => self.debug.session(session),
+            VariableMenuRow::WatchExpression { .. } => self.debug.focused_session(),
+        }?;
+        if session.capabilities["supportsDataBreakpoints"] != true {
+            return None;
+        }
+        let mut arguments = match row {
+            VariableMenuRow::Variable { parent_reference, variable, .. } => return Some((session.id.clone(), json!({ "name": variable.name, "variablesReference": parent_reference }))),
+            VariableMenuRow::WatchExpression { name, .. } => json!({ "name": name }),
+            VariableMenuRow::WatchVariable { variable, .. } if variable.evaluate_name.as_deref().is_some_and(|name| !name.is_empty()) => json!({ "name": variable.evaluate_name }),
+            VariableMenuRow::WatchVariable { parent_reference, variable, .. } => json!({ "name": variable.name, "variablesReference": parent_reference }),
+        };
+        if let Some(frame) = self.debug.focus.frame {
+            arguments["frameId"] = json!(frame);
+        }
+        Some((session.id.clone(), arguments))
+    }
+
     /// debugContext.ts `getContextForVariable` or watchExpressionsView.ts `getContextForWatchExpressionMenu` into
     /// `context`, and the menu with its command argument.
-    // shortcut: no `dataBreakpointInfo` request, so the Break on Value items' keys stay unset (ledger debug row).
-    pub(super) fn variable_menu_context(&self, row: &VariableMenuRow, context: &mut HashMap<String, Value>) -> Option<(MenuId, Vec<Value>)> {
+    pub(super) fn variable_menu_context(&self, row: &VariableMenuRow, context: &mut HashMap<String, Value>) -> (MenuId, Vec<Value>) {
         let session = match row {
             VariableMenuRow::Variable { session, .. } => self.debug.session(session),
             _ => self.debug.focused_session(),
         };
         context.insert("debugType".into(), session.map_or(Value::Null, |session| session.configuration["type"].clone()));
-        // shortcut: variables keep no `memoryReference`, so View Binary Data never shows (ledger debug row).
-        context.insert("canViewMemory".into(), json!(false));
         let (variable, evaluate_name_present) = match row {
             VariableMenuRow::Variable { variable, .. } => (Some(variable), variable.evaluate_name.is_some()),
             // `'evaluateName' in expression`: a Variable always declares the field, an Expression never.
-            VariableMenuRow::WatchVariable(variable) => (Some(variable), true),
-            VariableMenuRow::WatchExpression { .. } => (None, false),
+            VariableMenuRow::WatchVariable { variable, .. } => (Some(variable), true),
+            VariableMenuRow::WatchExpression { id, .. } => (self.debug.watch_values.get(id), false),
         };
+        let supports_read_memory = session.is_some_and(|session| session.capabilities["supportsReadMemoryRequest"] == true);
+        context.insert("canViewMemory".into(), json!(supports_read_memory && variable.is_some_and(|variable| variable.memory_reference.is_some())));
         context.insert("variableEvaluateNamePresent".into(), json!(evaluate_name_present));
         if let Some(variable) = variable {
             let hint = &variable.presentation_hint;
@@ -56,27 +115,127 @@ impl Workbench {
         }
         match row {
             VariableMenuRow::Variable { menu, session, parent_reference, variable } => {
-                // `openContextMenuForVariableTreeElement` skips a variable without a value.
-                if variable.value.is_empty() {
-                    return None;
-                }
                 context.insert("debugProtocolVariableMenuContext".into(), json!(""));
                 // `getVariablesContext`; shortcut: the container is its `variablesReference` only, not the scope's or variable's protocol object.
                 let args = json!({ "sessionId": session, "container": { "variablesReference": parent_reference }, "variable": protocol_variable(variable) });
-                Some((*menu, vec![args]))
+                (*menu, vec![args])
             }
             VariableMenuRow::WatchExpression { id, name } => {
                 context.insert("watchItemType".into(), json!("expression"));
-                Some((MenuId::DebugWatchContext, vec![json!({ "watchExpressionId": id, "name": name })]))
+                (MenuId::DebugWatchContext, vec![json!({ "watchExpressionId": id, "name": name })])
             }
-            VariableMenuRow::WatchVariable(variable) => {
+            VariableMenuRow::WatchVariable { variable, .. } => {
                 context.insert("watchItemType".into(), json!("variable"));
-                Some((MenuId::DebugWatchContext, vec![protocol_variable(variable)]))
+                (MenuId::DebugWatchContext, vec![protocol_variable(variable)])
             }
         }
     }
 
+    /// variablesView.ts `canSetExpressionValue`.
+    pub(super) fn can_set_variable_value(&self, variable: &Variable) -> bool {
+        let Some(session) = self.debug.focused_session() else { return false };
+        if session.capabilities["supportsSetVariable"] != true && session.capabilities["supportsSetExpression"] != true {
+            return false;
+        }
+        let hint = &variable.presentation_hint;
+        !hint["attributes"].as_array().is_some_and(|attributes| attributes.iter().any(|attribute| attribute == "readOnly")) && hint["lazy"] != true
+    }
+
+    /// The input's `onFinish`: variablesView.ts `VariablesRenderer` runs debugModel.ts `Variable.setVariable` on a
+    /// changed value, watchExpressionsView.ts `setExpression` on a non-empty one; then `updateViews`.
+    pub(super) fn set_variable_value(&mut self, target: Editing, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(focused), Some(frame)) = (self.debug.focused_session(), self.debug.focus.frame) else { return };
+        let (supports_set_variable, supports_set_expression, focused_id) = (focused.capabilities["supportsSetVariable"] == true, focused.capabilities["supportsSetExpression"] == true, focused.id.clone());
+        let (session_id, command, arguments, edited) = match &target {
+            Editing::WatchValue(id) => {
+                let Some(expression) = self.debug.model.watch_expressions.iter().find(|expression| expression.id == *id) else { return };
+                if value.is_empty() {
+                    return;
+                }
+                (focused_id, "setExpression", json!({ "expression": expression.name, "value": value, "frameId": frame }), None)
+            }
+            Editing::Variable { session, parent_reference, name, watch } => {
+                let key = (session.clone(), *parent_reference);
+                let Some(variable) = self.debug.children.get(&key).and_then(|children| children.iter().find(|child| child.name == *name)) else { return };
+                let evaluate_name = variable.evaluate_name.clone().filter(|name| !name.is_empty());
+                let set_expression = *watch || (supports_set_expression && !supports_set_variable && evaluate_name.is_some());
+                if (*watch && value.is_empty()) || (!*watch && variable.value == value) {
+                    return;
+                }
+                match (set_expression, evaluate_name) {
+                    (true, None) => return,
+                    (true, Some(expression)) => (session.clone(), "setExpression", json!({ "expression": expression, "value": value, "frameId": frame }), Some((key, name.clone()))),
+                    (false, _) => (session.clone(), "setVariable", json!({ "variablesReference": parent_reference, "name": name, "value": value }), Some((key, name.clone()))),
+                }
+            }
+            _ => return,
+        };
+        let reply = self.dap_request(&session_id, command, arguments);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let result = answer(reply).await;
+            // `setVariable` keeps the adapter's error as `errorMessage`; a failed `setExpression` rejects and nothing updates.
+            if result.is_err() && command == "setExpression" {
+                return;
+            }
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                match (result, edited) {
+                    (Ok(body), Some((key, name))) => {
+                        if let Some(variable) = workbench.debug.children.get_mut(&key).and_then(|children| children.iter_mut().find(|child| child.name == name)) {
+                            apply_set_response(variable, &body);
+                        }
+                    }
+                    (Ok(_), None) => {}
+                    (Err(message), _) => {
+                        workbench.start_debug_view_edit(target, window, cx);
+                        workbench.debug_view.edit_error = Some(message);
+                    }
+                }
+                workbench.update_debug_views(window, cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn register_variable_menu_commands(&mut self) {
+        // variablesView.ts SET_VARIABLE_ID on `variableInternalContext`, the row the menu opened on.
+        // shortcut: without an argument (Enter in the Variables view) it does nothing; the views keep no list focus.
+        self.commands.register("debug.setVariable", |workbench, args, window, cx| {
+            if args.is_empty() {
+                return Outcome::done();
+            }
+            if let Some(target) = workbench.debug_view.menu_variable.clone() {
+                workbench.start_debug_view_edit(target, window, cx);
+            }
+            Outcome::done()
+        });
+        // debugCommands.ts SET_EXPRESSION_COMMAND_ID: the value of the watch expression or of the Watch row under it.
+        self.commands.register("debug.setWatchExpression", |workbench, args, window, cx| {
+            let target = match args.first().and_then(|arg| arg["watchExpressionId"].as_str()) {
+                Some(id) => Some(Editing::WatchValue(id.to_owned())),
+                None => workbench.debug_view.menu_variable.clone(),
+            };
+            if let Some(target) = target {
+                workbench.start_debug_view_edit(target, window, cx);
+            }
+            Outcome::done()
+        });
+        // debugCommands.ts BREAK_WHEN_VALUE_IS_READ_ID, BREAK_WHEN_VALUE_CHANGES_ID and BREAK_WHEN_VALUE_IS_ACCESSED_ID.
+        for (id, access_type) in [("debug.breakWhenValueIsRead", "read"), ("debug.breakWhenValueChanges", "write"), ("debug.breakWhenValueIsAccessed", "readWrite")] {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                let Some(info) = workbench.debug_view.data_breakpoint_info.clone().filter(|info| !info.is_null()) else { return Outcome::done() };
+                let breakpoint = DataBreakpoint {
+                    base: crate::debug::base_breakpoint(crate::debug::generate_uuid(), &json!({})),
+                    description: info["description"].as_str().unwrap_or_default().to_owned(),
+                    data_id: info["dataId"].as_str().unwrap_or_default().to_owned(),
+                    can_persist: info["canPersist"] == true,
+                    access_type: access_type.to_owned(),
+                    access_types: Some(info["accessTypes"].clone()).filter(|types| !types.is_null()),
+                };
+                let change = workbench.debug.model.add_data_breakpoint(breakpoint);
+                workbench.breakpoints_changed(change, true, cx);
+                Outcome::done()
+            });
+        }
         // variablesView.ts COPY_VALUE_ID: the expression's or variable's value evaluated again, else the shown value.
         // shortcut: without an argument (Cmd+C in the views) it copies nothing; the views keep no tree selection to read.
         self.commands.register("workbench.debug.viewlet.action.copyValue", |workbench, args, window, cx| {
@@ -159,7 +318,38 @@ fn protocol_variable(variable: &Variable) -> Value {
         "presentationHint": variable.presentation_hint,
         "namedVariables": variable.named_variables,
         "indexedVariables": variable.indexed_variables,
+        "memoryReference": variable.memory_reference,
     })
+}
+
+/// debugModel.ts `handleSetResponse`.
+fn apply_set_response(variable: &mut Variable, body: &Value) {
+    variable.value = body["value"].as_str().unwrap_or_default().to_owned();
+    if let Some(type_name) = body["type"].as_str() {
+        variable.type_name = Some(type_name.to_owned());
+    }
+    variable.variables_reference = body["variablesReference"].as_i64().unwrap_or(0);
+    variable.named_variables = body["namedVariables"].as_u64();
+    variable.indexed_variables = body["indexedVariables"].as_u64();
+    variable.memory_reference = body["memoryReference"].as_str().map(str::to_owned);
+}
+
+/// The Break on Value keys of a `dataBreakpointInfo` answer: Change alone without `accessTypes`.
+fn insert_data_breakpoint_keys(info: &Value, context: &mut HashMap<String, Value>) {
+    let supported = json!(info["dataId"].is_string());
+    let Some(access_types) = info["accessTypes"].as_array() else {
+        context.insert("breakWhenValueChangesSupported".into(), supported);
+        return;
+    };
+    for access_type in access_types {
+        let key = match access_type.as_str() {
+            Some("read") => "breakWhenValueIsReadSupported",
+            Some("write") => "breakWhenValueChangesSupported",
+            Some("readWrite") => "breakWhenValueIsAccessedSupported",
+            _ => continue,
+        };
+        context.insert(key.into(), supported.clone());
+    }
 }
 
 /// COPY_VALUE_ID's `element.evaluateName || element.value`.
@@ -189,37 +379,17 @@ mod tests {
     /// `getContextForVariable` and `getContextForWatchExpressionMenu`, and variablesView.ts's commands on the row.
     #[gpui::test]
     fn a_variable_row_menu_shows_its_items_and_runs_them_on_the_row(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let (sender, host) = std::sync::mpsc::channel::<HostMessage>();
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
-        workbench.update_in(cx, |workbench, _, _| {
-            let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
-            session.initialized = true;
-            session.capabilities = json!({ "supportsClipboardContext": true });
-            workbench.debug.sessions.push(session);
-            workbench.debug.focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
-        });
-        let titles = |row: VariableMenuRow, cx: &mut gpui::VisualTestContext| {
-            workbench.update_in(cx, |workbench, window, cx| {
-                workbench.show_variable_menu(row, Bounds::default(), window, cx);
-                let Some(menu) = workbench.context_menu.take() else { return Vec::new() };
-                menu.levels[0].actions.iter().map(|action| match action {
-                    MenuAction::Command { title, .. } => title.clone(),
-                    _ => "-".to_owned(),
-                }).collect::<Vec<_>>()
-            })
-        };
+        let (workbench, cx, host) = stopped_session(cx, json!({ "supportsClipboardContext": true }));
+        let titles = |row: VariableMenuRow, cx: &mut gpui::VisualTestContext| menu_titles(&workbench, row, cx);
         let row = |menu: MenuId, variable: Variable| VariableMenuRow::Variable { menu, session: "s".into(), parent_reference: 4, variable };
         assert_eq!(titles(row(MenuId::DebugVariablesContext, variable("x", "1", Some("obj.x"))), cx), ["Copy Value", "Copy as Expression", "-", "Add to Watch"]);
         assert_eq!(titles(row(MenuId::DebugVariablesContext, variable("x", "1", None)), cx), ["Copy Value"]);
         assert_eq!(titles(row(MenuId::DebugHoverContext, variable("x", "1", Some("obj.x"))), cx), ["Copy Value", "Copy as Expression", "-", "Add to Watch"]);
         assert!(titles(row(MenuId::DebugVariablesContext, variable("x", "", Some("obj.x"))), cx).is_empty(), "a variable without a value has no menu");
         assert_eq!(titles(VariableMenuRow::WatchExpression { id: "w".into(), name: "a + b".into() }, cx), ["Add Expression", "Copy Expression", "Edit Expression", "Copy Value", "Copy All", "-", "Remove All Expressions"]);
-        assert_eq!(titles(VariableMenuRow::WatchVariable(variable("x", "1", None)), cx), ["Add Expression", "Copy Value", "Copy All", "Copy as Expression", "-", "Remove All Expressions"]);
+        assert_eq!(titles(VariableMenuRow::WatchVariable { session: "s".into(), parent_reference: 5, variable: variable("x", "1", None) }, cx), ["Add Expression", "Copy Value", "Copy All", "Copy as Expression", "-", "Remove All Expressions"]);
 
-        let args = |row: VariableMenuRow, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row, &mut HashMap::new()).unwrap().1);
+        let args = |row: VariableMenuRow, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row, &mut HashMap::new()).1);
         let variable_args = args(row(MenuId::DebugVariablesContext, variable("x", "1", Some("obj.x"))), cx);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.copyEvaluatePath", variable_args.clone(), window, cx)));
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("obj.x"));
@@ -234,17 +404,132 @@ mod tests {
         host.try_iter().for_each(drop);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.debug.viewlet.action.copyValue", variable_args, window, cx)));
         cx.run_until_parked();
-        let request = host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).find(|request| request["command"] == "evaluate").expect("an evaluate request");
+        let request = sent_request(&host, "evaluate");
         assert_eq!(request["arguments"], json!({ "expression": "obj.x", "frameId": 9, "context": "clipboard" }));
-        let response = json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": true, "command": "evaluate", "body": { "result": "{ x: 1 }", "variablesReference": 0 } });
-        let accept = ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), response] };
-        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept, window, cx)));
-        cx.run_until_parked();
+        respond(&workbench, cx, &request, true, json!({ "result": "{ x: 1 }", "variablesReference": 0 }));
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("{ x: 1 }"));
 
         assert_eq!(args(VariableMenuRow::WatchExpression { id: "w".into(), name: "a + b".into() }, cx), [json!({ "watchExpressionId": "w", "name": "a + b" })]);
         let id = workbench.read_with(cx, |workbench, _| workbench.debug.model.watch_expressions[0].id.clone());
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.removeWatchExpression", vec![json!({ "watchExpressionId": id, "name": "obj.x" })], window, cx)));
         assert!(workbench.read_with(cx, |workbench, _| workbench.debug.model.watch_expressions.is_empty()));
+    }
+
+    /// variablesView.ts SET_VARIABLE_ID and `VariablesRenderer.getInputBoxOptions`: Set Value opens the row's input, which
+    /// sends `setVariable` and takes the answer, or keeps the adapter's error as the input's message.
+    #[gpui::test]
+    fn set_value_edits_a_variable_through_set_variable(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = stopped_session(cx, json!({ "supportsSetVariable": true }));
+        workbench.update_in(cx, |workbench, _, _| drop(workbench.debug.children.insert(("s".into(), 4), vec![variable("x", "1", Some("obj.x"))])));
+        let row = || VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: "s".into(), parent_reference: 4, variable: variable("x", "1", Some("obj.x")) };
+        assert_eq!(menu_titles(&workbench, row(), cx), ["Set Value", "-", "Copy Value", "Copy as Expression", "-", "Add to Watch"]);
+
+        let args = workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row(), &mut HashMap::new()).1);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.setVariable", args, window, cx)));
+        let edit = Editing::Variable { session: "s".into(), parent_reference: 4, name: "x".into(), watch: false };
+        assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.debug_view.editing.clone(), workbench.debug_view.input.value.clone())), (Some(edit.clone()), "1".to_owned()));
+
+        cx.run_until_parked();
+        host.try_iter().for_each(drop);
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_variable_value(edit.clone(), "2".into(), window, cx));
+        cx.run_until_parked();
+        let request = sent_request(&host, "setVariable");
+        assert_eq!(request["arguments"], json!({ "variablesReference": 4, "name": "x", "value": "2" }));
+        respond(&workbench, cx, &request, true, json!({ "value": "2", "type": "number" }));
+        let x = workbench.read_with(cx, |workbench, _| workbench.debug.children[&("s".to_owned(), 4)][0].clone());
+        assert_eq!((x.value.as_str(), x.type_name.as_deref()), ("2", Some("number")));
+
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_variable_value(edit.clone(), "nope".into(), window, cx));
+        cx.run_until_parked();
+        let request = sent_request(&host, "setVariable");
+        respond(&workbench, cx, &request, false, json!({ "error": { "id": 1, "format": "Invalid value" } }));
+        assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.debug_view.editing.clone(), workbench.debug_view.edit_error.is_some())), (Some(edit), true));
+    }
+
+    /// debugCommands.ts SET_EXPRESSION_COMMAND_ID and watchExpressionsView.ts's `settingValue` input: `setExpression` on
+    /// the watch expression in the focused frame.
+    #[gpui::test]
+    fn set_value_of_a_watch_expression_sends_set_expression(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = stopped_session(cx, json!({ "supportsSetExpression": true }));
+        let id = workbench.update_in(cx, |workbench, _, _| {
+            workbench.debug.model.add_watch_expression("a");
+            workbench.debug.model.watch_expressions[0].id.clone()
+        });
+        let row = VariableMenuRow::WatchExpression { id: id.clone(), name: "a".into() };
+        assert!(menu_titles(&workbench, row, cx).contains(&"Set Value".to_owned()));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.setWatchExpression", vec![json!({ "watchExpressionId": id, "name": "a" })], window, cx)));
+        let editing = workbench.read_with(cx, |workbench, _| workbench.debug_view.editing.clone());
+        assert_eq!(editing, Some(Editing::WatchValue(id)));
+
+        cx.run_until_parked();
+        host.try_iter().for_each(drop);
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_variable_value(editing.unwrap(), "3".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(sent_request(&host, "setExpression")["arguments"], json!({ "expression": "a", "value": "3", "frameId": 9 }));
+    }
+
+    /// variablesView.ts `getContextForVariableMenuWithDataAccess`: the `dataBreakpointInfo` answer's access types show
+    /// their Break on Value items, which add a data breakpoint of that access type.
+    #[gpui::test]
+    fn break_on_value_items_follow_data_breakpoint_info(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = stopped_session(cx, json!({ "supportsDataBreakpoints": true }));
+        cx.run_until_parked();
+        host.try_iter().for_each(drop);
+        let row = VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: "s".into(), parent_reference: 4, variable: variable("x", "1", None) };
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_variable_menu(row, Bounds::default(), window, cx));
+        cx.run_until_parked();
+        let request = sent_request(&host, "dataBreakpointInfo");
+        assert_eq!(request["arguments"], json!({ "name": "x", "variablesReference": 4 }));
+        respond(&workbench, cx, &request, true, json!({ "dataId": "d1", "description": "x", "accessTypes": ["read", "write"], "canPersist": false }));
+        let titles = workbench.update_in(cx, |workbench, _, _| {
+            let menu = workbench.context_menu.take().expect("the menu opens after the answer");
+            menu.levels[0].actions.iter().filter_map(|action| match action {
+                MenuAction::Command { title, .. } => Some(title.clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        });
+        assert_eq!(titles, ["Copy Value", "Break on Value Read", "Break on Value Change"]);
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.breakWhenValueChanges", Vec::new(), window, cx)));
+        let added = workbench.read_with(cx, |workbench, _| workbench.debug.model.data_breakpoints.iter().map(|breakpoint| (breakpoint.data_id.clone(), breakpoint.access_type.clone(), breakpoint.description.clone())).collect::<Vec<_>>());
+        assert_eq!(added, [("d1".to_owned(), "write".to_owned(), "x".to_owned())]);
+    }
+
+    fn stopped_session(cx: &mut TestAppContext, capabilities: Value) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, std::sync::mpsc::Receiver<HostMessage>) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel::<HostMessage>();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, _, _| {
+            let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+            session.initialized = true;
+            session.capabilities = capabilities;
+            workbench.debug.sessions.push(session);
+            workbench.debug.focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+        });
+        (workbench, cx, host)
+    }
+
+    fn menu_titles(workbench: &gpui::Entity<Workbench>, row: VariableMenuRow, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.show_variable_menu(row, Bounds::default(), window, cx);
+            let Some(menu) = workbench.context_menu.take() else { return Vec::new() };
+            menu.levels[0].actions.iter().map(|action| match action {
+                MenuAction::Command { title, .. } => title.clone(),
+                _ => "-".to_owned(),
+            }).collect()
+        })
+    }
+
+    fn sent_request(host: &std::sync::mpsc::Receiver<HostMessage>, command: &str) -> Value {
+        host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).find(|request| request["command"] == command).unwrap_or_else(|| panic!("a {command} request"))
+    }
+
+    fn respond(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, request: &Value, success: bool, body: Value) {
+        let response = json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": success, "command": request["command"], "message": body["error"]["format"], "body": body });
+        let accept = ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), response] };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept, window, cx)));
+        cx.run_until_parked();
     }
 }
