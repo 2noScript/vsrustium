@@ -79,10 +79,11 @@ impl Workbench {
             .h(px(ROW_HEIGHT))
             .relative()
             // A group's children: one tree level (8px) further in than the group row's twistie.
-            .pl(px(INDENT * (2 + depth) as f32 + 7.))
-            .pr(px(12.))
+            .pl(px(INDENT * (2 + depth) as f32 + 3.))
+            .pr(px(8.))
             .flex()
             .items_center()
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|row| row.bg(self.color("list.hoverBackground")))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
