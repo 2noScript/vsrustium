@@ -54,12 +54,22 @@ fn the_manage_menu_lists_the_extension_context_menu(cx: &mut TestAppContext) {
         running: true,
         restart_required: false,
     };
-    workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[contributor])));
-    let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&configured, window));
-    let titles: Vec<&str> = actions.iter().map(|action| match action {
-        MenuAction::Command { title, .. } => title.as_str(),
-        MenuAction::Separator => "---",
-        MenuAction::Submenu { title, .. } => title.as_str(),
-    }).collect();
-    assert_eq!(titles, ["Disable", "---", "Auto Update", "---", "Uninstall", "---", "Copy", "Copy Extension ID", "---", "Settings", "---", "Report Extension"]);
+    let builtin = Extension { local: Some(ScannedExtension { id: "vscode.emmet".into(), location: app_root.clone(), description: json!({ "isBuiltin": true }) }), ..configured.clone() };
+    workbench.update(cx, |workbench, _| {
+        workbench.menus.extend(crate::menus::extension_menus(&[contributor]));
+        workbench.extensions_viewlet.installed = vec![configured.local.clone().unwrap(), builtin.local.clone().unwrap()];
+    });
+    let mut menu = |extension: &Extension| {
+        let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, window));
+        actions.iter().map(|action| match action {
+            MenuAction::Command { title, enabled: true, .. } => title.clone(),
+            MenuAction::Command { title, enabled: false, .. } => format!("{title} (disabled)"),
+            MenuAction::Separator => "---".into(),
+            MenuAction::Submenu { title, .. } => title.clone(),
+        }).collect::<Vec<_>>()
+    };
+    let enablement = ["Enable (disabled)", "Enable (Workspace) (disabled)", "---", "Disable", "Disable (Workspace) (disabled)", "---"];
+    let context = ["---", "Copy", "Copy Extension ID", "---", "Settings"];
+    assert_eq!(menu(&configured), [&enablement[..], &["Auto Update", "---", "Install Specific Version... (disabled)", "Uninstall"], &context[..], &["---", "Report Extension"]].concat());
+    assert_eq!(menu(&builtin), [&enablement[..], &["Install Specific Version... (disabled)", "Uninstall (disabled)", "---", "Copy", "Copy Extension ID"]].concat());
 }

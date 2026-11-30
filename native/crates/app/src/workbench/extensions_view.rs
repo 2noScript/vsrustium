@@ -388,6 +388,12 @@ impl Workbench {
         enablement.cannot_change(&inputs, index).is_none()
     }
 
+    /// `isDisabledGlobally`: the profile's disabled list names the extension, whatever the workspace says.
+    pub(crate) fn is_disabled_globally(&self, identifier: &crate::extension_enablement::Identifier) -> bool {
+        let mut profile = self.profile_storage.lock().unwrap();
+        Enablement { profile: &mut profile, workspace: None }.is_disabled_globally(identifier)
+    }
+
     /// A gallery result as the view shows it: the installed copy's state when it is installed.
     fn gallery_extension(&self, gallery: &GalleryExtension, local: &[Extension]) -> Extension {
         let lower = gallery.id.to_lowercase();

@@ -241,7 +241,9 @@ impl Workbench {
             true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
             false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
         };
-        let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| list_focused && is_focused);
+        // `.context-menu-visible .monaco-list.last-focused`: the list's context menu keeps the focused row outlined.
+        let outlined = list_focused || self.context_menu.as_ref().is_some_and(|menu| menu.focus_to_return.as_ref() == Some(&self.extensions_viewlet.list_focus));
+        let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| outlined && is_focused);
         let disabled = extension.state == ExtensionState::Installed && !extension.enablement.is_enabled();
         let description_color = if is_selected || self.theme.kind.is_high_contrast() { None } else { Some(self.color("descriptionForeground")) };
         let mut header = div().h(px(20.)).flex().items_center().pr(px(10.)).overflow_hidden().child(
@@ -571,29 +573,28 @@ impl Workbench {
         let mut update = Vec::new();
         let mut install = menu(&|group| group == INSTALL_ACTIONS_GROUP);
         if installed {
-            let disabled = !extension.enablement.is_enabled();
-            let mut enable = Vec::new();
-            let mut disable = Vec::new();
-            if !extension.is_language_pack() {
-                if disabled {
-                    enable.push(command("extensions.enableGlobally", "Enable"));
-                    if has_workspace {
-                        enable.push(command("extensions.enableForWorkspace", "Enable (Workspace)"));
-                    }
-                } else {
-                    disable.push(command("extensions.disableGlobally", "Disable"));
-                    if has_workspace {
-                        disable.push(command("extensions.disableForWorkspace", "Disable (Workspace)"));
-                    }
-                }
-            }
-            groups.push(enable);
-            groups.push(disable);
+            // extensionsActions.ts `ManageExtensionAction.getActionGroups`: the enablement, Install Specific Version and
+            // Uninstall actions always show, disabled where their `update()` disables them.
+            let identifier = extension.identifier();
+            let can_change = self.can_change_enablement(&identifier.id);
+            let can_change_workspace = can_change && has_workspace;
+            let user_enabled = matches!(extension.enablement, EnablementState::EnabledGlobally | EnablementState::EnabledWorkspace);
+            let action = |id: &str, title: &str, enabled: bool| MenuAction::Command { id: id.into(), title: title.into(), enabled, checked: false, alt: None };
+            groups.push(vec![
+                action("extensions.enableGlobally", "Enable", self.is_disabled_globally(&identifier) && can_change),
+                action("extensions.enableForWorkspace", "Enable (Workspace)", !extension.enablement.is_enabled() && can_change_workspace),
+            ]);
+            groups.push(vec![
+                action("extensions.disableGlobally", "Disable", extension.running && user_enabled && can_change),
+                action("extensions.disableForWorkspace", "Disable (Workspace)", extension.running && has_workspace && user_enabled && can_change_workspace),
+            ]);
             if !extension.is_builtin() {
                 let checked = self.is_auto_update_enabled_for(extension);
                 update.push(MenuAction::Command { id: "workbench.extensions.action.toggleAutoUpdateForExtension".into(), title: "Auto Update".into(), enabled: true, checked, alt: None });
-                install.push(command("extensions.uninstall", "Uninstall"));
             }
+            // shortcut: Install Specific Version... stays disabled until the gallery's `getAllCompatibleVersions` and its version pick are ported.
+            install.push(action("workbench.extensions.action.install.anotherVersion", "Install Specific Version...", false));
+            install.push(action("extensions.uninstall", "Uninstall", !extension.is_builtin()));
         } else if extension.state == ExtensionState::Uninstalled && gallery {
             install.insert(0, command("extensions.install", "Install"));
         }
