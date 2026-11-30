@@ -344,8 +344,12 @@ impl Workbench {
 
     /// The shown views of a `contributes.views` key, each with whether it starts collapsed (`"visibility": "collapsed"`).
     pub(super) fn contributed_panes(&self, key: &str) -> Vec<(&'static str, bool)> {
-        let collapsed = |id: &str| self.tree_views.views.iter().any(|view| view.id == id && view.collapsed);
-        self.shown_views_of(key).into_iter().map(|id| (id, collapsed(id))).collect()
+        self.shown_views_of(key).into_iter().map(|id| (id, self.contributed_view_collapsed(id))).collect()
+    }
+
+    /// The descriptor's `collapsed` (`visibility: collapsed`), which goes with the view to any container.
+    pub(super) fn contributed_view_collapsed(&self, id: &str) -> bool {
+        self.tree_views.views.iter().any(|view| view.id == id && view.collapsed)
     }
 }
 
