@@ -510,21 +510,32 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExtensionContext, None, "workbench.extensions.action.configureKeybindings", "Keyboard Shortcuts", "2_configure", 2., Some("extensionStatus == 'installed' && extensionHasKeybindings"), None),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.selectandstart", "Start Additional Session", "", 10., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && (config.debug.toolBarLocation == 'docked' || config.debug.hideLauncherWhileDebugging)"), None),
     // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugVariablesContext/DebugHoverContext/DebugWatchContext, ...)`.
-    // shortcut: Set Value, View Binary Data and Break on Value Read/Change/Access wait for their commands (ledger debug row).
+    // shortcut: the `inline` View Binary Data items wait for the rows' action bars (ledger debug row).
+    (MenuId::DebugVariablesContext, None, "debug.setVariable", "Set Value", "3_modification", 10., Some("debugSetVariableSupported || variableEvaluateNamePresent && debugSetExpressionSupported"), Some("!variableIsReadonly")),
     (MenuId::DebugVariablesContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "5_cutcopypaste", 10., None, None),
     (MenuId::DebugVariablesContext, None, "debug.copyEvaluatePath", "Copy as Expression", "5_cutcopypaste", 20., Some("variableEvaluateNamePresent"), None),
     (MenuId::DebugVariablesContext, None, "debug.addToWatchExpressions", "Add to Watch", "z_commands", 100., Some("variableEvaluateNamePresent"), None),
+    (MenuId::DebugVariablesContext, None, "debug.breakWhenValueIsRead", "Break on Value Read", "z_commands", 200., Some("breakWhenValueIsReadSupported"), None),
+    (MenuId::DebugVariablesContext, None, "debug.breakWhenValueChanges", "Break on Value Change", "z_commands", 210., Some("breakWhenValueChangesSupported"), None),
+    (MenuId::DebugVariablesContext, None, "debug.breakWhenValueIsAccessed", "Break on Value Access", "z_commands", 220., Some("breakWhenValueIsAccessedSupported"), None),
     (MenuId::DebugHoverContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "5_cutcopypaste", 10., None, None),
     (MenuId::DebugHoverContext, None, "debug.copyEvaluatePath", "Copy as Expression", "5_cutcopypaste", 20., Some("variableEvaluateNamePresent"), None),
     (MenuId::DebugHoverContext, None, "debug.addToWatchExpressions", "Add to Watch", "z_commands", 100., Some("variableEvaluateNamePresent"), None),
+    (MenuId::DebugHoverContext, None, "debug.breakWhenValueIsRead", "Break on Value Read", "z_commands", 200., Some("breakWhenValueIsReadSupported"), None),
+    (MenuId::DebugHoverContext, None, "debug.breakWhenValueChanges", "Break on Value Change", "z_commands", 210., Some("breakWhenValueChangesSupported"), None),
+    (MenuId::DebugHoverContext, None, "debug.breakWhenValueIsAccessed", "Break on Value Access", "z_commands", 220., Some("breakWhenValueIsAccessedSupported"), None),
     (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.addWatchExpression", "Add Expression", "3_modification", 10., None, None),
     (MenuId::DebugWatchContext, None, "debug.copyWatchExpression", "Copy Expression", "3_modification", 20., Some("watchItemType == 'expression'"), Some("watchExpressionsExist")),
     (MenuId::DebugWatchContext, None, "debug.renameWatchExpression", "Edit Expression", "3_modification", 20., Some("watchItemType == 'expression'"), None),
+    (MenuId::DebugWatchContext, None, "debug.setWatchExpression", "Set Value", "3_modification", 30., Some("watchItemType == 'expression' && debugSetExpressionSupported || watchItemType == 'variable' && debugSetVariableSupported"), Some("!variableIsReadonly")),
     (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "3_modification", 40., Some("watchItemType == 'expression' || watchItemType == 'variable'"), Some("inDebugMode")),
     (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.copyAllWatchExpressions", "Copy All", "3_modification", 45., None, Some("watchExpressionsExist")),
     (MenuId::DebugWatchContext, None, "debug.copyEvaluatePath", "Copy as Expression", "3_modification", 50., Some("variableEvaluateNamePresent"), Some("inDebugMode")),
     (MenuId::DebugWatchContext, None, "debug.removeWatchExpression", "Remove Expression", "inline", 20., Some("watchItemType == 'expression'"), None),
     (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.removeAllWatchExpressions", "Remove All Expressions", "z_commands", 20., None, None),
+    (MenuId::DebugWatchContext, None, "debug.breakWhenValueIsRead", "Break on Value Read", "z_commands", 200., Some("breakWhenValueIsReadSupported"), None),
+    (MenuId::DebugWatchContext, None, "debug.breakWhenValueChanges", "Break on Value Change", "z_commands", 210., Some("breakWhenValueChangesSupported"), None),
+    (MenuId::DebugWatchContext, None, "debug.breakWhenValueIsAccessed", "Break on Value Access", "z_commands", 220., Some("breakWhenValueIsAccessedSupported"), None),
     // output.contribution.ts and viewsService.ts `openCommandActionDescriptor.mnemonicTitle`
     (MenuId::EditorContext, None, "workbench.output.action.clearOutput", "Clear Output", "", 0., Some("inOutput"), None),
     // markers.contribution.ts: Problems before Output in the panel group.
